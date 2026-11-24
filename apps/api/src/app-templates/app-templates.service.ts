@@ -2,7 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   ADMIN_APP_STACKS_MAX,
   ADMIN_APP_TEMPLATE_USAGE_MAX,
-  AppTemplateSpecSchema,
+  StoredAppTemplateSpecSchema,
   appTemplateInstallParameters,
   appTemplateState,
   type AddAppTemplateVersionInput,
@@ -77,13 +77,16 @@ const TARGET_TYPE = "app_template" as const;
 const iso = (date: Date): string => date.toISOString();
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Display figures only (H10): a stored spec that does not parse shows zero figures. */
+/**
+ * Display figures only (H10): a stored spec that does not parse shows zero figures. Read with the stored reading of a
+ * default and a task command (ADR-0036 §8.4), so a version stored before the address rule grew keeps its figures.
+ */
 function summaryOf(
   row: AppTemplateRow,
   defaultVersion: Pick<AppTemplateVersionRow, "versionNumber" | "compiledSchema"> | undefined,
   installations: number,
 ): AdminAppTemplateSummaryDto {
-  const parsed = AppTemplateSpecSchema.safeParse(defaultVersion?.compiledSchema);
+  const parsed = StoredAppTemplateSpecSchema.safeParse(defaultVersion?.compiledSchema);
   const spec = parsed.success ? parsed.data : null;
   return {
     id: row.id,
