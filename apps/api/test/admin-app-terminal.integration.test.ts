@@ -11,7 +11,9 @@ import {
   adminTerminalSessions,
   appStacks,
   auditEvents,
+  beginAppStackTaskRunTransactional,
   builtInAppTemplateItems,
+  enqueueAppStackTaskRunTransactional,
   ensureBuiltInAppTemplates,
   asc,
   eq,
@@ -454,6 +456,59 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(await audits("admin.terminal.denied")).toHaveLength(0);
     // The same code still opens.
     expect((await post(openPath(cacheId, "web"), { code })).status).toBe(201);
+  }, 60_000);
+
+  it("says a task is running, not a change, while a run of a task holds the application; the code is not spent (issue #150)", async () => {
+    const spy = vi.spyOn(sim, "openAppStackTerminal");
+    const before = await adminRow();
+    const code = totpCodeAt(h.admin.totpSecret, step() + 1);
+    const [stack] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, cacheId));
+    const queued = await enqueueAppStackTaskRunTransactional(h.dbClient.db, {
+      organizationId: h.a.orgId,
+      stackId: cacheId,
+      taskKey: "tidy",
+      runId: `srun_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      componentKey: "web",
+      appliedRevisionId: stack!.appliedRevisionId!,
+      request: { trigger: "manual", requestedByUserId: null, idempotencyKey: randomUUID(), requestHash: "0".repeat(64) },
+    });
+    if (queued.outcome !== "queued") throw new Error(`the run was not queued: ${JSON.stringify(queued)}`);
+    const begun = await beginAppStackTaskRunTransactional(h.dbClient.db, {
+      runId: queued.run.id,
+      operationId: queued.operationId,
+      revisionId: stack!.appliedRevisionId!,
+      componentKey: "web",
+      startedAt: new Date(),
+    });
+    expect(begun.outcome).toBe("started");
+
+    // The run holds the application's lock while it executes: the refusal names the task, with its own sentence.
+    const res = await post(openPath(cacheId, "web"), { code });
+    expect(res.status, res.raw).toBe(409);
+    expect(res.body.error).toMatchObject({ code: "RESOURCE_LOCKED", details: [{ reason: "task_running" }] });
+    expect(res.body.error.message).toBe("A task of the application is running. The terminal opens when it ends, at its time limit at the latest.");
+    const after = await adminRow();
+    expect(after.totpLastStep).toBe(before.totpLastStep);
+    expect(after.totpFailedCount).toBe(before.totpFailedCount);
+    expect(spy).not.toHaveBeenCalled();
+    expect(await rows()).toHaveLength(0);
+    expect(await audits("admin.terminal.denied")).toHaveLength(0);
+
+    // The run is over: the same code opens.
+    await h.dbClient.db.update(operations).set({ status: "succeeded", completedAt: new Date() }).where(eq(operations.id, queued.operationId));
+    expect((await post(openPath(cacheId, "web"), { code })).status).toBe(201);
+    sim.forgetTerminalSessions();
+    await h.dbClient.db.delete(adminTerminalSessions);
+
+    // Any other holder of the lock is still a change.
+    const stop = await h.call(h.a.token, "POST", stacksPath(`/${blogId}/stop`), {}, idem());
+    expect(stop.status, stop.raw).toBe(202);
+    const changing = await post(openPath(blogId, "web"), { code: await freshCode() });
+    expect(changing.status, changing.raw).toBe(409);
+    expect(changing.body.error).toMatchObject({ code: "RESOURCE_LOCKED", details: [{ reason: "site_changing" }] });
+    await drain(blogId);
+    await act(blogId, "start");
+    expect(await statusOf(blogId)).toBe("running");
   }, 60_000);
 
   it("answers 503 and spends no code when the executor does not offer a terminal in a component", async () => {

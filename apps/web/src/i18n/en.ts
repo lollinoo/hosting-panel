@@ -1622,6 +1622,7 @@ export const en: Messages = {
         VALIDATION_ERROR: "Enter the 6-digit code from your authenticator app.",
         container_down: "The site is not running, so there is nothing to open. Use Restart on its row on the Health page, then try again.",
         site_changing: "The site is being changed by another operation. Wait for it to finish, then try again.",
+        task_running: "A task is running. Wait for it to finish, then try again.",
         site_busy: "A terminal session is already open on this site. Close it first, or wait 60 seconds after its page was closed, then try again.",
         server_full: "Four sessions are already open on this server. Close one, then try again.",
         session_ended: "This session has already ended. To continue, enter a new code.",
@@ -2710,6 +2711,7 @@ export const en: Messages = {
         errors: {
           container_down: "This component is not running, so there is nothing to open. An application that is stopped or not installed yet is started by its customer; then try again.",
           site_changing: "The application is being changed by another operation. Wait for it to finish, then try again.",
+          task_running: "A task of the application is running. Wait for it to finish, at its time limit at the latest, then try again.",
           site_busy: "A terminal session is already open in this component. Close it first, or wait 60 seconds after its page was closed, then try again.",
           DOCKER_ENGINE_UNAVAILABLE: "The server cannot run applications right now. Check the Health page, then try again.",
           NOT_FOUND: "This application, component or session no longer exists. Go back to applications and reload.",

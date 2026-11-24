@@ -1647,6 +1647,7 @@ export const it = {
         VALIDATION_ERROR: "Inserisci il codice a 6 cifre della tua app di autenticazione.",
         container_down: "Il sito non è attivo, quindi non c'è niente da aprire. Usa Riavvia nella sua riga della pagina Stato, poi riprova.",
         site_changing: "Il sito è in modifica da parte di un'altra operazione. Aspetta che finisca, poi riprova.",
+        task_running: "Un'attività è in corso. Aspetta che finisca, poi riprova.",
         site_busy: "Su questo sito c'è già una sessione di terminale aperta. Chiudila prima, o aspetta 60 secondi dopo la chiusura della sua pagina, poi riprova.",
         server_full: "Su questo server sono già aperte quattro sessioni. Chiudine una, poi riprova.",
         session_ended: "Questa sessione è già finita. Per continuare, inserisci un nuovo codice.",
@@ -2737,6 +2738,7 @@ export const it = {
         errors: {
           container_down: "Questo componente non è attivo, quindi non c'è niente da aprire. Un'applicazione ferma o non ancora installata la avvia il suo cliente; poi riprova.",
           site_changing: "L'applicazione è in modifica da parte di un'altra operazione. Aspetta che finisca, poi riprova.",
+          task_running: "Un'attività dell'applicazione è in corso. Aspetta che finisca, al più tardi al suo limite di tempo, poi riprova.",
           site_busy: "In questo componente c'è già una sessione di terminale aperta. Chiudila prima, o aspetta 60 secondi dopo la chiusura della sua pagina, poi riprova.",
           DOCKER_ENGINE_UNAVAILABLE: "Il server ora non può eseguire le applicazioni. Controlla la pagina Stato, poi riprova.",
           NOT_FOUND: "Questa applicazione, questo componente o questa sessione non esiste più. Torna alle applicazioni e ricarica.",
