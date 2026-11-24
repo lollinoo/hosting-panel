@@ -334,7 +334,7 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
   it("has its users named, and none of them decides: a text pin on the source tree", () => {
     // What reads a stored thing with the stored reading is the schema of an approved plan (plan.ts, three places) and
     // the schema that shows a stored template version (spec.ts); the API shows a version through that schema in two
-    // places (the page of an application and the figures of a template) and nowhere else.
+    // methods (`#displaySpec` of the applications, with four uses named below, and `summaryOf` of the templates) and nowhere else.
     expect(usersOf("appStackStoredTextProblem")).toEqual([
       "contracts/src/app-templates/parameters.ts",
       "contracts/src/app-templates/plan.ts",
@@ -358,6 +358,20 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     const api = (name: string): string => codeOf(new URL(`../../../apps/api/src/${name}`, import.meta.url));
     expect([...api("app-stacks/app-stacks.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
     expect(api("app-stacks/app-stacks.service.ts")).toMatch(/#displaySpec\([^)]*\)[^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
+    // `#displaySpec` is used four times, and each use only shows or only sizes up a display (nothing decides through it):
+    //   1. detail(): `declared`, the keys the installed version declares; it only decides whether the display of the offered
+    //      version is read (`upgradeSpec`, which itself reads the offered source with today's whole rule);
+    //   2. detail(): `spec`, the page of the application;
+    //   3. plan(): the private keys of the candidate and of the version being left, hidden from the diff (what is planned
+    //      was already checked with today's rule by the candidate's own door);
+    //   4. health(): the probes of a draft, which has no plan.
+    // A fifth use, or one of these moved to code that decides, must be read against ADR-0036 section 8.4 first.
+    const stacksService = api("app-stacks/app-stacks.service.ts");
+    expect([...stacksService.matchAll(/this\.#displaySpec\(/g)]).toHaveLength(4);
+    expect(stacksService).toMatch(/const declared = new Set\(this\.#displaySpec\(version\)\.parameters\.map\(/);
+    expect(stacksService).toMatch(/\bspec: this\.#displaySpec\(version\),/);
+    expect(stacksService).toMatch(/appTemplateHiddenSecretKeys\(this\.#displaySpec\(version\)\.parameters\)/);
+    expect(stacksService).toMatch(/: this\.#displaySpec\(await this\.#version\(stack\)\)\.services;/);
     expect([...api("app-templates/app-templates.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
     expect(api("app-templates/app-templates.service.ts")).toMatch(/function summaryOf\([^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
   });
