@@ -1640,7 +1640,7 @@ describe("site restore and download applier (M3b)", () => {
       await expect(enqueueDownload(backupId)).resolves.toMatchObject({ operationId: expect.any(String) });
     }
 
-    it("a restore whose settle cannot be read for the whole bound is closed as not confirmed, and nothing is sent again", async () => {
+    it("a restore whose settle is refused with an error code for the whole bound is closed as not confirmed, and nothing is sent again", async () => {
       const { opId, backupId } = await inDoubt();
       const w = worker();
       executorScript.setStatusSequence(opId, [coded("INTERNAL_ERROR")]);
