@@ -328,7 +328,20 @@ describe("server administrator site API", () => {
       const res = await call("GET", "/v1/admin/sites", adminToken);
       expect(res.status).toBe(200);
       expect(res.body.data.customers).toEqual([
-        { organizationId: orgId, name: "Hotel Mario", ownerEmail: "mario@hotel.it", maxSites: null, siteCount: 0, maxAppStacks: null, appStackCount: 0 },
+        {
+          organizationId: orgId,
+          name: "Hotel Mario",
+          ownerEmail: "mario@hotel.it",
+          maxSites: null,
+          siteCount: 0,
+          maxAppStacks: null,
+          appStackCount: 0,
+          // the customer has its quota row, sized as the server is (what the machine running the test has): nothing is used
+          maxCpuMilli: expect.any(Number),
+          maxMemoryBytes: expect.any(Number),
+          usedCpuMilli: 0,
+          usedMemoryBytes: 0,
+        },
       ]);
     });
 

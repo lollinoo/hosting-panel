@@ -47,6 +47,7 @@ import {
   insertSiteDomains,
   isNotNull,
   latestSiteOperation,
+  listResourceLimitsByOrganization,
   listSiteDomains,
   listSiteTemplateRefs,
   membershipRoles,
@@ -861,6 +862,7 @@ export class ManagedSitesService {
     const customerIds = customers.map((c) => c.organizationId);
     const counts = await countSitesByOrganization(db, customerIds);
     const stackCounts = await countAppStacksByOrganization(db, customerIds);
+    const resourceLimits = await listResourceLimitsByOrganization(db, customerIds);
     return {
       sites: rows.map(({ site, orgName, primaryDomain }) => ({
         id: site.id,
@@ -881,6 +883,13 @@ export class ManagedSitesService {
         ...c,
         siteCount: counts.get(c.organizationId) ?? 0,
         appStackCount: stackCounts.get(c.organizationId) ?? 0,
+        // null: the customer has no quota row
+        ...(resourceLimits.get(c.organizationId) ?? {
+          maxCpuMilli: null,
+          maxMemoryBytes: null,
+          usedCpuMilli: null,
+          usedMemoryBytes: null,
+        }),
       })),
       certificateAlerts: await this.certificateAlerts(),
     };

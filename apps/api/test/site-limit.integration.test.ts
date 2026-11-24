@@ -473,8 +473,15 @@ describe("per-customer site limit", () => {
       const res = await call("GET", "/v1/admin/sites", adminToken);
       expect(res.status).toBe(200);
       expect(res.body.data.customers).toEqual([
-        { organizationId: other.orgId, name: "Hotel Luigi", ownerEmail: "luigi@hotel.it", maxSites: null, siteCount: 0, maxAppStacks: null, appStackCount: 0 },
-        { organizationId: orgId, name: "Hotel Mario", ownerEmail: "mario@hotel.it", maxSites: 4, siteCount: 1, maxAppStacks: null, appStackCount: 0 },
+        {
+          organizationId: other.orgId, name: "Hotel Luigi", ownerEmail: "luigi@hotel.it", maxSites: null, siteCount: 0, maxAppStacks: null, appStackCount: 0,
+          // this customer was inserted straight into the tables, with no quota row
+          maxCpuMilli: null, maxMemoryBytes: null, usedCpuMilli: null, usedMemoryBytes: null,
+        },
+        {
+          organizationId: orgId, name: "Hotel Mario", ownerEmail: "mario@hotel.it", maxSites: 4, siteCount: 1, maxAppStacks: null, appStackCount: 0,
+          maxCpuMilli: expect.any(Number), maxMemoryBytes: expect.any(Number), usedCpuMilli: 0, usedMemoryBytes: 0,
+        },
       ]);
     });
   });

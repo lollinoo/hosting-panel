@@ -4715,6 +4715,46 @@ paths:
           description: Customer not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/organizations/{orgId}/resource-limits:
+    patch:
+      tags: [Admin Sites]
+      operationId: adminUpdateOrganizationResourceLimits
+      summary: Set the processor and memory maxima the customer's applications are charged against (server administrator only; audited as admin.customer.resource_limits)
+      description: >-
+        Both maxima are required. A maximum below the use is stored and keeps the running applications; only
+        a new charge that raises the use past it is refused (`QUOTA_EXCEEDED`). The maxima start at the size of
+        the server when the customer gets it and do not follow a server that is resized later. A customer with no
+        quota row, and the platform-ops organization, answer `NOT_FOUND`; no row is created.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrganizationResourceLimitsInput"
+      responses:
+        "200":
+          description: The maxima now in force and the use charged against them
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/OrganizationResourceLimitsDto"
+        "400":
+          description: Invalid maxima (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Customer not found, or it has no quota row (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/site-templates:
     get:
       tags: [Site Templates]
@@ -11296,7 +11336,7 @@ components:
           type: array
           items:
             type: object
-            required: [organizationId, name, ownerEmail, maxSites, siteCount, maxAppStacks, appStackCount]
+            required: [organizationId, name, ownerEmail, maxSites, siteCount, maxAppStacks, appStackCount, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
             properties:
               organizationId:
                 type: string
@@ -11322,6 +11362,26 @@ components:
                 type: integer
                 minimum: 0
                 description: Applications the customer holds now, deleted ones not counted; the number the limit is checked against
+              maxCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor maximum the customer's applications are charged against, in thousandths of a core; `null` when the customer has no quota row
+              maxMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory maximum the customer's applications are charged against, in bytes; `null` when the customer has no quota row
+              usedCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor already charged to the customer's applications, in thousandths of a core; `null` when the customer has no quota row
+              usedMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory already charged to the customer's applications, in bytes; `null` when the customer has no quota row
 
     AddSiteDomainInput:
       type: object
@@ -13277,6 +13337,45 @@ components:
           type: integer
           minimum: 0
           description: Applications the customer holds now that are not deleted
+
+    UpdateOrganizationResourceLimitsInput:
+      type: object
+      additionalProperties: false
+      required: [maxCpuMilli, maxMemoryBytes]
+      properties:
+        maxCpuMilli:
+          type: integer
+          minimum: 1
+          maximum: 1024000
+          description: The processor maximum, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 1
+          maximum: 4398046511104
+          description: The memory maximum, in bytes
+
+    OrganizationResourceLimitsDto:
+      type: object
+      required: [organizationId, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
+      properties:
+        organizationId:
+          type: string
+        maxCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor maximum now in force, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory maximum now in force, in bytes
+        usedCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor already charged, in thousandths of a core
+        usedMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory already charged, in bytes
 
     SiteTemplateParameterValue:
       description: The value of a template parameter; its type follows the parameter (`enum`, `string` and `size` are strings, `integer` an integer, `boolean` a boolean)
