@@ -26,20 +26,28 @@ const SETUP = { installationName: "Test", hostHostname: "panel.example.test", ho
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-// Newest first, as the list orders them: three operations of applications among three of sites and services.
+// Newest first, as the list orders them. The sites, services and applications named here have no row: their operations
+// stay of the customer (a deleted site's history), so only a caller who may read every site or application reads them.
+// The host, allocation, quota and domain rows have the route's own permission, operation.read, and no other.
 const SEEDED = [
   { id: "op_site_tls", kind: "site.tls.apply", resourceType: "site", resourceId: "site_x" },
   { id: "op_stack_task", kind: "stack.task", resourceType: "stack", resourceId: "stk_x" },
+  { id: "op_host_sync", kind: "host.maintenance", resourceType: "host", resourceId: "host_x" },
   { id: "op_stack_backup", kind: "stack.backup", resourceType: "stack", resourceId: "stk_x" },
   { id: "op_service_deploy", kind: "service.deploy", resourceType: "service", resourceId: "svc_x" },
+  { id: "op_quota_set", kind: "host.job", resourceType: "quota", resourceId: "quota_x" },
   { id: "op_stack_deploy", kind: "stack.deploy", resourceType: "stack", resourceId: "stk_x" },
+  { id: "op_domain_add", kind: "site.domains", resourceType: "domain", resourceId: "dom_x" },
   { id: "op_site_backup", kind: "site.backups.create", resourceType: "site", resourceId: "site_x" },
+  { id: "op_allocation_new", kind: "host.allocate", resourceType: "allocation", resourceId: "alloc_x" },
 ] as const;
 const ALL = SEEDED.map((op) => op.id);
-const NOT_OF_APPS = SEEDED.filter((op) => op.resourceType !== "stack").map((op) => op.id);
+const OF_ROUTE_ONLY = SEEDED.filter((op) => ["host", "allocation", "quota", "domain"].includes(op.resourceType)).map((op) => op.id);
 const OF_APPS = SEEDED.filter((op) => op.resourceType === "stack").map((op) => op.id);
+/** Every operation the collaborator, who holds no grant on a site or an application, does not read. */
+const HIDDEN = SEEDED.filter((op) => !OF_ROUTE_ONLY.includes(op.id)).map((op) => op.id);
 
-describe("an operation of an application is read only by a caller who may read applications (#141)", () => {
+describe("an operation of a site, a service or an application is read only by a caller who may read that resource (#141, #198)", () => {
   let dbClient: DatabaseClient;
   let app: ControlPlaneAppHandle;
   let orgId: string;
@@ -138,27 +146,27 @@ describe("an operation of an application is read only by a caller who may read a
     await dbClient.close();
   });
 
-  it("the collaborator, who gets 403 on the applications, lists no operation of an application and the total counts what it lists", async () => {
+  it("the collaborator, who holds no grant on a site or an application, lists the operations of the route's own permission and the total counts what it lists", async () => {
     expect((await call(collaboratorToken, `/v1/organizations/${orgId}/app-stacks`)).status).toBe(403);
 
     const res = await list(collaboratorToken);
     expect(res.status).toBe(200);
-    expect(res.body.data.map((op: Json) => op.id)).toEqual(NOT_OF_APPS);
-    expect(res.body.meta.total).toBe(NOT_OF_APPS.length);
+    expect(res.body.data.map((op: Json) => op.id)).toEqual(OF_ROUTE_ONLY);
+    expect(res.body.meta.total).toBe(OF_ROUTE_ONLY.length);
     expect(res.body.page).toEqual({ nextCursor: null, hasMore: false });
 
     const first = await list(collaboratorToken, "?limit=2");
-    expect(first.body.data.map((op: Json) => op.id)).toEqual(NOT_OF_APPS.slice(0, 2));
-    expect(first.body.meta.total).toBe(NOT_OF_APPS.length);
-    expect(first.body.page).toEqual({ nextCursor: NOT_OF_APPS[1], hasMore: true });
+    expect(first.body.data.map((op: Json) => op.id)).toEqual(OF_ROUTE_ONLY.slice(0, 2));
+    expect(first.body.meta.total).toBe(OF_ROUTE_ONLY.length);
+    expect(first.body.page).toEqual({ nextCursor: OF_ROUTE_ONLY[1], hasMore: true });
     const second = await list(collaboratorToken, `?limit=2&cursor=${first.body.page.nextCursor}`);
-    expect(second.body.data.map((op: Json) => op.id)).toEqual(NOT_OF_APPS.slice(2));
+    expect(second.body.data.map((op: Json) => op.id)).toEqual(OF_ROUTE_ONLY.slice(2));
     expect(second.body.page).toEqual({ nextCursor: null, hasMore: false });
   });
 
-  it("for the collaborator a cursor naming an operation of an application is an unknown cursor: an empty page", async () => {
+  it("for the collaborator a cursor naming a hidden operation is an unknown cursor: an empty page", async () => {
     const unknown = await list(collaboratorToken, "?cursor=op_nope");
-    for (const opId of OF_APPS) {
+    for (const opId of HIDDEN) {
       const res = await list(collaboratorToken, `?cursor=${opId}`);
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual([]);
@@ -167,12 +175,12 @@ describe("an operation of an application is read only by a caller who may read a
     }
   });
 
-  it("for the collaborator an operation of an application is 404 with the body of an unknown one; an operation of a site is still read", async () => {
+  it("for the collaborator a hidden operation is 404 with the body of an unknown one; an operation of the route's own permission is read", async () => {
     const unknown = await detail(collaboratorToken, "op_nope");
     expect(unknown.status).toBe(404);
     expect(unknown.body.error.code).toBe("NOT_FOUND");
     expect(unknown.body.error.message).toBe("Operation 'op_nope' not found.");
-    for (const opId of OF_APPS) {
+    for (const opId of HIDDEN) {
       const res = await detail(collaboratorToken, opId);
       expect(res.status).toBe(404);
       expect(withoutRequestId(res.body.error)).toEqual({
@@ -181,8 +189,7 @@ describe("an operation of an application is read only by a caller who may read a
       });
       expect(Object.keys(res.body)).toEqual(Object.keys(unknown.body));
     }
-    // Today's behaviour, pinned: operation.read alone reads the operations of sites and services.
-    for (const opId of NOT_OF_APPS) {
+    for (const opId of OF_ROUTE_ONLY) {
       const res = await detail(collaboratorToken, opId);
       expect(res.status).toBe(200);
       expect(res.body.data.id).toBe(opId);
@@ -192,23 +199,25 @@ describe("an operation of an application is read only by a caller who may read a
   it("the question asked of the collaborator writes no audit row", async () => {
     const before = await auditRows();
     await list(collaboratorToken);
-    await list(collaboratorToken, `?cursor=${OF_APPS[0]}`);
-    for (const opId of OF_APPS) await detail(collaboratorToken, opId);
+    await list(collaboratorToken, `?cursor=${HIDDEN[0]}`);
+    for (const opId of HIDDEN) await detail(collaboratorToken, opId);
     expect(await auditRows()).toBe(before);
   });
 
-  it("the owner and the server administrator read the operations of applications as before: list, total and detail", async () => {
+  it("the owner and the server administrator read every operation as before, one whose site, service or application has no row too: list, total and detail", async () => {
     for (const token of [ownerToken, adminToken]) {
       const res = await list(token);
       expect(res.status).toBe(200);
       expect(res.body.data.map((op: Json) => op.id)).toEqual(ALL);
       expect(res.body.meta.total).toBe(ALL.length);
+      const at = ALL.indexOf(OF_APPS[1]!);
       const paged = await list(token, `?limit=2&cursor=${OF_APPS[1]}`);
-      expect(paged.body.data.map((op: Json) => op.id)).toEqual(ALL.slice(3, 5));
-      for (const opId of OF_APPS) {
+      expect(paged.body.data.map((op: Json) => op.id)).toEqual(ALL.slice(at + 1, at + 3));
+      for (const opId of ALL) {
         const one = await detail(token, opId);
         expect(one.status).toBe(200);
-        expect(one.body.data).toMatchObject({ id: opId, resourceType: "stack", resourceId: "stk_x" });
+        const seeded = SEEDED.find((op) => op.id === opId)!;
+        expect(one.body.data).toMatchObject({ id: opId, resourceType: seeded.resourceType, resourceId: seeded.resourceId });
         expect(one.body.data.steps.map((step: Json) => step.id)).toEqual([`${opId}_s1`]);
       }
     }

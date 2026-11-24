@@ -101,7 +101,13 @@ export class AppStackDomainsController {
     permission: PermissionKey,
   ): Promise<{ auth: AuthenticatedRequestContext; stack: AppStackRow }> {
     const auth = await this.authz.authenticateRequest(req);
-    await this.authz.requireOrgPermission(auth, req, { organizationId: orgId, permission, targetType: "app_stack", targetId: stackId });
+    await this.authz.requireOrgPermission(auth, req, {
+      organizationId: orgId,
+      permission,
+      targetType: "app_stack",
+      targetId: stackId,
+      resource: { id: stackId, organizationId: orgId },
+    });
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return { auth, stack: await this.stacks.require(orgId, stackId) };
   }
