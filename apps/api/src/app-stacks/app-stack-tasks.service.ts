@@ -1,6 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
+  appStackTaskRunRefusal,
+  type AppStackTaskRunState,
   type AppStackTaskSchedule,
   type AppStackTaskRunsDto,
   type AppStackTasksDto,
@@ -8,6 +10,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  appStackHeldForTaskRun,
   enqueueAppStackTaskRunTransactional,
   eq,
   listAppStackTaskRuns,
@@ -65,15 +68,31 @@ export class AppStackTasksService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
   ) {}
 
-  /** The tasks of the installed version, in the order of the template; none when nothing is installed. */
-  public async list(stack: AppStackRow, now = new Date()): Promise<AppStackTasksDto> {
+  /**
+   * The tasks of the installed version, in the order of the template; none when nothing is installed. `mayControl`: the
+   * caller holds `app.control`, which the run route asks for; the list itself needs `app.read` only.
+   */
+  public async list(stack: AppStackRow, mayControl: boolean, now = new Date()): Promise<AppStackTasksDto> {
     const db = this.dbClient.db;
+    const run = await this.#runState(stack, mayControl);
     const installed = await installedAppStackTasks(db, stack, this.validation);
-    if (!installed || installed.tasks.length === 0) return { tasks: [] };
+    if (!installed || installed.tasks.length === 0) return { tasks: [], run };
     const scope = { organizationId: stack.organizationId, stackId: stack.id };
     const schedules = new Map((await listAppStackTaskSchedules(db, scope)).map((row) => [row.taskKey, row]));
     const latest = new Map((await listLatestAppStackTaskRuns(db, scope, now)).map((row) => [row.taskKey, row]));
-    return { tasks: installed.tasks.map((task) => appStackTaskDto(task, schedules.get(task.key), latest.get(task.key), now)) };
+    return { tasks: installed.tasks.map((task) => appStackTaskDto(task, schedules.get(task.key), latest.get(task.key), now)), run };
+  }
+
+  /**
+   * What the run route would answer for any task now, in the order it checks: the permission, the executor's task calls,
+   * then the lock and status table of the enqueue (the same function, over both locks it reads). Nothing is stored.
+   */
+  async #runState(stack: AppStackRow, mayControl: boolean): Promise<AppStackTaskRunState> {
+    const refused = (reason: NonNullable<AppStackTaskRunState["reason"]>): AppStackTaskRunState => ({ allowed: false, reason });
+    if (!mayControl) return refused("forbidden");
+    if (appStackTaskPort({ executor: this.executor, config: this.config }) === null) return refused("unavailable");
+    const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, await appStackHeldForTaskRun(this.dbClient.db, stack.id));
+    return reason === null ? { allowed: true, reason: null } : refused(reason);
   }
 
   /** The last runs of one task, newest first, with what they printed. */
@@ -158,7 +177,8 @@ export class AppStackTasksService {
         });
       }),
     );
-    return this.list(stack);
+    // The caller was let in by `app.control`, which this route asks for.
+    return this.list(stack, true);
   }
 
   /** The task of the installed version: 409 when nothing is installed, 404 when that version has no such task. */

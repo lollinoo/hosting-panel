@@ -41,8 +41,9 @@ export class AppStackTasksController {
     @Param("orgId") orgId: string,
     @Param("stackId") stackId: string,
   ): Promise<{ data: AppStackTasksDto }> {
-    const { stack } = await this.#require(req, orgId, stackId, "app.read");
-    return { data: await this.tasks.list(stack) };
+    const { auth, stack } = await this.#require(req, orgId, stackId, "app.read");
+    // The list is for `app.read`; whether it offers «Run now» is the caller's `app.control`, as the run route decides.
+    return { data: await this.tasks.list(stack, this.authz.allowsOrgPermission(auth, orgId, "app.control")) };
   }
 
   @Get(":taskKey/runs")

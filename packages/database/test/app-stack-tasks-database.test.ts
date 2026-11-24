@@ -14,6 +14,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   and,
+  appStackHeldForTaskRun,
   appStackTaskRuns,
   appStackTaskScheduleOf,
   beginAppStackTaskRunTransactional,
@@ -602,6 +603,32 @@ describe("@hosting-panel/database — tasks of applications", () => {
       await settle("stk_tk_run");
       expect(await manual("stk_tk_run", "report")).toMatchObject({ outcome: "queued" });
       await settle("stk_tk_run");
+    });
+
+    it("says an application is held while an operation of it, or a run of its lane, is queued or running (issue #156)", async () => {
+      await stack("stk_tk_held");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+      expect(await manual("stk_tk_held", "report")).toMatchObject({ outcome: "queued" });
+      // The run waits under the lock of the lane, which is not the application's.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(true);
+      const [waiting] = await runsOf("stk_tk_held");
+      expect(
+        await beginAppStackTaskRunTransactional(db(), {
+          runId: waiting!.id,
+          operationId: waiting!.operationId,
+          revisionId: "srev_stk_tk_held",
+          componentKey: "app",
+          startedAt: new Date(),
+        }),
+      ).toEqual({ outcome: "started" });
+      // It has taken the application's lock: still held.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(true);
+      // Another application's operations do not count.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_run_b")).toBe(false);
+      await settle("stk_tk_held");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+      await settle("stk_tk_held", "failed");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
     });
 
     it.each(APP_STACK_STATUSES.filter((value) => value !== "deleted").map((value) => [value] as const))(

@@ -6,14 +6,13 @@
 // printed lives only in its row.
 
 import {
-  APP_STACK_BUSY_STATUSES,
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   APP_STACK_TASK_LIMITS,
-  APP_STACK_TASK_RUNNABLE_STATUSES,
   APP_STACK_TASK_STEPS,
   appStackLockKey,
   appStackTaskQueueKey,
+  appStackTaskRunRefusal,
   boundAppStackTaskOutput,
   type AppStackStatus,
   type AppStackTaskRunFinalStatus,
@@ -132,6 +131,24 @@ export async function enqueueAppStackTaskRunTransactional(
   }
 }
 
+/**
+ * Whether an operation queued or running holds the application (`stack:<id>`) or its lane of tasks (`stack:<id>:task`):
+ * another run of it waiting or running, or any other action. What refuses a run as `busy` before its status is read.
+ */
+export async function appStackHeldForTaskRun(db: DatabaseExecutor, stackId: string): Promise<boolean> {
+  const [active] = await db
+    .select({ id: operations.id })
+    .from(operations)
+    .where(
+      and(
+        inArray(operations.lockKey, [appStackTaskQueueKey(stackId), appStackLockKey(stackId)]),
+        inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES]),
+      ),
+    )
+    .limit(1);
+  return active !== undefined;
+}
+
 /** A time of a schedule written as a queued run would have left it: served, and the note of an earlier refusal gone. */
 async function serveAppStackTaskSlot(db: DatabaseExecutor, input: SlotScope): Promise<void> {
   await db
@@ -186,22 +203,9 @@ async function enqueueInOneTransaction(db: HostingPanelDatabase, input: EnqueueA
     }
 
     const lockKey = appStackTaskQueueKey(stack.id);
-    // Another run of the application waiting or running, or any other operation of it queued or running.
-    const [active] = await tx
-      .select({ id: operations.id })
-      .from(operations)
-      .where(
-        and(
-          inArray(operations.lockKey, [lockKey, appStackLockKey(stack.id)]),
-          inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES]),
-        ),
-      );
-    if (active || (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(stack.status)) {
-      return { outcome: "refused", reason: "busy", status: stack.status };
-    }
-    if (!(APP_STACK_TASK_RUNNABLE_STATUSES as readonly AppStackStatus[]).includes(stack.status) || stack.appliedRevisionId === null) {
-      return { outcome: "refused", reason: "not_running", status: stack.status };
-    }
+    const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, await appStackHeldForTaskRun(tx, stack.id));
+    if (reason !== null) return { outcome: "refused", reason, status: stack.status };
+    // The revision the request was made against is not the one installed now: a change went through since.
     if (stack.appliedRevisionId !== input.appliedRevisionId) return { outcome: "refused", reason: "busy", status: stack.status };
 
     const now = input.now ?? new Date();
@@ -333,12 +337,8 @@ export async function beginAppStackTaskRunTransactional(
         .select({ id: operations.id })
         .from(operations)
         .where(and(eq(operations.lockKey, lockKey), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])));
-      if (active || (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(stack.status)) {
-        return { outcome: "refused", reason: "busy" };
-      }
-      if (!(APP_STACK_TASK_RUNNABLE_STATUSES as readonly AppStackStatus[]).includes(stack.status) || stack.appliedRevisionId === null) {
-        return { outcome: "refused", reason: "not_running" };
-      }
+      const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, active !== undefined);
+      if (reason !== null) return { outcome: "refused", reason };
       if (stack.appliedRevisionId !== input.revisionId) return { outcome: "refused", reason: "busy" };
 
       if (!(await startAppStackTaskRun(tx, input))) return { outcome: "gone" };

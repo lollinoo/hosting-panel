@@ -5,6 +5,7 @@ import {
   APP_STACK_BUSY_STATUSES,
   APP_STACK_ID_PATTERN,
   APP_STACK_OPERATION_KINDS,
+  APP_STACK_STATUSES,
   APP_STACK_TASK_EXECUTOR_OUTCOMES,
   APP_STACK_TASK_KIND,
   APP_STACK_TASK_LIMITS,
@@ -27,6 +28,7 @@ import {
   AppStackTaskRunIpcResultSchema,
   AppStackTaskRunSummaryDtoSchema,
   AppStackTaskRunsDtoSchema,
+  AppStackTaskRunStateSchema,
   AppStackTaskScheduleSchema,
   AppStackTasksDtoSchema,
   OPERATION_KINDS,
@@ -38,6 +40,7 @@ import {
   appStackLockKey,
   appStackTaskQueueKey,
   appStackTaskPrintedButNotKept,
+  appStackTaskRunRefusal,
   boundAppStackTaskOutput,
   findForbiddenPublicDtoKeys,
   findPemValues,
@@ -68,6 +71,23 @@ describe("the operation of a task run", () => {
   it("can be asked only while the application runs", () => {
     expect(APP_STACK_TASK_RUNNABLE_STATUSES).toEqual(["running", "degraded"]);
     for (const status of APP_STACK_TASK_RUNNABLE_STATUSES) expect(APP_STACK_BUSY_STATUSES as readonly string[]).not.toContain(status);
+  });
+
+  it("a run is refused as the request refuses it: held first, then by status, then when nothing is installed (issue #156)", () => {
+    // An operation that holds the application or the lane refuses whatever the status says.
+    for (const status of APP_STACK_STATUSES) expect(appStackTaskRunRefusal(status, "srev_1", true), status).toBe("busy");
+    expect(appStackTaskRunRefusal("stopped", null, true)).toBe("busy");
+    // Free: only a running or degraded application that was installed takes a run.
+    for (const status of APP_STACK_STATUSES) {
+      const expected = (APP_STACK_TASK_RUNNABLE_STATUSES as readonly string[]).includes(status)
+        ? null
+        : (APP_STACK_BUSY_STATUSES as readonly string[]).includes(status)
+          ? "busy"
+          : "not_running";
+      expect(appStackTaskRunRefusal(status, "srev_1", false), status).toBe(expected);
+    }
+    expect(appStackTaskRunRefusal("running", null, false)).toBe("not_running");
+    expect(appStackTaskRunRefusal("degraded", null, false)).toBe("not_running");
   });
 
   it("the payload names the application and the run, never a command; the schema strips the envelope keys", () => {
@@ -482,7 +502,10 @@ describe("what the customer's pages receive", () => {
     expect(AppStackTaskDtoSchema.parse(task)).toEqual(task);
     const never = { ...task, schedule: { frequency: "never" }, nextRunAt: null, skipped: null, lastRun: null };
     expect(AppStackTaskDtoSchema.parse(never)).toEqual(never);
-    expect(AppStackTasksDtoSchema.parse({ tasks: [task, never] })).toEqual({ tasks: [task, never] });
+    expect(AppStackTasksDtoSchema.parse({ tasks: [task, never], run: { allowed: true, reason: null } })).toEqual({
+      tasks: [task, never],
+      run: { allowed: true, reason: null },
+    });
     expect(AppStackTaskRunsDtoSchema.parse({ runs: [run] })).toEqual({ runs: [run] });
     expect(guards({ tasks: [task], runs: [run] })).toEqual([[], [], []]);
   });
@@ -496,10 +519,36 @@ describe("what the customer's pages receive", () => {
   });
 
   it("the lists are bounded: eight tasks, twenty runs", () => {
-    expect(AppStackTasksDtoSchema.safeParse({ tasks: Array.from({ length: 8 }, () => task) }).success).toBe(true);
-    expect(AppStackTasksDtoSchema.safeParse({ tasks: Array.from({ length: 9 }, () => task) }).success).toBe(false);
+    const state = { allowed: true, reason: null };
+    expect(AppStackTasksDtoSchema.safeParse({ tasks: Array.from({ length: 8 }, () => task), run: state }).success).toBe(true);
+    expect(AppStackTasksDtoSchema.safeParse({ tasks: Array.from({ length: 9 }, () => task), run: state }).success).toBe(false);
     expect(AppStackTaskRunsDtoSchema.safeParse({ runs: Array.from({ length: 20 }, () => run) }).success).toBe(true);
     expect(AppStackTaskRunsDtoSchema.safeParse({ runs: Array.from({ length: 21 }, () => run) }).success).toBe(false);
+  });
+
+  it("say whether a run can be asked now, and why not, in one of the four reasons (issue #156)", () => {
+    for (const good of [
+      { allowed: true, reason: null },
+      { allowed: false, reason: "busy" },
+      { allowed: false, reason: "not_running" },
+      { allowed: false, reason: "unavailable" },
+      { allowed: false, reason: "forbidden" },
+    ]) {
+      expect(AppStackTaskRunStateSchema.parse(good)).toEqual(good);
+      expect(AppStackTasksDtoSchema.parse({ tasks: [], run: good })).toEqual({ tasks: [], run: good });
+    }
+    for (const bad of [
+      { allowed: true, reason: "busy" },
+      { allowed: false, reason: null },
+      { allowed: false, reason: "stopped" },
+      { allowed: false },
+      { reason: null },
+      { allowed: true, reason: null, detail: "x" },
+    ]) {
+      expect(AppStackTaskRunStateSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    // The state belongs to the list: a list without it is not one.
+    expect(AppStackTasksDtoSchema.safeParse({ tasks: [] }).success).toBe(false);
   });
 
   it("refuse a status, a problem, a trigger or a skip reason outside the lists", () => {
