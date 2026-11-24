@@ -36,7 +36,14 @@ export const BACKUP_PROBLEMS = [
   "invalid_recipient",
   // A restore whose settling could not be confirmed (API-only): it may have changed the site; nothing was sent again.
   "outcome_unconfirmed",
+  // A restore the executor did not start because an earlier restore of the site was left half done (API-only).
+  "earlier_restore_unsettled",
 ] as const;
+/**
+ * The executor-internal reason of the RESOURCE_LOCKED it answers to a restore while another job's restore of the same
+ * site is left at its switch with no end (`details[0].reason`; not an error code). The API tells it from a busy site.
+ */
+export const RESTORE_EARLIER_UNSETTLED_REASON = "RESTORE_EARLIER_UNSETTLED" as const;
 export const BackupProblemSchema = z.enum(BACKUP_PROBLEMS);
 export type BackupProblem = z.infer<typeof BackupProblemSchema>;
 

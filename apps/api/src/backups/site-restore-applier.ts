@@ -1,4 +1,5 @@
 import {
+  RESTORE_EARLIER_UNSETTLED_REASON,
   type BackupJobStatus,
   type BackupProblem,
   type ErrorCode,
@@ -49,6 +50,18 @@ import {
   type SiteBackupsApplier,
 } from "./site-backups-applier.js";
 
+/**
+ * True when the executor refused to start a restore because another job's restore of the same site was left at its
+ * switch with no end (issue #199): `reason` in process, `details[0].reason` over IPC. Its text is never read. A busy site
+ * is the same code without this reason, and waits.
+ */
+function isEarlierRestoreUnsettled(err: unknown): boolean {
+  const e = err as { code?: unknown; reason?: unknown; details?: unknown } | null | undefined;
+  if (e?.code !== "RESOURCE_LOCKED") return false;
+  const reason = typeof e.reason === "string" ? e.reason : Array.isArray(e.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
+  return reason === RESTORE_EARLIER_UNSETTLED_REASON;
+}
+
 /** Ordered step definitions for site restore operations. */
 export const SITE_RESTORE_STEPS = [
   { key: "restore", label: "Put the backup back" },
@@ -72,6 +85,7 @@ export const SITE_ARCHIVE_STEPS = [
 const RESTORE_RUNNING_MSG = "Restoring site files and database";
 const RESTORE_DONE_MSG = "Backup restored";
 const RESTORE_FAILED_MSG = "Restore did not finish.";
+const EARLIER_RESTORE_UNSETTLED_MSG = "An earlier restore of this site was left unfinished, so this one was not started.";
 const RESTORE_INTERRUPTED_MSG = "This restore was interrupted before it finished.";
 const ADDRESS_RUNNING_MSG = "Updating site address";
 const ADDRESS_DONE_MSG = "Site address updated";
@@ -230,9 +244,11 @@ export class SiteRestoreApplier {
         );
       }
       const code = extractKnownErrorCode(err) ?? "INTERNAL_ERROR";
-      const problem: BackupProblem = code === "RESOURCE_LOCKED" ? "site_busy" : "other";
-      const safeMessage =
-        err instanceof ControlPlaneError ? err.message : RESTORE_FAILED_MSG;
+      const unsettled = isEarlierRestoreUnsettled(err);
+      const problem: BackupProblem = unsettled ? "earlier_restore_unsettled" : code === "RESOURCE_LOCKED" ? "site_busy" : "other";
+      const safeMessage = unsettled
+        ? EARLIER_RESTORE_UNSETTLED_MSG
+        : err instanceof ControlPlaneError ? err.message : RESTORE_FAILED_MSG;
       await this.#settleRestoreRowAndAudit(op, "failed", problem);
       await this.#failRestoreStepsAndOp(op.id, safeMessage, code, safeMessage);
       throw err instanceof ControlPlaneError ? err : new ControlPlaneError(code, safeMessage);

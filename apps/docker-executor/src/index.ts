@@ -460,6 +460,7 @@ export {
   RESTORE_STAGES,
   RESTORE_SWITCH_EXIT_CODES,
   RESTORE_UNDO_EXIT_CODES,
+  RestoreEarlierUnsettledError,
   RestoreNoteSchema,
   buildRestoreOwnContainerPayload,
   readRestoreNote,

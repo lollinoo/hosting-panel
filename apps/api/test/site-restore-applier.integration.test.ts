@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   BACKUP_FAILURE_CLASSES,
+  RESTORE_EARLIER_UNSETTLED_REASON,
   type BackupFailureClass,
   type BackupJobStatus,
   type BackupsIpcRequest,
@@ -901,6 +902,63 @@ describe("site restore and download applier (M3b)", () => {
       backupId,
       outcome: "failed",
       problem: "site_busy",
+    });
+  });
+
+  describe("a restore the executor refuses for an earlier restore left at its switch (issue #199)", () => {
+    // The executor's reason travels as details[0].reason over IPC and as `reason` in process; neither is a public code.
+    const refusals: ReadonlyArray<readonly [string, () => Error]> = [
+      ["over IPC (details[0].reason)", () =>
+        new ExecutorIpcClientError("An earlier restore of /var/lib/secret was not finished", "RESOURCE_LOCKED", 409, false, [
+          { message: "An earlier restore of /var/lib/secret was not finished", reason: RESTORE_EARLIER_UNSETTLED_REASON },
+        ])],
+      ["in process (reason)", () =>
+        Object.assign(new Error("An earlier restore of /var/lib/secret was not finished"), {
+          code: "RESOURCE_LOCKED",
+          reason: RESTORE_EARLIER_UNSETTLED_REASON,
+        })],
+    ];
+
+    it.each(refusals)("ends the row failed with earlier_restore_unsettled, nothing left unknown, %s", async (_name, refusal) => {
+      const { backupId } = await seedSucceededBackup();
+      const { operationId } = await enqueueRestore(backupId);
+      executorScript.setHandlers({
+        onRestore: () => {
+          throw refusal();
+        },
+      });
+
+      expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+
+      const [bakRow] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+      expect(bakRow?.restoreStatus).toBe("failed");
+      expect(bakRow?.restoreProblem).toBe("earlier_restore_unsettled");
+      const [opRow] = await dbClient.db.select().from(operations).where(eq(operations.id, operationId));
+      expect(opRow?.status).toBe("failed");
+      expect(opRow?.errorCode).toBe("RESOURCE_LOCKED");
+      expect(opRow?.errorMessage).not.toContain("/var/lib/secret");
+      expect(await app.outboxWorker.recoverUnknownOperations()).toMatchObject({ markedUnknown: 0 });
+      const finished = (await newAudits()).filter(
+        (a) =>
+          a.action === "site.backups.restore.finished" &&
+          (a.details as Record<string, unknown>)["operationId"] === operationId,
+      );
+      expect(finished).toHaveLength(1);
+      expect(finished[0]?.details).toEqual({ operationId, backupId, outcome: "failed", problem: "earlier_restore_unsettled" });
+    });
+
+    it("keeps site_busy for a RESOURCE_LOCKED without that reason", async () => {
+      const { backupId } = await seedSucceededBackup();
+      await enqueueRestore(backupId);
+      executorScript.setHandlers({
+        onRestore: () => {
+          throw new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ message: "busy", reason: "STACK_BUSY" }]);
+        },
+      });
+
+      expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+      const [bakRow] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+      expect(bakRow?.restoreProblem).toBe("site_busy");
     });
   });
 

@@ -1051,12 +1051,13 @@ export class DockerExecutorIpcServer {
   }
 
   /**
-   * The executor-internal condition behind a coded error (the manual TLS store's TLS_* and the stack engine's STACK_*
-   * names are not public error codes): details[0].reason, then one `versionId` detail per missing certificate version.
+   * The executor-internal condition behind a coded error (the manual TLS store's TLS_*, the stack engine's STACK_* and
+   * the restore's RESTORE_* names are not public error codes): details[0].reason, then one `versionId` detail per
+   * missing certificate version.
    */
   private errorDetails(err: unknown, message: string): ErrorDetail[] {
     const reason = (err as { reason?: unknown } | null)?.reason;
-    if (typeof reason !== "string" || !/^(?:TLS|STACK)_[A-Z_]{1,40}$/.test(reason)) return [];
+    if (typeof reason !== "string" || !/^(?:TLS|STACK|RESTORE)_[A-Z_]{1,40}$/.test(reason)) return [];
     const ids = (err as { versionIds?: unknown }).versionIds;
     return [
       { message, reason },
