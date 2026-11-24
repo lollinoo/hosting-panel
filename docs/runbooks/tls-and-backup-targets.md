@@ -270,6 +270,28 @@ page alerts (`backup_target_space_low`, `backup_site_without_target`, `backup_pa
 | `repository_locked` | another job holds the repository | wait for it; the next run retries (`journalctl -u hp-docker-executor`) |
 | `other` (repository corrupted) | restic cannot read the repository; there is no dedicated code and no repair tool in the panel | read the executor journal; do not delete the repository by hand. If it cannot be repaired, archive the destination (its readable copies stay restorable) and add a new one; this path was not exercised in acceptance |
 
+### A restore or an import closed «not confirmed»
+
+A restore that ends with the problem `outcome_unconfirmed`, or an import that ends `unconfirmed`, means the panel could not
+read how the executor finished it, so it closed the operation without saying it succeeded or failed with a cause. It does so
+after 30 minutes of answers it cannot use (`settle`, `import.finish` or the undo refused or unreadable, or the answer to the
+password job unreadable) or, for a restore the executor still gives as running, after six hours. A busy site, an executor that
+cannot be reached and a call that got no answer are waited out and never close it. The panel sends nothing after the closing, and
+the 30-minute count starts again when `hp-api` restarts (a known limit). The site may be switched or not: look at it first.
+
+1. **Restore.** Check the restore notes of the site, `<HP_BACKUP_WORK_DIR>/restores/<jobId>.json` (stages `prepare` → `switch` →
+   `switched` → `ended`; ADR 0022 §5.4). A note at `prepare` or `switch`: `sudo systemctl restart hp-docker-executor`. Its start
+   settles every note that is not `ended` (it undoes one interrupted in `switch`) before anyone restores again. Until then the
+   executor refuses a new restore of that site with the problem `earlier_restore_unsettled` (the site is not touched), because
+   its next start would run the old undo over the new restore. A note at `switched` does not block a new restore; if it stays so
+   after a restart, remove by hand that job's `hp_r*` database schemas and the `.hp_rs_<H>` folder in the site's files.
+2. **Then** open the site. If it shows a maintenance page, a database connection error or unexpected content, restore the wanted
+   copy again from **Backup**: it starts from the beginning and writes the database password and the address back. A restore
+   that ended `undo_incomplete` is cured the same way, and an administrator's restore skips the customer's limit.
+3. **Import.** An import closed `unconfirmed` may leave the site closed to visitors (`403`, or `503` for a moment). With the copy
+   taken just before the import (not a newer one: it may hold the closed `wp-config.php`), restore it from **Backup**. With no
+   such copy only the administrator can reopen the site, by hand, as in ADR 0024 §4.26.
+
 Every refusal leaves the previous state intact: a failed backup never deletes older copies. Service logs:
 `journalctl -u hp-docker-executor -u hp-api --since "1 hour ago"`.
 

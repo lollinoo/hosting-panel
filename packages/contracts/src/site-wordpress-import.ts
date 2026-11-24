@@ -10,7 +10,8 @@ export const WORDPRESS_IMPORT_SLOTS = ["archive", "dump"] as const;
 export const WordpressImportSlotSchema = z.enum(WORDPRESS_IMPORT_SLOTS);
 export type WordpressImportSlot = z.infer<typeof WordpressImportSlotSchema>;
 
-export const WORDPRESS_IMPORT_OUTCOMES = ["imported", "nothing_changed", "site_restored", "undo_incomplete"] as const;
+// `unconfirmed`: the panel could not read how the end of the import went and gave up for good (API-only).
+export const WORDPRESS_IMPORT_OUTCOMES = ["imported", "nothing_changed", "site_restored", "undo_incomplete", "unconfirmed"] as const;
 
 // R157: the closed list of 29 reasons.
 export const WORDPRESS_IMPORT_REASONS = [

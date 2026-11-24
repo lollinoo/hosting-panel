@@ -23,6 +23,7 @@ import { ADMIN_SITE_RESTORE_STEPS } from "../src/backups/site-restore-applier.js
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
+import { startUnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 const KEY = Buffer.alloc(32, 9);
 const PW = "correct horse battery";
@@ -563,6 +564,40 @@ describe("administrator's restore of a site where nothing may exist", () => {
     expect(s.op.status).toBe("failed");
     expect(s.row).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
     expect(s.steps.restore).not.toBe("succeeded");
+  });
+
+  // Issue #202: the database job answers and the answer cannot be read. The call goes through the real client to a
+  // server that runs the simulator and answers garbage, so the error the API sees is the client's own.
+  it("recovery fails a run whose database job answered something unreadable, without sending the job or the restore again", async () => {
+    sim.backupState.setSiteState(svcId, { filesVolume: false, container: false });
+    const executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/jobs/run" && body["kind"] === "db.provision");
+    const direct = sim.runSiteJob;
+    const { client } = executor;
+    sim.runSiteJob = ((req: Parameters<typeof sim.runSiteJob>[0]) => client.runSiteJob(req)) as typeof sim.runSiteJob;
+    try {
+      const { operationId, backupId } = await startRestore();
+      await app.outboxWorker.processPendingOnce();
+      // The job ran at the executor and nobody can tell: parked, not failed as "refused"; nothing else was sent.
+      const parked = await stateOf(operationId, backupId);
+      expect(parked.op).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(parked.row.restoreStatus).toBe("running");
+      expect(executor.garbled()).toBe(1);
+      expect(log).toEqual(["siteState", "job:db.provision"]);
+
+      log.length = 0;
+      await app.outboxWorker.recoverUnknownOperations();
+      await app.outboxWorker.recoverUnknownOperations();
+      expect(log).toEqual([]);
+      expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision"]);
+      expect(executor.seen).toEqual([["/v1/jobs/run", "db.provision"]]);
+      const s = await stateOf(operationId, backupId);
+      expect(s.op.status).toBe("failed");
+      expect(s.row).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
+      expect(s.steps.restore).not.toBe("succeeded");
+    } finally {
+      sim.runSiteJob = direct;
+      await executor.stop();
+    }
   });
 
   it("recovery of a run stopped during the restore settles it and starts the site once", async () => {

@@ -72,7 +72,7 @@ describe("WordPress import contract", () => {
   it("fixes the steps, the slots and the outcomes in order", () => {
     expect(WORDPRESS_IMPORT_STEP_KEYS).toEqual(["check", "backup", "unpack", "database", "switch", "finish"]);
     expect(WORDPRESS_IMPORT_SLOTS).toEqual(["archive", "dump"]);
-    expect(WORDPRESS_IMPORT_OUTCOMES).toEqual(["imported", "nothing_changed", "site_restored", "undo_incomplete"]);
+    expect(WORDPRESS_IMPORT_OUTCOMES).toEqual(["imported", "nothing_changed", "site_restored", "undo_incomplete", "unconfirmed"]);
     expect(WordpressImportSlotSchema.safeParse("other").success).toBe(false);
   });
 

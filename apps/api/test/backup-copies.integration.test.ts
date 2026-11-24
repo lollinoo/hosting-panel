@@ -39,7 +39,7 @@ import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import type { FastifyRequest } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
 import {
   BACKUP_LEASE_MS,
@@ -66,6 +66,7 @@ import {
   RECOVERY_UNCONFIRMED_TEXT,
   RecoveryReadBound,
 } from "../src/runtime/recovery-read-bound.js";
+import { startUnreadableExecutor, UNREADABLE_BODY, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 vi.mock("../src/sites/site-files.service.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/sites/site-files.service.js")>();
@@ -98,6 +99,7 @@ describe("backup copies ledger: enqueue, apply, recover, retention", () => {
   let app: ControlPlaneAppHandle;
   let applier: SiteBackupsApplier;
   let service: SiteBackupsService;
+  let sim: InMemoryDockerSimulatorAdapter;
   let adminId: string;
   let customerId: string;
   let orgId: string;
@@ -227,7 +229,7 @@ describe("backup copies ledger: enqueue, apply, recover, retention", () => {
     local = (await insertLocalTarget(db, { name: "This server", customerSelectable: true, actorId: adminId })).id;
     defaultPolicyId = (await getPolicy(db, "default_site")).id;
 
-    const sim = new InMemoryDockerSimulatorAdapter();
+    sim = new InMemoryDockerSimulatorAdapter();
     sim.backups = (async (req: BackupsIpcRequest) => {
       calls.push(req);
       switch (req.action) {
@@ -866,6 +868,100 @@ describe("backup copies ledger: enqueue, apply, recover, retention", () => {
       const backup = await backupOf(opId);
       expect(backup.status).toBe("running");
       expect((await copiesOf(backup.id))[0]!.status).toBe("running");
+    });
+
+    // Issue #202: the executor starts the copy and its answer cannot be read. The start goes through the real client to a
+    // server that runs the stub above and answers garbage, so the error the API sees is the client's own.
+    describe("a start whose answer cannot be read (issue #202)", () => {
+      let executor: UnreadableExecutor;
+      let direct: typeof sim.backups;
+      let garbleStatus = false;
+      beforeEach(async () => {
+        garbleStatus = false;
+        direct = sim.backups;
+        executor = await startUnreadableExecutor(sim, (path, body) => {
+          if (path !== "/v1/backups") return false;
+          return body["action"] === "start" || (garbleStatus && body["action"] === "status");
+        });
+        const { client } = executor;
+        sim.backups = ((req: BackupsIpcRequest) => client.backups(req)) as typeof sim.backups;
+      });
+      afterEach(async () => {
+        sim.backups = direct;
+        await executor.stop();
+      });
+
+      const starts = () => executor.seen.filter(([path, action]) => path === "/v1/backups" && action === "start");
+
+      /** The run starts the copy and the answer is lost: the operation parks as the worker parks it. */
+      async function parkedByAnUnreadableStart(key: string) {
+        const accepted = await service.create(site, customer(), key);
+        const opId = accepted.operationId;
+        await expect(applier.apply(await claim(opId))).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+        await db.update(operations).set({ status: "unknown", leaseExpiresAt: null }).where(eq(operations.id, opId));
+        expect(executor.garbled()).toBe(1);
+        expect(starts()).toHaveLength(1);
+        expect(dispatches()).toHaveLength(1);
+        const backup = await backupOf(opId);
+        expect(backup.status).toBe("running");
+        expect((await copiesOf(backup.id)).map((c) => c.status)).toEqual(["running"]);
+        return opId;
+      }
+
+      it("the status of the job it started says succeeded: recorded as succeeded, one start, only reads after it", async () => {
+        const opId = await parkedByAnUnreadableStart("k-202-ok");
+        const w = worker();
+        expect(await w.recoverUnknownOperations()).toMatchObject({ convergedSucceeded: 1, convergedFailed: 0 });
+
+        expect(await opRow(opId)).toMatchObject({ status: "succeeded" });
+        const backup = await backupOf(opId);
+        expect(backup).toMatchObject({ status: "succeeded", snapshotId: SNAP, problem: null });
+        expect((await copiesOf(backup.id)).map((c) => [c.status, c.snapshotId])).toEqual([["succeeded", SNAP]]);
+        expect(starts()).toHaveLength(1);
+        expect(dispatches()).toHaveLength(1);
+        expect(calls.filter((c) => c.action !== "start").every((c) => c.action === "status")).toBe(true);
+        expect(JSON.stringify(await newAudits())).not.toContain(UNREADABLE_BODY);
+        expect(await unconfirmed(opId)).toEqual([]);
+      });
+
+      it("a job the executor does not know ends interrupted as it does for a lost answer, with nothing sent again", async () => {
+        const opId = await parkedByAnUnreadableStart("k-202-gone");
+        statusAnswers.set(opId, { jobId: opId, state: "unknown", failure: null, snapshot: null });
+        const w = worker();
+        expect(await w.recoverUnknownOperations()).toMatchObject({ convergedSucceeded: 0, convergedFailed: 1 });
+
+        expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        const backup = await backupOf(opId);
+        expect(backup).toMatchObject({ status: "failed", problem: "interrupted" });
+        expect((await copiesOf(backup.id)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
+        expect(starts()).toHaveLength(1);
+        expect(dispatches()).toHaveLength(1);
+        expect(await unconfirmed(opId)).toEqual([]);
+      });
+
+      it("a status that keeps failing is closed by the bound, the lock is released and only status is read", async () => {
+        const opId = await parkedByAnUnreadableStart("k-202-bound");
+        garbleStatus = true;
+        const w = worker();
+        expect(await w.recoverUnknownOperations()).toMatchObject({ convergedFailed: 0 });
+        clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+        expect(await w.recoverUnknownOperations()).toMatchObject({ convergedFailed: 0 });
+        expect((await opRow(opId)).status).toBe("unknown");
+        await expect(service.create(site, customer(), "k-202-locked")).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+
+        clock.t += 1;
+        expect(await w.recoverUnknownOperations()).toMatchObject({ convergedSucceeded: 0, convergedFailed: 1 });
+        expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+        const backup = await backupOf(opId);
+        expect(backup).toMatchObject({ status: "failed", problem: "interrupted" });
+        expect((await copiesOf(backup.id)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
+        expect(await unconfirmed(opId)).toHaveLength(1);
+        expect(starts()).toHaveLength(1);
+        expect(dispatches()).toHaveLength(1);
+        expect(calls.filter((c) => c.action !== "start").every((c) => c.action === "status")).toBe(true);
+        // The site is free again: a new backup is accepted.
+        await expect(service.create(site, customer(), "k-202-free")).resolves.toBeTruthy();
+      });
     });
   });
 });

@@ -12057,6 +12057,8 @@ components:
         - local_target_readonly
         - local_target_unsafe
         - backup_copy_missing
+        - outcome_unconfirmed
+        - earlier_restore_unsettled
 
     BackupSettingsInput:
       type: object
@@ -13020,7 +13022,7 @@ components:
           format: date-time
         outcome:
           type: string
-          enum: [imported, nothing_changed, site_restored, undo_incomplete]
+          enum: [imported, nothing_changed, site_restored, undo_incomplete, unconfirmed]
         reason:
           type: string
           nullable: true

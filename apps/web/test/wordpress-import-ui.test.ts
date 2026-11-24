@@ -377,6 +377,18 @@ describe.each(LOCALES)("wizard (%s)", (locale) => {
     }
   });
 
+  it("an import whose end was not confirmed says so, links to Backups, and does not claim the site is as it was (issue #199)", () => {
+    for (const backup of ["taken", "skipped", "failed"] as const) {
+      const html = outcome({ ...LAST, outcome: "unconfirmed", reason: "other", backup });
+      expect(html).toContain(t.outcome.unconfirmed);
+      expect(html).toContain('href="/sites/s1/backups"');
+      expect(html).not.toContain(t.outcome.imported);
+      expect(html).not.toContain(t.outcome.nothingChanged);
+      expect(html).not.toContain(t.outcome.siteRestored);
+    }
+    expect(t.outcome.unconfirmed).toContain("Service Unavailable");
+  });
+
   it("the outcome shows above step 1 when nothing runs", () => {
     const html = page(dto({ lastImport: { ...LAST, outcome: "nothing_changed", reason: "dump_unsafe" } }));
     expect(html.indexOf(t.outcome.nothingChanged)).toBeGreaterThan(-1);
@@ -484,7 +496,7 @@ describe.each(LOCALES)("R171 (%s)", (locale) => {
           const html = box(last);
           expect(html, `${outcome} ${reason}`).toContain(sentence);
           expect(sentence, `${outcome} ${reason}`).not.toMatch(OUTCOME_WORDS[locale]);
-          if (outcome === "undo_incomplete") expect(html, reason).not.toMatch(SITE_AS_IT_WAS[locale]);
+          if (outcome === "undo_incomplete" || outcome === "unconfirmed") expect(html, reason).not.toMatch(SITE_AS_IT_WAS[locale]);
         }
       }
     }

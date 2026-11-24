@@ -1197,7 +1197,7 @@ describe("site backups API and outbox execution", () => {
     expect((await newAudits()).filter((a) => a.action.startsWith("operation.recovered"))).toEqual([]);
   });
 
-  it("R120: recovery fails create and download still running past the deadline with timeout once; younger ones and a restore stay pending", async () => {
+  it("R120: recovery fails create and download still running past the deadline with timeout once and closes a restore as not confirmed; younger ones stay pending", async () => {
     const old = new Date(Date.now() - BACKUP_POLL_DEADLINE_MS - 60_000);
     const running: BackupJobStatus = { jobId: "x", state: "running", failure: null, snapshot: null };
     const scripted = sim.backups;
@@ -1264,13 +1264,13 @@ describe("site backups API and outbox execution", () => {
 
     const first = await app.outboxWorker.recoverUnknownOperations();
     await app.outboxWorker.recoverUnknownOperations();
-    expect(first.convergedFailed).toBe(2);
+    expect(first.convergedFailed).toBe(3);
 
     const outcomes = await Promise.all(recoverSpy.mock.results.map((r) => r.value as Promise<string>));
     const byOp = new Map(recoverSpy.mock.calls.map((c, i) => [c[0].id, outcomes[i]]));
     expect(byOp.get(create.opId)).toBe("settled");
     expect(byOp.get(download.opId)).toBe("settled");
-    expect(byOp.get(restore.opId)).toBe("pending");
+    expect(byOp.get(restore.opId)).toBe("unconfirmed");
     expect(byOp.get(young.opId)).toBe("pending");
 
     expect(await opOf(create.opId)).toMatchObject({ status: "failed" });
@@ -1281,10 +1281,11 @@ describe("site backups API and outbox execution", () => {
       expect((await recoveredAudits(id)).map((a) => a.action)).toEqual(["operation.recovered.failed"]);
     }
 
-    // R120 (c): a restore is never declared done or failed without the executor's word.
-    expect((await opOf(restore.opId)).status).toBe("unknown");
-    expect((await rowOf(restore.backupId)).restoreStatus).toBe("running");
-    expect(await recoveredAudits(restore.opId)).toEqual([]);
+    // R120 (c): a restore is never declared done, nor failed with a cause, without the executor's word: past the deadline
+    // it is closed as not confirmed (issue #199), once, and `timeout` is never recorded for it.
+    expect(await opOf(restore.opId)).toMatchObject({ status: "failed" });
+    expect(await rowOf(restore.backupId)).toMatchObject({ restoreStatus: "failed", restoreProblem: "outcome_unconfirmed" });
+    expect((await recoveredAudits(restore.opId)).map((a) => a.action)).toEqual(["operation.recovered.unconfirmed"]);
     expect((await newAudits()).filter((a) => a.action.endsWith("restore.finished"))).toEqual([]);
 
     for (const y of [young, youngDownload]) {
