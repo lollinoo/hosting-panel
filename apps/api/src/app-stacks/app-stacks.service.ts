@@ -410,6 +410,7 @@ export class AppStacksService {
     const version = await this.#version(stack);
     const [template] = await db.select().from(appTemplates).where(eq(appTemplates.id, stack.templateId));
     if (!template) throw damaged("The stored application is damaged.");
+    const declared = new Set(this.#displaySpec(version).parameters.map((p) => p.key));
     const [desired, components, volumes, domains, parameters, secrets, revisions, [active], holder, ran] = await Promise.all([
       this.#desired(stack),
       listAppStackComponents(db, scope),
@@ -485,8 +486,9 @@ export class AppStacksService {
       installed,
       platformWork,
       upgrade: latest ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
-      // Display only: a stored spec that cannot be read costs the page the kept values, not the whole answer.
-      upgradeSpec: latest ? (AppTemplateSpecSchema.safeParse(latest.compiledSchema).data ?? null) : null,
+      // The kept values of the offered version are listed only when the route would accept them: its source, checked as today.
+      // Only an application that stores a key its installed version lacks pays for the check (the source is at most 64 KiB).
+      upgradeSpec: latest && secrets.some((m) => !declared.has(m.parameterKey)) ? this.#offeredSpec(latest) : null,
       rollback:
         previous && previousVersion
           ? { revisionId: previous.id, revisionNumber: previous.revisionNumber, templateVersionNumber: previousVersion.versionNumber }
@@ -928,11 +930,19 @@ export class AppStacksService {
     if (!template) throw damaged("The stored application is damaged.");
     const offered = await this.#offered(stack, template, installed);
     if (!offered) return null;
-    // An offered version that no longer validates cannot be upgraded to: the key is refused like any unknown one.
-    const checked = validateAppTemplateSource(offered.source, this.validation);
-    if (!checked.ok) return null;
+    const offeredSpec = this.#offeredSpec(offered);
+    if (!offeredSpec) return null;
     const stored = new Set((await listAppStackSecretMetadata(db, { organizationId: stack.organizationId, stackId: stack.id })).map((m) => m.parameterKey));
-    return keptCustomerSecrets(spec, checked.spec, stored).some((p) => p.key === key) ? checked.spec : null;
+    return keptCustomerSecrets(spec, offeredSpec, stored).some((p) => p.key === key) ? offeredSpec : null;
+  }
+
+  /**
+   * The spec of an offered version as the secrets route reads it, for the route and for the page alike: its source checked as
+   * today, null when it no longer passes (such a version cannot be upgraded to, so no key is kept for it).
+   */
+  #offeredSpec(offered: AppTemplateVersionRow): AppTemplateSpec | null {
+    const checked = validateAppTemplateSource(offered.source, this.validation);
+    return checked.ok ? checked.spec : null;
   }
 
   /** Display figures and labels only (H10): every use re-validates the source instead. */

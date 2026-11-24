@@ -98,6 +98,19 @@ const JOB_V1_TOKEN = JOB_V1.replace("schemaVersion: 1", "schemaVersion: 2")
   );
 if (!JOB_V1_TOKEN.includes("API_TOKEN")) throw new Error("the job template fixture lost its token");
 
+/**
+ * A version in the first format that declares the mail password, delivered as a file. That format needs its image on the
+ * list of allowed images, so the version stops passing the checks once the list is empty (a rule tightened later).
+ */
+const JOB_V3_FIRST_FORMAT = JOB_V1.replace(
+  "services:\n",
+  ["  - key: mail_password", "    label: Mail password", "    type: secret", "    required: true", "    customer: true", "services:", ""].join("\n"),
+).replace(
+  "    depends_on:\n      - storage\n",
+  ["    depends_on:", "      - storage", "    environment:", "      - name: MAIL_PASSWORD_FILE", "        secret: mail_password", ""].join("\n"),
+);
+if (!JOB_V3_FIRST_FORMAT.includes("MAIL_PASSWORD_FILE") || !JOB_V3_FIRST_FORMAT.includes("schemaVersion: 1")) throw new Error("the job template fixture lost its secret");
+
 const MAIL_PASSWORD = "Upgrade-typed mail password 7f3a";
 const json = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
 const spellings = (value: string): string[] => [value, Buffer.from(value).toString("base64"), Buffer.from(value).toString("hex"), encodeURIComponent(value)];
@@ -113,9 +126,11 @@ describe("an upgrade to a version that adds a required private value (issue #89)
   let h: AppStackHarness;
   let sim: InMemoryDockerSimulatorAdapter;
   const printed: string[] = [];
+  /** The list the application validates with: one test empties it for a moment, like a rule tightened after a version was stored. */
+  const allowlist = [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST];
 
   beforeAll(async () => {
-    h = await startAppStackHarness({ allowlist: [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST] });
+    h = await startAppStackHarness({ allowlist });
     await h.dbClient.db
       .update(resourceQuotas)
       .set({ maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) })
@@ -505,6 +520,28 @@ describe("an upgrade to a version that adds a required private value (issue #89)
       expect(await h.counts()).toEqual(before);
       const listed = await detailOf(stackId);
       expect(listed.body.data.secretParameters).toEqual([]);
+    }, 120_000);
+
+    it("the page lists a kept value only when the route would accept the key: an offered version that no longer passes today's checks lists none", async () => {
+      const { stackId } = await takenBack("job-kept-invalid");
+      const { templateId } = await stackRow(stackId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${templateId}/versions`, { source: JOB_V3_FIRST_FORMAT, makeDefault: true });
+      expect(added.status, added.raw).toBe(201);
+      const v3 = added.body.data.versionId as string;
+      const keptRows = async () => ((await detailOf(stackId)).body.data.secretParameters as Json[]).map((row) => `${String(row.key)}:${String(row.forUpgradeVersion)}`);
+      expect(await keptRows()).toEqual(["mail_password:3"]);
+      // The stored spec of version 3 still declares the mail password, but its source fails the checks of today: no image is allowed.
+      const kept = allowlist.splice(0);
+      try {
+        const listed = await detailOf(stackId);
+        expect(listed.status, listed.raw).toBe(200);
+        // Nothing else on the page changes: the update is still offered.
+        expect(listed.body.data.upgrade).toMatchObject({ templateVersionId: v3, versionNumber: 3 });
+        expect(listed.body.data.secretParameters).toEqual([]);
+      } finally {
+        allowlist.push(...kept);
+      }
+      expect(await keptRows()).toEqual(["mail_password:3"]);
     }, 120_000);
   });
 
