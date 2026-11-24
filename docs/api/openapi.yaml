@@ -2100,9 +2100,15 @@ paths:
       description: >-
         Newest first: by `submittedAt` descending, then by `id` descending. `meta.total` counts every
         operation of the organization, not the page. The cursor is the `id` of the last operation of
-        the previous page; an unknown cursor gives an empty page. For a caller who may not read
-        applications (`app.read`), the operations of applications (`resourceType` `stack`) are left
-        out of the page and of `meta.total`, and a cursor naming one is an unknown cursor.
+        the previous page; an unknown cursor gives an empty page. Beyond `operation.read`, an
+        operation is read by a caller who may read the resource it is about: `site` and `service`
+        need `site.read` on that site (a service on the site it belongs to), `stack` needs
+        `app.read` on that application, and `host`, `allocation`, `quota` and `domain` need
+        nothing more. A caller who holds the permission for the whole organization reads every
+        operation of that type, one of a deleted site too, except those of a resource a denial
+        refuses; a caller who does not reads those of the resources they were granted. What the
+        caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
+        an unknown cursor.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -2138,8 +2144,8 @@ paths:
       operationId: getOperation
       summary: Retrieve specific operation timeline and progress (operation.read)
       description: >-
-        For a caller who may not read applications (`app.read`), an operation of an application
-        (`resourceType` `stack`) answers `404 NOT_FOUND` with the body of an unknown operation.
+        An operation the caller may not read (see the list route: the permission on the site or
+        application it is about) answers `404 NOT_FOUND` with the body of an unknown operation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - in: path
