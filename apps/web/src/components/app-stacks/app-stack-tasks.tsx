@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   appStackTaskPrintedButNotKept,
+  appStackTaskSlotAfter,
   type AppStackTaskDto,
   type AppStackTaskRunDto,
   type AppStackTaskSchedule,
@@ -25,7 +26,7 @@ const tone = (status: string) =>
   status === "succeeded" ? "success" : status === "queued" || status === "running" ? "secondary" : "destructive";
 
 const utcHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
-/** A UTC hour of today as the reader's local time. */
+/** A UTC hour of today as the reader's local time (the choices of the form, which have no day of their own). */
 function localHour(hour: number, locale: string): string {
   const date = new Date();
   date.setUTCHours(hour, 0, 0, 0);
@@ -37,15 +38,33 @@ const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 function weekdayName(m: Messages, weekday: number): string {
   return (m.apps.tasks.weekdays as Record<string, string>)[`d${String(weekday)}`] ?? "";
 }
+const SHORT_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/** The schedule in words, whole hours in UTC with the reader's local time beside them. */
-export function appStackTaskScheduleText(m: Messages, schedule: AppStackTaskSchedule, locale: string): string {
+/**
+ * The schedule in words: the day and the whole hour in UTC, the reference, and beside them the day and the hour of the
+ * next time it runs in the reader's time zone. Both come from that one moment, so they belong together even when the
+ * zone puts the hour on the other side of midnight, and the hour follows a change of clock between now and then.
+ * `at` is for the tests: the moment taken as now and the zone (the browser's by default).
+ */
+export function appStackTaskScheduleText(
+  m: Messages,
+  schedule: AppStackTaskSchedule,
+  locale: string,
+  at: { now?: Date; timeZone?: string } = {},
+): string {
   const t = m.apps.tasks.schedule;
   if (schedule.frequency === "never") return t.never;
   if (schedule.frequency === "hourly") return t.hourly;
-  const hours = { utc: utcHour(schedule.hourUtc), local: localHour(schedule.hourUtc, locale) };
+  const next = appStackTaskSlotAfter(schedule, at.now ?? new Date());
+  if (next === null) return t.never;
+  const timeZone = at.timeZone;
+  const hours = {
+    utc: utcHour(schedule.hourUtc),
+    local: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone }).format(next),
+  };
   if (schedule.frequency === "daily") return format(t.daily, hours);
-  return format(t.weekly, { ...hours, day: weekdayName(m, schedule.weekday) });
+  const localDay = SHORT_WEEKDAYS.indexOf(new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone }).format(next)) + 1;
+  return format(t.weekly, { ...hours, day: weekdayName(m, schedule.weekday), localDay: weekdayName(m, localDay) });
 }
 
 /** The choice of the form as a schedule: a field the frequency does not use is left out. */
