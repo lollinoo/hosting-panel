@@ -43,6 +43,8 @@ const customer = (over: Partial<SiteLimitCustomer> & { name: string }): SiteLimi
   ownerEmail: `${over.name.toLowerCase()}@example.test`,
   maxSites: 5,
   siteCount: 3,
+  maxAppStacks: null,
+  appStackCount: 0,
   ...over,
 });
 
