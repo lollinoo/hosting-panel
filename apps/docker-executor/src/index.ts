@@ -175,6 +175,8 @@ export {
   SITE_FILES_DELETE_TIMEOUT_MS,
   SITE_FILES_TIMEOUT_MS,
   SignedDockerExecutorIpcClient,
+  UNREADABLE_CHANGE_ANSWER_PREFIX,
+  isUnreadableChangeAnswer,
   type SignedDockerExecutorIpcClientOptions,
 } from "./client.js";
 

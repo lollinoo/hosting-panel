@@ -323,17 +323,27 @@ const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], Unreadabl
   "import.finish": "change",
 };
 
+/** The fixed start of the message of an answer to a change that could not be read (the one place that writes it). */
+export const UNREADABLE_CHANGE_ANSWER_PREFIX = "Unreadable docker-executor IPC answer after mutating command dispatch: ";
+
 /**
  * An answer the client could not read after a change was sent: the executor may have made the change, so it is a lost
  * answer, not a refusal. The words are fixed: never the body, never a schema message that could quote it.
  */
 function unreadableChangeAnswer(what: string): ExecutorIpcClientError {
-  return new ExecutorIpcClientError(
-    `Unreadable docker-executor IPC answer after mutating command dispatch: ${what}`,
-    "OPERATION_AMBIGUOUS",
-    502,
-    true,
-  );
+  return new ExecutorIpcClientError(`${UNREADABLE_CHANGE_ANSWER_PREFIX}${what}`, "OPERATION_AMBIGUOUS", 502, true);
+}
+
+/**
+ * True for the error {@link unreadableChangeAnswer} makes: the executor answered, and the answer was not readable.
+ * Every other OPERATION_AMBIGUOUS of the client (a timeout, a lost connection, a dropped stream) is a change that got
+ * no answer at all, which waiting can cure. Duck-typed on the code and the fixed words, so it holds for an error
+ * that crossed a package copy.
+ */
+export function isUnreadableChangeAnswer(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const { code, message } = err as { code?: unknown; message?: unknown };
+  return code === "OPERATION_AMBIGUOUS" && typeof message === "string" && message.startsWith(UNREADABLE_CHANGE_ANSWER_PREFIX);
 }
 
 export interface SignedDockerExecutorIpcClientOptions {
