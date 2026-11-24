@@ -169,7 +169,7 @@ sshd_ports() {
 # Adds an apt repo and checks the package has a candidate; on any failure removes what it added
 # (a broken .list would break every later apt run) and exits 3.
 add_apt_repo() { # <keyring name> <key url> <list name> <repo line> <package> <message>
-  local key="/etc/apt/keyrings/$1.asc" list="/etc/apt/sources.list.d/$3.list" new_key=0 candidate=""
+  local key="/etc/apt/keyrings/$1.asc" list="/etc/apt/sources.list.d/$3.list" new_key=0 candidate="" updated=0
   [[ -e "${key}" ]] || new_key=1
   if ! curl -fsSL --retry 3 --connect-timeout 15 "$2" -o "${key}"; then
     ((new_key == 0)) || rm -f -- "${key}"
@@ -178,14 +178,19 @@ add_apt_repo() { # <keyring name> <key url> <list name> <repo line> <package> <m
   chmod 0644 "${key}"
   printf '%s\n' "$4" >"${list}"
   chmod 0644 "${list}"
-  if apt-get update -q; then
+  if apt_get update -q; then
+    updated=1
     candidate="$(LC_ALL=C apt-cache policy "$5" | awk '/Candidate:/ {print $2}')"
   fi
   if [[ -z "${candidate}" || "${candidate}" == "(none)" ]]; then
     rm -f -- "${list}"
     ((new_key == 0)) || rm -f -- "${key}"
-    apt-get update -q >/dev/null 2>&1 || true
-    die 3 "$6"
+    # A failed update has nothing to refresh, and asking again would wait for a busy lock a second time.
+    if ((updated)); then
+      apt_get update -q >/dev/null 2>&1 || true
+      die 3 "$6"
+    fi
+    die 3 "apt-get update failed (the package manager was busy, or the network); see the lines above, then rerun the installer."
   fi
 }
 
@@ -370,8 +375,8 @@ main() {
   if ((dry_run)); then
     plan "apt-get install -y ${HP_OS_PACKAGES[*]}"
   else
-    apt-get update -q
-    apt-get install -y -q --no-install-recommends "${HP_OS_PACKAGES[@]}"
+    apt_get update -q
+    apt_get install -y -q --no-install-recommends "${HP_OS_PACKAGES[@]}"
     install -d -m 0755 /etc/apt/keyrings
   fi
   local ipv4_from="given with --ipv4" ipv4_flag=--ipv4 saved_ipv4
@@ -418,10 +423,10 @@ main() {
       for p in docker.io docker-compose docker-doc podman-docker containerd runc; do
         pkg_installed "${p}" && remove+=("${p}")
       done
-      ((${#remove[@]} == 0)) || apt-get remove -y -q "${remove[@]}"
+      ((${#remove[@]} == 0)) || apt_get remove -y -q "${remove[@]}"
       add_apt_repo docker "https://download.docker.com/linux/${os_id}/gpg" docker "${docker_repo}" docker-ce \
         "Docker's apt repository has no docker-ce package for ${os_id} ${codename} (yet). See https://docs.docker.com/engine/install/ — the installer never falls back to the distro docker.io package."
-      apt-get install -y -q docker-ce docker-ce-cli containerd.io
+      apt_get install -y -q docker-ce docker-ce-cli containerd.io
     else
       info "docker-ce already installed"
     fi
@@ -479,7 +484,7 @@ main() {
     if ! pkg_installed postgresql-18; then
       add_apt_repo postgresql https://www.postgresql.org/media/keys/ACCC4CF8.asc pgdg "${pg_repo}" postgresql-18 \
         "The PGDG apt repository has no postgresql-18 package for ${os_id} ${codename}. See https://www.postgresql.org/download/linux/"
-      apt-get install -y -q postgresql-18
+      apt_get install -y -q postgresql-18
     else
       info "postgresql-18 already installed"
     fi

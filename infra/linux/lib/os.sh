@@ -39,3 +39,38 @@ missing_os_packages() {
   for p in "${HP_OS_PACKAGES[@]}"; do pkg_installed "${p}" || missing+=("${p}"); done
   printf '%s' "${missing[*]}"
 }
+
+# apt-get with a wait for the locks other apt runs hold (the system's automatic updates right after a boot).
+# Seconds, not read from the environment: DPkg::Lock::Timeout of every call; how long an update may keep finding
+# the package lists locked, in all; the pause between two tries.
+HP_APT_LOCK_WAIT=300
+HP_APT_BUSY_BOUND=300
+HP_APT_BUSY_STEP=5
+
+# apt_get <apt-get arguments>: every call waits for the dpkg lock. DPkg::Lock::Timeout does not cover the lock of the
+# package lists, which `update` fails on at once, so an update that fails with that lock's own message is tried
+# again until HP_APT_BUSY_BOUND has passed; any other failure of it ends at once. Returns apt-get's exit code.
+apt_get() {
+  local err rc waited=0
+  if [[ "${1:-}" != update ]]; then
+    apt-get -o "DPkg::Lock::Timeout=${HP_APT_LOCK_WAIT}" "$@"
+    return $?
+  fi
+  while :; do
+    rc=0
+    # stdout goes straight to the caller's; stderr, where apt prints its E: lines, is kept to read and then printed.
+    { err="$(LC_ALL=C apt-get -o "DPkg::Lock::Timeout=${HP_APT_LOCK_WAIT}" "$@" 2>&1 1>&3 3>&-)"; } 3>&1 || rc=$?
+    [[ -z "${err}" ]] || printf '%s\n' "${err}" >&2
+    if ((rc == 0)); then return 0; fi
+    case "${err}" in
+      *"Could not get lock"* | *"Unable to lock directory"*) ;;
+      *) return "${rc}" ;;
+    esac
+    if ((waited >= HP_APT_BUSY_BOUND)); then
+      printf '[ERROR] The package manager was busy for %s minutes: another apt, or the automatic updates, held its lock. Run this again in a few minutes.\n' "$((waited / 60))" >&2
+      return "${rc}"
+    fi
+    sleep "${HP_APT_BUSY_STEP}"
+    waited=$((waited + HP_APT_BUSY_STEP))
+  done
+}
