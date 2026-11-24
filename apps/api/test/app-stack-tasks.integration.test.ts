@@ -575,6 +575,19 @@ describe("tasks of an application (ADR-0042)", () => {
       // The next hour is owed, as for any schedule.
       expect(await scheduler.tick(new Date(hour.getTime() + HOUR + 60_000))).toEqual({ ...NONE, queued: 1 });
     });
+
+    it("shows a run made since as the last run and first in the list, after one the clock stamped ahead", async () => {
+      const stackId = await running();
+      const stamped = await ran(stackId, "save");
+      await h.dbClient.db
+        .update(appStackTaskRuns)
+        .set({ requestedAt: new Date(Date.now() + 48 * HOUR) })
+        .where(eq(appStackTaskRuns.id, stamped.runId));
+      const since = await ran(stackId, "save");
+
+      expect((await list(stackId)).body.data.tasks[0].lastRun).toMatchObject({ id: since.runId });
+      expect((await runs(stackId, "save")).body.data.runs.map((r: Json) => r.id)).toEqual([since.runId, stamped.runId]);
+    });
   });
 
   it("never starts again a run whose answer was lost: it asks the executor how it went", async () => {

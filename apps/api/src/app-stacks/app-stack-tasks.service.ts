@@ -72,14 +72,14 @@ export class AppStackTasksService {
     if (!installed || installed.tasks.length === 0) return { tasks: [] };
     const scope = { organizationId: stack.organizationId, stackId: stack.id };
     const schedules = new Map((await listAppStackTaskSchedules(db, scope)).map((row) => [row.taskKey, row]));
-    const latest = new Map((await listLatestAppStackTaskRuns(db, scope)).map((row) => [row.taskKey, row]));
+    const latest = new Map((await listLatestAppStackTaskRuns(db, scope, now)).map((row) => [row.taskKey, row]));
     return { tasks: installed.tasks.map((task) => appStackTaskDto(task, schedules.get(task.key), latest.get(task.key), now)) };
   }
 
   /** The last runs of one task, newest first, with what they printed. */
-  public async runs(stack: AppStackRow, taskKey: string): Promise<AppStackTaskRunsDto> {
+  public async runs(stack: AppStackRow, taskKey: string, now = new Date()): Promise<AppStackTaskRunsDto> {
     await this.#task(stack, taskKey);
-    const rows = await listAppStackTaskRuns(this.dbClient.db, { organizationId: stack.organizationId, stackId: stack.id, taskKey });
+    const rows = await listAppStackTaskRuns(this.dbClient.db, { organizationId: stack.organizationId, stackId: stack.id, taskKey }, now);
     return { runs: rows.map(appStackTaskRunDto) };
   }
 

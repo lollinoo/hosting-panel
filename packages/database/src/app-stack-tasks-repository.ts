@@ -386,7 +386,8 @@ export async function finishAppStackTaskRun(db: DatabaseExecutor, input: FinishA
 
 /**
  * Runs left queued or running although their operation has ended (the panel stopped between the two writes): a queued
- * one never started, a running one has an outcome nobody knows. Neither is started again.
+ * one never started, a running one has an outcome nobody knows. Neither is started again. A run ends no earlier than it
+ * was requested: one stamped by a clock that ran ahead ends at its request.
  */
 export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseExecutor, now = new Date()): Promise<number> {
   const active = sql.join(
@@ -398,7 +399,7 @@ export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseEx
     .set({
       status: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'not_started' ELSE 'unknown' END`,
       problem: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'unavailable' ELSE 'outcome_lost' END`,
-      endedAt: now,
+      endedAt: sql`GREATEST(${now.toISOString()}::timestamptz, ${appStackTaskRuns.requestedAt})`,
     })
     .where(
       and(
@@ -410,8 +411,15 @@ export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseEx
   return repaired.length;
 }
 
+/**
+ * A run requested later than `now` goes after the others in both lists: it is a run of a clock that ran ahead, seen once
+ * the clock is right, and it must not stay first over every run made since. No stored time is rewritten, so when real
+ * time passes such a run it takes its place by its stored time (ADR-0042 A7), which is accepted.
+ */
+const requestedAfter = (now: Date): SQL => sql`(${appStackTaskRuns.requestedAt} > ${now.toISOString()}::timestamptz)`;
+
 /** The last runs of a task, newest first, with what they printed. */
-export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope): Promise<AppStackTaskRunRow[]> {
+export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope, now = new Date()): Promise<AppStackTaskRunRow[]> {
   return db
     .select()
     .from(appStackTaskRuns)
@@ -422,17 +430,17 @@ export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope): Pr
         eq(appStackTaskRuns.taskKey, input.taskKey),
       ),
     )
-    .orderBy(desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id))
+    .orderBy(requestedAfter(now), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id))
     .limit(APP_STACK_TASK_LIMITS.runsKept);
 }
 
 /** The latest run of every task of an application, without what it printed. */
-export function listLatestAppStackTaskRuns(db: DatabaseExecutor, input: StackScope): Promise<AppStackTaskRunSummaryRow[]> {
+export function listLatestAppStackTaskRuns(db: DatabaseExecutor, input: StackScope, now = new Date()): Promise<AppStackTaskRunSummaryRow[]> {
   return db
     .selectDistinctOn([appStackTaskRuns.taskKey], SUMMARY)
     .from(appStackTaskRuns)
     .where(and(eq(appStackTaskRuns.stackId, input.stackId), eq(appStackTaskRuns.organizationId, input.organizationId)))
-    .orderBy(asc(appStackTaskRuns.taskKey), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id));
+    .orderBy(asc(appStackTaskRuns.taskKey), requestedAfter(now), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id));
 }
 
 export interface SetAppStackTaskScheduleInput extends TaskScope {
