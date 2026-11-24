@@ -1086,7 +1086,7 @@ export class OutboxWorkerService {
               : op.kind === HOST_JOB_KIND
               ? await (await hostJobs()).recoverHostJob(db, this.hostAgent, op)
               : op.kind === "site.wordpress.update"
-              ? await this.#wordpressApplier.recover(op)
+              ? await this.#wordpressApplier.recover(op, this.recoveryReads)
               : op.kind === WORDPRESS_IMPORT_KIND
                 ? await this.#wordpressImportApplier.recover(op, this.recoveryReads)
                 : await this.#backupsApplier.recover(op, this.recoveryReads);

@@ -36,6 +36,12 @@ import { totpCodeAt } from "../src/auth/totp.js";
 import { SiteBackupsApplier } from "../src/backups/site-backups-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import {
+  RECOVERY_READ_GIVE_UP_MS,
+  RECOVERY_UNCONFIRMED_AUDIT_ACTION,
+  RECOVERY_UNCONFIRMED_TEXT,
+  RecoveryReadBound,
+} from "../src/runtime/recovery-read-bound.js";
 import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import {
   SITE_WORDPRESS_INSPECT_STEPS,
@@ -535,6 +541,153 @@ describe("SiteWordpressApplier", () => {
       expect(await applier().recover(op)).toBe("settled");
       expect(calls).toEqual([]);
       expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({ problem: "interrupted" });
+    });
+
+    // Issue #218: the status read of the copy is bounded as the import's is. The copy is the first thing an update does:
+    // the update job is sent after it ended, so while it is open nothing of the site was changed.
+    describe("a copy whose status cannot be read (issue #218)", () => {
+      type Mode = "unreadable" | "unreachable" | "locked" | "no_answer" | "running" | "gone";
+      const clock = { t: Date.parse("2026-01-01T00:00:00Z") };
+      const NOTHING = { markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 };
+      const coded = (code: string, extra: object = {}) => Object.assign(new Error("the executor said no"), { code, ...extra });
+      let mode: Mode = "unreadable";
+      let backupCalls: string[] = [];
+
+      afterEach(() => {
+        app.outboxWorker.recoveryReads = new RecoveryReadBound();
+      });
+
+      // The copy is started and the answer to the start is lost: the update parks as the worker parks it. Then every
+      // status read answers as `mode` says, and the worker's recovery passes read it with a clock the test moves.
+      async function parkedByALostStart() {
+        const calls = jobLog();
+        backupCalls = [];
+        mode = "unreadable";
+        app.outboxWorker.recoveryReads = new RecoveryReadBound(() => clock.t);
+        vi.spyOn(sim, "backups").mockImplementation((async (req: { action: string; jobId: string }) => {
+          backupCalls.push(req.action);
+          if (req.action === "start") throw coded("OPERATION_AMBIGUOUS", { ambiguousOutcome: true });
+          if (mode === "unreadable") throw coded("INTERNAL_ERROR");
+          if (mode === "unreachable") throw coded("DOCKER_ENGINE_UNAVAILABLE");
+          if (mode === "locked") throw coded("RESOURCE_LOCKED");
+          if (mode === "no_answer") throw coded("OPERATION_AMBIGUOUS", { ambiguousOutcome: true });
+          const state = mode === "running" ? "running" : "unknown";
+          return { jobId: req.jobId, state, failure: null, snapshot: null } as unknown as BackupJobStatus;
+        }) as never);
+        const op = await enqueue("site.wordpress.update", { scope: "all" }, true);
+        await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+        await dbClient.db
+          .update(operationSteps)
+          .set({ status: "unknown" })
+          .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
+        await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
+        expect(await steps(op.id)).toMatchObject({ backup: { status: "unknown" }, update: { status: "pending" } });
+        return { op, calls };
+      }
+      const pass = () => app.outboxWorker.recoverUnknownOperations();
+      const unconfirmedAudits = async (opId: string) =>
+        (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, RECOVERY_UNCONFIRMED_AUDIT_ACTION))).filter(
+          (r) => (r.details as Json)["operationId"] === opId,
+        );
+
+      it("a read that keeps failing closes the update as interrupted, with its copy, and frees the site", async () => {
+        const { op, calls } = await parkedByALostStart();
+        expect(await pass()).toEqual(NOTHING);
+        clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+        expect(await pass()).toEqual(NOTHING);
+        expect((await opRow(op.id)).status).toBe("unknown");
+        await expect(enqueue("site.wordpress.inspect")).rejects.toThrow();
+
+        clock.t += 1;
+        expect(await pass()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+        expect(await opRow(op.id)).toMatchObject({
+          status: "failed",
+          errorCode: "OPERATION_AMBIGUOUS",
+          errorMessage: RECOVERY_UNCONFIRMED_TEXT,
+        });
+        // The end a copy the executor no longer knows gets: nothing was updated, and the page says so as it does then.
+        const s = await steps(op.id);
+        expect([s["backup"]!.status, s["update"]!.status, s["settle"]!.status]).toEqual(["failed", "skipped", "skipped"]);
+        expect(s["backup"]!.message).toBe(RECOVERY_UNCONFIRMED_TEXT);
+        expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({
+          operationId: op.id,
+          target: { scope: "all" },
+          status: "failed",
+          problem: "interrupted",
+          backup: "failed",
+          items: [],
+        });
+        expect(await finishedAudits(op.id)).toHaveLength(1);
+        const [closed] = await unconfirmedAudits(op.id);
+        expect(closed!.details).toMatchObject({ kind: "site.wordpress.update", minutesWaited: 30, failure: "error_code" });
+        expect(await unconfirmedAudits(op.id)).toHaveLength(1);
+        expect(await copyRow(op.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+        // No update, settle or inspect job; the copy was started once and only read since.
+        expect(calls).toEqual([]);
+        expect(backupCalls.filter((a) => a === "start")).toHaveLength(1);
+        expect(backupCalls.every((a) => a === "start" || a === "status")).toBe(true);
+        expect(app.outboxWorker.recoveryReads.size).toBe(0);
+        // The site is free: another operation on it is accepted.
+        await expect(enqueue("site.wordpress.inspect")).resolves.toBeTruthy();
+        // A later pass finds nothing to do.
+        clock.t += RECOVERY_READ_GIVE_UP_MS;
+        expect(await pass()).toEqual(NOTHING);
+        expect(await unconfirmedAudits(op.id)).toHaveLength(1);
+      });
+
+      for (const [what, why] of [
+        ["the executor is not reachable", "unreachable"],
+        ["the site is busy", "locked"],
+        ["no answer comes back at all", "no_answer"],
+      ] as const) {
+        it(`${what}: the update is never closed, however long it lasts`, async () => {
+          const { op, calls } = await parkedByALostStart();
+          mode = why;
+          for (let i = 0; i < 6; i += 1) {
+            expect(await pass()).toEqual(NOTHING);
+            clock.t += 2 * RECOVERY_READ_GIVE_UP_MS;
+          }
+          expect((await opRow(op.id)).status).toBe("unknown");
+          expect(await unconfirmedAudits(op.id)).toEqual([]);
+          expect(app.outboxWorker.recoveryReads.size).toBe(0);
+          expect(calls).toEqual([]);
+          expect(await finishedAudits(op.id)).toEqual([]);
+        });
+      }
+
+      it("a read that answers clears the count: the bound starts again", async () => {
+        const { op } = await parkedByALostStart();
+        expect(await pass()).toEqual(NOTHING);
+        clock.t += 20 * 60_000;
+        mode = "running";
+        expect(await pass()).toEqual(NOTHING);
+        expect(app.outboxWorker.recoveryReads.size).toBe(0);
+        // Forty minutes after the first failure, but only a new count of failures starts here.
+        clock.t += 20 * 60_000;
+        mode = "unreadable";
+        expect(await pass()).toEqual(NOTHING);
+        clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+        expect(await pass()).toEqual(NOTHING);
+        expect((await opRow(op.id)).status).toBe("unknown");
+        clock.t += 1;
+        expect(await pass()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+        expect((await opRow(op.id)).status).toBe("failed");
+      });
+
+      it("a copy the executor no longer knows ends as before, with the bound given", async () => {
+        const { op, calls } = await parkedByALostStart();
+        mode = "gone";
+        expect(await pass()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+        expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        const s = await steps(op.id);
+        expect([s["backup"]!.status, s["update"]!.status, s["settle"]!.status]).toEqual(["failed", "skipped", "skipped"]);
+        expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({
+          problem: "interrupted",
+          backup: "failed",
+        });
+        expect(await unconfirmedAudits(op.id)).toEqual([]);
+        expect(calls).toEqual([]);
+      });
     });
 
     // A cause that never goes away ends the update without any job and frees the lock.
