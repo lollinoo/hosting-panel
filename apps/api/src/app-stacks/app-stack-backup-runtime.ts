@@ -186,7 +186,13 @@ export class AppStackBackupRuntime {
         throw ambiguous();
       }
       const failure = err instanceof BackupStepFailure ? err : new BackupStepFailure(refusalProblem(err));
-      await this.#fail(ctx, st, failure);
+      try {
+        await this.#fail(ctx, st, failure);
+      } catch {
+        // Whether the close was written is not known: recovery reads the jobs and the containers and settles it.
+        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        throw ambiguous();
+      }
       throw new ControlPlaneError(failure.code, APP_STACK_BACKUP_FAILED_TEXT[ctx.kind]);
     }
   }
@@ -281,9 +287,19 @@ export class AppStackBackupRuntime {
     if (stack && (stack.status === "stopping" || stack.status === "unknown")) {
       const port = this.#port();
       if (!port) {
-        // No read was made (this server runs no application backups): nothing to count.
-        await parkAppStackOperationUnknown(db, op, null);
-        return "pending";
+        // This server runs no application backups, so the containers cannot be read, now or on a later pass: closed as
+        // interrupted rather than holding the lock for ever. Nothing starts the application; it stays to be checked.
+        await this.#settle(ctx, {
+          ...interrupted,
+          resume: false,
+          write: async (tx) => {
+            if (backup) await settleAppStackBackupAggregate(tx, backup.id);
+            await settleRestore(tx);
+            const current = await getAppStack(tx, scope);
+            if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
+          },
+        });
+        return "settled";
       }
       try {
         const read = await port.getAppStackStatus(scope);
