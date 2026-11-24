@@ -3556,7 +3556,7 @@ x-hp-ingress:
         busy: "Un'altra azione su questa applicazione è in corso. Potrai eseguirla quando finisce.",
         not_running: "L'applicazione non è in funzione. Avviala per eseguirla.",
         unavailable: "Al momento le attività non si possono eseguire. Riprova tra qualche minuto.",
-        forbidden: "Il tuo ruolo può vedere le attività ma non eseguirle. Chiedi a un proprietario dell'account.",
+        forbidden: "Non hai il permesso di eseguire le attività di questa applicazione.",
       },
       accepted: "Attività avviata.",
       step: "Esecuzione dell'attività",
