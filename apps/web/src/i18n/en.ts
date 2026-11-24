@@ -2040,10 +2040,13 @@ export const en: Messages = {
         appIntro: "How many multi-service applications each customer may install. Lowering the limit never touches installed ones: it only blocks new ones.",
         appUsage: "{used} applications, limit {max}",
         appUsageUnlimited: "{used} applications, no limit",
+        appUsageOne: "{used} application, limit {max}",
+        appUsageUnlimitedOne: "{used} application, no limit",
         appEditAria: "Change the multi-service application limit of {name}",
         appEditTitle: "Multi-service application limit of {name}",
         appMaxLabel: "Maximum number of multi-service applications",
         appBelowUsage: "{name} already has {used} multi-service applications: they keep running, but no new one can be installed until the count is below {max}.",
+        appBelowUsageOne: "{name} already has {used} multi-service application: it keeps running, but no new one can be installed until the count is below {max}.",
         colResources: "Processor and memory",
         resourceIntro:
           "How much processor and memory each customer's applications may use together. The maxima start at the size of the customer's server and do not follow it: raise them here after a server is resized. A maximum below the use never stops installed applications: it only blocks what would add to the use.",
