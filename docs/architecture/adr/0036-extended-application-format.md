@@ -215,7 +215,7 @@ Lo script `infra/linux/accept-app-stack-wordpress.mjs` è stato eseguito il 2026
 9. La ricerca anonima dei digest conta nei limiti di frequenza del registro; un tempo scaduto fa fallire tutta l'importazione.
 10. «Importa un altro file» scarta le modifiche non salvate della bozza.
 11. I parametri di una bozza importata hanno come etichetta il nome della variabile, e una categoria scritta nell'intestazione del file che il pannello non conosce è mostrata com'è.
-12. I segreti generati alla creazione contano, dopo, nel limite orario dei segreti che il cliente può cambiare.
+12. I segreti generati (alla creazione e a un upgrade) non contano nel limite orario dei segreti che il cliente può cambiare: la riga è segnata `generated` dalla migrazione `0034` (`ADR-0035` §2.6, issue #50). Una riga scritta prima della `0034` resta contata per al più un'ora.
 13. Un segreto di tipo file lungo fino a 24 576 byte, impostato sotto una versione precedente e poi usato più volte in un valore d'ambiente dopo un upgrade, può superare i 32 768 byte: la creazione è rifiutata con `STACK_PLAN_INVALID` prima che qualcosa sia rimosso.
 14. WordPress resta aperto alla prima configurazione finché qualcuno non la completa: chi apre il dominio per primo sceglie l'utente amministratore.
 15. Dopo un riavvio dell'host, i log di un componente con un valore d'ambiente che il testo del modello non divide in un modo solo (§8.1) non si leggono finché **Riavvia** non riscrive i file dei segreti.
@@ -238,7 +238,6 @@ Ogni seguito è una issue del repository; nessuno fa parte di questa PR.
 | #47 | Limite di spazio per lo strato scrivibile del profilo `standard` | §4, 1 |
 | #48 | Immagini da registri che chiedono un accesso | §4, 5 |
 | #49 | Aiuti alla revisione di una bozza importata: eccezione per un'impostazione sotto un nome da segreto, credenziali esterne, etichette e categorie | §4, 6 e 11 |
-| #50 | I segreti generati non devono contare nel limite orario del cliente | §4, 12 |
 | #51 | Chiudere la finestra della prima configurazione di un WordPress appena installato | §4, 14 |
 
 Restano limiti scritti, senza issue: il 2 (è la scelta del §2.5) e i limiti 7, 8, 9, 10, 13 e 15. Una capability in più per il profilo `standard` (per esempio `KILL`) si valuta solo quando un'immagine la chiede: oggi nessuna delle due immagini misurate ne ha bisogno.
