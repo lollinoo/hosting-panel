@@ -320,12 +320,15 @@ export class SiteRestoreApplier {
   }
 
   /**
-   * Reconciles an interrupted restore or download operation without restarting backup transfer. `reads` bounds the
-   * download's status read (issue #183); the restore's settle is not bounded here.
+   * Reconciles an interrupted restore or download operation without restarting backup transfer. `reads` bounds what
+   * the recovery cannot read: the download's status (issue #183), the restore's settle and the database password job
+   * after it (issue #199). The executor's answer to what the restore did is never guessed: a recovery that cannot
+   * read it for the bound, or whose job the executor still gives as running past the poll deadline, closes the
+   * operation as not confirmed and sends nothing.
    */
   public async recover(op: BackupOperationRef, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     if (op.kind === "site.backups.restore") {
-      return this.#recoverRestore(op);
+      return this.#recoverRestore(op, reads);
     }
     if (op.kind === "site.backups.download") {
       return this.#recoverDownload(op, reads);
@@ -338,7 +341,7 @@ export class SiteRestoreApplier {
     return "settled";
   }
 
-  async #recoverRestore(op: BackupOperationRef): Promise<"settled" | "pending"> {
+  async #recoverRestore(op: BackupOperationRef, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     const db = this.dbClient.db;
     const steps = await db
       .select()
@@ -372,16 +375,74 @@ export class SiteRestoreApplier {
     let settleRes: BackupJobStatus;
     try {
       settleRes = await this.dockerExecutor.backups({ action: "settle", jobId: op.id });
-    } catch {
-      return "pending";
+    } catch (err) {
+      const giveUp = reads?.failed(op.id, err) ?? null;
+      return giveUp === null ? "pending" : this.#restoreUnconfirmed(op, giveUp);
     }
 
     if (settleRes.state === "running") {
-      return "pending";
+      reads?.answered(op.id);
+      // The executor still gives the job as running: after the deadline nobody knows how it ended, and it is not
+      // for the panel to say it failed.
+      return (await this.parent.isPastPollDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
     }
 
-    await this.#finishRestore(op, settleRes, undefined, { throwOnFailure: false });
+    // A terminal answer is not `answered` here: when the password job after it cannot be read the count must go on.
+    try {
+      await this.#finishRestore(op, settleRes, undefined, { throwOnFailure: false });
+    } catch (err) {
+      return this.#ambiguousPasswordJob(op, err, reads);
+    }
     return "settled";
+  }
+
+  /** What an operation closed for lasting past the poll deadline records: it was never refused anything. */
+  #pastDeadline(): RecoveryGiveUp {
+    return { minutesWaited: Math.floor(this.parent.pollDeadlineMs / 60_000), failure: "past_deadline" };
+  }
+
+  /**
+   * The executor says the restore succeeded and the job that writes the site's database password back has an
+   * unknown outcome (issue #199). It is sent again on the next pass, as before; what is new is the end: an answer
+   * that arrived and could not be read counts towards the bound, and no answer at all waits as long as the restore
+   * itself may (the poll deadline). Any other error, and one after the restore step succeeded (the administrator's
+   * start of the site, which is not a restore the executor can still be doing), leaves the operation `unknown` as it
+   * did.
+   */
+  async #ambiguousPasswordJob(
+    op: BackupOperationRef,
+    err: unknown,
+    reads?: RecoveryReadBound,
+  ): Promise<RecoveryOutcome> {
+    if (!isAmbiguousError(err) || (await this.#restoreStepStatus(op.id)) === "succeeded") throw err;
+    const giveUp = reads?.failed(op.id, err) ?? null;
+    if (giveUp !== null) return this.#restoreUnconfirmed(op, giveUp);
+    return (await this.parent.isPastPollDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
+  }
+
+  async #restoreStepStatus(operationId: string): Promise<string | undefined> {
+    const [step] = await this.dbClient.db
+      .select({ status: operationSteps.status })
+      .from(operationSteps)
+      .where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, "restore")))
+      .limit(1);
+    return step?.status;
+  }
+
+  /**
+   * Closes a restore whose end could not be read (issue #199): the row fails as `outcome_unconfirmed`, the steps fail
+   * with the fixed text, the operation fails as not confirmed, all in one transaction. The site may have been
+   * switched or not: the customer is told to look at it. Nothing is written as `restore.finished` (it did not
+   * finish as far as the panel knows) and nothing is sent to the executor; the released `site:<id>` lock lets
+   * another action be asked, and the executor refuses a restore while an earlier one is unsettled. An operation
+   * unlocked by hand is left as it is.
+   */
+  async #restoreUnconfirmed(op: BackupOperationRef, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
+    const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {
+      await settleSiteRestore(tx, op.id, { status: "failed", problem: "outcome_unconfirmed" });
+      await this.#failRestoreSteps(op.id, RECOVERY_UNCONFIRMED_TEXT, tx);
+    });
+    return closed ? "unconfirmed" : "pending";
   }
 
   async #recoverDownload(op: BackupOperationRef, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
@@ -731,23 +792,32 @@ export class SiteRestoreApplier {
     errorCode: ErrorCode,
     errorMessage: string,
   ): Promise<void> {
-    const open = await this.dbClient.db
+    await this.#failRestoreSteps(operationId, stepMessage);
+    await this.parent.failOperation(operationId, errorCode, errorMessage);
+  }
+
+  /** Fails the restore step and any step cut off while running; steps never begun are skipped. */
+  async #failRestoreSteps(
+    operationId: string,
+    stepMessage: string,
+    db: HostingPanelDatabase = this.dbClient.db,
+  ): Promise<void> {
+    const open = await db
       .select({ key: operationSteps.key, status: operationSteps.status })
       .from(operationSteps)
       .where(eq(operationSteps.operationId, operationId))
       .orderBy(asc(operationSteps.id));
     for (const step of open) {
       if (isTerminalStepStatus(step.status)) continue;
-      // The restore and any step cut off while running fail; steps never begun are skipped.
       const failed = step.key === "restore" || step.status === "running";
       await this.parent.safeUpdateStep(
         operationId,
         step.key,
         failed ? "failed" : "skipped",
         failed ? stepMessage : NOT_FINISHED_MSG,
+        db,
       );
     }
-    await this.parent.failOperation(operationId, errorCode, errorMessage);
   }
 
   /** An administrator's run is the one queued with a provision_database step. */

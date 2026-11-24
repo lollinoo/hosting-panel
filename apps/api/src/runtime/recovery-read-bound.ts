@@ -47,10 +47,14 @@ export function recoveryReadFailure(err: unknown): RecoveryReadFailure {
   return "unexpected_error";
 }
 
-/** Why a recovery gives up: what the audit row of the closing records. */
+/**
+ * Why a recovery gives up: what the audit row of the closing records. `past_deadline` is for a recovery that was
+ * never refused anything: the executor keeps giving the job as running, or an honest wait lasts past the operation's
+ * own deadline (issue #199); `minutesWaited` is then that deadline.
+ */
 export interface RecoveryGiveUp {
   readonly minutesWaited: number;
-  readonly failure: RecoveryReadFailure;
+  readonly failure: RecoveryReadFailure | "past_deadline";
 }
 
 /**

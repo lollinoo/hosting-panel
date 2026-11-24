@@ -35,7 +35,7 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1511,6 +1511,216 @@ describe("site restore and download applier (M3b)", () => {
       expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
       expect(await unconfirmed(opId)).toEqual([]);
       expect((await archiveOf(backupId)).status).toBe("preparing");
+    });
+  });
+
+  describe("a restore whose settling keeps failing (issue #199)", () => {
+    const MINUTE = 60_000;
+    const HOUR = 60 * MINUTE;
+    const clock = { t: Date.now() };
+    const coded = (code: string) => Object.assign(new Error(`executor said ${code}`), { code });
+    const running = (opId: string): BackupJobStatus => ({ jobId: opId, state: "running", failure: null, snapshot: null });
+    const succeeded = (opId: string): BackupJobStatus => ({ jobId: opId, state: "succeeded", failure: null, snapshot: null });
+    // What the client throws for a change whose answer arrived and could not be read, and for one that got no answer.
+    const unreadableAnswer = () =>
+      new ExecutorIpcClientError("Unreadable docker-executor IPC answer after mutating command dispatch: not JSON", "OPERATION_AMBIGUOUS", 502, true);
+    const noAnswer = () =>
+      new ExecutorIpcClientError("Timed out waiting for docker-executor IPC response after mutating command dispatch", "OPERATION_AMBIGUOUS", 502, true);
+    const callsOf = (opId: string) => executorScript.calls.filter((c) => "jobId" in c && c.jobId === opId).map((c) => c.action);
+    const opRow = async (id: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
+    const restoreOf = async (backupId: string) =>
+      (
+        await dbClient.db
+          .select({ status: siteBackups.restoreStatus, problem: siteBackups.restoreProblem })
+          .from(siteBackups)
+          .where(eq(siteBackups.id, backupId))
+      )[0]!;
+    const stepsOf = async (opId: string) =>
+      Object.fromEntries(
+        (await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, opId))).map((s) => [
+          s.key,
+          { status: s.status, message: s.message },
+        ]),
+      );
+    const unconfirmed = (id: string) =>
+      dbClient.db
+        .select()
+        .from(auditEvents)
+        .where(and(eq(auditEvents.targetId, id), eq(auditEvents.action, RECOVERY_UNCONFIRMED_AUDIT_ACTION)));
+    const finishedAudits = async () => (await newAudits()).filter((a) => a.action === "site.backups.restore.finished");
+    const worker = () => {
+      app.outboxWorker.recoveryReads = new RecoveryReadBound(() => clock.t);
+      return app.outboxWorker;
+    };
+    /** A restore the executor was running when its lease ran out: in doubt, as the worker leaves it. */
+    async function inDoubt(startedAgoMs = 0): Promise<{ opId: string; backupId: string }> {
+      const { backupId } = await seedSucceededBackup();
+      const { operationId } = await enqueueRestore(backupId);
+      await dbClient.db
+        .update(operationSteps)
+        .set({ status: "running", message: "Restoring site files and database" })
+        .where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, "restore")));
+      await dbClient.db
+        .update(operations)
+        .set({ status: "unknown", leaseExpiresAt: null, startedAt: new Date(Date.now() - startedAgoMs) })
+        .where(eq(operations.id, operationId));
+      return { opId: operationId, backupId };
+    }
+    const startedAgo = (opId: string, ms: number) =>
+      dbClient.db.update(operations).set({ startedAt: new Date(Date.now() - ms) }).where(eq(operations.id, opId));
+    /** Closed as not confirmed: the row failed, the operation failed, nothing succeeded, the site lock is free. */
+    async function expectClosed(opId: string, backupId: string) {
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+      expect(await restoreOf(backupId)).toEqual({ status: "failed", problem: "outcome_unconfirmed" });
+      expect(await stepsOf(opId)).toMatchObject({
+        restore: { status: "failed", message: RECOVERY_UNCONFIRMED_TEXT },
+        update_address: { status: "skipped" },
+      });
+      expect(await unconfirmed(opId)).toHaveLength(1);
+      expect(await finishedAudits()).toEqual([]);
+      // The lock is free: another action on the site is accepted.
+      await expect(enqueueDownload(backupId)).resolves.toMatchObject({ operationId: expect.any(String) });
+    }
+
+    it("a restore whose settle cannot be read for the whole bound is closed as not confirmed, and nothing is sent again", async () => {
+      const { opId, backupId } = await inDoubt();
+      const w = worker();
+      executorScript.setStatusSequence(opId, [coded("INTERNAL_ERROR")]);
+      await w.recoverUnknownOperations();
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+      await w.recoverUnknownOperations();
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect((await restoreOf(backupId)).status).toBe("running");
+
+      clock.t += 1;
+      expect(await w.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+
+      await expectClosed(opId, backupId);
+      expect((await unconfirmed(opId))[0]!.details).toEqual({
+        operationId: opId,
+        kind: "site.backups.restore",
+        resourceType: "site",
+        resourceId: siteA1Id,
+        minutesWaited: 30,
+        failure: "error_code",
+      });
+      // Only the reads it sent before: never the restore, never a job of the site.
+      expect(callsOf(opId)).toEqual(["settle", "settle", "settle"]);
+      expect(sim.jobs).toEqual([]);
+
+      // A second pass finds nothing in doubt.
+      const closed = await opRow(opId);
+      await w.recoverUnknownOperations();
+      expect(callsOf(opId)).toHaveLength(3);
+      expect(await opRow(opId)).toEqual(closed);
+      expect(await unconfirmed(opId)).toHaveLength(1);
+      expect(w.recoveryReads.size).toBe(0);
+    });
+
+    it("an executor that cannot be reached for hours never closes it; an answer it can read starts the count again", async () => {
+      const { opId, backupId } = await inDoubt();
+      const w = worker();
+      const honest = [coded("DOCKER_ENGINE_UNAVAILABLE"), noAnswer(), coded("RESOURCE_LOCKED")];
+      for (let pass = 0; pass < 48; pass += 1) {
+        executorScript.setStatusSequence(opId, [honest[pass % honest.length]!]);
+        await w.recoverUnknownOperations();
+        clock.t += 30 * MINUTE;
+      }
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect((await restoreOf(backupId)).status).toBe("running");
+      expect(w.recoveryReads.size).toBe(0);
+
+      // Counted, then an answer it can read (still running), then counted again: the bound is counted from the last one.
+      executorScript.setStatusSequence(opId, [coded("INTERNAL_ERROR"), running(opId), coded("INTERNAL_ERROR")]);
+      await w.recoverUnknownOperations();
+      clock.t += 20 * MINUTE;
+      await w.recoverUnknownOperations();
+      clock.t += 20 * MINUTE;
+      await w.recoverUnknownOperations();
+      clock.t += RECOVERY_READ_GIVE_UP_MS - MINUTE;
+      await w.recoverUnknownOperations();
+      expect((await opRow(opId)).status).toBe("unknown");
+
+      clock.t += MINUTE;
+      await w.recoverUnknownOperations();
+      await expectClosed(opId, backupId);
+      expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
+    });
+
+    it("a restore the executor still gives as running is left alone for six hours, and closed as not confirmed after", async () => {
+      const { opId, backupId } = await inDoubt(5 * HOUR + 50 * MINUTE);
+      const w = worker();
+      executorScript.setStatusSequence(opId, [running(opId)]);
+      for (let pass = 0; pass < 3; pass += 1) {
+        await w.recoverUnknownOperations();
+        clock.t += 31 * MINUTE;
+      }
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect((await restoreOf(backupId)).status).toBe("running");
+      expect(await unconfirmed(opId)).toEqual([]);
+
+      await startedAgo(opId, 6 * HOUR + MINUTE);
+      await w.recoverUnknownOperations();
+
+      // Not the download's "timeout": nobody knows that it failed.
+      await expectClosed(opId, backupId);
+      expect((await unconfirmed(opId))[0]!.details).toMatchObject({ kind: "site.backups.restore", minutesWaited: 360, failure: "past_deadline" });
+      expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
+      expect(sim.jobs).toEqual([]);
+    });
+
+    describe("when the executor says it succeeded but the database password job does not answer", () => {
+      beforeEach(async () => {
+        await giveNewDatabasePassword();
+      });
+
+      it("an answer that stays unreadable for the whole bound closes it as not confirmed, never as succeeded", async () => {
+        const { opId, backupId } = await inDoubt();
+        const w = worker();
+        executorScript.setStatusSequence(opId, [succeeded(opId)]);
+        sim.onJob = async () => {
+          throw unreadableAnswer();
+        };
+        await w.recoverUnknownOperations();
+        clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+        await w.recoverUnknownOperations();
+        expect((await opRow(opId)).status).toBe("unknown");
+        expect((await restoreOf(backupId)).status).toBe("running");
+        expect(kinds()).toEqual(["wordpress.settle", "wordpress.settle"]);
+
+        clock.t += 1;
+        await w.recoverUnknownOperations();
+
+        await expectClosed(opId, backupId);
+        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 30, failure: "unreadable_answer" });
+        // The job was sent once per pass, as before; nothing after it (no address job) and nothing once closed.
+        expect(kinds()).toEqual(["wordpress.settle", "wordpress.settle", "wordpress.settle"]);
+        await w.recoverUnknownOperations();
+        expect(kinds()).toHaveLength(3);
+        expect(callsOf(opId)).toEqual(["settle", "settle", "settle"]);
+      });
+
+      it("no answer at all is a wait: it is closed only by the six hours of the restore", async () => {
+        const { opId, backupId } = await inDoubt(5 * HOUR);
+        const w = worker();
+        executorScript.setStatusSequence(opId, [succeeded(opId)]);
+        sim.onJob = async () => {
+          throw noAnswer();
+        };
+        for (let pass = 0; pass < 4; pass += 1) {
+          await w.recoverUnknownOperations();
+          clock.t += RECOVERY_READ_GIVE_UP_MS;
+        }
+        expect((await opRow(opId)).status).toBe("unknown");
+        expect((await restoreOf(backupId)).status).toBe("running");
+        expect(await unconfirmed(opId)).toEqual([]);
+
+        await startedAgo(opId, 6 * HOUR + MINUTE);
+        await w.recoverUnknownOperations();
+
+        await expectClosed(opId, backupId);
+        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 360, failure: "past_deadline" });
+      });
     });
   });
 

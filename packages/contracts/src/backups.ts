@@ -34,6 +34,8 @@ export const BACKUP_PROBLEMS = [
   "backup_copy_missing",
   // The age recipient of an encrypted export is not a valid age1 public key.
   "invalid_recipient",
+  // A restore whose settling could not be confirmed (API-only): it may have changed the site; nothing was sent again.
+  "outcome_unconfirmed",
 ] as const;
 export const BackupProblemSchema = z.enum(BACKUP_PROBLEMS);
 export type BackupProblem = z.infer<typeof BackupProblemSchema>;

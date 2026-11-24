@@ -491,9 +491,9 @@ describe("backups IPC schemas and constants", () => {
 });
 
 describe("backups public contracts (R55, R56)", () => {
-  it("BACKUP_PROBLEMS has 31 distinct names: BACKUP_FAILURE_CLASSES plus seven API problems", () => {
-    expect(BACKUP_PROBLEMS).toHaveLength(31);
-    expect(new Set(BACKUP_PROBLEMS).size).toBe(31);
+  it("BACKUP_PROBLEMS has 32 distinct names: BACKUP_FAILURE_CLASSES plus eight API problems", () => {
+    expect(BACKUP_PROBLEMS).toHaveLength(32);
+    expect(new Set(BACKUP_PROBLEMS).size).toBe(32);
     expect(BACKUP_FAILURE_CLASSES.at(-1)).toBe("local_target_unsafe");
     expect(BACKUP_PROBLEMS).toEqual([
       ...BACKUP_FAILURE_CLASSES,
@@ -504,6 +504,7 @@ describe("backups public contracts (R55, R56)", () => {
       "site_not_started",
       "backup_copy_missing",
       "invalid_recipient",
+      "outcome_unconfirmed",
     ]);
     for (const p of BACKUP_PROBLEMS) {
       expect(BackupProblemSchema.safeParse(p).success).toBe(true);
