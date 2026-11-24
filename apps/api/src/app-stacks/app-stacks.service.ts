@@ -865,14 +865,15 @@ export class AppStacksService {
       ...scope,
       masterKey: this.config.secretsMasterKey,
       values: generateAppSecretValues(wanted),
+      generated: true,
     });
     return stored.map((row) => row.parameterKey).sort();
   }
 
   /**
    * The private values an upgrade carries, as version 1 in the caller's transaction (issue #89). Like generated values
-   * they are exempt from the hourly limit when stored (one such row per key in the stack's life) and count in the
-   * customer's rolling hour afterwards, like every value the customer sets.
+   * they are exempt from the hourly limit when stored (one such row per key in the stack's life); unlike them they are
+   * the customer's own, so they count in the customer's rolling hour afterwards, like every value the customer sets.
    */
   async #storeTyped(
     tx: DatabaseExecutor,
@@ -880,7 +881,12 @@ export class AppStacksService {
     typed: readonly TypedSecret[],
   ): Promise<AppStackSecretMetadata[]> {
     if (typed.length === 0) return [];
-    const stored = await insertGeneratedAppStackSecrets(tx, { ...scope, masterKey: this.config.secretsMasterKey, values: typed });
+    const stored = await insertGeneratedAppStackSecrets(tx, {
+      ...scope,
+      masterKey: this.config.secretsMasterKey,
+      values: typed,
+      generated: false,
+    });
     // A value stored meanwhile (by an upgrade taken back since the review): the review no longer asks for it.
     if (stored.length !== typed.length) throw planChanged();
     return stored;

@@ -329,6 +329,28 @@ describe("an upgrade to a version that adds a required private value (issue #89)
     for (const row of await secretRows(stackId)) expectNoValue(json(row), MAIL_PASSWORD, "an app_stack_secrets row");
   }, 120_000);
 
+  it("the key the platform generated for the upgrade uses no place of the customer's ten an hour, the value the customer typed in it uses one", async () => {
+    const { stackId, v2 } = await installed("job-hourly");
+    const diff = await plan(stackId, v2);
+    const secrets = [{ parameterKey: "mail_password", value: MAIL_PASSWORD }];
+    const queued = await upgrade(stackId, { templateVersionId: v2, planHash: diff.body.data.planHash as string, secrets });
+    expect(queued.status, queued.raw).toBe(202);
+    await runUntilSettled(stackId);
+    const save = (n: number) => h.call(h.a.token, "POST", `${stacks()}/${stackId}/secrets`, { parameterKey: "api_token", value: `token number ${String(n)}` });
+    // Nine places are left: the mail password took one, the session key none.
+    for (let n = 1; n <= 9; n += 1) {
+      const res = await save(n);
+      expect(res.status, `save ${String(n)}: ${res.raw}`).toBe(200);
+      expect(res.raw).not.toContain("generated");
+    }
+    const refused = await save(10);
+    expect(refused.status, refused.raw).toBe(429);
+    expect(refused.body.error.code).toBe("RATE_LIMITED");
+    expect(await versionsOf(stackId)).toHaveLength(11);
+    expect((await secretRows(stackId)).filter((row) => row.generated).map((row) => row.parameterKey)).toEqual(["session_key"]);
+    for (const res of [queued, await h.call(h.a.token, "GET", `${stacks()}/${stackId}`)]) expect(res.raw).not.toContain("generated");
+  }, 120_000);
+
   it("an upgrade taken back before create keeps the value: the review no longer asks for it and the next attempt needs none", async () => {
     const { stackId, v1, v2 } = await installed("job-retry");
     // Two tabs review the same upgrade, which asks both for the value.
@@ -414,6 +436,7 @@ describe("an upgrade to a version that adds a required private value (issue #89)
         stackId,
         masterKey: APP_TEST_MASTER_KEY,
         values: [{ parameterKey: "mail_password", value: "stored meanwhile" }],
+        generated: false,
       });
       return transaction(work, config).catch((error: unknown) => {
         inside = error;
