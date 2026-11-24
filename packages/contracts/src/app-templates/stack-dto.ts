@@ -199,6 +199,9 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
       isSet: z.boolean(),
       version: z.number().int().positive().nullable(),
       setAt: IsoDateTimeSchema.nullable(),
+      // Only on a private value the installed version does not declare but the application keeps (an upgrade taken back
+      // before create leaves it): the number of the offered version it is kept for (issue #193).
+      forUpgradeVersion: z.number().int().positive().optional(),
     }),
   ),
   volumes: z.array(

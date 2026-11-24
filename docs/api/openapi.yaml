@@ -6404,7 +6404,14 @@ paths:
         answer says only that a value is set, its version and when. Nothing is queued: the next deploy uses it. A key
         that is not a secret of the application is refused (`VALIDATION_ERROR`, `details[0].field: parameterKey`,
         `details[0].reason: STACK_PARAMETER_INVALID`); a secret the template declares `customer: false` is answered
-        exactly like an unknown key, so the answer does not reveal that it exists. A secret the application reads from
+        exactly like an unknown key, so the answer does not reveal that it exists. The secrets of the application are
+        those of its installed version the customer writes and, while an update is offered (`upgrade` of the detail),
+        those of the offered version that the installed version does not declare at all and whose value the
+        application keeps (an upgrade taken back before create leaves one; the detail lists it with
+        `forUpgradeVersion`): such a value is replaced under the rules of the offered version, stored as the next
+        version, and the next review of that update pins it. A key with no stored value, one the offered version
+        lacks or declares `customer: false`, and one the installed version declares as generated are refused as
+        above. A secret the application reads from
         a component's environment (`HCP-STACK/v2`) holds at most 4096 bytes of UTF-8; a longer value is refused
         (`VALIDATION_ERROR`, `details[0].field: value`, `details[0].reason: value_too_long`,
         `details[0].limit: environment`) and nothing is stored. A secret delivered as a file holds at most 24576 bytes
@@ -14955,7 +14962,10 @@ components:
                       - type: boolean
             secretParameters:
               type: array
-              description: Whether each secret is set, never its value
+              description: >-
+                Whether each secret is set, never its value. After the secrets of the installed version come those
+                the application keeps for the offered update (`upgrade`) that the installed version does not declare
+                (issue #193), each with `forUpgradeVersion`
               items:
                 type: object
                 required: [key, label, required, isSet, version, setAt]
@@ -14976,6 +14986,12 @@ components:
                     type: string
                     format: date-time
                     nullable: true
+                  forUpgradeVersion:
+                    type: integer
+                    minimum: 1
+                    description: >-
+                      Only on a value kept for the offered update: the number of the version it is kept for. A value
+                      the installed version declares has no such field
             volumes:
               type: array
               description: >-

@@ -705,3 +705,44 @@ describe("0033 an address being removed keeps its host name until a route file w
     ).toMatchObject(claim);
   });
 });
+
+describe("0034 a private value the platform generated is marked, so it does not use the customer's places in the hour", () => {
+  const M0034 = "0034_app_stack_secrets_generated.sql";
+  let pg: PGlite;
+  const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default
+    FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, column_name`;
+  // What the previous release writes: it does not name the column.
+  const OLD_INSERT = `INSERT INTO app_stack_secrets (id, stack_id, organization_id, parameter_key, version, ciphertext_base64, iv_base64, auth_tag_base64)
+    VALUES ('ssec_old', 'stk_a', 'o', 'old_key', 1, 'c', 'i', 't')`;
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await migrateTo(pg, M0034);
+    await pg.exec(SEED_0024);
+    await pg.exec(FIXTURES);
+    await pg.exec(OLD_INSERT);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  it("adds one column that is false on every existing value, and runs again unchanged", async () => {
+    const colsBefore = await rows<Record<string, unknown>>(pg, COLUMNS);
+    await pg.exec(read(M0034));
+    const colsAfter = await rows<Record<string, unknown>>(pg, COLUMNS);
+    const text = (r: Record<string, unknown>) => JSON.stringify(r);
+    expect(colsAfter.filter((c) => !colsBefore.map(text).includes(text(c)))).toEqual([
+      { table_name: "app_stack_secrets", column_name: "generated", data_type: "boolean", is_nullable: "NO", column_default: "false" },
+    ]);
+    expect(colsBefore.filter((c) => !colsAfter.map(text).includes(text(c)))).toEqual([]);
+    expect(await rows(pg, "SELECT id, generated FROM app_stack_secrets")).toEqual([{ id: "ssec_old", generated: false }]);
+    await pg.exec(read(M0034));
+    expect(await rows(pg, COLUMNS)).toEqual(colsAfter);
+  });
+
+  it("an insert that does not name the column, as the previous release writes it after a rollback, stores an ordinary value", async () => {
+    await pg.exec(OLD_INSERT.replace("ssec_old", "ssec_rolled_back").replace("old_key", "rolled_back"));
+    expect(await rows(pg, "SELECT generated FROM app_stack_secrets WHERE id = 'ssec_rolled_back'")).toEqual([{ generated: false }]);
+  });
+});

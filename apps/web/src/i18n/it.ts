@@ -3375,6 +3375,7 @@ x-hp-ingress:
       replace: "Sostituisci",
       setNow: "Imposta",
       replaceNamed: "Sostituisci {label}",
+      forUpgrade: "Conservato per l'aggiornamento alla versione {n}: l'aggiornamento lo usa.",
       newValue: "Nuovo valore per {label}",
       writeOnly: "Il valore attuale non si può leggere: puoi solo sostituirlo.",
       save: "Salva il valore",
@@ -3489,6 +3490,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      dataKept:
+        "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
       secretsHint:
         "La nuova versione ha bisogno di questi valori riservati per funzionare: scrivili per aggiornare. Vengono salvati con l'aggiornamento e potrai sostituirli in seguito tra i valori riservati.",

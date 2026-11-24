@@ -95,6 +95,7 @@ export function AppStackSecrets({
                 <Badge variant={s.isSet ? "success" : "warning"}>{s.isSet ? t.set : t.unset}</Badge>
                 {s.required && <span className="text-muted-foreground">{t.required}</span>}
               </div>
+              {s.forUpgradeVersion !== undefined && <p className="text-muted-foreground">{format(t.forUpgrade, { n: s.forUpgradeVersion })}</p>}
               {(s.version !== null || s.setAt) && (
                 <p className="flex flex-wrap gap-x-3 text-muted-foreground">
                   {s.version !== null && <span>{format(m.apps.catalog.version, { n: s.version })}</span>}
