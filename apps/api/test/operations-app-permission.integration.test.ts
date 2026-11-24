@@ -216,10 +216,10 @@ describe("an operation of a site, a service or an application is read only by a 
       for (const opId of ALL) {
         const one = await detail(token, opId);
         expect(one.status).toBe(200);
-        expect(one.body.data.id).toBe(opId);
+        const seeded = SEEDED.find((op) => op.id === opId)!;
+        expect(one.body.data).toMatchObject({ id: opId, resourceType: seeded.resourceType, resourceId: seeded.resourceId });
         expect(one.body.data.steps.map((step: Json) => step.id)).toEqual([`${opId}_s1`]);
       }
-      expect((await detail(token, OF_APPS[0]!)).body.data).toMatchObject({ resourceType: "stack", resourceId: "stk_x" });
     }
   });
 });
