@@ -423,8 +423,8 @@ describe("an upgrade to a version that adds a required private value (issue #89)
         .sort();
 
     /** Version 1 runs; the upgrade to version 2 was taken back before create and the application keeps the mail password it was given. */
-    async function takenBack(name: string): Promise<{ stackId: string; v1: string; v2: string; planHash: string }> {
-      const made = await installed(name);
+    async function takenBack(name: string, first = JOB_V1): Promise<{ stackId: string; v1: string; v2: string; planHash: string }> {
+      const made = await installed(name, JOB_V2, first);
       const reviewed = await plan(made.stackId, made.v2);
       const planHash = reviewed.body.data.planHash as string;
       sim.appStacks.failNextAppStackStep("pull", "pull_failed");
@@ -542,6 +542,44 @@ describe("an upgrade to a version that adds a required private value (issue #89)
         allowlist.push(...kept);
       }
       expect(await keptRows()).toEqual(["mail_password:3"]);
+    }, 120_000);
+
+    it("with only the offered version failing today's checks, the page lists no kept value and the route refuses the key, yet takes the installed version's own", async () => {
+      // Installed: version 1 in the extended format, which does not depend on the list of images and declares the token.
+      const { stackId } = await takenBack("job-kept-offered-invalid", JOB_V1_TOKEN);
+      const { templateId } = await stackRow(stackId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${templateId}/versions`, { source: JOB_V3_FIRST_FORMAT, makeDefault: true });
+      expect(added.status, added.raw).toBe(201);
+      const v3 = added.body.data.versionId as string;
+      const listedKeys = async () => ((await detailOf(stackId)).body.data.secretParameters as Json[]).map((row) => `${String(row.key)}:${String(row.forUpgradeVersion)}`);
+      expect(await listedKeys()).toEqual(["api_token:undefined", "mail_password:3"]);
+      // The offered version is in the first format, which needs its image on the list: with the list empty it fails, the installed one passes.
+      const kept = allowlist.splice(0);
+      try {
+        const listed = await detailOf(stackId);
+        expect(listed.status, listed.raw).toBe(200);
+        expect(listed.body.data.upgrade).toMatchObject({ templateVersionId: v3, versionNumber: 3 });
+        // The installed version's own value is listed as ever; the kept value of the offered version is not.
+        expect(await listedKeys()).toEqual(["api_token:undefined"]);
+
+        const before = await h.counts();
+        const refused = await save(stackId, "mail_password", REPLACED);
+        expectRefusal(refused, 400, { field: "parameterKey", reason: "STACK_PARAMETER_INVALID" });
+        expect(await h.counts()).toEqual(before);
+        expect(await versionsOf(stackId)).toEqual(["mail_password:1", "session_key:1"]);
+
+        // Not everything is refused: a value of the installed version goes through in the same state.
+        const accepted = await save(stackId, "api_token", "typed for the installed version 8b2e");
+        expect(accepted.status, accepted.raw).toBe(200);
+        expect(accepted.body.data).toEqual({ key: "api_token", isSet: true, version: 1, setAt: expect.any(String) });
+        expect(await versionsOf(stackId)).toEqual(["api_token:1", "mail_password:1", "session_key:1"]);
+      } finally {
+        allowlist.push(...kept);
+      }
+      // The refusal came from the offered version: once it passes again, the same key is taken as the next version.
+      const again = await save(stackId, "mail_password", REPLACED);
+      expect(again.status, again.raw).toBe(200);
+      expect(again.body.data).toMatchObject({ key: "mail_password", version: 2 });
     }, 120_000);
   });
 
