@@ -49,6 +49,7 @@ import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { AppTemplateDetail, appTemplateCategoryOptions, canArchiveAppTemplate } from "@/components/admin/app-template-detail";
 import { appTemplateRefusalText, isStoredVersionRefusal } from "@/components/admin/app-template-text";
 import Link from "next/link";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 
@@ -366,13 +367,39 @@ describe("AppTemplateDetail", () => {
         await (button.props.onClick as () => Promise<void>)();
       };
 
-      it.each(locales)("offering a template whose default version is refused names that version and links to it (%s)", async (_l, m) => {
+      // The API checks the default stored in the database, which another tab or administrator may have changed since
+      // this page was read: the page is read again, and the notice names the default the page holds when it is shown.
+      const VERSIONS = [
+        { id: "atv_board_2", versionNumber: 2, specHash: "a".repeat(64), createdAt: NOW, installations: 2 },
+        { id: "atv_prev_1", versionNumber: 1, specHash: "b".repeat(64), createdAt: "2026-11-01T09:30:00.000Z", installations: 1 },
+      ];
+      const HOLDING = (defaultVersionId: string, versionNumber: number) =>
+        detail(summary({ id: "atpl_board", name: "Board", enabled: false, defaultVersionId, defaultVersionNumber: versionNumber }), { versions: VERSIONS });
+      const lastNotice = (sets: Array<[number, unknown]>) => sets.filter(([k]) => k === 1).at(-1)![1];
+      const openLink = (tree: unknown, m: Messages, n: number) =>
+        els(tree).find((e) => e.type === Link && textOf(e) === format(m.admin.appTemplates.detail.versionInvalidOpen, { n }));
+      const alertText = (tree: unknown) => textOf(els(tree).find((e) => e.type === Alert && e.props.role === "alert"));
+
+      it.each(locales)("offering refreshes the page, and the notice names the default the page holds when it is shown (%s)", async (_l, m) => {
         keyedSend.mockResolvedValue(REFUSED);
-        const { tree, sets } = callHooks(AppTemplateDetail, props(NOT_OFFERED()), m);
-        await offer(tree);
+        const d = m.admin.appTemplates.detail;
+        const clicked = callHooks(AppTemplateDetail, props(HOLDING("atv_prev_1", 1)), m);
+        await offer(clicked.tree);
         expect(keyedSend).toHaveBeenCalledWith(...send(ENDPOINT, "PATCH", { enabled: true }));
-        expect(sets).toContainEqual([1, noticeFor(m, 2, "atv_board_2")]);
-        expect(refresh).not.toHaveBeenCalled();
+        expect(refresh).toHaveBeenCalledTimes(1);
+
+        // Shown with the page as it was: the default it holds is v1.
+        const notice = lastNotice(clicked.sets);
+        const before = callHooks(AppTemplateDetail, props(HOLDING("atv_prev_1", 1)), m, { 1: notice });
+        expect(alertText(before.tree)).toContain(format(d.versionInvalid, { n: 1 }));
+        expect(openLink(before.tree, m, 1)?.props.href).toBe(editHref("atv_prev_1"));
+
+        // The refresh brought the server's default, v2: the same notice now names and links v2, not the version clicked on.
+        const after = callHooks(AppTemplateDetail, props(HOLDING("atv_board_2", 2)), m, { 1: notice });
+        expect(alertText(after.tree)).toContain(format(d.versionInvalid, { n: 2 }));
+        expect(alertText(after.tree)).not.toContain(format(d.versionInvalid, { n: 1 }));
+        expect(openLink(after.tree, m, 2)?.props.href).toBe(editHref("atv_board_2"));
+        expect(openLink(after.tree, m, 1)).toBeUndefined();
       });
 
       it.each(locales)("the notice is an alert with the sentence and a real link to the version's page (%s)", (_l, m) => {
@@ -426,11 +453,19 @@ describe("AppTemplateDetail", () => {
         expect(sets.filter(([k]) => k === 1).some(([, v]) => v !== null && typeof v === "object" && "link" in v)).toBe(false);
       });
 
-      it("a version the page does not know keeps today's text (the list was read before another change)", async () => {
+      it("a page that holds no default version, or one it has no row for, shows today's text with no link", async () => {
         keyedSend.mockResolvedValue(REFUSED);
-        const { tree, sets } = callHooks(AppTemplateDetail, props(detail(summary({ id: "atpl_board", name: "Board", enabled: false }), { versions: [] })), en);
-        await offer(tree);
-        expect(sets).toContainEqual([1, { ok: false, text: en.admin.appTemplates.reasons.STACK_IMAGE_NOT_ALLOWED }]);
+        const clicked = callHooks(AppTemplateDetail, props(NOT_OFFERED()), en);
+        await offer(clicked.tree);
+        const notice = lastNotice(clicked.sets);
+        for (const held of [
+          detail(summary({ id: "atpl_board", name: "Board", enabled: false }), { versions: [] }),
+          detail(summary({ id: "atpl_board", name: "Board", enabled: false, defaultVersionId: null, defaultVersionNumber: null })),
+        ]) {
+          const shown = callHooks(AppTemplateDetail, props(held), en, { 1: notice });
+          expect(alertText(shown.tree)).toBe(en.admin.appTemplates.reasons.STACK_IMAGE_NOT_ALLOWED);
+          expect(els(shown.tree).some((e) => e.type === Link && textOf(e).startsWith("Open version"))).toBe(false);
+        }
       });
     });
   });
