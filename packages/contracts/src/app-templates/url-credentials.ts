@@ -10,9 +10,14 @@
  *
  * Exception. An address whose query or fragment holds the "@" is no credential: U is a host, an optional port, then
  * "?" or "#", then text with no ":". The host is letters, digits, "." and "-" (or a name in brackets for an IPv6
- * address); host and port may be variables. Two limits, stated in the ADR: a ":" in the query before the "@" stays
- * refused (a "/" before the "?" ends S and settles it), and a password of one to five digits right before a "?" or "#"
- * has the shape of a port and is not seen.
+ * address); host and port may be variables. The same holds behind a user: U is a user (at least one character, none of
+ * ":" "@" "?" "#"), an "@", then that form, so that "postgres://app@db:5432?x=a@b" stays what it always was: an address
+ * with a user and no password. The old rule refused a ":" before the first "@", which a user never holds, so this form
+ * accepts nothing that rule refused.
+ *
+ * Limits, stated in the ADR: a ":" in the query before the "@" stays refused (a "/" before the "?" ends S and settles
+ * it); a password of one to five digits (or a variable) right before a "?" or "#" has the shape of a port, so
+ * "redis://u:123?x@host" is not seen; and "smtp://me@host:12345?z@y" reads as a user alone, as it did.
  */
 
 /** "credentials": a password in U and the old shape of it (the first ":" of S before its first "@"); else behind an "@". */
@@ -26,6 +31,8 @@ const NAME_START = /[A-Za-z_]/;
 const NAME_CHARACTER = /[A-Za-z0-9_]/;
 /** What a "${...}" cannot hold: it ends at the first of these, and then it is no variable. */
 const BRACED_FORBIDDEN = /[\s${}@/]/;
+/** What a user, in front of the "@" that comes before the host, cannot hold ("@" is the one that ends it). */
+const USER_FORBIDDEN = /[:@?#]/;
 const MAX_PORT_DIGITS = 5;
 
 const holds = (pattern: RegExp, character: string | undefined): boolean => character !== undefined && pattern.test(character);
@@ -49,37 +56,45 @@ function variableEnd(text: string, from: number): number {
   return end;
 }
 
-/** True when `userinfo` is a host, an optional port, "?" or "#", then text with no ":". */
-function isQueryAfterHost(userinfo: string): boolean {
+/** True when `form` is a host, an optional port, "?" or "#", then text with no ":". */
+function isQueryAfterHost(form: string): boolean {
   let end = 0;
-  if (userinfo[0] === "[") {
+  if (form[0] === "[") {
     end = 1;
-    while (holds(IPV6_CHARACTER, userinfo[end])) end += 1;
-    if (userinfo[end] !== "]" || end === 1) return false;
+    while (holds(IPV6_CHARACTER, form[end])) end += 1;
+    if (form[end] !== "]" || end === 1) return false;
     end += 1;
   } else {
     for (;;) {
-      if (holds(HOST_CHARACTER, userinfo[end])) {
+      if (holds(HOST_CHARACTER, form[end])) {
         end += 1;
         continue;
       }
-      const variable = variableEnd(userinfo, end);
+      const variable = variableEnd(form, end);
       if (variable === -1) break;
       end = variable;
     }
     if (end === 0) return false;
   }
-  if (userinfo[end] === ":") {
-    let port = variableEnd(userinfo, end + 1);
+  if (form[end] === ":") {
+    let port = variableEnd(form, end + 1);
     if (port === -1) {
       port = end + 1;
-      while (port < end + 1 + MAX_PORT_DIGITS && holds(DIGIT, userinfo[port])) port += 1;
+      while (port < end + 1 + MAX_PORT_DIGITS && holds(DIGIT, form[port])) port += 1;
       if (port === end + 1) return false;
     }
     end = port;
   }
-  if (userinfo[end] !== "?" && userinfo[end] !== "#") return false;
-  return userinfo.indexOf(":", end + 1) === -1;
+  if (form[end] !== "?" && form[end] !== "#") return false;
+  return form.indexOf(":", end + 1) === -1;
+}
+
+/** True when `userinfo` is that form, or a user (not empty, none of ":" "@" "?" "#") and an "@" before it. */
+function isQueryAfterHostOrUser(userinfo: string): boolean {
+  if (isQueryAfterHost(userinfo)) return true;
+  const at = userinfo.indexOf("@");
+  if (at < 1 || USER_FORBIDDEN.test(userinfo.slice(0, at))) return false;
+  return isQueryAfterHost(userinfo.slice(at + 1));
 }
 
 /** The worst thing found in any address of the text, or null. The regions of two addresses never overlap: linear. */
@@ -101,7 +116,7 @@ export function appStackUrlCredentials(text: string): AppStackUrlCredentials | n
     const userinfo = text.slice(start, lastAt);
     const colon = userinfo.indexOf(":");
     if (colon === -1 || colon === userinfo.length - 1) continue;
-    if (isQueryAfterHost(userinfo)) continue;
+    if (isQueryAfterHostOrUser(userinfo)) continue;
     // The shape the first rule of the platform knew: the first ":" of S stands before its first "@", with a character between.
     if (firstColon !== -1 && firstColon < firstAt - 1) return "credentials";
     worst = "credentials_behind_at";

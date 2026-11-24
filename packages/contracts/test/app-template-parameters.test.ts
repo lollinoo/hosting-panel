@@ -99,6 +99,7 @@ describe("resolveAppTemplateParameters: the A3 matrix", () => {
     ["a string with URL credentials", [["title", "http://u:p@h"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string with a user that holds an '@' before the password", [["title", "smtp://me@example.org:password@mail:587"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string with a password that holds a '?'", [["title", "redis://u:pa?ss@host"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
+    ["a string with a user, an '@', a word for a port and a query", [["title", "ssh://git@host:repo?ref=a@b"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string with a ':' in the query before the '@'", [["title", "http://host?t=12:30&m=a@b"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string carrying a terminal's mark", [["title", "x HP_TERMINAL_SESSION=term_"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string carrying a task run's mark", [["title", "xHP_TASK_RUN=srun_1"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
@@ -109,7 +110,14 @@ describe("resolveAppTemplateParameters: the A3 matrix", () => {
   });
 
   // Issue #110: a harmless address whose query or fragment holds an '@' is a value, not a credential.
-  it.each(["redis://cache:6379?client=me@host", "http://[::1]:8080?x@y", "http://host:80#x@y", "mysql://user@host:3306"])("accepts the string %j", (title) => {
+  it.each([
+    "redis://cache:6379?client=me@host",
+    "http://[::1]:8080?x@y",
+    "http://host:80#x@y",
+    "mysql://user@host:3306",
+    "postgres://app@db:5432?x=a@b",
+    "https://user@host:8443?to=ops@example.com",
+  ])("accepts the string %j", (title) => {
     expect(valuesOf(resolve(["title", title])).title).toBe(title);
   });
 

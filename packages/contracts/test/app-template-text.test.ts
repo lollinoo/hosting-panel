@@ -42,7 +42,13 @@ describe("appStackTextProblem", () => {
     ["redis://u:pa?ss@host", "url_credentials"],
     ["mysql://root:p#ss@db", "url_credentials"],
     ["http://host?t=12:30&m=a@b", "url_credentials"],
+    ["ssh://git@host:repo?ref=a@b", "url_credentials"],
+    ["smtp://me@example.org:pa?ss@mail", "url_credentials"],
     ["redis://cache:6379?client=me@host", null],
+    // A user alone, then a host, a port and a query or fragment that holds the '@', is no password: it was never refused.
+    ["postgres://app@db:5432?x=a@b", null],
+    ["https://user@host:8443?to=ops@example.com", null],
+    ["postgres://app@db:${DB_PORT}?x=a@b", null],
     ["http://host:80#x@y", null],
     ["http://[::1]:8080?x@y", null],
     ["mysql://user@host:3306", null],

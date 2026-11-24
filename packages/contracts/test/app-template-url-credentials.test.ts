@@ -16,6 +16,39 @@ const ROWS: readonly Row[] = [
   ["smtp://me@example.org:password@mail:587", "accepted", "credentials_behind_at"],
   ["http://a@b:80@c", "accepted", "credentials_behind_at"],
   ["http://u:@h:80@x", "accepted", "credentials_behind_at"],
+  ["ssh://git@host:repo?ref=a@b", "accepted", "credentials_behind_at"],
+  ["smtp://alerts@example.com:starttls?from=ops@example.com", "accepted", "credentials_behind_at"],
+  // A user alone, then a host with a port and a query or fragment that holds the '@' (a user with no password): accepted
+  // as it always was (the old rule needed a ':' before the first '@'). Without this, the importer would swap a working
+  // address for a generated secret.
+  ["postgres://app@db:5432?x=a@b", "accepted", null],
+  ["https://user@host:8443?to=ops@example.com", "accepted", null],
+  ["postgres://app@db:${DB_PORT}?x=a@b", "accepted", null],
+  ["postgres://app@db:$DB_PORT#x@y", "accepted", null],
+  ["postgres://${DB_USER}@db:${DB_PORT}?x=a@b", "accepted", null],
+  ["postgres://\u0000@db:\u0000?x=a@b", "accepted", null],
+  ["http://user@host?x@y", "accepted", null],
+  ["http://user@host#x@y", "accepted", null],
+  ["http://user@[::1]:8080?x@y", "accepted", null],
+  ["http://user@a.b-c.example:12345?x@y", "accepted", null],
+  ["http://user@host:80?a@b@c", "accepted", null],
+  ["http://user@host:80?a@b ", "accepted", null],
+  // The same shape with one thing more is the password of an address, and it is refused: a user that holds no ':', '@',
+  // '?' or '#' and is not empty, then a host and a port (1 to 5 digits or a variable) and nothing else before the '?'.
+  ["smtp://me@example.org:pa?ss@mail", "accepted", "credentials_behind_at"],
+  ["smtp://me@example.org:pa#ss@mail", "accepted", "credentials_behind_at"],
+  ["smtp://a@b@host:123?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@host:123456?z@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@host:12345?t=1:2@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@host:12345#t=1:2@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@host:?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@host:${}?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://me@[::1:80?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://me:pw@host:80?x@y", "refused", "credentials"],
+  ["smtp://m?e@host:80?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://m#e@host:80?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://@host:80?x@y", "accepted", "credentials_behind_at"],
+  ["smtp://u:@host:80?x@y", "accepted", "credentials_behind_at"],
   // A literal piece may end at the '@': nothing has to follow it.
   ["smtp://me@example.org:password@", "accepted", "credentials_behind_at"],
   // An address whose query or fragment holds the '@', after a host and a port that hold no password: accepted now.
@@ -49,10 +82,15 @@ const ROWS: readonly Row[] = [
   ["http://[]:80?x@y", "refused", "credentials"],
   ["http://[::1:80?x@y", "refused", "credentials"],
   ["http://host:80/x?y:z@w", "accepted", null],
-  // Known residue, stated in ADR-0036 §8.4: a password of 1 to 5 digits before a '?' or '#' has the shape of a port.
+  // Known limits, stated in ADR-0036 §8.4, both of the same kind: a password of 1 to 5 digits (or a variable) right before a
+  // '?' or '#' and a text with no ':' has the shape of a host and a port, and so does a user, then an '@', then a host, a
+  // port of 1 to 5 digits and a '?' or '#' have the shape of a user alone. The old rule refused the first, not the second.
   ["redis://u:123?x@host", "refused", null],
   ["redis://u:12345#x@host", "refused", null],
   ["redis://u:${P}?x@host", "refused", null],
+  ["smtp://me@host:12345?z@y", "accepted", null],
+  ["smtp://me@host:1?z@y", "accepted", null],
+  ["smtp://me@host:${P}?z@y", "accepted", null],
   // The forms the old rule refused and still is refused.
   ["http://u:p@h", "refused", "credentials"],
   ["postgres://app:pw@db:5432/app", "refused", "credentials"],
@@ -125,49 +163,61 @@ describe("appStackUrlCredentials (issue #110)", () => {
   });
 
   describe("against the old rule, over every text of a small alphabet", () => {
-    // Written independently of the scanner: host, an optional port, a '?' or '#', then text with no ':'.
-    const VARIABLE = String.raw`(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^\s\${}@/]+\})`;
-    const EXCEPTION = new RegExp(
-      String.raw`^(?:\[[A-Za-z0-9:.%_~-]+\]|(?:[A-Za-z0-9.-]|${VARIABLE})+)(?::(?:[0-9]{1,5}|${VARIABLE}))?[?#][^:]*$`,
-    );
-    const hasExceptionForm = (text: string): boolean =>
+    // Written independently of the scanner: host, an optional port, a '?' or '#', then text with no ':'; and the same behind
+    // a user (not empty, none of ':' '@' '?' '#'), the one thing the exception adds for a user with no password.
+    const VARIABLE = String.raw`(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^\s\${}@/]+\}|\u0000)`;
+    const FORM = String.raw`(?:\[[A-Za-z0-9:.%_~-]+\]|(?:[A-Za-z0-9.-]|${VARIABLE})+)(?::(?:[0-9]{1,5}|${VARIABLE}))?[?#][^:]*$`;
+    const EXCEPTION = new RegExp(`^${FORM}`);
+    const EXCEPTION_BEHIND_A_USER = new RegExp(String.raw`^[^:@?#/\s]+@${FORM}`);
+    const hasForm = (text: string, form: RegExp): boolean =>
       [...text.matchAll(/:\/\//g)].some((scheme) => {
         const authority = /^[^/\s]*/.exec(text.slice((scheme.index ?? 0) + 3))?.[0] ?? "";
         const at = authority.lastIndexOf("@");
-        return at !== -1 && EXCEPTION.test(authority.slice(0, at));
+        return at !== -1 && form.test(authority.slice(0, at));
       });
 
-    function* texts(tokens: readonly string[], length: number): Generator<string> {
-      yield "://";
-      let level = [""];
-      for (let size = 1; size <= length; size += 1) {
-        level = level.flatMap((prefix) => tokens.map((token) => prefix + token));
-        for (const text of level) yield `://${text}`;
-      }
+    /** Every text of up to `length` tokens after the "://", one at a time (nothing is kept). */
+    function* texts(tokens: readonly string[], length: number, prefix = ""): Generator<string> {
+      yield `://${prefix}`;
+      if (length === 0) return;
+      for (const token of tokens) yield* texts(tokens, length - 1, prefix + token);
     }
 
     it.each([
-      ["letters, digits, separators and a variable", ["a", "1", ":", "@", "?", "#", "/", " ", "${H}"], 6, 20],
-      ["a port that is too long, brackets and a non-ASCII letter", ["a", "123", "45", ":", "@", "?", "[", "]", "é"], 5, 5],
-    ] as const)("refuses everything it refused, but the exception: %s", (_title, tokens, length, fewestExceptions) => {
-      let refusedBefore = 0;
-      let exceptions = 0;
-      for (const text of texts(tokens, length)) {
-        const now = appStackUrlCredentials(text);
-        const was = OLD_RULE.test(text);
-        if (was) refusedBefore += 1;
-        if (was && now === null) {
-          exceptions += 1;
-          expect(hasExceptionForm(text), text).toBe(true);
+      ["letters, digits, separators and a variable", ["a", "1", ":", "@", "?", "#", "/", " ", "${H}"], 6, 20, 0],
+      ["a port that is too long, brackets and a non-ASCII letter", ["a", "123", "45", ":", "@", "?", "[", "]", "é"], 5, 5, 0],
+      ["a user alone, a host, a port, a query: the shortest is seven tokens", ["a", "1", ":", "@", "?", "#", "${H}"], 7, 20, 20],
+    ] as const)(
+      "refuses everything it refused, but the exception: %s",
+      (_title, tokens, length, fewestExceptions, fewestUsersAlone) => {
+        let refusedBefore = 0;
+        let exceptions = 0;
+        let usersAlone = 0;
+        for (const text of texts(tokens, length)) {
+          const now = appStackUrlCredentials(text);
+          const was = OLD_RULE.test(text);
+          if (was) refusedBefore += 1;
+          if (now === "credentials") {
+            // "credentials" is what the old rule saw: the stored plan reading keeps that and nothing wider.
+            expect(was, text).toBe(true);
+          } else if (now === "credentials_behind_at") {
+            // What the old rule accepted and is refused now holds a ':' before an '@' (a user that holds an '@' before a password).
+            expect(text, text).toMatch(/:\/\/[^/\s]*:[^/\s]*@/);
+          } else if (was) {
+            exceptions += 1;
+            // What the old rule refused and is accepted now has the exception's form, with no user before the host.
+            expect(hasForm(text, EXCEPTION), text).toBe(true);
+          } else if (/:\/\/[^/\s]*:[^/\s]*@/.test(text) && hasForm(text, EXCEPTION_BEHIND_A_USER)) {
+            // A ':' before an '@' that the old rule did not refuse, and that is no password: a user alone, then the form.
+            usersAlone += 1;
+          }
         }
-        // What the old rule accepts and the scanner refuses is the user that holds an '@', and nothing else.
-        if (!was && now !== null) expect(now, text).toBe("credentials_behind_at");
-        // "credentials" is what the old rule saw: the stored plan reading keeps that and nothing wider.
-        if (now === "credentials") expect(was, text).toBe(true);
-      }
-      expect(refusedBefore).toBeGreaterThan(1000);
-      expect(exceptions).toBeGreaterThanOrEqual(fewestExceptions);
-    });
+        expect(refusedBefore).toBeGreaterThan(1000);
+        expect(exceptions).toBeGreaterThanOrEqual(fewestExceptions);
+        expect(usersAlone).toBeGreaterThanOrEqual(fewestUsersAlone);
+      },
+      120_000,
+    );
   });
 
   describe("in linear time", () => {
@@ -187,6 +237,10 @@ describe("appStackUrlCredentials (issue #110)", () => {
       ["brackets", `://${"[a]".repeat(SIZE / 3)}:1?x@y`],
       ["a very long query", `://h:1?${"a=b&".repeat(SIZE / 4)}@y`],
       ["many '?' and '#'", `://h:1${"?#".repeat(SIZE / 2)}@y`],
+      ["a very long user before a host and a query", `://${"a".repeat(SIZE)}@h:1?x@y`],
+      ["a user alone, then a query that is all '@'", `://u@h:1?${"@".repeat(SIZE)}`],
+      ["many users alone", `://${"u@".repeat(SIZE / 2)}h:1?x`],
+      ["many users alone and a ':' at the end", `://${"u@".repeat(SIZE / 2)}h:1?x:`],
       ["many colons in the query", `://h:1?${":".repeat(SIZE)}@y`],
       ["blanks", `://${" ".repeat(SIZE)}`],
     ];
@@ -212,9 +266,13 @@ describe("appStackStoredTextProblem: the reading of an approved plan already sto
     ["redis://:s3cret@cache:6379", "url_credentials", "url_credentials"],
     ["redis://u:pa?ss@host", "url_credentials", "url_credentials"],
     ["smtp://me@x.org:pw@mail:587 http://u:p@h", "url_credentials", "url_credentials"],
-    // The exception applies in both readings.
+    ["ssh://git@host:repo?ref=a@b", "url_credentials", null],
+    ["smtp://me@example.org:pa?ss@mail", "url_credentials", null],
+    // The exception, and the user alone before it, apply in both readings.
     ["redis://cache:6379?client=me@host", null, null],
     ["http://[::1]:8080?x@y", null, null],
+    ["postgres://app@db:5432?x=a@b", null, null],
+    ["https://user@host:8443?to=ops@example.com", null, null],
     // The other problems are the same in both.
     ["/var/run/docker.sock", "docker_socket", "docker_socket"],
     ["http://169.254.169.254/", "metadata_endpoint", "metadata_endpoint"],
@@ -229,7 +287,7 @@ describe("appStackStoredTextProblem: the reading of an approved plan already sto
     expect(appStackStoredTextProblem(text)).toBe(stored);
   });
 
-  it("refuses nothing the old rule accepted and everything it refused but the exception", () => {
+  it("refuses nothing the old rule accepted and everything it refused but the exception (a user alone before it too)", () => {
     for (const [text, wasBefore, now] of ROWS) {
       const stored = appStackStoredTextProblem(text) === "url_credentials";
       expect(stored, text).toBe(now === "credentials");

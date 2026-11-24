@@ -173,12 +173,17 @@ describe("ApprovedStackPlanSchema: refine rules", () => {
     const inEnvironment = (value: string): unknown => variant((_, __, app) => void ((app.environment[0] as { value: string }).value = value));
     const inArgv = (item: string): unknown => variant((_, __, app) => void (app.argv = ["serve", item]));
 
-    it.each(["redis://cache:6379?client=me@host", "http://[::1]:8080?x@y", "http://host:80#x@y"])("accepts %j, the exception", (address) => {
+    it.each(["redis://cache:6379?client=me@host", "http://[::1]:8080?x@y", "http://host:80#x@y", "postgres://app@db:5432?x=a@b"])("accepts %j, the exception", (address) => {
       expect(pathsOf(inEnvironment(address))).toEqual([]);
       expect(pathsOf(inArgv(`--url=${address}`))).toEqual([]);
     });
 
-    it.each(["smtp://me@example.org:password@mail:587", "http://a@b:80@c", "smtp://me@example.org:password@"])(
+    it.each([
+      "smtp://me@example.org:password@mail:587",
+      "http://a@b:80@c",
+      "smtp://me@example.org:password@",
+      "ssh://git@host:repo?ref=a@b",
+    ])(
       "still reads %j, a user that holds an '@': it was stored before the rule saw it",
       (address) => {
         expect(pathsOf(inEnvironment(address))).toEqual([]);

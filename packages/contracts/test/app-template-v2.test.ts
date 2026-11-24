@@ -405,6 +405,7 @@ describe("ApprovedStackPlanSchema: environment secrets", () => {
 
   it.each([
     ["an address with a query that holds the '@'", "redis://cache:6379?client=me@host", []],
+    ["a user alone, then a host, a port and a query that holds the '@'", "postgres://app@db:5432?x=a@b", []],
     ["a user that holds an '@', stored before the rule saw it", "smtp://me@example.org:password@", []],
     ["a password that holds a '?'", "redis://u:pa?ss@host", [at("0.pieces.0.literal")]],
     ["a password in the clear that ends the piece", "smtp://u:pw@", [at("0.pieces.0.literal")]],
