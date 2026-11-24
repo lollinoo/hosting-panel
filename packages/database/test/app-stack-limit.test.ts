@@ -12,11 +12,13 @@ import {
   eq,
   hostAllocations,
   hosts,
+  listResourceLimitsByOrganization,
   lockAppStackLimitUsage,
   organizations,
   platformInstallations,
   resourceQuotas,
   updateOrganizationAppStackLimitTransactional,
+  updateOrganizationResourceLimitsTransactional,
   type DatabaseClient,
 } from "../src/index.js";
 
@@ -239,5 +241,92 @@ describe("@hosting-panel/database — app stack limit and quota charge", () => {
     const source = readFileSync(fileURLToPath(new URL("../src/app-stack-limit.ts", import.meta.url)), "utf8");
     expect(source).toContain('.for("no key update")');
     expect(source).toContain('.for("update")');
+  });
+
+  // Issue #171: the administrator sets the processor and memory maxima of a customer's quota row.
+  describe("the processor and memory maxima of a customer (issue #171)", () => {
+    const limits = (organizationId: string, maxCpuMilli: number, maxMemoryBytes: number) => ({ organizationId, maxCpuMilli, maxMemoryBytes });
+
+    it("11. writes the two maxima of the quota row, answers the old ones and the use, and touches nothing else", async () => {
+      const org = await organization();
+      const rq = await quota(org, { maxCpuMilli: 2000, maxMemoryBytes: "1000000000", usedCpuMilli: 700, usedMemoryBytes: "300", usedServices: 3 });
+      expect(await updateOrganizationResourceLimitsTransactional(db(), limits(org.id, 6000, 8_589_934_592))).toEqual({
+        previousMaxCpuMilli: 2000,
+        previousMaxMemoryBytes: 1_000_000_000,
+        maxCpuMilli: 6000,
+        maxMemoryBytes: 8_589_934_592,
+        usedCpuMilli: 700,
+        usedMemoryBytes: 300,
+      });
+      expect(await quotaRow(rq)).toMatchObject({
+        maxCpuMilli: 6000,
+        maxMemoryBytes: "8589934592",
+        usedCpuMilli: 700,
+        usedMemoryBytes: "300",
+        usedServices: 3,
+        maxServices: 8,
+        maxSites: 10,
+        maxStorageBytes: "1000000000",
+      });
+    });
+
+    it("12. a maximum below the use is written as it is; the use is left alone", async () => {
+      const org = await organization();
+      const rq = await quota(org, { usedCpuMilli: 1500, usedMemoryBytes: "900000000" });
+      expect(await updateOrganizationResourceLimitsTransactional(db(), limits(org.id, 1, 1))).toMatchObject({
+        maxCpuMilli: 1,
+        maxMemoryBytes: 1,
+        usedCpuMilli: 1500,
+        usedMemoryBytes: 900_000_000,
+      });
+      expect(await quotaRow(rq)).toMatchObject({ maxCpuMilli: 1, maxMemoryBytes: "1", usedCpuMilli: 1500, usedMemoryBytes: "900000000" });
+    });
+
+    it("13. an unknown organization and an organization with no quota row give null, and no row is created", async () => {
+      const org = await organization();
+      expect(await updateOrganizationResourceLimitsTransactional(db(), limits("org_missing", 1000, 1000))).toBeNull();
+      expect(await updateOrganizationResourceLimitsTransactional(db(), limits(org.id, 1000, 1000))).toBeNull();
+      expect(await db().select().from(resourceQuotas).where(eq(resourceQuotas.organizationId, org.id))).toEqual([]);
+    });
+
+    it("14. of several quota rows the one with the lowest id is written, the one the charge takes", async () => {
+      const org = await organization();
+      const row = (id: string) =>
+        db().insert(resourceQuotas).values({
+          id, organizationId: org.id, hostAllocationId: org.allocation, maxSites: 10, maxServices: 8, maxCpuMilli: 2000,
+          maxMemoryBytes: "1000000000", maxStorageBytes: "1000000000",
+        });
+      await row("rq_asl_lo_b");
+      await row("rq_asl_lo_a");
+      await updateOrganizationResourceLimitsTransactional(db(), limits(org.id, 3000, 5_000_000_000));
+      expect(await quotaRow("rq_asl_lo_a")).toMatchObject({ maxCpuMilli: 3000, maxMemoryBytes: "5000000000" });
+      expect(await quotaRow("rq_asl_lo_b")).toMatchObject({ maxCpuMilli: 2000, maxMemoryBytes: "1000000000" });
+      expect((await listResourceLimitsByOrganization(db(), [org.id])).get(org.id)).toEqual({
+        maxCpuMilli: 3000,
+        maxMemoryBytes: 5_000_000_000,
+        usedCpuMilli: 0,
+        usedMemoryBytes: 0,
+      });
+    });
+
+    it("15. listResourceLimitsByOrganization reads many organizations in one query and leaves out those with no quota row", async () => {
+      const withRow = await organization();
+      const without = await organization();
+      await quota(withRow, { maxCpuMilli: 4000, maxMemoryBytes: "8589934592", usedCpuMilli: 250, usedMemoryBytes: "134217728" });
+      const found = await listResourceLimitsByOrganization(db(), [withRow.id, without.id, "org_missing"]);
+      expect([...found.keys()]).toEqual([withRow.id]);
+      expect(found.get(withRow.id)).toEqual({ maxCpuMilli: 4000, maxMemoryBytes: 8_589_934_592, usedCpuMilli: 250, usedMemoryBytes: 134_217_728 });
+      expect((await listResourceLimitsByOrganization(db(), [])).size).toBe(0);
+    });
+
+    it("16. the write takes the same two locks as the charge, in the same order: the organizations row, then the quota row", () => {
+      const source = readFileSync(fileURLToPath(new URL("../src/app-stack-limit.ts", import.meta.url)), "utf8");
+      const body = source.slice(source.indexOf("export async function updateOrganizationResourceLimitsTransactional"));
+      const organizationLock = body.indexOf('.for("no key update")');
+      const quotaLock = body.indexOf('.for("update")');
+      expect(organizationLock).toBeGreaterThan(-1);
+      expect(quotaLock).toBeGreaterThan(organizationLock);
+      expect(body.indexOf(".update(resourceQuotas)")).toBeGreaterThan(quotaLock);
+    });
   });
 });

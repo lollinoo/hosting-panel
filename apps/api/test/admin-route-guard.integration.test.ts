@@ -13,6 +13,7 @@ import {
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
@@ -291,6 +292,7 @@ describe("every administrator route refuses a customer before it does anything",
       ["GET", "/v1/admin/app-stacks/:stackId/components/:componentKey/logs"],
       ["POST", "/v1/admin/app-stacks/:stackId/components/:componentKey/terminal"],
       ["PATCH", "/v1/admin/organizations/:orgId/app-stack-limit"],
+      ["PATCH", "/v1/admin/organizations/:orgId/resource-limits"],
     ]) {
       expect(guarded()).toContainEqual({ method, path });
     }
@@ -330,6 +332,9 @@ describe("every administrator route refuses a customer before it does anything",
   }, SWEEP_TIMEOUT_MS);
 
   it("R202 5: a path parameter holding %00 still answers a customer 403 with one denied row", async () => {
+    // The sweep above has the member visit every guarded route in one minute, and a denied row is capped at 120 a
+    // minute per actor: with that many routes the last row of this test would be dropped. The cap is not what it pins.
+    (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
     const before = await snapshot();
     const failures: string[] = [];
     for (const [method, path] of [

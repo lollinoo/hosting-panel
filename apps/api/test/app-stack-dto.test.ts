@@ -8,6 +8,7 @@ import {
   findForbiddenPublicDtoKeys,
   type AppImageAllowlistEntry,
   type AppStackComponentHealth,
+  type AppTemplateSpec,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import type {
@@ -320,6 +321,42 @@ describe("appStackDetailDto", () => {
     expect(set.secretParameters).toEqual([
       { key: "app_secret", label: "Application secret", required: true, isSet: true, version: 2, setAt: rotated.toISOString() },
     ]);
+  });
+
+  it("lists a private value kept for the offered update after the installed ones, marked with that version (issue #193)", () => {
+    const rotated = new Date("2026-11-21T08:00:00.000Z");
+    const typed = (key: string, label: string, required: boolean) => ({ key, label, type: "secret" as const, required, customer: true as const });
+    // The offered version is a v2 one: it also has a secret the platform generates (the cast joins the v1 and v2 parameter shapes).
+    const offered = {
+      ...SPEC,
+      parameters: [
+        ...SPEC.parameters,
+        typed("mail_password", "Mail password", false),
+        typed("api_token", "API token", true),
+        { key: "session_key", label: "Session key", type: "secret", required: true, customer: false, generate: { kind: "base64", length: 32 } },
+      ],
+    } as AppTemplateSpec;
+    const upgrade = { templateVersionId: "atv_2", versionNumber: 2 };
+    // The installed version declares only app_secret; the application holds values of three more keys.
+    const secrets = [
+      { parameterKey: "app_secret", version: 1, rotatedAt: NOW },
+      { parameterKey: "mail_password", version: 1, rotatedAt: NOW },
+      { parameterKey: "mail_password", version: 2, rotatedAt: rotated },
+      { parameterKey: "session_key", version: 1, rotatedAt: NOW },
+    ];
+    const listed = appStackDetailDto(detailInput({ secrets, upgrade, upgradeSpec: offered }));
+    // Not api_token (no stored value) and not session_key (the offered version generates it).
+    expect(listed.secretParameters).toEqual([
+      { key: "app_secret", label: "Application secret", required: true, isSet: true, version: 1, setAt: NOW.toISOString() },
+      { key: "mail_password", label: "Mail password", required: false, isSet: true, version: 2, setAt: rotated.toISOString(), forUpgradeVersion: 2 },
+    ]);
+    expect(AppStackDetailDtoSchema.strict().parse(listed)).toEqual(listed);
+    // A key the installed version declares is listed once, as its own; with no update on offer nothing more is listed.
+    const installedHas = appStackDetailDto(detailInput({ secrets, upgrade, upgradeSpec: SPEC }));
+    expect(installedHas.secretParameters.map((row) => row.key)).toEqual(["app_secret"]);
+    for (const none of [{ secrets }, { secrets, upgradeSpec: offered }, { secrets, upgrade }]) {
+      expect(appStackDetailDto(detailInput(none)).secretParameters.map((row) => row.key)).toEqual(["app_secret"]);
+    }
   });
 
   it("says when the saved addresses and options are not those the last published route file was made from (ADR-0037)", () => {

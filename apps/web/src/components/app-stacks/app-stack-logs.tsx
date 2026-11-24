@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { AppStackComponentLogsDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -29,25 +29,32 @@ export function AppStackLogs({
   const [lines, setLines] = useState<Lines | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // The list stays usable while a read is on its way: an answer is shown only under the component it was asked for.
+  const selected = useRef(key);
+  const newest = useRef(0);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
 
   async function load() {
+    const read = ++newest.current;
     setLoading(true);
     setError(null);
     try {
       const base = basePath ?? `/api/bff/orgs/${orgId}/app-stacks/${stackId}`;
       const res = await fetch(`${base}/components/${encodeURIComponent(key)}/logs?tail=${APP_STACK_LOG_TAIL}`, { cache: "no-store" });
       const body = await res.json().catch(() => null);
-      if (res.ok && Array.isArray(body?.data?.lines)) setLines([...(body.data.lines as Lines)].reverse());
-      else setError(res.status === 503 ? t.unavailable : res.status === 404 ? t.notFound : res.status === 429 ? t.busy : t.error);
+      const current = selected.current === key;
+      if (res.ok && Array.isArray(body?.data?.lines)) {
+        if (current && body.data.componentKey === key) setLines([...(body.data.lines as Lines)].reverse());
+      } else if (current) setError(res.status === 503 ? t.unavailable : res.status === 404 ? t.notFound : res.status === 429 ? t.busy : t.error);
     } catch {
-      setError(t.error);
+      if (selected.current === key) setError(t.error);
     } finally {
-      setLoading(false);
+      if (newest.current === read) setLoading(false);
     }
   }
 
   function choose(next: string) {
+    selected.current = next;
     setKey(next);
     setLines(null);
     setError(null);

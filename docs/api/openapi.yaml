@@ -2100,9 +2100,17 @@ paths:
       description: >-
         Newest first: by `submittedAt` descending, then by `id` descending. `meta.total` counts every
         operation of the organization, not the page. The cursor is the `id` of the last operation of
-        the previous page; an unknown cursor gives an empty page. For a caller who may not read
-        applications (`app.read`), the operations of applications (`resourceType` `stack`) are left
-        out of the page and of `meta.total`, and a cursor naming one is an unknown cursor.
+        the previous page; an unknown cursor gives an empty page. Beyond `operation.read`, an
+        operation is read by a caller who may read the resource it is about: `site` and `service`
+        need `site.read` on that site (a service on the site it belongs to), `stack` needs
+        `app.read` on that application, and `host`, `allocation`, `quota` and `domain` need
+        nothing more. A caller who holds the permission for the whole organization reads every
+        operation of that type, one of a deleted site too, except those of a resource a denial
+        refuses; a caller who does not reads those of the resources they were granted. Once a site
+        is deleted, a grant or a denial on it decides nothing more, so its operations and those of
+        its services are read only with the permission for the whole organization. What the
+        caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
+        an unknown cursor.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -2138,8 +2146,8 @@ paths:
       operationId: getOperation
       summary: Retrieve specific operation timeline and progress (operation.read)
       description: >-
-        For a caller who may not read applications (`app.read`), an operation of an application
-        (`resourceType` `stack`) answers `404 NOT_FOUND` with the body of an unknown operation.
+        An operation the caller may not read (see the list route: the permission on the site or
+        application it is about) answers `404 NOT_FOUND` with the body of an unknown operation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - in: path
@@ -4715,6 +4723,46 @@ paths:
           description: Customer not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/organizations/{orgId}/resource-limits:
+    patch:
+      tags: [Admin Sites]
+      operationId: adminUpdateOrganizationResourceLimits
+      summary: Set the processor and memory maxima the customer's applications are charged against (server administrator only; audited as admin.customer.resource_limits)
+      description: >-
+        Both maxima are required. A maximum below the use is stored and keeps the running applications; only
+        a new charge that raises the use past it is refused (`QUOTA_EXCEEDED`). The maxima start at the size of
+        the server when the customer gets it and do not follow a server that is resized later. A customer with no
+        quota row, and the platform-ops organization, answer `NOT_FOUND`; no row is created.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrganizationResourceLimitsInput"
+      responses:
+        "200":
+          description: The maxima now in force and the use charged against them
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/OrganizationResourceLimitsDto"
+        "400":
+          description: Invalid maxima (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Customer not found, or it has no quota row (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/site-templates:
     get:
       tags: [Site Templates]
@@ -6398,7 +6446,14 @@ paths:
         answer says only that a value is set, its version and when. Nothing is queued: the next deploy uses it. A key
         that is not a secret of the application is refused (`VALIDATION_ERROR`, `details[0].field: parameterKey`,
         `details[0].reason: STACK_PARAMETER_INVALID`); a secret the template declares `customer: false` is answered
-        exactly like an unknown key, so the answer does not reveal that it exists. A secret the application reads from
+        exactly like an unknown key, so the answer does not reveal that it exists. The secrets of the application are
+        those of its installed version the customer writes and, while an update is offered (`upgrade` of the detail),
+        those of the offered version that the installed version does not declare at all and whose value the
+        application keeps (an upgrade taken back before create leaves one; the detail lists it with
+        `forUpgradeVersion`): such a value is replaced under the rules of the offered version, stored as the next
+        version, and the next review of that update pins it. A key with no stored value, one the offered version
+        lacks or declares `customer: false`, and one the installed version declares as generated are refused as
+        above. A secret the application reads from
         a component's environment (`HCP-STACK/v2`) holds at most 4096 bytes of UTF-8; a longer value is refused
         (`VALIDATION_ERROR`, `details[0].field: value`, `details[0].reason: value_too_long`,
         `details[0].limit: environment`) and nothing is stored. A secret delivered as a file holds at most 24576 bytes
@@ -11299,7 +11354,7 @@ components:
           type: array
           items:
             type: object
-            required: [organizationId, name, ownerEmail, maxSites, siteCount]
+            required: [organizationId, name, ownerEmail, maxSites, siteCount, maxAppStacks, appStackCount, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
             properties:
               organizationId:
                 type: string
@@ -11316,6 +11371,35 @@ components:
                 type: integer
                 minimum: 0
                 description: Sites the customer holds now, whatever their status; the number the limit is checked against
+              maxAppStacks:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The customer's limit of multi-service applications; `null` means unlimited
+              appStackCount:
+                type: integer
+                minimum: 0
+                description: Applications the customer holds now, deleted ones not counted; the number the limit is checked against
+              maxCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor maximum the customer's applications are charged against, in thousandths of a core; `null` when the customer has no quota row
+              maxMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory maximum the customer's applications are charged against, in bytes; `null` when the customer has no quota row
+              usedCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor already charged to the customer's applications, in thousandths of a core; `null` when the customer has no quota row
+              usedMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory already charged to the customer's applications, in bytes; `null` when the customer has no quota row
 
     AddSiteDomainInput:
       type: object
@@ -13272,6 +13356,45 @@ components:
           minimum: 0
           description: Applications the customer holds now that are not deleted
 
+    UpdateOrganizationResourceLimitsInput:
+      type: object
+      additionalProperties: false
+      required: [maxCpuMilli, maxMemoryBytes]
+      properties:
+        maxCpuMilli:
+          type: integer
+          minimum: 1
+          maximum: 1024000
+          description: The processor maximum, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 1
+          maximum: 4398046511104
+          description: The memory maximum, in bytes
+
+    OrganizationResourceLimitsDto:
+      type: object
+      required: [organizationId, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
+      properties:
+        organizationId:
+          type: string
+        maxCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor maximum now in force, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory maximum now in force, in bytes
+        usedCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor already charged, in thousandths of a core
+        usedMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory already charged, in bytes
+
     SiteTemplateParameterValue:
       description: The value of a template parameter; its type follows the parameter (`enum`, `string` and `size` are strings, `integer` an integer, `boolean` a boolean)
       oneOf:
@@ -14950,7 +15073,10 @@ components:
                       - type: boolean
             secretParameters:
               type: array
-              description: Whether each secret is set, never its value
+              description: >-
+                Whether each secret is set, never its value. After the secrets of the installed version come those
+                the application keeps for the offered update (`upgrade`) that the installed version does not declare
+                (issue #193), each with `forUpgradeVersion`
               items:
                 type: object
                 required: [key, label, required, isSet, version, setAt]
@@ -14971,6 +15097,12 @@ components:
                     type: string
                     format: date-time
                     nullable: true
+                  forUpgradeVersion:
+                    type: integer
+                    minimum: 1
+                    description: >-
+                      Only on a value kept for the offered update: the number of the version it is kept for. A value
+                      the installed version declares has no such field
             volumes:
               type: array
               description: >-

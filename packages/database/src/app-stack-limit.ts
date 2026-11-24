@@ -94,6 +94,82 @@ export async function updateOrganizationAppStackLimitTransactional(
   });
 }
 
+/** The processor and memory maxima of a customer's quota row and what is in use (memory in bytes, as numbers). */
+export interface ResourceLimitsUsage {
+  readonly maxCpuMilli: number;
+  readonly maxMemoryBytes: number;
+  readonly usedCpuMilli: number;
+  readonly usedMemoryBytes: number;
+}
+
+/**
+ * Per organization, for read models, the maxima and the use of its quota row (the lowest id when there are several, the
+ * row the charge takes); organizations without a quota row are left out. One query for all of them.
+ */
+export async function listResourceLimitsByOrganization(
+  db: DatabaseExecutor,
+  organizationIds: readonly string[],
+): Promise<Map<string, ResourceLimitsUsage>> {
+  const limits = new Map<string, ResourceLimitsUsage>();
+  if (organizationIds.length === 0) return limits;
+  const rows = await db
+    .select()
+    .from(resourceQuotas)
+    .where(inArray(resourceQuotas.organizationId, [...organizationIds]))
+    .orderBy(asc(resourceQuotas.id));
+  for (const row of rows) {
+    if (limits.has(row.organizationId)) continue;
+    limits.set(row.organizationId, {
+      maxCpuMilli: row.maxCpuMilli,
+      maxMemoryBytes: Number(row.maxMemoryBytes),
+      usedCpuMilli: row.usedCpuMilli,
+      usedMemoryBytes: Number(row.usedMemoryBytes),
+    });
+  }
+  return limits;
+}
+
+/**
+ * Own transaction (a savepoint when nested): sets max_cpu_milli and max_memory_bytes of the customer's quota row (the
+ * lowest id when there are several, the row the charge takes). It takes the charge's locks in the charge's order, the
+ * organizations row FOR NO KEY UPDATE and then the quota row FOR UPDATE, so a write waits for a charge in flight and a
+ * charge sees the new maxima whole. A maximum below the use is written as it is: it refuses new charges and releases
+ * nothing. Never creates the row: an unknown organization and one with no quota row give null.
+ */
+export async function updateOrganizationResourceLimitsTransactional(
+  db: HostingPanelDatabase,
+  input: { readonly organizationId: string; readonly maxCpuMilli: number; readonly maxMemoryBytes: number },
+): Promise<(ResourceLimitsUsage & { previousMaxCpuMilli: number; previousMaxMemoryBytes: number }) | null> {
+  return db.transaction(async (tx) => {
+    const [org] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, input.organizationId))
+      .for("no key update");
+    if (!org) return null;
+    const [quota] = await tx
+      .select()
+      .from(resourceQuotas)
+      .where(eq(resourceQuotas.organizationId, input.organizationId))
+      .orderBy(asc(resourceQuotas.id))
+      .limit(1)
+      .for("update");
+    if (!quota) return null;
+    await tx
+      .update(resourceQuotas)
+      .set({ maxCpuMilli: input.maxCpuMilli, maxMemoryBytes: String(input.maxMemoryBytes), updatedAt: new Date() })
+      .where(eq(resourceQuotas.id, quota.id));
+    return {
+      previousMaxCpuMilli: quota.maxCpuMilli,
+      previousMaxMemoryBytes: Number(quota.maxMemoryBytes),
+      maxCpuMilli: input.maxCpuMilli,
+      maxMemoryBytes: input.maxMemoryBytes,
+      usedCpuMilli: quota.usedCpuMilli,
+      usedMemoryBytes: Number(quota.usedMemoryBytes),
+    };
+  });
+}
+
 /**
  * Inside the stack writer's transaction, after the stack row lock: applies next − previous to the organization's
  * resource_quotas row (FOR UPDATE), refusing a positive delta of processor or memory that would pass its maximum. The
