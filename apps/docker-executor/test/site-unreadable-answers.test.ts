@@ -23,8 +23,8 @@ import { ExecutorIpcClientError, SignedDockerExecutorIpcClient } from "../src/in
 
 // Issue #182: an answer the client cannot read after a site's change was sent is a lost answer, as it is for the
 // changes of an application (#173). The reads and the changes kept as they are fail as an ordinary error.
-// Issue #202 adds the manual certificates' putVersion and publish: the apply parks as unknown and the next converge
-// ends the version (the API's tls-apply tests).
+// Issue #202 adds the manual certificates' putVersion and publish and the backups' panelStart, archive and restore: each
+// has an end, shown in the API's tests, for the unknown outcome it now gives.
 
 const SECRET = "0123456789abcdef0123456789abcdef-site-unreadable";
 const SIGNING_KEY: IpcSigningKey = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: SECRET };
@@ -123,12 +123,12 @@ const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   start: "failed",
   status: "failed",
   forget: "failed",
-  restore: "failed",
-  archive: "failed",
+  restore: "lost",
+  archive: "lost",
   readArchive: "failed",
   discardArchive: "failed",
   settle: "failed",
-  panelStart: "failed",
+  panelStart: "lost",
   siteState: "failed",
   stackStart: "lost",
   stackRestore: "lost",
@@ -216,6 +216,9 @@ describe("an answer the client cannot read after a site's change was sent", () =
     expect(CHANGES.map(([name]) => name)).toEqual([
       "sendTestMail",
       "backups localInit",
+      "backups restore",
+      "backups archive",
+      "backups panelStart",
       "manualTls putVersion",
       "manualTls publish",
       "siteFiles write",
@@ -275,8 +278,9 @@ describe("an answer the client cannot read after a site's change was sent", () =
       ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "failed").map(backupCall),
       ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "failed").map(manualTlsCall),
     ];
-    // 4 reads of the files call, 11 backups actions, 3 of the manual certificates (gc, inventory, probe).
-    expect(others).toHaveLength(4 + 11 + 3);
+    // 4 reads of the files call, 8 backups actions (test, start, status, forget, readArchive, discardArchive, settle,
+    // siteState), 3 of the manual certificates (gc, inventory, probe).
+    expect(others).toHaveLength(4 + 8 + 3);
     const seen = await (await answering())(others, UNREADABLE);
     expect(seen.filter(([, , v, n]) => v.startsWith("OPERATION_AMBIGUOUS") || v === "quotes the body" || n !== 1)).toEqual([]);
   });

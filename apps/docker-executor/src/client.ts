@@ -276,25 +276,23 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // Writes a marker and probes the volume. No test result is recorded, the API answers with its existing "connectivity
   // test timed out" error, and running the set-up again is safe (ADR-0032).
   localInit: "change",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
+  // Kept for now (#202): the WordPress update recovers its pre-update copy with no bound on the status read, so an unknown
+  // start there would hold the site's lock until `hp-break-glass unlock`. The other callers are bounded.
   start: "kept",
   status: "read",
   // A failed forget and a lost one end the same way for the retention: it is tried again the next night.
   forget: "kept",
-  // See #202: the restore settles through a call that repeats (#199).
-  restore: "kept",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
-  archive: "kept",
+  // A lost answer parks the restore; its recovery only reads (`settle`) and the bound of #199 or the deadline ends it (#202).
+  restore: "change",
+  // A lost answer parks the download; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
+  archive: "change",
   readArchive: "read",
   // Best effort: the caller ignores every failure, and the executor drops an archive nobody collects.
   discardArchive: "kept",
   // The restore recovery's own settling call: any failure leaves the restore pending, and the next pass asks again.
   settle: "kept",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
-  panelStart: "kept",
+  // A lost answer parks the nightly panel copy; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
+  panelStart: "change",
   siteState: "read",
   // The backup jobs of an application (ADR-0038).
   stackStart: "change",
@@ -870,12 +868,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
 
   /**
    * A call of the closed list of changes (an application's: ADR-0035, ADR-0038, ADR-0042; a site's, a service's and
-   * the test mail: #182; the manual certificates' put and publish: #202), whose request may have changed the server once
-   * sent. An answer that cannot be read (a 2xx that fails the schema, an empty body included; a body that is not JSON; a
-   * 5xx without the executor's error envelope) is a lost one (`ambiguousOutcome`): the caller handles it as a lost
-   * connection and never sends the change again by itself. The outbox settles it from a read; the site provisioner fails
-   * its operation and leaves the site degraded. A refusal with the envelope, whatever its status, and a 4xx stay
-   * refusals. No `timeoutMs` is the client's default wait.
+   * the test mail: #182; the manual certificates' put and publish and the backups' restore, archive and panel copy:
+   * #202), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that fails the
+   * schema, an empty body included; a body that is not JSON; a 5xx without the executor's error envelope) is a lost one
+   * (`ambiguousOutcome`): the caller handles it as a lost connection and never sends the change again by itself. The
+   * outbox settles it from a read; the site provisioner fails its operation and leaves the site degraded. A refusal with
+   * the envelope, whatever its status, and a 4xx stay refusals. No `timeoutMs` is the client's default wait.
    */
   private async sendChange<S extends z.ZodTypeAny>(
     path: string,

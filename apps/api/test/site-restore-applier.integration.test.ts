@@ -68,6 +68,7 @@ import {
 import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
+import { UNREADABLE_BODY, startUnreadableExecutor, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 import { WORDPRESS_API_SITE_TYPE } from "../src/site-types/wordpress.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, type ControlPlaneRuntimeConfig } from "../src/tokens.js";
 
@@ -1779,6 +1780,163 @@ describe("site restore and download applier (M3b)", () => {
         await expectClosed(opId, backupId);
         expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 360, failure: "past_deadline" });
       });
+    });
+  });
+
+  // Issue #202: the executor starts the restore or the archive and its answer cannot be read. The calls go through the
+  // real client to a server that runs the simulator and answers garbage, so the error the API sees is the client's own.
+  describe("a restore or an archive whose start answer cannot be read (issue #202)", () => {
+    const coded = (code: string) => Object.assign(new Error(`executor said ${code}`), { code });
+    const clock = { t: Date.now() };
+    const callsOf = (opId: string) => executorScript.calls.filter((c) => "jobId" in c && c.jobId === opId).map((c) => c.action);
+    const opRow = async (id: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
+    const restoreOf = async (backupId: string) =>
+      (
+        await dbClient.db
+          .select({ status: siteBackups.restoreStatus, problem: siteBackups.restoreProblem })
+          .from(siteBackups)
+          .where(eq(siteBackups.id, backupId))
+      )[0]!;
+    const archiveOf = async (backupId: string) =>
+      (
+        await dbClient.db
+          .select({ status: siteBackups.archiveStatus, problem: siteBackups.archiveProblem, readyUntil: siteBackups.archiveReadyUntil })
+          .from(siteBackups)
+          .where(eq(siteBackups.id, backupId))
+      )[0]!;
+    const unconfirmed = (id: string) =>
+      dbClient.db
+        .select()
+        .from(auditEvents)
+        .where(and(eq(auditEvents.targetId, id), eq(auditEvents.action, RECOVERY_UNCONFIRMED_AUDIT_ACTION)));
+    const worker = () => {
+      app.outboxWorker.recoveryReads = new RecoveryReadBound(() => clock.t);
+      return app.outboxWorker;
+    };
+    let executor: UnreadableExecutor;
+    let direct: typeof sim.backups;
+    beforeEach(async () => {
+      direct = sim.backups;
+      executor = await startUnreadableExecutor(
+        sim,
+        (path, body) => path === "/v1/backups" && (body["action"] === "restore" || body["action"] === "archive"),
+      );
+      const { client } = executor;
+      sim.backups = ((req: BackupsIpcRequest) => client.backups(req)) as typeof sim.backups;
+    });
+    afterEach(async () => {
+      sim.backups = direct;
+      await executor.stop();
+    });
+
+    /** The restore ran at the executor, its answer was lost: the operation is parked as unknown, the row still running. */
+    async function restoreParked(): Promise<{ opId: string; backupId: string }> {
+      const { backupId } = await seedSucceededBackup();
+      const { operationId: opId } = await enqueueRestore(backupId);
+      expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+      expect(await opRow(opId)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await restoreOf(backupId)).toEqual({ status: "running", problem: null });
+      expect(callsOf(opId)).toEqual(["restore"]);
+      expect(executor.garbled()).toBe(1);
+      return { opId, backupId };
+    }
+
+    it("a restore: the operation is parked, the settle that follows reads it succeeded, and the restore is sent once", async () => {
+      const { opId, backupId } = await restoreParked();
+      expect(await newAudits().then((a) => a.filter((r) => r.action === "site.backups.restore.finished"))).toEqual([]);
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+
+      expect(await opRow(opId)).toMatchObject({ status: "succeeded", errorCode: null });
+      expect(await restoreOf(backupId)).toEqual({ status: "succeeded", problem: null });
+      expect((await newAudits()).filter((a) => a.action === "site.backups.restore.finished")).toHaveLength(1);
+      expect(callsOf(opId)).toEqual(["restore", "settle"]);
+      expect(JSON.stringify(await dbClient.db.select().from(operations))).not.toContain(UNREADABLE_BODY);
+    });
+
+    it("a restore: a job the executor does not know ends interrupted, and nothing is sent again", async () => {
+      const { opId, backupId } = await restoreParked();
+      executorScript.setStatusSequence(opId, [{ jobId: opId, state: "unknown", failure: null, snapshot: null }]);
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await restoreOf(backupId)).toEqual({ status: "failed", problem: "interrupted" });
+      expect(callsOf(opId)).toEqual(["restore", "settle"]);
+    });
+
+    it("a restore: a settle that keeps failing is closed by the bound, the lock is released, and the restore is not sent again", async () => {
+      const { opId, backupId } = await restoreParked();
+      const w = worker();
+      executorScript.setStatusSequence(opId, [coded("INTERNAL_ERROR")]);
+      await w.recoverUnknownOperations();
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+      await w.recoverUnknownOperations();
+      expect((await opRow(opId)).status).toBe("unknown");
+      await expect(enqueueDownload(backupId)).rejects.toThrow();
+
+      clock.t += 1;
+      await w.recoverUnknownOperations();
+
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+      expect(await restoreOf(backupId)).toEqual({ status: "failed", problem: "outcome_unconfirmed" });
+      expect(await unconfirmed(opId)).toHaveLength(1);
+      expect((await newAudits()).filter((a) => a.action === "site.backups.restore.finished")).toEqual([]);
+      expect(callsOf(opId)).toEqual(["restore", "settle", "settle", "settle"]);
+      await expect(enqueueDownload(backupId)).resolves.toMatchObject({ operationId: expect.any(String) });
+    });
+
+    /** The archive was prepared at the executor, its answer was lost: parked as unknown, the row still preparing. */
+    async function archiveParked(): Promise<{ opId: string; backupId: string }> {
+      const { backupId } = await seedSucceededBackup();
+      const { operationId: opId } = await enqueueDownload(backupId);
+      expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+      expect(await opRow(opId)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect((await archiveOf(backupId)).status).toBe("preparing");
+      expect(callsOf(opId)).toEqual(["archive"]);
+      expect(executor.garbled()).toBe(1);
+      return { opId, backupId };
+    }
+
+    it("an archive: the operation is parked, the status that follows reads it ready, and the archive is sent once", async () => {
+      const { opId, backupId } = await archiveParked();
+
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+
+      expect(await opRow(opId)).toMatchObject({ status: "succeeded", errorCode: null });
+      expect(await archiveOf(backupId)).toMatchObject({ status: "ready", problem: null, readyUntil: expect.any(Date) });
+      expect(callsOf(opId)).toEqual(["archive", "status"]);
+    });
+
+    it("an archive: a job the executor does not know ends interrupted, and nothing is sent again", async () => {
+      const { opId, backupId } = await archiveParked();
+      sim.backupState.expireArchives();
+      sim.backupState.simulateRestart();
+
+      await app.outboxWorker.recoverUnknownOperations();
+
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await archiveOf(backupId)).toEqual({ status: "failed", problem: "interrupted", readyUntil: null });
+      expect(callsOf(opId)).toEqual(["archive", "status"]);
+    });
+
+    it("an archive: a status that keeps failing is closed by the bound, the lock is released, and the archive is not sent again", async () => {
+      const { opId, backupId } = await archiveParked();
+      const w = worker();
+      executorScript.setStatusSequence(opId, [coded("INTERNAL_ERROR")]);
+      await w.recoverUnknownOperations();
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+      await w.recoverUnknownOperations();
+      expect((await opRow(opId)).status).toBe("unknown");
+
+      clock.t += 1;
+      await w.recoverUnknownOperations();
+
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+      expect(await archiveOf(backupId)).toEqual({ status: "failed", problem: "interrupted", readyUntil: null });
+      expect(await unconfirmed(opId)).toHaveLength(1);
+      expect(callsOf(opId)).toEqual(["archive", "status", "status", "status"]);
+      await expect(enqueueDownload(backupId)).resolves.toMatchObject({ operationId: expect.any(String) });
     });
   });
 
