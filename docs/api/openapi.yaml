@@ -5643,10 +5643,12 @@ paths:
         "409":
           description: >-
             Refused (`RESOURCE_LOCKED`, `details[0].reason`): `site_changing` (the application is being
-            installed, started, stopped, updated or deleted, or has an operation running), `container_down`
-            (the application is a draft or stopped, or the component's container is gone), `site_busy` (a
-            session is already open in this component) or `server_full` (four sessions are open on the
-            server). The first two are answered before the code is checked, so they spend no code
+            installed, started, stopped, updated or deleted, or has an operation running), `task_running`
+            (a run of a task of the application holds it: the terminal opens when the run ends, at its time
+            limit at the latest), `container_down` (the application is a draft or stopped, or the
+            component's container is gone), `site_busy` (a session is already open in this component) or
+            `server_full` (four sessions are open on the server). The first three are answered before the
+            code is checked, so they spend no code
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
