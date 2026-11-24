@@ -11,7 +11,9 @@ import {
   type AppStackLinkDto,
   type AppStackLinksDto,
   type AppStackTaskDto,
+  type AppStackTasksDto,
   type AppStackTaskRunDto,
+  type AppStackTaskSchedule,
 } from "@hosting-panel/contracts";
 
 const loc = vi.hoisted(() => ({ value: "en" as "en" | "it" }));
@@ -1621,7 +1623,7 @@ describe("scheduled tasks", () => {
       outputTruncated: false,
     },
   ];
-  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS };
+  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS, run: { allowed: true, reason: null } as AppStackTasksDto["run"] };
   const local = (hour: number, locale: string) => {
     const d = new Date();
     d.setUTCHours(hour, 0, 0, 0);
@@ -1629,14 +1631,14 @@ describe("scheduled tasks", () => {
   };
 
   it("the page shows the section after the logs only when the installed version has tasks", async () => {
-    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS }) });
+    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
     const h = await page();
     const s = en.apps.detail.section;
     expect(h2s(h)).toEqual([s.components, s.logs, s.tasks, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(h).toContain(en.apps.tasks.runNow);
-    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [] }) });
+    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
     expect(h2s(await page())).not.toContain(s.tasks);
   });
 
@@ -1654,11 +1656,15 @@ describe("scheduled tasks", () => {
     const t = en.apps.tasks.schedule;
     expect(appStackTaskScheduleText(en, { frequency: "never" }, "en")).toBe(t.never);
     expect(appStackTaskScheduleText(en, { frequency: "hourly" }, "en")).toBe(t.hourly);
-    expect(appStackTaskScheduleText(en, { frequency: "daily", hourUtc: 23 }, "en")).toBe(format(t.daily, { utc: "23:00", local: local(23, "en") }));
-    expect(appStackTaskScheduleText(itMsgs, { frequency: "weekly", weekday: 7, hourUtc: 3 }, "it")).toBe(
-      format(itMsgs.apps.tasks.schedule.weekly, { day: "domenica", utc: "03:00", local: local(3, "it") }),
+    // In UTC itself the local day and hour are the UTC ones (the zone is passed, never the global one changed).
+    const utc = { now: new Date("2026-11-24T10:00:00.000Z"), timeZone: "UTC" };
+    const hourInUtc = (hour: number) =>
+      new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 10, 24, hour)));
+    expect(appStackTaskScheduleText(en, { frequency: "daily", hourUtc: 23 }, "en", utc)).toBe(format(t.daily, { utc: "23:00", local: hourInUtc(23) }));
+    expect(appStackTaskScheduleText(itMsgs, { frequency: "weekly", weekday: 7, hourUtc: 3 }, "it", utc)).toBe(
+      format(itMsgs.apps.tasks.schedule.weekly, { day: "domenica", utc: "03:00", localDay: "domenica", local: "03:00" }),
     );
-    expect(appStackTaskScheduleText(en, { frequency: "weekly", weekday: 1, hourUtc: 0 }, "en")).toContain("Monday");
+    expect(appStackTaskScheduleText(en, { frequency: "weekly", weekday: 1, hourUtc: 0 }, "en", utc)).toContain("Monday");
     // The form's choice is sent with the fields its frequency uses, and no other.
     expect(appStackTaskScheduleOf("never", 5, 2)).toEqual({ frequency: "never" });
     expect(appStackTaskScheduleOf("hourly", 5, 2)).toEqual({ frequency: "hourly" });
@@ -1666,11 +1672,47 @@ describe("scheduled tasks", () => {
     expect(appStackTaskScheduleOf("weekly", 5, 2)).toEqual({ frequency: "weekly", weekday: 2, hourUtc: 5 });
   });
 
+  it("names the local day beside the local hour, both read from the next time it runs (issue #159)", () => {
+    const words = (text: string) => text.replace(/\s/g, " ");
+    const at = (schedule: AppStackTaskSchedule, m: Messages, locale: string, timeZone: string, now = "2026-11-24T10:00:00.000Z") =>
+      words(appStackTaskScheduleText(m, schedule, locale, { now: new Date(now), timeZone }));
+    const weekly = (weekday: number, hourUtc: number): AppStackTaskSchedule => ({ frequency: "weekly", weekday, hourUtc });
+    const sentence = (day: string, utc: string, localDay: string, local: string) =>
+      format(itMsgs.apps.tasks.schedule.weekly, { day, utc, localDay, local });
+    // Ahead of UTC across midnight: Monday 23:00 UTC is Tuesday in Athens (UTC+2 in winter), and 04:30 Tuesday in India.
+    expect(at(weekly(1, 23), itMsgs, "it", "Europe/Athens")).toBe(sentence("lunedì", "23:00", "martedì", "01:00"));
+    expect(at(weekly(1, 23), itMsgs, "it", "Asia/Kolkata")).toBe(sentence("lunedì", "23:00", "martedì", "04:30"));
+    expect(at(weekly(1, 23), en, "en", "Europe/Athens")).toBe(
+      format(en.apps.tasks.schedule.weekly, { day: "Monday", utc: "23:00", localDay: "Tuesday", local: "01:00 AM" }),
+    );
+    // Behind UTC across midnight: Monday 03:00 UTC is still Sunday evening in New York (UTC-5 in winter).
+    expect(at(weekly(1, 3), itMsgs, "it", "America/New_York")).toBe(sentence("lunedì", "03:00", "domenica", "22:00"));
+    expect(at(weekly(7, 3), itMsgs, "it", "America/New_York")).toBe(sentence("domenica", "03:00", "sabato", "22:00"));
+    // Same day: both days are still written, so the sentence has one form.
+    expect(at(weekly(1, 3), itMsgs, "it", "Europe/Athens")).toBe(sentence("lunedì", "03:00", "lunedì", "05:00"));
+    // The hour belongs to the time it runs, not to today: Rome changes its clock on 25 October 2026, between now and then.
+    expect(at(weekly(1, 23), itMsgs, "it", "Europe/Rome", "2026-10-20T10:00:00.000Z")).toBe(sentence("lunedì", "23:00", "martedì", "00:00"));
+    expect(at({ frequency: "daily", hourUtc: 23 }, itMsgs, "it", "Europe/Rome", "2026-10-26T10:00:00.000Z")).toBe(
+      format(itMsgs.apps.tasks.schedule.daily, { utc: "23:00", local: "00:00" }),
+    );
+    // Neither "never" nor "hourly" names a day or an hour.
+    expect(at({ frequency: "never" }, itMsgs, "it", "Europe/Athens")).toBe(itMsgs.apps.tasks.schedule.never);
+    expect(at({ frequency: "hourly" }, itMsgs, "it", "Europe/Athens")).toBe(itMsgs.apps.tasks.schedule.hourly);
+    // The sentences take the local day in both languages, and the form says its day is a UTC day.
+    for (const m of [en, itMsgs]) expect(m.apps.tasks.schedule.weekly).toContain("{localDay}");
+    for (const m of [en, itMsgs]) {
+      expect(m.apps.tasks.schedule.weekday).toContain("UTC");
+      const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
+      expect(html(callHooks(AppStackTasks, props, m, editing).out, m)).toContain(`>${m.apps.tasks.schedule.weekday}</label>`);
+    }
+  });
+
   it("each task shows its name, its schedule, the skipped time and how the last run went", () => {
     const h = html(callHooks(AppStackTasks, props).out);
     expect(h).toContain(en.apps.tasks.intro);
     expect(h).toMatch(/<h3[^>]*>Save now<\/h3>/);
-    expect(h).toContain(format(en.apps.tasks.schedule.weekly, { day: "Sunday", utc: "03:00", local: local(3, "en") }));
+    expect(h).toContain(appStackTaskScheduleText(en, TASKS[0]!.schedule, "en"));
+    expect(h).toContain("every Sunday at 03:00 UTC (");
     expect(h).toContain(en.apps.tasks.schedule.never);
     expect(h).toContain(en.apps.tasks.status.failed);
     expect(h).toContain(en.apps.tasks.trigger.schedule);
@@ -1680,6 +1722,40 @@ describe("scheduled tasks", () => {
     expect(buttons(callHooks(AppStackTasks, props).out, en.apps.tasks.runNow)).toHaveLength(2);
     // The component the task belongs to is not named to the customer.
     expect(h).not.toMatch(/cache|exit|srun_/);
+  });
+
+  it("«Run now» is off, with the reason the run route would give, when a run cannot be asked now (issue #156)", async () => {
+    const off = (reason: NonNullable<AppStackTasksDto["run"]["reason"]>, m: Messages = en, initial: AppStackTaskDto[] = TASKS) =>
+      callHooks(AppStackTasks, { ...props, initial, run: { allowed: false, reason } }, m).out;
+    const times = (text: string, in_: string) => in_.split(text).length - 1;
+    for (const m of [en, itMsgs]) {
+      const t = m.apps.tasks;
+      expect(new Set(Object.values(t.runOff)).size).toBe(4);
+      for (const reason of ["busy", "not_running", "unavailable", "forbidden"] as const) {
+        const out = off(reason, m);
+        // Every task of the list: the button cannot be pressed, and the reason is written beside it.
+        expect(buttons(out, t.runNow).map((b) => b.props.disabled), reason).toEqual([true, true]);
+        expect(times(t.runOff[reason], html(out, m)), reason).toBe(2);
+      }
+      // A task whose own run is queued or running is already told by its status: no second sentence, the button stays off.
+      const own: AppStackTaskDto[] = [{ ...TASKS[0]!, lastRun: { ...TASKS[0]!.lastRun!, status: "running", endedAt: null } }, TASKS[1]!];
+      const out = off("busy", m, own);
+      expect(buttons(out, t.runNow).map((b) => b.props.disabled)).toEqual([true, true]);
+      expect(times(t.runOff.busy, html(out, m))).toBe(1);
+      expect(html(out, m)).toContain(t.status.running);
+      // Only the busy reason is told by that status: a run that cannot be asked for another reason still says why.
+      expect(times(t.runOff.forbidden, html(off("forbidden", m, own), m))).toBe(2);
+    }
+    // Allowed: the buttons are on (the page's own request in flight still turns them off) and nothing explains.
+    const allowed = callHooks(AppStackTasks, props).out;
+    expect(buttons(allowed, en.apps.tasks.runNow).map((b) => b.props.disabled)).toEqual([false, false]);
+    for (const text of Object.values(en.apps.tasks.runOff)) expect(html(allowed)).not.toContain(text);
+    expect(buttons(callHooks(AppStackTasks, props, en, { 1: true }).out, en.apps.tasks.runNow).map((b) => b.props.disabled)).toEqual([true, true]);
+    // A refused run that was pressed before the state was read keeps its 409 sentence.
+    keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "stopped" });
+    const { out, sets } = callHooks(AppStackTasks, props);
+    await (buttons(out, en.apps.tasks.runNow)[0]!.props.onClick as () => Promise<void>)();
+    expect(sets).toContainEqual([2, format(en.apps.reasons.status, { status: en.apps.status.stopped })]);
   });
 
   it("tells a scheduled time still tried from one given up, in both languages", () => {

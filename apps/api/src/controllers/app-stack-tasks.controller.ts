@@ -19,6 +19,9 @@ import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 
 const headersOf = (req: FastifyRequest) => req.headers as Record<string, string | string[] | undefined>;
 
+/** What every question about the application is asked of: a grant or a denial given on it counts (#142), for a route and for the page alike. */
+const applicationOf = (orgId: string, stackId: string) => ({ id: stackId, organizationId: orgId });
+
 /**
  * Tasks of a customer's application (ADR-0042): `app.read` sees them and their last runs, `app.control` runs one now and
  * chooses when it runs by itself. No route takes a command: a task is named by its key, in the path.
@@ -41,8 +44,10 @@ export class AppStackTasksController {
     @Param("orgId") orgId: string,
     @Param("stackId") stackId: string,
   ): Promise<{ data: AppStackTasksDto }> {
-    const { stack } = await this.#require(req, orgId, stackId, "app.read");
-    return { data: await this.tasks.list(stack) };
+    const { auth, stack } = await this.#require(req, orgId, stackId, "app.read");
+    // The list is for `app.read`; whether it offers «Run now» is the caller's `app.control` on this application, asked as
+    // the run route asks it (`#guard`): a grant or a denial on the application counts, not the customer's role alone.
+    return { data: await this.tasks.list(stack, this.authz.allowsOrgPermission(auth, orgId, "app.control", applicationOf(orgId, stackId))) };
   }
 
   @Get(":taskKey/runs")
@@ -103,7 +108,7 @@ export class AppStackTasksController {
       permission,
       targetType: "app_stack",
       targetId: stackId,
-      resource: { id: stackId, organizationId: orgId },
+      resource: applicationOf(orgId, stackId),
     });
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return auth;

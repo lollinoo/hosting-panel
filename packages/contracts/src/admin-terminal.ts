@@ -12,7 +12,8 @@ export const TERMINAL_READ_WAIT_MS = 20_000;
 // not_started and executor_gone are written only by the API.
 export const TERMINAL_END_REASONS = ["closed", "shell_exited", "idle", "time_limit", "container_gone", "executor_gone", "not_started"] as const;
 export type TerminalEndReason = (typeof TERMINAL_END_REASONS)[number];
-export const TERMINAL_REFUSALS = ["container_down", "site_changing", "site_busy", "server_full", "session_ended"] as const;
+// task_running: a run of a task of the application holds its lock (ADR-0041 T5, ADR-0042); only a component can have it.
+export const TERMINAL_REFUSALS = ["container_down", "site_changing", "task_running", "site_busy", "server_full", "session_ended"] as const;
 export type TerminalRefusal = (typeof TERMINAL_REFUSALS)[number];
 export const TERMINAL_DENIALS = ["code_missing", "code_wrong", "code_used", "locked", "totp_not_enrolled"] as const;
 

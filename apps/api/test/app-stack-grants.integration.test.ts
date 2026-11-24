@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type PermissionKey } from "@hosting-panel/contracts";
 import {
   appStackLinks,
+  appStacks,
   auditEvents,
   builtInAppTemplateItems,
   ensureBuiltInAppTemplates,
@@ -11,6 +12,7 @@ import {
 } from "@hosting-panel/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
+import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // Issue #142: a grant or a denial given on one application decides what the caller may do with that application, on
@@ -226,6 +228,57 @@ describe("a grant or a denial on one application decides what the caller may do 
     expect([(await deploy(h.a, noControl)).status]).toEqual([403]);
     expect((await deploy(h.a, noDelete)).status).toBe(202);
     expect((await deploy(collaborator, granted)).status).toBe(202);
+  });
+
+  describe("tasks: «Run now» is offered by the grants on that application, as the run route will answer (issue #156)", () => {
+    let tasked: string;
+    beforeAll(async () => {
+      // A built-in worker with its store (images on the code allowlist, so the simulator runs it), plus one task.
+      const source = `${APP_BUILT_IN_TEMPLATES[1]!.source.trimEnd()}
+x-hp-tasks:
+  - key: save
+    label: Save the data now
+    service: storage
+    command: ["valkey-cli", "BGSAVE"]
+`;
+      tasked = (await h.publish(source)).versionId;
+    }, 60_000);
+
+    /** An application of the customer, installed and running through the simulator. */
+    async function running(): Promise<string> {
+      const worker = h.app.nestApp.get(OutboxWorkerService);
+      const created = await h.call(h.a.token, "POST", root(), { templateVersionId: tasked, name: `grt-${randomUUID().slice(0, 8)}`, deploy: true }, idem());
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      const status = async () => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!.status;
+      for (let round = 0; round < 10 && (await status()) !== "running"; round += 1) await worker.processPendingOnce();
+      expect(await status()).toBe("running");
+      return stackId;
+    }
+    const runState = async (c: HarnessCustomer, stackId: string) => {
+      const res = await get(c, stackId, "/tasks");
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data.run as { allowed: boolean; reason: string | null };
+    };
+    const run = (c: HarnessCustomer, stackId: string) => h.call(c.token, "POST", `${root(c)}/${stackId}/tasks/save/runs`, {}, idem());
+
+    it("a collaborator granted `app.control` on the application reads the run on offer, and the run is accepted", async () => {
+      const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+      const granted = await running();
+      await grant(collaborator.userId, granted, ["app.read", "app.control"], "allow");
+      expect(await runState(collaborator, granted)).toEqual({ allowed: true, reason: null });
+      expect((await run(collaborator, granted)).status).toBe(202);
+    }, 120_000);
+
+    it("an owner denied `app.control` on the application reads it forbidden and the run is a 403; a sibling of the customer still offers the run", async () => {
+      const [denied, sibling] = [await running(), await running()];
+      await grant(h.a.userId, denied, ["app.control"], "deny");
+      expect(await runState(h.a, denied)).toEqual({ allowed: false, reason: "forbidden" });
+      const refused = await run(h.a, denied);
+      expect([refused.status, code(refused)], refused.raw).toEqual([403, "PERMISSION_DENIED"]);
+      expect(await runState(h.a, sibling)).toEqual({ allowed: true, reason: null });
+      expect((await run(h.a, sibling)).status).toBe(202);
+    }, 120_000);
   });
 
   describe("links: the application of the route and the database the body names", () => {
