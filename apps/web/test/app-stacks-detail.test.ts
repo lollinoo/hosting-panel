@@ -203,9 +203,10 @@ const page = async () => html(await AppStackPage({ params: Promise.resolve({ sta
 const respond = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-/** Calls a client component once with stand-in hooks; `state` presets useState slots by index. */
-function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, state: Record<number, unknown> = {}) {
+/** Calls a client component once with stand-in hooks; `state` presets useState slots by index, `refs` keeps useRef slots across calls (a re-render). */
+function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, state: Record<number, unknown> = {}, refs: Array<{ current: unknown }> = []) {
   let s = 0;
+  let r = 0;
   const sets: Array<[number, unknown]> = [];
   const effects: Array<() => unknown> = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
@@ -215,7 +216,7 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, state:
       const k = s++;
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
-    useRef: (v: unknown) => ({ current: v }),
+    useRef: (v: unknown) => (refs[r++] ??= { current: v }),
     useEffect: (f: () => unknown) => void effects.push(f),
     useContext: () => ctx,
   };
@@ -831,6 +832,76 @@ describe("logs", () => {
     expect(h).toMatch(/<select[^>]*id="app-logs-component"/);
     expect(h).toContain(en.apps.logs.refresh);
     expect(html(callHooks(AppStackLogs, props, en, { 1: [] }).out)).toContain(en.apps.logs.empty);
+  });
+
+  const deferred = () => {
+    let settle!: (answer: ReturnType<typeof respond>) => void;
+    const promise = new Promise<ReturnType<typeof respond>>((resolve) => (settle = resolve));
+    return { promise, settle };
+  };
+  const load = (out: ReactNode) => buttons(out, en.apps.logs.load)[0]!.props.onClick as () => Promise<void>;
+  const choose = (out: ReactNode, value: string) => (byId(out, "app-logs-component")!.props.onChange as (e: unknown) => void)({ target: { value } });
+
+  it.each([
+    ["lines", respond(200, { data: { componentKey: "web", lines } })],
+    ["a refusal", respond(503, { error: { code: "X" } })],
+  ])("an answer with %s that arrives after another component was chosen is not shown under it", async (_n, late) => {
+    const read = deferred();
+    vi.stubGlobal("fetch", vi.fn(() => read.promise));
+    const { out, sets } = callHooks(AppStackLogs, props);
+    const pending = load(out)();
+    choose(out, "cache");
+    read.settle(late);
+    await pending;
+    expect(sets.filter(([k]) => k === 1)).toEqual([[1, null]]);
+    expect(sets.filter(([k]) => k === 2)).toEqual([
+      [2, null],
+      [2, null],
+    ]);
+    expect(sets.filter(([k]) => k === 3)).toEqual([
+      [3, true],
+      [3, false],
+    ]);
+  });
+
+  it("an answer for another component than the one asked is not shown", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => respond(200, { data: { componentKey: "cache", lines } })));
+    const { out, sets } = callHooks(AppStackLogs, props);
+    await load(out)();
+    expect(sets.filter(([k]) => k === 1)).toEqual([]);
+    expect(sets.filter(([k, v]) => k === 2 && v !== null)).toEqual([]);
+    expect(sets.filter(([k]) => k === 3)).toEqual([
+      [3, true],
+      [3, false],
+    ]);
+  });
+
+  it("the late answer of a read does not switch off the loading of the read that replaced it", async () => {
+    const first = deferred();
+    const second = deferred();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const refs: Array<{ current: unknown }> = [];
+    const before = callHooks(AppStackLogs, props, en, {}, refs);
+    const late = load(before.out)();
+    choose(before.out, "cache");
+    const after = callHooks(AppStackLogs, props, en, { 0: "cache", 3: true }, refs);
+    const current = load(after.out)();
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toEqual([`${BASE}/components/web/logs?tail=200`, `${BASE}/components/cache/logs?tail=200`]);
+    first.settle(respond(200, { data: { componentKey: "web", lines } }));
+    await late;
+    expect(before.sets.filter(([k]) => k === 1)).toEqual([[1, null]]);
+    expect(before.sets.filter(([k]) => k === 3)).toEqual([[3, true]]);
+    second.settle(respond(200, { data: { componentKey: "cache", lines: [] } }));
+    await current;
+    expect(after.sets.filter(([k]) => k === 1)).toEqual([[1, []]]);
+    expect(after.sets.filter(([k]) => k === 3)).toEqual([
+      [3, true],
+      [3, false],
+    ]);
   });
 
   it("choosing another component asks for its lines again", () => {
