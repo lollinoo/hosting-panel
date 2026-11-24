@@ -2846,6 +2846,8 @@ export const en: Messages = {
         makeDefault: "Make default",
         isDefault: "Default",
         newFrom: "New version from this one",
+        versionInvalid: "Version {n} no longer passes the current checks, so the change was refused.",
+        versionInvalidOpen: "Open version {n} to see what to fix",
         createdAt: "Created",
         usage: "Installations",
         usageEmpty: "No installations.",
@@ -2897,6 +2899,7 @@ export const en: Messages = {
         slugHint: "Lowercase letters, digits and dashes, 2–48 characters; it cannot change later.",
         unchanged: "Same source as the latest version: nothing was stored.",
         storedInvalid: "This version no longer passes the current checks:",
+        discard: "The changes to the source are not saved. Discard them?",
         starter: `# HCP-STACK/v1
 x-hp-stack:
   schemaVersion: 1
