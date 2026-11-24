@@ -4,14 +4,12 @@ import {
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
-  appStackLockKey,
   type AppStackDomainDto,
   type AppStackDomainEntry,
   type AppStackDomainPathRoute,
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
 import {
-  ACTIVE_OPERATION_LOCK_STATUSES,
   addAppStackDomainsTransactional,
   and,
   desc,
@@ -19,12 +17,12 @@ import {
   getAppStack,
   getAppStackRevision,
   getAppTemplateVersion,
-  inArray,
   listAppStackDomains,
   lockAppStackLimitUsage,
   not,
   operations,
   removeAppStackDomainTransactional,
+  taskRunHoldsStack,
   updateAppStackDomainRoutingTransactional,
   updateAppStackDomainState,
   type AppStackDomainRow,
@@ -308,14 +306,4 @@ async function lastOperation(db: DatabaseExecutor, stackId: string) {
     .orderBy(desc(operations.submittedAt))
     .limit(1);
   return last;
-}
-
-/** Whether the operation that holds the stack's lock is a run of a task: one takes it only while it executes. */
-async function taskRunHoldsStack(db: DatabaseExecutor, stackId: string): Promise<boolean> {
-  const [holder] = await db
-    .select({ kind: operations.kind })
-    .from(operations)
-    .where(and(eq(operations.lockKey, appStackLockKey(stackId)), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])))
-    .limit(1);
-  return holder?.kind === APP_STACK_TASK_KIND;
 }

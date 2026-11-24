@@ -46,6 +46,7 @@ import {
   setAppStackTaskScheduleTransactional,
   sql,
   startAppStackTaskRun,
+  taskRunHoldsStack,
   users,
   type DatabaseClient,
   type EnqueueAppStackTaskRunInput,
@@ -629,6 +630,41 @@ describe("@hosting-panel/database — tasks of applications", () => {
       expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
       await settle("stk_tk_held", "failed");
       expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+    });
+
+    it("tells a run of a task that holds the application's lock from any other holder (issue #150)", async () => {
+      await stack("stk_tk_holds");
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      // A run that waits for its lane holds the lock of the lane, not the application's.
+      expect(await manual("stk_tk_holds", "report")).toMatchObject({ outcome: "queued" });
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      const [waiting] = await runsOf("stk_tk_holds");
+      expect(
+        await beginAppStackTaskRunTransactional(db(), {
+          runId: waiting!.id,
+          operationId: waiting!.operationId,
+          revisionId: "srev_stk_tk_holds",
+          componentKey: "app",
+          startedAt: new Date(),
+        }),
+      ).toEqual({ outcome: "started" });
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(true);
+      expect(await taskRunHoldsStack(db(), "stk_tk_run_b")).toBe(false);
+      await settle("stk_tk_holds");
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      // Another action holds the same lock, and is not a task.
+      await enqueueAppStackOperationTransactional(db(), {
+        organizationId: orgA,
+        stackId: "stk_tk_holds",
+        kind: "stack.stop",
+        requestedByUserId: null,
+        idempotencyKey: "tk-stop-holds",
+        requestHash: hex("stop holds"),
+        revision: null,
+        destroyData: false,
+      });
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_holds")).toBe(true);
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
     });
 
     it.each(APP_STACK_STATUSES.filter((value) => value !== "deleted").map((value) => [value] as const))(

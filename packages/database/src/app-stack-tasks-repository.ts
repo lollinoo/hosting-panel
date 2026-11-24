@@ -149,6 +149,19 @@ export async function appStackHeldForTaskRun(db: DatabaseExecutor, stackId: stri
   return active !== undefined;
 }
 
+/**
+ * Whether the operation that holds the application's lock (`stack:<id>`) is a run of a task: one takes it only while it
+ * executes. What tells a task from a change when another action of the application is refused (ADR-0037, ADR-0041).
+ */
+export async function taskRunHoldsStack(db: DatabaseExecutor, stackId: string): Promise<boolean> {
+  const [holder] = await db
+    .select({ kind: operations.kind })
+    .from(operations)
+    .where(and(eq(operations.lockKey, appStackLockKey(stackId)), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])))
+    .limit(1);
+  return holder?.kind === APP_STACK_TASK_KIND;
+}
+
 /** A time of a schedule written as a queued run would have left it: served, and the note of an earlier refusal gone. */
 async function serveAppStackTaskSlot(db: DatabaseExecutor, input: SlotScope): Promise<void> {
   await db
