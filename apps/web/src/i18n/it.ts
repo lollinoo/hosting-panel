@@ -2926,6 +2926,7 @@ export const it = {
         slugHint: "Minuscole, cifre e trattini, 2–48 caratteri; non si cambia più.",
         unchanged: "Sorgente identico all'ultima versione: nulla è stato salvato.",
         storedInvalid: "Questa versione non supera più i controlli attuali:",
+        discard: "Le modifiche al sorgente non sono salvate. Scartarle?",
         starter: `# HCP-STACK/v1
 x-hp-stack:
   schemaVersion: 1

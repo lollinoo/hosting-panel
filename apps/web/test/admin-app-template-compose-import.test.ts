@@ -322,7 +322,13 @@ describe("AppTemplateComposeImport", () => {
   it("a draft continues in the template editor, seeded with the source and the server's verdict on it", () => {
     const { tree } = importer({ 0: COMPOSE, 5: DRAFTED });
     const editor = els(tree).find((e) => e.type === AppTemplateEditor)!;
-    expect(editor.props).toEqual({ csrfToken: "csrf", target: { kind: "create" }, initialSource: DRAFT, initialResult: VALID });
+    expect(editor.props).toEqual({
+      csrfToken: "csrf",
+      target: { kind: "create" },
+      initialSource: DRAFT,
+      initialResult: VALID,
+      onDirtyChange: expect.any(Function),
+    });
     const out = html(en, tree);
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${i.draftReady}`));
     expect(out).not.toContain(i.draftInvalid);
@@ -359,12 +365,60 @@ describe("AppTemplateComposeImport", () => {
     expect(out).toContain('id="compose-import-draft"');
   });
 
-  it("«Import another file» drops the draft and goes back to the form, which kept the pasted file", () => {
-    const { tree, sets } = importer({ 0: COMPOSE, 5: DRAFTED });
-    void click(tree, i.again);
-    expect(sets).toEqual([[5, null]]);
-    const back = importer({ 0: COMPOSE });
-    expect(els(back.tree).find((e) => e.props.id === "compose-import-file")!.props.value).toBe(COMPOSE);
+  describe("«Import another file»", () => {
+    const confirm = vi.fn((_message: string) => true);
+    beforeEach(() => {
+      confirm.mockReset();
+      confirm.mockReturnValue(true);
+      vi.stubGlobal("window", { confirm });
+    });
+    // What the editor tells its parent when the source differs from the one it was opened with.
+    const edited = (tree: ReactNode, dirty = true) =>
+      (els(tree).find((e) => e.type === AppTemplateEditor)!.props.onDirtyChange as ((dirty: boolean) => void) | undefined)?.(dirty);
+
+    it("an untouched draft goes back at once, to the form which kept the pasted file", () => {
+      const { tree, sets } = importer({ 0: COMPOSE, 5: DRAFTED });
+      void click(tree, i.again);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(sets).toEqual([[5, null]]);
+      const back = importer({ 0: COMPOSE });
+      expect(els(back.tree).find((e) => e.props.id === "compose-import-file")!.props.value).toBe(COMPOSE);
+    });
+
+    it("an edited draft asks first; «no» keeps the editor and its source exactly as they are", () => {
+      confirm.mockReturnValue(false);
+      const { tree, sets } = importer({ 0: COMPOSE, 5: DRAFTED });
+      edited(tree);
+      void click(tree, i.again);
+      expect(confirm).toHaveBeenCalledWith(t.editor.discard);
+      expect(sets).toEqual([]);
+      const editor = els(tree).find((e) => e.type === AppTemplateEditor)!;
+      expect(editor.props).toMatchObject({ initialSource: DRAFT, initialResult: VALID });
+    });
+
+    it("an edited draft is dropped when the administrator says yes", () => {
+      const { tree, sets } = importer({ 0: COMPOSE, 5: DRAFTED });
+      edited(tree);
+      void click(tree, i.again);
+      expect(confirm).toHaveBeenCalledWith(t.editor.discard);
+      expect(sets).toEqual([[5, null]]);
+    });
+
+    it("a draft edited back to how it was, or gone from the page, asks nothing", () => {
+      const { tree, sets } = importer({ 0: COMPOSE, 5: DRAFTED });
+      edited(tree);
+      edited(tree, false);
+      void click(tree, i.again);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(sets).toEqual([[5, null]]);
+    });
+
+    it("asks in the administrator's language", () => {
+      const { tree } = importer({ 0: COMPOSE, 5: DRAFTED }, itMsgs);
+      edited(tree);
+      void click(tree, itMsgs.admin.appTemplates.importer.again);
+      expect(confirm).toHaveBeenCalledWith(itMsgs.admin.appTemplates.editor.discard);
+    });
   });
 
   it("speaks Italian", () => {
