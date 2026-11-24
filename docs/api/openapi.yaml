@@ -6974,8 +6974,9 @@ paths:
       description: >-
         The tasks are the ones the template version of the installed revision declares, in the order of the template;
         the list is empty when that version declares none or nothing is installed. A task is a command the template
-        declares for one component: no route takes or returns the command or its arguments. Returns 422 NOT_SUPPORTED
-        (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        declares for one component: no route takes or returns the command or its arguments. `run` says whether a run
+        can be asked now, for every task: what the run route would answer, without storing anything. Returns 422
+        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -15620,13 +15621,31 @@ components:
 
     AppStackTasksDto:
       type: object
-      required: [tasks]
+      required: [tasks, run]
       properties:
         tasks:
           type: array
           maxItems: 8
           items:
             $ref: "#/components/schemas/AppStackTaskDto"
+        run:
+          type: object
+          additionalProperties: false
+          required: [allowed, reason]
+          description: >-
+            Whether a run can be asked now, the same answer for every task. `allowed` is true exactly when `reason` is
+            null. The reasons are the refusals of the run route: `forbidden` (403, the caller holds `app.read` and not
+            `app.control`), `unavailable` (422, the server has no task calls), `busy` (409, another action of the
+            application, or a run, is queued or running, or the application is changing) and `not_running` (409, the
+            application is stopped, failed, or was never installed). The page turns «Run now» off with it; a run asked
+            in the meantime is still refused by the route itself.
+          properties:
+            allowed:
+              type: boolean
+            reason:
+              type: string
+              nullable: true
+              enum: [busy, not_running, unavailable, forbidden]
 
     AppStackTaskRunAcceptedEnvelope:
       type: object
