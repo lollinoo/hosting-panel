@@ -191,7 +191,7 @@ last cycle unless a repair item names them.
 | L31 | ADR 0028 limit 16 | It said 120 s; the code gives up after 60 s. | `aud-host` | **repaired** in the documents phase (ADR 0028 limit 16). |
 | L32 | the release archive | It ships source maps and the build machine's absolute path. | `aud-host` | **open.** |
 | L33 | the release archive, the host agent | The demo seed and the agent simulator ship; the agent does not refuse the simulator in production. | `aud-host` | **open.** |
-| L34 | `infra/linux/install.sh`, `infra/linux/bootstrap-dedicated.sh` | `apt-get` does not wait for the package-manager lock. | `aud-host` | **open.** |
+| L34 | `infra/linux/install.sh`, `infra/linux/bootstrap-dedicated.sh` | `apt-get` does not wait for the package-manager lock. | `aud-host` | **repaired** (#118). Every `apt-get update`, `install` and `remove` of the two scripts goes through `apt_get` in `infra/linux/lib/os.sh`, which passes `-o DPkg::Lock::Timeout=300`. That option does not cover the lock of the package lists, so an `update` that fails with that lock's own message ("Could not get lock" or "Unable to lock directory") is tried again every 5 s until 300 s have passed in all; any other failure of it ends at once, and the exit code is apt's. `add_apt_repo` says the update failed when it did, and keeps "no package" for an update that worked. Tests with a fake `apt-get` first on `PATH`, in `infra/linux/os-lib.test.ts`: "waits for the dpkg lock on every call and tries an update again while the package lists are busy", "does not try an update again for a failure that is not the lock, and returns apt's exit code", "gives up when the package lists stay busy for five minutes, and says so", "gives install and remove the lock wait, one try, apt's output untouched and apt's exit code", "go through apt_get: neither script holds a bare apt-get update, install or remove", and the three cases of `add_apt_repo`. Not done: a run on a fresh server with `unattended-upgrades` holding the lock. `hp-os-refresh.service` is not part of this row (#224). |
 | L35 | the installer tests | They check only part of the OS package list. | `aud-host` | **open.** |
 | L36 | `infra/linux/bootstrap-dedicated.sh` | After an update from the Updates page, the "base firewall rules changed" line goes only to the journal, and no test checks it. | `aud-host` | **written as a limit**: ADR 0028 limit 27. No test was added. |
 | L37 | PostgreSQL | `listen_addresses` is never set; no test checks that it listens only locally. | `aud-host` | **open.** |
@@ -241,9 +241,9 @@ last cycle unless a repair item names them.
 | L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** |
 | L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** |
 
-Low rows: 82. Repaired 17 (in the code with a test: L1, L5, L18, L30, L41, L43, L45, L46, L49, L51; in the
-documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 2 (L36, L44). Open: 63 (L2 to L53 less
-the eighteen others above, and L54 to L82).
+Low rows: 82. Repaired 18 (in the code with a test: L1, L5, L18, L30, L34, L41, L43, L45, L46, L49, L51; in the
+documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 2 (L36, L44). Open: 62 (L2 to L53 less
+the nineteen others above, and L54 to L82).
 
 ## Findings the lead judged not a defect
 
