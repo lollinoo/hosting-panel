@@ -2076,10 +2076,13 @@ export const it = {
         appIntro: "Quante applicazioni multi-servizio può installare ogni cliente. Abbassare il limite non tocca quelle installate: blocca solo l'installazione di nuove.",
         appUsage: "{used} applicazioni, limite {max}",
         appUsageUnlimited: "{used} applicazioni, nessun limite",
+        appUsageOne: "{used} applicazione, limite {max}",
+        appUsageUnlimitedOne: "{used} applicazione, nessun limite",
         appEditAria: "Modifica il limite di applicazioni multi-servizio di {name}",
         appEditTitle: "Limite di applicazioni multi-servizio di {name}",
         appMaxLabel: "Numero massimo di applicazioni multi-servizio",
         appBelowUsage: "{name} ha già {used} applicazioni multi-servizio: restano attive, ma non potrà installarne altre finché non scende sotto {max}.",
+        appBelowUsageOne: "{name} ha già {used} applicazione multi-servizio: resta attiva, ma non potrà installarne altre finché non scende sotto {max}.",
         colResources: "Processore e memoria",
         resourceIntro:
           "Quanto processore e quanta memoria possono usare, insieme, le applicazioni di ogni cliente. I massimi partono dalla dimensione del server del cliente e non lo seguono: dopo aver ridimensionato un server, alzali qui. Un massimo sotto l'uso non ferma mai le applicazioni installate: blocca solo ciò che aumenterebbe l'uso.",

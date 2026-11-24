@@ -42,7 +42,6 @@ import {
   appStacks,
   appStackSecrets,
   appStackVolumes,
-  hostAllocations,
   operations,
 } from "./schema.js";
 
@@ -926,24 +925,6 @@ export async function repairOrphanedAppStackStatusesTransactional(db: HostingPan
       .returning({ id: appStacks.id });
     return repaired.length;
   });
-}
-
-/** The organisation's active Dedicated allocation (oldest first). */
-export async function findAppStackAllocation(db: DatabaseExecutor, organizationId: string): Promise<{ id: string; hostId: string } | null> {
-  const [row] = await db
-    .select({ id: hostAllocations.id, hostId: hostAllocations.hostId })
-    .from(hostAllocations)
-    .where(
-      and(
-        eq(hostAllocations.organizationId, organizationId),
-        eq(hostAllocations.status, "active"),
-        eq(hostAllocations.hostingMode, "dedicated"),
-        eq(hostAllocations.dedicatedScope, true),
-      ),
-    )
-    .orderBy(asc(hostAllocations.createdAt), asc(hostAllocations.id))
-    .limit(1);
-  return row ?? null;
 }
 
 const liveStackWhere = (input: StackScope) =>

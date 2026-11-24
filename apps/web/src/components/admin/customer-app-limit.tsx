@@ -14,9 +14,12 @@ import { errorMessage, format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
-/** "2 applicazioni, limite 5", or "2 applicazioni, nessun limite" without a limit. */
+/** "2 applicazioni, limite 5", or "2 applicazioni, nessun limite" without a limit; "1 applicazione" for one. */
 export function appStackUsageText(t: Messages["admin"]["sites"]["customers"], used: number, max: number | null): string {
-  return max === null ? format(t.appUsageUnlimited, { used }) : format(t.appUsage, { used, max });
+  const one = used === 1;
+  return max === null
+    ? format(one ? t.appUsageUnlimitedOne : t.appUsageUnlimited, { used })
+    : format(one ? t.appUsageOne : t.appUsage, { used, max });
 }
 
 /** The form's value as the request body wants it: "No limit" is null; what the contract would refuse is "invalid". */
@@ -95,7 +98,11 @@ export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitC
               />
               {typeof parsed === "number" && parsed < customer.appStackCount && (
                 <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
-                  {format(t.appBelowUsage, { name: customer.name, used: customer.appStackCount, max: parsed })}
+                  {format(customer.appStackCount === 1 ? t.appBelowUsageOne : t.appBelowUsage, {
+                    name: customer.name,
+                    used: customer.appStackCount,
+                    max: parsed,
+                  })}
                 </p>
               )}
             </div>

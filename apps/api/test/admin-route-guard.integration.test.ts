@@ -13,7 +13,6 @@ import {
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
-import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
@@ -22,6 +21,9 @@ import { skipPasswordChange } from "./fixtures/password-change.js";
 const KEY = Buffer.alloc(32, 7);
 // The sweeps visit every administrator route and slow down with each new one: 5 s (the default under apps/api) cuts them.
 const SWEEP_TIMEOUT_MS = 60_000;
+// A refused call writes a denied audit row, and an actor is capped at 120 of them a minute: no user takes more routes
+// than this in a sweep, so the number of routes never decides whether the last rows of a sweep are written.
+const ROUTES_PER_USER = 100;
 const PW = "sentinel-admin-pass-0001";
 const SETUP = { installationName: "Test", hostHostname: "panel.example.test", hostIpv4: "10.0.0.1" };
 const GUARDED = /^\/v1\/(admin(\/|$)|hosts(\/|$)|allocations(\/|$))/;
@@ -93,6 +95,19 @@ describe("every administrator route refuses a customer before it does anything",
     });
     const raw = await res.text();
     return { status: res.status, body: raw ? (JSON.parse(raw) as Json) : {} };
+  }
+
+  /** A user in the first customer's organisation (or in none: no role) that has written no audit row yet. */
+  async function freshUser(who: string, roleId: string | null): Promise<{ id: string; token: string }> {
+    const id = `usr_${randomUUID()}`;
+    const email = `${who}-${randomUUID()}@example.test`;
+    await dbClient.db.insert(users).values({ id, email, name: `${who} fresh`, passwordHash: await hashPassword(PW) });
+    if (roleId !== null) {
+      const membershipId = `mem_${randomUUID()}`;
+      await dbClient.db.insert(memberships).values({ id: membershipId, organizationId: params.orgId!, userId: id });
+      await dbClient.db.insert(membershipRoles).values({ id: `mrl_${randomUUID()}`, membershipId, roleId });
+    }
+    return { id, token: await login(email, PW) };
   }
 
   const fill = (path: string) =>
@@ -309,19 +324,27 @@ describe("every administrator route refuses a customer before it does anything",
   });
 
   it("a member and an owner get 403 PERMISSION_DENIED and exactly one denied audit row naming them, and nothing changes", async () => {
+    // The users are made first, so the snapshots below see them: each takes at most ROUTES_PER_USER routes.
+    const all = guarded();
+    const visits: Array<{ who: string; user: { id: string; token: string }; routes: Route[] }> = [];
+    for (const [who, roleId] of [["member", "role_customer_collaborator"], ["owner", "role_customer_owner"]] as const) {
+      for (let from = 0; from < all.length; from += ROUTES_PER_USER) {
+        visits.push({ who, user: await freshUser(who, roleId), routes: all.slice(from, from + ROUTES_PER_USER) });
+      }
+    }
     const before = await snapshot();
     const usersBefore = await dbClient.db.select({ id: users.id, status: users.userStatus, role: users.platformRole }).from(users);
     const failures: string[] = [];
-    for (const who of ["member", "owner"] as const) {
-      for (const r of guarded()) {
+    for (const { who, user, routes: visited } of visits) {
+      for (const r of visited) {
         const seen = await auditIds();
-        const res = await call(r.method, fill(r.path), customers[who].token);
+        const res = await call(r.method, fill(r.path), user.token);
         const added = await auditSince(seen);
         const ok =
           res.status === 403 &&
           res.body.error?.code === "PERMISSION_DENIED" &&
           added.length === 1 &&
-          added[0]!.actorId === customers[who].id &&
+          added[0]!.actorId === user.id &&
           (added[0]!.details as Json).outcome === "denied";
         if (!ok) failures.push(`${r.method} ${r.path} as ${who}: ${res.status} ${res.body.error?.code ?? ""} audit+${added.length}`);
       }
@@ -332,9 +355,6 @@ describe("every administrator route refuses a customer before it does anything",
   }, SWEEP_TIMEOUT_MS);
 
   it("R202 5: a path parameter holding %00 still answers a customer 403 with one denied row", async () => {
-    // The sweep above has the member visit every guarded route in one minute, and a denied row is capped at 120 a
-    // minute per actor: with that many routes the last row of this test would be dropped. The cap is not what it pins.
-    (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
     const before = await snapshot();
     const failures: string[] = [];
     for (const [method, path] of [
@@ -362,18 +382,7 @@ describe("every administrator route refuses a customer before it does anything",
       const raw = await res.text();
       return `${res.status}:${(((raw ? JSON.parse(raw) : {}) as Json).error?.code as string | undefined) ?? ""}`;
     };
-    // Fresh users: the tests above already used most of the 120 denied rows a minute each user may write.
-    const freshUser = async (who: string, roleId: string | null) => {
-      const id = `usr_${randomUUID()}`;
-      const email = `${who}-b@example.test`;
-      await dbClient.db.insert(users).values({ id, email, name: `${who} b`, passwordHash: await hashPassword(PW) });
-      if (roleId !== null) {
-        const membershipId = `mem_${randomUUID()}`;
-        await dbClient.db.insert(memberships).values({ id: membershipId, organizationId: params.orgId!, userId: id });
-        await dbClient.db.insert(membershipRoles).values({ id: `mrl_${randomUUID()}`, membershipId, roleId });
-      }
-      return { id, token: await login(email, PW) };
-    };
+    // Fresh users: each writes its own denied rows, which an actor is capped at 120 a minute.
     // Signed in, but in no organisation and with no platform role.
     const stranger = await freshUser("stranger", null);
     const callers = {

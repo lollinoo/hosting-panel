@@ -76,6 +76,7 @@ const ACME = customer({ name: "Acme", maxAppStacks: 5, appStackCount: 2 });
 const FULL = customer({ name: "Fullco", maxAppStacks: 2, appStackCount: 2 });
 const OVER = customer({ name: "Overco", maxAppStacks: 1, appStackCount: 3 });
 const NONE = customer({ name: "Zeroco", maxAppStacks: 0, appStackCount: 0 });
+const SOLO = customer({ name: "Soloco", maxAppStacks: 0, appStackCount: 1 });
 const FREE = customer({ name: "Freeco", maxAppStacks: null, appStackCount: 2 });
 
 // Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` fixes the slots a visitor would have filled.
@@ -270,6 +271,16 @@ describe("CustomerAppLimit", () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it("writes a count of one in the singular, never \"1 applications\"", () => {
+    expect(appStackUsageText(en.admin.sites.customers, 1, 5)).toBe("1 application, limit 5");
+    expect(appStackUsageText(en.admin.sites.customers, 1, null)).toBe("1 application, no limit");
+    expect(appStackUsageText(itMsgs.admin.sites.customers, 1, 5)).toBe("1 applicazione, limite 5");
+    expect(appStackUsageText(itMsgs.admin.sites.customers, 1, null)).toBe("1 applicazione, nessun limite");
+    // Zero and the counts above one keep the plural.
+    expect(appStackUsageText(en.admin.sites.customers, 0, null)).toBe("0 applications, no limit");
+    expect(appStackUsageText(itMsgs.admin.sites.customers, 11, 12)).toBe("11 applicazioni, limite 12");
+  });
+
   it.each(locales)("a refusal keeps the form open and shows its sentence (%s)", async (_l, m) => {
     keyedSend.mockResolvedValue({ ok: false, code: "PERMISSION_DENIED" });
     const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "4" });
@@ -292,6 +303,15 @@ describe("CustomerAppLimit", () => {
     const ids = els(tree).map((e) => e.props.id);
     expect(ids).toContain("app-limit-unlimited");
     expect(ids).toContain("app-limit-max");
+  });
+
+  it("warns about one application in the singular", () => {
+    const warning = (m: Messages) =>
+      textOf(callHooks(CustomerAppLimit, { customer: SOLO, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "0" }).tree);
+    expect(warning(en)).toContain("Soloco already has 1 multi-service application: it keeps running, but no new one can be installed until the count is below 0.");
+    expect(warning(en)).not.toContain("1 multi-service applications");
+    expect(warning(itMsgs)).toContain("Soloco ha già 1 applicazione multi-servizio: resta attiva, ma non potrà installarne altre finché non scende sotto 0.");
+    expect(warning(itMsgs)).not.toContain("1 applicazioni");
   });
 });
 
@@ -320,6 +340,13 @@ describe("/admin/sites page", () => {
     expect(out).toContain("2 applications, no limit");
   });
 
+  it("shows a customer with one application as \"1 application\"", async () => {
+    const out = await render([SOLO, customer({ name: "Oneco", maxAppStacks: null, appStackCount: 1 })], true);
+    expect(out).toContain("1 application, limit 0");
+    expect(out).toContain("1 application, no limit");
+    expect(out).not.toContain("1 applications");
+  });
+
   it("shows no application limit when applications are off or the flag is missing", async () => {
     for (const flag of [false, undefined]) {
       const out = await render([ACME, FREE], flag);
@@ -342,6 +369,13 @@ describe("application limit copy", () => {
       expect(t.appBelowUsage).toContain("{name}");
       expect(t.appBelowUsage).toContain("{used}");
       expect(t.appBelowUsage).toContain("{max}");
+      // The sentences for a count of one carry the same placeholders as the others.
+      expect(t.appUsageOne).toContain("{used}");
+      expect(t.appUsageOne).toContain("{max}");
+      expect(t.appUsageUnlimitedOne).toContain("{used}");
+      expect(t.appBelowUsageOne).toContain("{name}");
+      expect(t.appBelowUsageOne).toContain("{used}");
+      expect(t.appBelowUsageOne).toContain("{max}");
       for (const key of ["colApps", "appIntro", "appMaxLabel"] as const) expect(t[key].length, key).toBeGreaterThan(0);
     }
   });
