@@ -663,6 +663,50 @@ describe("AppTemplateEditor: an edited source is not dropped without asking", ()
     listener(doc, "click")!(linkClick());
     expect(win.confirm).toHaveBeenCalledWith(t.editor.discard);
   });
+
+  it.each([
+    ["the server refuses it", refusal(409, "CONFLICT", "template_archived")],
+    ["the server cannot be reached", refusal(503, "SERVICE_UNAVAILABLE")],
+  ])("a save that fails keeps the guard: %s", async (_name, refused) => {
+    const { win, doc } = browser();
+    answer(VALID, [refused]);
+    const onDirtyChange = vi.fn();
+    const run = open({ onDirtyChange }, { 0: EDITED });
+    run.mount();
+    await click(run.tree, t.editor.save);
+    expect(router.push).not.toHaveBeenCalled();
+    // Nothing was stored: the parent is not told otherwise, no listener goes, and both guards still ask.
+    expect(onDirtyChange.mock.calls).toEqual([[true]]);
+    expect(win.removeEventListener).not.toHaveBeenCalled();
+    expect(doc.removeEventListener).not.toHaveBeenCalled();
+    const unload = unloadEvent();
+    listener(win, "beforeunload")!(unload);
+    expect(unload.preventDefault).toHaveBeenCalledTimes(1);
+    win.confirm.mockReturnValue(false);
+    const link = linkClick();
+    listener(doc, "click")!(link);
+    expect(win.confirm).toHaveBeenCalledWith(t.editor.discard);
+    expect(link.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  it("typed, then typed back to the opened source, is clean: both listeners are removed and the parent hears false", () => {
+    const { win, doc } = browser();
+    const onDirtyChange = vi.fn();
+    const typed = open({ onDirtyChange }, { 0: EDITED });
+    typed.mount();
+    const unload = listener(win, "beforeunload")!;
+    const guard = listener(doc, "click")!;
+    // Typing the source back sets it and renders again: React cleans up the effects of the dirty render, then runs the clean one.
+    (els(typed.tree).find((e) => e.props.id === "app-template-source")!.props.onChange as (v: string) => void)(SOURCE);
+    expect(typed.sets).toContainEqual([0, SOURCE]);
+    typed.unmount();
+    open({ onDirtyChange }, { 0: SOURCE }).mount();
+    expect(win.removeEventListener).toHaveBeenCalledWith("beforeunload", unload);
+    expect(doc.removeEventListener).toHaveBeenCalledWith("click", guard, true);
+    expect(win.addEventListener).toHaveBeenCalledTimes(1);
+    expect(doc.addEventListener).toHaveBeenCalledTimes(1);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
 });
 
 // ---------------------------------------------------------------- pages
