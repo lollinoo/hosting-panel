@@ -2846,6 +2846,8 @@ export const en: Messages = {
         makeDefault: "Make default",
         isDefault: "Default",
         newFrom: "New version from this one",
+        versionInvalid: "Version {n} no longer passes the current checks, so the change was refused.",
+        versionInvalidOpen: "Open version {n} to see what to fix",
         createdAt: "Created",
         usage: "Installations",
         usageEmpty: "No installations.",

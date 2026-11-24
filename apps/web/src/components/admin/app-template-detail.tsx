@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
-import { appTemplateRefusalText } from "@/components/admin/app-template-text";
+import { appTemplateRefusalText, isStoredVersionRefusal } from "@/components/admin/app-template-text";
 
 const SELECT_CLASS = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 
@@ -44,7 +44,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   const keys = useRef<Record<string, string>>({});
   const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string; link?: { href: string; text: string } } | null>(null);
   const [archiving, setArchiving] = useState(false);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(template.name);
@@ -54,8 +54,12 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   const url = `/api/admin/app-templates/${encodeURIComponent(template.id)}`;
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 
-  /** One change at a time; the page is read again afterwards so it always shows the server's truth. */
-  async function run(action: string, method: string, target: string, body: unknown, done: string) {
+  /**
+   * One change at a time; the page is read again afterwards so it always shows the server's truth. `checked` is the
+   * version the server checks again for this change (the one offered or made default): when it no longer passes, the
+   * refusal names it and leads to its page, where the issues are listed.
+   */
+  async function run(action: string, method: string, target: string, body: unknown, done: string, checked?: string) {
     if (busyRef.current) return false;
     busyRef.current = true;
     setBusy(action);
@@ -64,7 +68,19 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
     busyRef.current = false;
     setBusy(null);
     if (!sent.ok) {
-      setNotice({ ok: false, text: appTemplateRefusalText(m, sent.code, sent.reason) });
+      const refused = checked !== undefined && isStoredVersionRefusal(sent) ? template.versions.find((v) => v.id === checked) : undefined;
+      setNotice(
+        refused
+          ? {
+              ok: false,
+              text: format(t.detail.versionInvalid, { n: refused.versionNumber }),
+              link: {
+                href: `/admin/templates/apps/${encodeURIComponent(template.id)}/edit?version=${encodeURIComponent(refused.id)}`,
+                text: format(t.detail.versionInvalidOpen, { n: refused.versionNumber }),
+              },
+            }
+          : { ok: false, text: appTemplateRefusalText(m, sent.code, sent.reason) },
+      );
       return false;
     }
     setNotice({ ok: true, text: done });
@@ -97,7 +113,15 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
       ) : (
         notice && (
           <Alert variant={notice.ok ? "default" : "destructive"} role={notice.ok ? "status" : "alert"}>
-            <AlertDescription>{notice.text}</AlertDescription>
+            <AlertDescription>
+              {notice.text}
+              {notice.link && (
+                <>
+                  {" "}
+                  <Link href={notice.link.href} className="font-medium underline">{notice.link.text}</Link>
+                </>
+              )}
+            </AlertDescription>
           </Alert>
         )
       )}
@@ -119,7 +143,10 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
               aria-describedby="app-template-enabled-hint"
               checked={template.enabled}
               disabled={archived || template.defaultVersionId === null || busy !== null}
-              onChange={(e) => void run(`enabled:${e.target.checked}`, "PATCH", url, { enabled: e.target.checked }, t.detail.saved)}
+              // Only offering checks the default version again; taking the offer back checks nothing.
+              onChange={(e) =>
+                void run(`enabled:${e.target.checked}`, "PATCH", url, { enabled: e.target.checked }, t.detail.saved, e.target.checked ? (template.defaultVersionId ?? undefined) : undefined)
+              }
             />
             <div>
               <Label htmlFor="app-template-enabled">{t.detail.enabled}</Label>
@@ -180,7 +207,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
                       </Button>
                       {!isDefault && !archived && (
                         <Button type="button" size="sm" variant="outline" disabled={busy !== null}
-                          onClick={() => void run(`default:${v.id}`, "PATCH", url, { defaultVersionId: v.id }, t.detail.saved)}>
+                          onClick={() => void run(`default:${v.id}`, "PATCH", url, { defaultVersionId: v.id }, t.detail.saved, v.id)}>
                           {t.detail.makeDefault}
                         </Button>
                       )}

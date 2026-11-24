@@ -2873,6 +2873,8 @@ export const it = {
         makeDefault: "Rendi predefinita",
         isDefault: "Predefinita",
         newFrom: "Nuova versione da questa",
+        versionInvalid: "La versione {n} non supera più i controlli attuali, quindi la modifica è stata rifiutata.",
+        versionInvalidOpen: "Apri la versione {n} per vedere cosa correggere",
         createdAt: "Creata",
         usage: "Installazioni",
         usageEmpty: "Nessuna installazione.",

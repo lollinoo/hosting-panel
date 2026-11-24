@@ -47,7 +47,8 @@ import AdminAppTemplatesPage from "@/app/admin/templates/apps/page";
 import AdminAppTemplatePage from "@/app/admin/templates/apps/[templateId]/page";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { AppTemplateDetail, appTemplateCategoryOptions, canArchiveAppTemplate } from "@/components/admin/app-template-detail";
-import { appTemplateRefusalText } from "@/components/admin/app-template-text";
+import { appTemplateRefusalText, isStoredVersionRefusal } from "@/components/admin/app-template-text";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 
@@ -343,6 +344,95 @@ describe("AppTemplateDetail", () => {
       await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: m.admin.appTemplates.reasons.template_archived }]));
       expect(refresh).not.toHaveBeenCalled();
     });
+
+    // The API checks the stored default version again when a template is offered and when another default is chosen.
+    // A refusal then carries one of the stack reasons in its first detail, the line that fails in its field.
+    describe("a stored version that no longer passes the checks", () => {
+      const REFUSED = { ok: false, code: "VALIDATION_ERROR", reason: "STACK_IMAGE_NOT_ALLOWED", field: "services.web.image" };
+      const NOT_OFFERED = () => detail(summary({ id: "atpl_board", name: "Board", enabled: false }));
+      const ENDPOINT = "/api/admin/app-templates/atpl_board";
+      const editHref = (versionId: string) => `/admin/templates/apps/atpl_board/edit?version=${versionId}`;
+      const noticeFor = (m: Messages, n: number, versionId: string) => ({
+        ok: false,
+        text: format(m.admin.appTemplates.detail.versionInvalid, { n }),
+        link: { href: editHref(versionId), text: format(m.admin.appTemplates.detail.versionInvalidOpen, { n }) },
+      });
+      const offer = async (tree: ReactNode, checked = true) => {
+        const input = els(tree).find((e) => e.props.id === "app-template-enabled")!;
+        await (input.props.onChange as (e: unknown) => Promise<void>)({ target: { checked } });
+      };
+      const makeDefault = async (tree: ReactNode, m: Messages) => {
+        const button = els(tree).find((e) => e.type === Button && textOf(e) === m.admin.appTemplates.detail.makeDefault)!;
+        await (button.props.onClick as () => Promise<void>)();
+      };
+
+      it.each(locales)("offering a template whose default version is refused names that version and links to it (%s)", async (_l, m) => {
+        keyedSend.mockResolvedValue(REFUSED);
+        const { tree, sets } = callHooks(AppTemplateDetail, props(NOT_OFFERED()), m);
+        await offer(tree);
+        expect(keyedSend).toHaveBeenCalledWith(...send(ENDPOINT, "PATCH", { enabled: true }));
+        expect(sets).toContainEqual([1, noticeFor(m, 2, "atv_board_2")]);
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it.each(locales)("the notice is an alert with the sentence and a real link to the version's page (%s)", (_l, m) => {
+        const notice = noticeFor(m, 2, "atv_board_2");
+        const shown = callHooks(AppTemplateDetail, props(NOT_OFFERED()), m, { 1: notice });
+        const link = els(shown.tree).find((e) => e.type === Link && textOf(e) === notice.link.text);
+        expect(link?.props.href).toBe(notice.link.href);
+        const out = html(m, shown.tree as ReactElement);
+        const lit = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        expect(out).toMatch(new RegExp(`role="alert"[^>]*>[^]*${lit(notice.text)}[^]*<a [^>]*href="${lit(notice.link.href)}"[^>]*>${lit(notice.link.text)}</a>`));
+      });
+
+      it.each(locales)("making another version the default names the chosen version, not the current default (%s)", async (_l, m) => {
+        keyedSend.mockResolvedValue(REFUSED);
+        const { tree, sets } = callHooks(AppTemplateDetail, props(), m);
+        await makeDefault(tree, m);
+        expect(keyedSend).toHaveBeenCalledWith(...send(ENDPOINT, "PATCH", { defaultVersionId: "atv_prev_1" }));
+        expect(sets).toContainEqual([1, noticeFor(m, 1, "atv_prev_1")]);
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it.each(locales)("the refusal of an unknown default version (INVALID_DEFAULT) keeps the reason's sentence (%s)", async (_l, m) => {
+        keyedSend.mockResolvedValue({ ok: false, code: "VALIDATION_ERROR", reason: "unknown_version", field: "defaultVersionId" });
+        const { tree, sets } = callHooks(AppTemplateDetail, props(), m);
+        await makeDefault(tree, m);
+        await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: appTemplateRefusalText(m, "VALIDATION_ERROR", "unknown_version") }]));
+        expect(sets.filter(([k]) => k === 1).every(([, v]) => !(v as { link?: unknown } | null)?.link)).toBe(true);
+      });
+
+      it.each([
+        ["another code", { ok: false, code: "RESOURCE_LOCKED", reason: "template_archived" }],
+        ["a validation error with no detail (the proxy's or the framework's own)", { ok: false, code: "VALIDATION_ERROR" }],
+        ["a validation error of the request body", { ok: false, code: "VALIDATION_ERROR", reason: "invalid_type", field: "enabled" }],
+        ["a refusal of the template's id", { ok: false, code: "VALIDATION_ERROR", reason: "invalid_type", field: "templateId" }],
+        ["an unknown answer", { ok: false, code: "" }],
+      ])("%s keeps today's text, with no link", async (_name, refusal) => {
+        keyedSend.mockResolvedValue(refusal);
+        const { tree, sets } = callHooks(AppTemplateDetail, props(NOT_OFFERED()), en);
+        await offer(tree);
+        await makeDefault(tree, en);
+        const text = appTemplateRefusalText(en, refusal.code, (refusal as { reason?: string }).reason);
+        expect(sets.filter(([k, v]) => k === 1 && v !== null && (v as { ok?: boolean }).ok === false)).toEqual([[1, { ok: false, text }], [1, { ok: false, text }]]);
+      });
+
+      it("unoffering is never this case: it checks nothing", async () => {
+        keyedSend.mockResolvedValue(REFUSED);
+        const { tree, sets } = callHooks(AppTemplateDetail, props(), en);
+        await offer(tree, false);
+        expect(sets).toContainEqual([1, { ok: false, text: en.admin.appTemplates.reasons.STACK_IMAGE_NOT_ALLOWED }]);
+        // Only the notice slot: the busy slot holds a string, and a string has a legacy `.link` method.
+        expect(sets.filter(([k]) => k === 1).some(([, v]) => v !== null && typeof v === "object" && "link" in v)).toBe(false);
+      });
+
+      it("a version the page does not know keeps today's text (the list was read before another change)", async () => {
+        keyedSend.mockResolvedValue(REFUSED);
+        const { tree, sets } = callHooks(AppTemplateDetail, props(detail(summary({ id: "atpl_board", name: "Board", enabled: false }), { versions: [] })), en);
+        await offer(tree);
+        expect(sets).toContainEqual([1, { ok: false, text: en.admin.appTemplates.reasons.STACK_IMAGE_NOT_ALLOWED }]);
+      });
+    });
   });
 });
 
@@ -561,6 +651,29 @@ describe("appTemplateRefusalText", () => {
       expect(text).not.toBe(generic);
       expect(text).not.toBe("");
     }
+  });
+});
+
+describe("isStoredVersionRefusal", () => {
+  it("is true for a validation error whose first detail carries a stack reason, whatever line it names", () => {
+    for (const reason of APP_STACK_REASONS) {
+      expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason, field: "services.web.image" })).toBe(true);
+      expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason, field: "source" })).toBe(true);
+      expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason })).toBe(true);
+    }
+  });
+
+  it("is false for the answers the same request can get that are not about the stored version", () => {
+    // INVALID_DEFAULT: the chosen version is not a version of this template.
+    expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason: "unknown_version", field: "defaultVersionId" })).toBe(false);
+    // The body's own schema (zod codes), the proxy's and the framework's answers with no detail.
+    expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason: "invalid_type", field: "enabled" })).toBe(false);
+    expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason: "invalid_type", field: "templateId" })).toBe(false);
+    expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR" })).toBe(false);
+    expect(isStoredVersionRefusal({ code: "" })).toBe(false);
+    // Another code, even with a stack reason; and the version the administrator chose that does not exist.
+    expect(isStoredVersionRefusal({ code: "NOT_SUPPORTED", reason: "STACK_UNSUPPORTED_FEATURE" })).toBe(false);
+    expect(isStoredVersionRefusal({ code: "VALIDATION_ERROR", reason: "STACK_IMAGE_NOT_ALLOWED", field: "defaultVersionId" })).toBe(false);
   });
 });
 
