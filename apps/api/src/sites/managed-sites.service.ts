@@ -30,6 +30,7 @@ import {
   assertNoManualCapture,
   assertSiteLimitAvailable,
   assertSiteMovable,
+  countAppStacksByOrganization,
   createServiceWithRevisionTransactional,
   countSitesByOrganization,
   createSiteTransactional,
@@ -845,6 +846,7 @@ export class ManagedSitesService {
         name: organizations.name,
         ownerEmail: users.email,
         maxSites: organizations.maxSites,
+        maxAppStacks: organizations.maxAppStacks,
       })
       .from(hostAllocations)
       .innerJoin(organizations, eq(organizations.id, hostAllocations.organizationId))
@@ -856,7 +858,9 @@ export class ManagedSitesService {
       .innerJoin(users, eq(users.id, memberships.userId))
       .where(and(eq(hostAllocations.status, "active"), not(eq(organizations.id, PLATFORM_OPS_ORG_ID))))
       .orderBy(asc(organizations.name), asc(organizations.id));
-    const counts = await countSitesByOrganization(db, customers.map((c) => c.organizationId));
+    const customerIds = customers.map((c) => c.organizationId);
+    const counts = await countSitesByOrganization(db, customerIds);
+    const stackCounts = await countAppStacksByOrganization(db, customerIds);
     return {
       sites: rows.map(({ site, orgName, primaryDomain }) => ({
         id: site.id,
@@ -873,7 +877,11 @@ export class ManagedSitesService {
         createdAt: site.createdAt.toISOString(),
         updatedAt: site.updatedAt.toISOString(),
       })),
-      customers: customers.map((c) => ({ ...c, siteCount: counts.get(c.organizationId) ?? 0 })),
+      customers: customers.map((c) => ({
+        ...c,
+        siteCount: counts.get(c.organizationId) ?? 0,
+        appStackCount: stackCounts.get(c.organizationId) ?? 0,
+      })),
       certificateAlerts: await this.certificateAlerts(),
     };
   }

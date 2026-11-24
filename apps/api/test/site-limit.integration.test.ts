@@ -473,8 +473,8 @@ describe("per-customer site limit", () => {
       const res = await call("GET", "/v1/admin/sites", adminToken);
       expect(res.status).toBe(200);
       expect(res.body.data.customers).toEqual([
-        { organizationId: other.orgId, name: "Hotel Luigi", ownerEmail: "luigi@hotel.it", maxSites: null, siteCount: 0 },
-        { organizationId: orgId, name: "Hotel Mario", ownerEmail: "mario@hotel.it", maxSites: 4, siteCount: 1 },
+        { organizationId: other.orgId, name: "Hotel Luigi", ownerEmail: "luigi@hotel.it", maxSites: null, siteCount: 0, maxAppStacks: null, appStackCount: 0 },
+        { organizationId: orgId, name: "Hotel Mario", ownerEmail: "mario@hotel.it", maxSites: 4, siteCount: 1, maxAppStacks: null, appStackCount: 0 },
       ]);
     });
   });

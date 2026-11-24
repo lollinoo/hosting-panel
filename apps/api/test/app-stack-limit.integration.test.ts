@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST } from "@hosting-panel/contracts";
 import {
   AppStackQuotaError,
   auditEvents,
   createDatabaseClient,
   eq,
   organizations,
+  resourceQuotas,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appStackQuotaError } from "../src/app-stacks/app-stack-limit.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 
 const KEY = Buffer.alloc(32, 7);
@@ -175,5 +178,49 @@ describe("per-customer application limit", () => {
       const other = new Error("boom");
       expect(appStackQuotaError(other)).toBe(other);
     });
+  });
+});
+
+describe("what the administrator sees of a customer's application limits (issue #170)", () => {
+  let h: AppStackHarness;
+  let web: string;
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ allowlist: [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST] });
+    web = (await h.publish(APP_BUILT_IN_TEMPLATES[0]!.source)).versionId;
+  }, 120_000);
+
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  const customers = async () => (await h.call(h.adminToken, "GET", "/v1/admin/sites")).body.data.customers as Json[];
+
+  it("the admin list carries the limit and the count of applications of each customer", async () => {
+    const room = { maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) };
+    await h.dbClient.db.update(resourceQuotas).set(room).where(eq(resourceQuotas.organizationId, h.a.orgId));
+    const before = await customers();
+    expect(before.map((c) => [c.name, c.maxAppStacks, c.appStackCount])).toEqual([
+      ["Bar Luigi", null, 0],
+      ["Hotel Mario", null, 0],
+    ]);
+
+    const set = await h.call(h.adminToken, "PATCH", `/v1/admin/organizations/${h.a.orgId}/app-stack-limit`, { maxAppStacks: 3 });
+    expect(set.status, set.raw).toBe(200);
+    for (const name of ["one", "two"]) {
+      const made = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks`, { templateVersionId: web, name, deploy: true }, { "Idempotency-Key": randomUUID() });
+      expect(made.status, made.raw).toBe(202);
+    }
+
+    const after = await customers();
+    expect(after).toEqual([
+      expect.objectContaining({ organizationId: h.b.orgId, name: "Bar Luigi", maxAppStacks: null, appStackCount: 0 }),
+      expect.objectContaining({ organizationId: h.a.orgId, name: "Hotel Mario", maxAppStacks: 3, appStackCount: 2 }),
+    ]);
+    // The site limit of the same rows is still there.
+    expect(after.map((c) => [c.maxSites, c.siteCount])).toEqual([
+      [null, 0],
+      [null, 0],
+    ]);
   });
 });

@@ -11296,7 +11296,7 @@ components:
           type: array
           items:
             type: object
-            required: [organizationId, name, ownerEmail, maxSites, siteCount]
+            required: [organizationId, name, ownerEmail, maxSites, siteCount, maxAppStacks, appStackCount]
             properties:
               organizationId:
                 type: string
@@ -11313,6 +11313,15 @@ components:
                 type: integer
                 minimum: 0
                 description: Sites the customer holds now, whatever their status; the number the limit is checked against
+              maxAppStacks:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The customer's limit of multi-service applications; `null` means unlimited
+              appStackCount:
+                type: integer
+                minimum: 0
+                description: Applications the customer holds now, deleted ones not counted; the number the limit is checked against
 
     AddSiteDomainInput:
       type: object

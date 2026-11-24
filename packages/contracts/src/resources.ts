@@ -813,6 +813,9 @@ export const AdminSitesListDtoSchema = z.object({
       ownerEmail: z.string(),
       maxSites: z.number().int().nonnegative().nullable(),
       siteCount: z.number().int().nonnegative(),
+      // null: no limit on multi-service applications
+      maxAppStacks: z.number().int().nonnegative().nullable(),
+      appStackCount: z.number().int().nonnegative(),
     }),
   ),
   certificateAlerts: z.array(CertificateAlertDtoSchema),
