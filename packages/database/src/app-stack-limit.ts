@@ -2,9 +2,9 @@
 // of the desired revision. Lock order: organization row FOR NO KEY UPDATE, then the resource_quotas row FOR UPDATE.
 
 import type { ErrorCode } from "@hosting-panel/contracts";
-import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, type AnyColumn, type SQL } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
-import { appStacks, organizations, resourceQuotas } from "./schema.js";
+import { appStacks, hostAllocations, organizations, resourceQuotas } from "./schema.js";
 
 export type AppStackQuotaField = "appStacks" | "cpuMilli" | "memoryBytes";
 
@@ -94,6 +94,27 @@ export async function updateOrganizationAppStackLimitTransactional(
   });
 }
 
+// The allocation a new application of an organization is placed on, and so charged to: its oldest active dedicated one.
+// One rule for findAppStackAllocation, for the read of the maxima and for their write.
+const appStackAllocationWhere = (organization: SQL) =>
+  and(organization, eq(hostAllocations.status, "active"), eq(hostAllocations.hostingMode, "dedicated"), eq(hostAllocations.dedicatedScope, true));
+const APP_STACK_ALLOCATION_ORDER = [asc(hostAllocations.createdAt), asc(hostAllocations.id)] as const;
+
+// The quota row of an allocation (the lowest id when there are several), where a first charge looks. The ids may be columns.
+const quotaOfAllocationWhere = (organizationId: string | AnyColumn, hostAllocationId: string | AnyColumn) =>
+  and(eq(resourceQuotas.organizationId, organizationId), eq(resourceQuotas.hostAllocationId, hostAllocationId));
+
+/** The organisation's active Dedicated allocation (oldest first). */
+export async function findAppStackAllocation(db: DatabaseExecutor, organizationId: string): Promise<{ id: string; hostId: string } | null> {
+  const [row] = await db
+    .select({ id: hostAllocations.id, hostId: hostAllocations.hostId })
+    .from(hostAllocations)
+    .where(appStackAllocationWhere(eq(hostAllocations.organizationId, organizationId)))
+    .orderBy(...APP_STACK_ALLOCATION_ORDER)
+    .limit(1);
+  return row ?? null;
+}
+
 /** The processor and memory maxima of a customer's quota row and what is in use (memory in bytes, as numbers). */
 export interface ResourceLimitsUsage {
   readonly maxCpuMilli: number;
@@ -103,8 +124,10 @@ export interface ResourceLimitsUsage {
 }
 
 /**
- * Per organization, for read models, the maxima and the use of its quota row (the lowest id when there are several, the
- * row the charge takes); organizations without a quota row are left out. One query for all of them.
+ * Per organization, for read models, the maxima and the use of the quota row a new application is charged to: the row
+ * of the allocation findAppStackAllocation chooses (the lowest id when it has several). An organization with no such
+ * allocation, or none with a quota row, is left out. One query for all of them. The use is that of the row shown; an
+ * application installed earlier can be charged to another row (a stack keeps the row of its first charge).
  */
 export async function listResourceLimitsByOrganization(
   db: DatabaseExecutor,
@@ -113,28 +136,35 @@ export async function listResourceLimitsByOrganization(
   const limits = new Map<string, ResourceLimitsUsage>();
   if (organizationIds.length === 0) return limits;
   const rows = await db
-    .select()
-    .from(resourceQuotas)
-    .where(inArray(resourceQuotas.organizationId, [...organizationIds]))
-    .orderBy(asc(resourceQuotas.id));
-  for (const row of rows) {
-    if (limits.has(row.organizationId)) continue;
-    limits.set(row.organizationId, {
-      maxCpuMilli: row.maxCpuMilli,
-      maxMemoryBytes: Number(row.maxMemoryBytes),
-      usedCpuMilli: row.usedCpuMilli,
-      usedMemoryBytes: Number(row.usedMemoryBytes),
+    .select({ organizationId: hostAllocations.organizationId, quota: resourceQuotas })
+    .from(hostAllocations)
+    .leftJoin(resourceQuotas, quotaOfAllocationWhere(hostAllocations.organizationId, hostAllocations.id))
+    .where(appStackAllocationWhere(inArray(hostAllocations.organizationId, [...organizationIds])))
+    .orderBy(...APP_STACK_ALLOCATION_ORDER, asc(resourceQuotas.id));
+  const seen = new Set<string>();
+  for (const { organizationId, quota } of rows) {
+    // The first row of an organization is that of its chosen allocation, which may have no quota row at all.
+    if (seen.has(organizationId)) continue;
+    seen.add(organizationId);
+    if (!quota) continue;
+    limits.set(organizationId, {
+      maxCpuMilli: quota.maxCpuMilli,
+      maxMemoryBytes: Number(quota.maxMemoryBytes),
+      usedCpuMilli: quota.usedCpuMilli,
+      usedMemoryBytes: Number(quota.usedMemoryBytes),
     });
   }
   return limits;
 }
 
 /**
- * Own transaction (a savepoint when nested): sets max_cpu_milli and max_memory_bytes of the customer's quota row (the
- * lowest id when there are several, the row the charge takes). It takes the charge's locks in the charge's order, the
- * organizations row FOR NO KEY UPDATE and then the quota row FOR UPDATE, so a write waits for a charge in flight and a
- * charge sees the new maxima whole. A maximum below the use is written as it is: it refuses new charges and releases
- * nothing. Never creates the row: an unknown organization and one with no quota row give null.
+ * Own transaction (a savepoint when nested): sets max_cpu_milli and max_memory_bytes of the quota row a new application
+ * of the customer is charged to (as the list reads it: the row of the allocation findAppStackAllocation chooses, the
+ * lowest id when it has several). It takes the charge's locks in the charge's order, the organizations row FOR NO KEY
+ * UPDATE and then the quota row FOR UPDATE (the allocation is read between them, with no lock), so a write waits for a
+ * charge in flight and a charge sees the new maxima whole. A maximum below the use is written as it is: it refuses new
+ * charges and releases nothing. Never creates the row: an unknown organization, one with no such allocation and one
+ * whose allocation has no quota row give null.
  */
 export async function updateOrganizationResourceLimitsTransactional(
   db: HostingPanelDatabase,
@@ -147,10 +177,12 @@ export async function updateOrganizationResourceLimitsTransactional(
       .where(eq(organizations.id, input.organizationId))
       .for("no key update");
     if (!org) return null;
+    const allocation = await findAppStackAllocation(tx, input.organizationId);
+    if (!allocation) return null;
     const [quota] = await tx
       .select()
       .from(resourceQuotas)
-      .where(eq(resourceQuotas.organizationId, input.organizationId))
+      .where(quotaOfAllocationWhere(input.organizationId, allocation.id))
       .orderBy(asc(resourceQuotas.id))
       .limit(1)
       .for("update");
@@ -199,7 +231,7 @@ export async function chargeAppStackQuota(
     .from(resourceQuotas)
     .where(
       input.resourceQuotaId === null
-        ? and(eq(resourceQuotas.organizationId, organizationId), eq(resourceQuotas.hostAllocationId, input.hostAllocationId))
+        ? quotaOfAllocationWhere(organizationId, input.hostAllocationId)
         : and(eq(resourceQuotas.organizationId, organizationId), eq(resourceQuotas.id, input.resourceQuotaId)),
     )
     .orderBy(asc(resourceQuotas.id))

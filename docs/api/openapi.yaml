@@ -4723,8 +4723,9 @@ paths:
       description: >-
         Both maxima are required. A maximum below the use is stored and keeps the running applications; only
         a new charge that raises the use past it is refused (`QUOTA_EXCEEDED`). The maxima start at the size of
-        the server when the customer gets it and do not follow a server that is resized later. A customer with no
-        quota row, and the platform-ops organization, answer `NOT_FOUND`; no row is created.
+        the server when the customer gets it and do not follow a server that is resized later. The row is the one a
+        new application is charged to, that of the customer's oldest active dedicated allocation. A customer with no
+        such row, and the platform-ops organization, answer `NOT_FOUND`; no row is created.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
       requestBody:

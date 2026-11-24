@@ -10,6 +10,7 @@ import {
   countAppStacksByOrganization,
   createDatabaseClient,
   eq,
+  findAppStackAllocation,
   hostAllocations,
   hosts,
   listResourceLimitsByOrganization,
@@ -33,7 +34,7 @@ describe("@hosting-panel/database — app stack limit and quota charge", () => {
     n += 1;
     const id = `org_asl_${String(n)}`;
     await db().insert(organizations).values({ id, platformInstallationId: "pin_asl", name: id, slug: id, maxAppStacks });
-    await db().insert(hostAllocations).values({ id: `al_${id}`, hostId: "h_asl", organizationId: id });
+    await db().insert(hostAllocations).values({ id: `al_${id}`, hostId: "h_asl", organizationId: id, status: "active" });
     return { id, allocation: `al_${id}` };
   }
 
@@ -54,7 +55,7 @@ describe("@hosting-panel/database — app stack limit and quota charge", () => {
 
   async function quota(org: { id: string; allocation: string }, over: Partial<typeof resourceQuotas.$inferInsert> = {}) {
     n += 1;
-    const id = `rq_asl_${String(n)}`;
+    const id = over.id ?? `rq_asl_${String(n)}`;
     await db().insert(resourceQuotas).values({
       id,
       organizationId: org.id,
@@ -327,6 +328,99 @@ describe("@hosting-panel/database — app stack limit and quota charge", () => {
       expect(organizationLock).toBeGreaterThan(-1);
       expect(quotaLock).toBeGreaterThan(organizationLock);
       expect(body.indexOf(".update(resourceQuotas)")).toBeGreaterThan(quotaLock);
+    });
+
+    // A customer allocated twice has a quota row on each allocation. A new application is charged to the row of the
+    // allocation findAppStackAllocation chooses (the oldest active dedicated one), whatever the ids of the rows are.
+    async function allocatedTwice(older: Partial<typeof resourceQuotas.$inferInsert> = {}, newer: Partial<typeof resourceQuotas.$inferInsert> = {}) {
+      const org = await organization();
+      await db().update(hostAllocations).set({ createdAt: new Date("2026-01-01T00:00:00Z") }).where(eq(hostAllocations.id, org.allocation));
+      const newerAllocation = `${org.allocation}_newer`;
+      await db().insert(hostAllocations).values({
+        id: newerAllocation, hostId: "h_asl", organizationId: org.id, status: "active", createdAt: new Date("2026-02-01T00:00:00Z"),
+      });
+      // The row of the newer allocation has the lower id: the lowest id is not the row the next install is charged to.
+      const olderRow = await quota(org, { id: `rq_asl_b_${String(n)}`, maxCpuMilli: 2000, maxMemoryBytes: "1000000000", usedCpuMilli: 300, usedMemoryBytes: "400", ...older });
+      const newerRow = await quota({ id: org.id, allocation: newerAllocation }, {
+        id: `rq_asl_a_${String(n)}`, maxCpuMilli: 9000, maxMemoryBytes: "9000000000", usedCpuMilli: 900, usedMemoryBytes: "800", ...newer,
+      });
+      return { org, olderRow, newerRow, olderAllocation: org.allocation, newerAllocation };
+    }
+
+    it("17. of a customer allocated twice the list shows the row of the older allocation, not the row with the lowest id", async () => {
+      const twice = await allocatedTwice();
+      const plain = await organization();
+      await quota(plain, { maxCpuMilli: 500, maxMemoryBytes: "700" });
+      const none = await organization();
+      expect(twice.newerRow < twice.olderRow).toBe(true);
+      const found = await listResourceLimitsByOrganization(db(), [plain.id, twice.org.id, none.id]);
+      expect([...found.keys()].sort()).toEqual([plain.id, twice.org.id].sort());
+      expect(found.get(twice.org.id)).toEqual({ maxCpuMilli: 2000, maxMemoryBytes: 1_000_000_000, usedCpuMilli: 300, usedMemoryBytes: 400 });
+      expect(found.get(plain.id)).toMatchObject({ maxCpuMilli: 500, maxMemoryBytes: 700 });
+    });
+
+    it("18. the write changes the row of the older allocation, answers its old maxima and use, and leaves the other row as it was", async () => {
+      const twice = await allocatedTwice();
+      expect(await updateOrganizationResourceLimitsTransactional(db(), limits(twice.org.id, 6000, 8_589_934_592))).toEqual({
+        previousMaxCpuMilli: 2000,
+        previousMaxMemoryBytes: 1_000_000_000,
+        maxCpuMilli: 6000,
+        maxMemoryBytes: 8_589_934_592,
+        usedCpuMilli: 300,
+        usedMemoryBytes: 400,
+      });
+      expect(await quotaRow(twice.olderRow)).toMatchObject({ maxCpuMilli: 6000, maxMemoryBytes: "8589934592", usedCpuMilli: 300, usedMemoryBytes: "400" });
+      expect(await quotaRow(twice.newerRow)).toMatchObject({ maxCpuMilli: 9000, maxMemoryBytes: "9000000000", usedCpuMilli: 900, usedMemoryBytes: "800" });
+      expect((await listResourceLimitsByOrganization(db(), [twice.org.id])).get(twice.org.id)).toMatchObject({ maxCpuMilli: 6000, maxMemoryBytes: 8_589_934_592 });
+    });
+
+    it("19. an install of a customer allocated twice is refused, accepted once the administrator raises the maximum shown, and charged to that row", async () => {
+      const twice = await allocatedTwice({ maxMemoryBytes: "1000" });
+      const allocation = await findAppStackAllocation(db(), twice.org.id);
+      expect(allocation?.id).toBe(twice.olderAllocation);
+      const stackId = await stack({ id: twice.org.id, allocation: twice.olderAllocation });
+      const charge = () =>
+        chargeAppStackQuota(db(), {
+          organizationId: twice.org.id, stackId, hostAllocationId: allocation!.id, resourceQuotaId: null, previous: null, next: totals(1, 100, 5000),
+        });
+      await expect(charge()).rejects.toMatchObject({ field: "memoryBytes", used: 400, limit: 1000 });
+      await updateOrganizationResourceLimitsTransactional(db(), limits(twice.org.id, 2000, 10_000));
+      expect(await charge()).toEqual({ resourceQuotaId: twice.olderRow });
+      expect(await quotaRow(twice.olderRow)).toMatchObject({ usedCpuMilli: 400, usedMemoryBytes: "5400" });
+      expect(await quotaRow(twice.newerRow)).toMatchObject({ usedCpuMilli: 900, usedMemoryBytes: "800" });
+    });
+
+    it("20. a quota row no new application is charged to is answered as no quota row: an allocation that is not active, not dedicated, or not the oldest active one has none", async () => {
+      const row = (org: { id: string; allocation: string }, id: string) => quota(org, { id, maxCpuMilli: 1234, maxMemoryBytes: "4321" });
+      const answered = async (organizationId: string) => ({
+        listed: (await listResourceLimitsByOrganization(db(), [organizationId])).has(organizationId),
+        written: await updateOrganizationResourceLimitsTransactional(db(), limits(organizationId, 1, 1)),
+      });
+      // A row on an allocation that is pending, suspended, released, or shared (no dedicated scope).
+      const kinds: Array<[string, Partial<typeof hostAllocations.$inferInsert>]> = [
+        ["pending", { status: "pending" }],
+        ["suspended", { status: "suspended" }],
+        ["released", { status: "released" }],
+        ["shared", { hostingMode: "shared", dedicatedScope: false }],
+      ];
+      for (const [kind, over] of kinds) {
+        const org = await organization();
+        await db().update(hostAllocations).set(over).where(eq(hostAllocations.id, org.allocation));
+        const id = `rq_asl_k_${kind}_${String(n)}`;
+        await row(org, id);
+        expect(await answered(org.id), kind).toEqual({ listed: false, written: null });
+        expect(await quotaRow(id), kind).toMatchObject({ maxCpuMilli: 1234, maxMemoryBytes: "4321" });
+      }
+      // The oldest active dedicated allocation has no quota row, a newer one has: the next install is charged to no row.
+      const org = await organization();
+      await db().update(hostAllocations).set({ createdAt: new Date("2026-01-01T00:00:00Z") }).where(eq(hostAllocations.id, org.allocation));
+      await db().insert(hostAllocations).values({
+        id: `${org.allocation}_newer`, hostId: "h_asl", organizationId: org.id, status: "active", createdAt: new Date("2026-02-01T00:00:00Z"),
+      });
+      const newerRow = `rq_asl_k_newer_${String(n)}`;
+      await row({ id: org.id, allocation: `${org.allocation}_newer` }, newerRow);
+      expect(await answered(org.id)).toEqual({ listed: false, written: null });
+      expect(await quotaRow(newerRow)).toMatchObject({ maxCpuMilli: 1234, maxMemoryBytes: "4321" });
     });
   });
 });
