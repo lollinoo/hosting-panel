@@ -403,6 +403,15 @@ describe("ApprovedStackPlanSchema: environment secrets", () => {
     expect(paths).toContain(at("0.pieces.0.literal"));
   });
 
+  it.each([
+    ["an address with a query that holds the '@'", "redis://cache:6379?client=me@host", []],
+    ["a user that holds an '@', stored before the rule saw it", "smtp://me@example.org:password@", []],
+    ["a password that holds a '?'", "redis://u:pa?ss@host", [at("0.pieces.0.literal")]],
+    ["a password in the clear that ends the piece", "smtp://u:pw@", [at("0.pieces.0.literal")]],
+  ])("reads the literal piece of a value as a plan does, with %s (issue #110)", (_, literal, paths) => {
+    expect(planPaths(planVariant((_plan, app) => void (app.secretEnvironment[0]!.pieces = [{ literal }, ref("a")])))).toEqual(paths);
+  });
+
   it("accepts a URL whose password is the secret reference", () => {
     expect(PLAN_V2.components[1]!.secretEnvironment[1]!.pieces).toEqual([
       { literal: "postgres://app:" },

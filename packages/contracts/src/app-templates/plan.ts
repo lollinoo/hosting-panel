@@ -30,7 +30,7 @@ import {
   appStackEnvValueNameProblem,
   appStackSecretEnvNameProblem,
   appStackSecretEnvironmentNameProblem,
-  appStackTextProblem,
+  appStackStoredTextProblem,
 } from "./text.js";
 
 const AppStackIdSchema = z.string().regex(APP_STACK_ID_PATTERN);
@@ -200,7 +200,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
     const valueNames = new Set(component.environment.map((entry) => entry.name));
     component.environment.forEach((entry, e) => {
       if (appStackEnvValueNameProblem(entry.name) !== null) refuse(at("environment", e, "name"), "Invalid environment name");
-      if (appStackTextProblem(entry.value) !== null) refuse(at("environment", e, "value"), "Forbidden environment value");
+      if (appStackStoredTextProblem(entry.value) !== null) refuse(at("environment", e, "value"), "Forbidden environment value");
     });
     ascending(component.environment, (a, b) => a.name < b.name, (e) => at("environment", e, "name"), "Environment must be sorted by unique name");
     component.secretFiles.forEach((file, f) => {
@@ -226,7 +226,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
           return;
         }
         literalLength += piece.literal.length;
-        if (appStackTextProblem(piece.literal) !== null) refuse(at("secretEnvironment", s, "pieces", p, "literal"), "Forbidden environment value");
+        if (appStackStoredTextProblem(piece.literal) !== null) refuse(at("secretEnvironment", s, "pieces", p, "literal"), "Forbidden environment value");
         const previous = entry.pieces[p - 1];
         if (previous !== undefined && "literal" in previous) refuse(at("secretEnvironment", s, "pieces", p), "Adjacent literal pieces must be one piece");
       });
@@ -237,7 +237,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
     ascending(secretEnvironment, (a, b) => a.name < b.name, (s) => at("secretEnvironment", s, "name"), "Environment secrets must be sorted by unique name");
 
     component.argv?.forEach((item, a) => {
-      if (appStackTextProblem(item) !== null || (a === 0 ? appStackArgvExecutableProblem(item) : appStackArgvItemProblem(item)) !== null) {
+      if (appStackStoredTextProblem(item) !== null || (a === 0 ? appStackArgvExecutableProblem(item) : appStackArgvItemProblem(item)) !== null) {
         refuse(at("argv", a), "Forbidden argument");
       }
     });

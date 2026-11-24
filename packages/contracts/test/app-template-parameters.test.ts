@@ -97,12 +97,20 @@ describe("resolveAppTemplateParameters: the A3 matrix", () => {
     ["a string naming docker.sock", [["title", "/var/run/Docker.Sock"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string naming a metadata endpoint", [["title", "169.254.169.254"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string with URL credentials", [["title", "http://u:p@h"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
+    ["a string with a user that holds an '@' before the password", [["title", "smtp://me@example.org:password@mail:587"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
+    ["a string with a password that holds a '?'", [["title", "redis://u:pa?ss@host"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
+    ["a string with a ':' in the query before the '@'", [["title", "http://host?t=12:30&m=a@b"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string carrying a terminal's mark", [["title", "x HP_TERMINAL_SESSION=term_"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a string carrying a task run's mark", [["title", "xHP_TASK_RUN=srun_1"]], [["parameters.title", "PARAM_VALUE_FORBIDDEN_CONTENT"]]],
     ["a boolean as a string", [["debug", "true"]], [["parameters.debug", "PARAM_VALUE_INVALID_TYPE"]]],
     ["a size outside the pattern", [["upload", "1T"]], [["parameters.upload", "PARAM_VALUE_INVALID_TYPE"]]],
   ])("refuses %s", (_name, items, expected) => {
     expect(codesOf(resolve(...items))).toEqual(expected);
+  });
+
+  // Issue #110: a harmless address whose query or fragment holds an '@' is a value, not a credential.
+  it.each(["redis://cache:6379?client=me@host", "http://[::1]:8080?x@y", "http://host:80#x@y", "mysql://user@host:3306"])("accepts the string %j", (title) => {
+    expect(valuesOf(resolve(["title", title])).title).toBe(title);
   });
 
   // ADR-0041: only the marks of the platform's processes are refused, never ordinary text that holds "HP_".

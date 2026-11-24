@@ -7,6 +7,7 @@ import {
   APP_TEMPLATE_LIMITS,
   AppStackPortSchema,
 } from "./limits.js";
+import { appStackUrlCredentials } from "./url-credentials.js";
 
 /** Pure, total rules; a result never echoes the text checked. */
 
@@ -27,13 +28,29 @@ export const APP_STACK_PROCESS_MARKS = ["HP_TERMINAL_SESSION", "HP_TASK_RUN"] as
 /** "<mark>=" for any mark of the list, anywhere in the text; literals only, so linear on any input. */
 export const APP_STACK_PROCESS_MARK_PATTERN = new RegExp(APP_STACK_PROCESS_MARKS.map((mark) => `${mark}=`).join("|"));
 
-/** First matching rule in the order of AppStackTextProblem, else null. */
+/**
+ * First matching rule in the order of AppStackTextProblem, else null. The address rule is the scanner of
+ * url-credentials.ts (ADR-0036 §8.4): scheme://user:password@host, the user may be empty or hold an "@".
+ */
 export function appStackTextProblem(text: string): AppStackTextProblem | null {
+  return textProblem(text, appStackUrlCredentials(text) !== null);
+}
+
+/**
+ * The same rule as an approved plan already stored is read (ADR-0036 §8.4): an address is refused only in the shape the
+ * rule saw before the scanner, a password whose user holds no "@". A plan that an administrator approved under that
+ * rule must stay readable; the new shape is stopped earlier, where the plan is made from a template that is checked
+ * with the whole rule. Its one user is the schema of an approved plan (plan.ts).
+ */
+export function appStackStoredTextProblem(text: string): AppStackTextProblem | null {
+  return textProblem(text, appStackUrlCredentials(text) === "credentials");
+}
+
+function textProblem(text: string, credentials: boolean): AppStackTextProblem | null {
   if (CONTROL_CHARACTER.test(text)) return "control_character";
   if (/docker\.sock/i.test(text)) return "docker_socket";
   if (METADATA_ENDPOINTS.some((pattern) => pattern.test(text))) return "metadata_endpoint";
-  // scheme://user:password@host; the user may be empty (redis://:password@host).
-  if (/:\/\/[^/\s:@]*:[^/\s@]+@/.test(text)) return "url_credentials";
+  if (credentials) return "url_credentials";
   if (APP_STACK_PROCESS_MARK_PATTERN.test(text)) return "process_mark";
   return null;
 }
