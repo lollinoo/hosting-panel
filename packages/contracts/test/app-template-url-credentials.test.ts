@@ -82,7 +82,7 @@ const ROWS: readonly Row[] = [
   ["http://[]:80?x@y", "refused", "credentials"],
   ["http://[::1:80?x@y", "refused", "credentials"],
   ["http://host:80/x?y:z@w", "accepted", null],
-  // Known limits, stated in ADR-0036 §8.4, both of the same kind: a password of 1 to 5 digits (or a variable) right before a
+  // Known limits, stated in ADR-0036 §8.4, the first two of the same kind: a password of 1 to 5 digits (or a variable) right before a
   // '?' or '#' and a text with no ':' has the shape of a host and a port, and so does a user, then an '@', then a host, a
   // port of 1 to 5 digits and a '?' or '#' have the shape of a user alone. The old rule refused the first, not the second.
   ["redis://u:123?x@host", "refused", null],
@@ -91,6 +91,13 @@ const ROWS: readonly Row[] = [
   ["smtp://me@host:12345?z@y", "accepted", null],
   ["smtp://me@host:1?z@y", "accepted", null],
   ["smtp://me@host:${P}?z@y", "accepted", null],
+  // A third limit of the same kind (ADR-0036 §8.4): a password written between brackets or between braces with its user,
+  // right after the '://' and before a '?', has the form of a host (brackets take any of A-Z a-z 0-9 : . % _ ~ -, braces
+  // take a ':' for a default value, "${NAME:-x}") followed by a query that holds the '@': the exception. The old rule
+  // refused both ('[me' as the user, 'Secret]?x' as the password). No address is written like this, and the importer
+  // never writes a password this way: it writes it as a private value.
+  ["smtp://[me:Secret]?x@mail", "refused", null],
+  ["smtp://${me:Secret}?x@mail", "refused", null],
   // The forms the old rule refused and still is refused.
   ["http://u:p@h", "refused", "credentials"],
   ["postgres://app:pw@db:5432/app", "refused", "credentials"],
@@ -255,7 +262,36 @@ describe("appStackUrlCredentials (issue #110)", () => {
   });
 });
 
-describe("appStackStoredTextProblem: the reading of an approved plan already stored", () => {
+/** A source file without its comments: what a pin counts is code, not a sentence that names it. */
+const codeOf = (path: URL): string =>
+  readFileSync(path, "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+/** The files of every package and app, `<name>/src/<path>`, that name an identifier in code. */
+function usersOf(identifier: string): string[] {
+  const roots = [new URL("../../", import.meta.url), new URL("../../../apps/", import.meta.url)];
+  const users: string[] = [];
+  for (const root of roots) {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const src = new URL(`${entry.name}/src/`, root);
+      let names: string[];
+      try {
+        names = readdirSync(src, { recursive: true, encoding: "utf8" });
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!/\.(?:ts|tsx|mts|js|mjs)$/.test(name) || name.includes("node_modules")) continue;
+        if (new RegExp(`\\b${identifier}\\b`).test(codeOf(new URL(name, src)))) users.push(`${entry.name}/src/${name}`);
+      }
+    }
+  }
+  return users.sort();
+}
+
+describe("appStackStoredTextProblem: the reading of what is already stored", () => {
   it.each([
     // The shape only the whole rule sees (a user that holds an '@') is not a problem here.
     ["smtp://me@example.org:password@mail:587", "url_credentials", null],
@@ -295,31 +331,34 @@ describe("appStackStoredTextProblem: the reading of an approved plan already sto
     }
   });
 
-  it("has one user, the schema of an approved plan (plan.ts): a text pin on the source tree", () => {
-    const packages = new URL("../../", import.meta.url);
-    const roots = [packages, new URL("../../../apps/", import.meta.url)];
-    const users: string[] = [];
-    for (const root of roots) {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const src = new URL(`${entry.name}/src/`, root);
-        let names: string[];
-        try {
-          names = readdirSync(src, { recursive: true, encoding: "utf8" });
-        } catch {
-          continue;
-        }
-        for (const name of names) {
-          if (!/\.(?:ts|tsx|mts|js|mjs)$/.test(name) || name.includes("node_modules")) continue;
-          if (readFileSync(new URL(name, src), "utf8").includes("appStackStoredTextProblem")) users.push(`${entry.name}/src/${name}`);
-        }
-      }
-    }
-    // text.ts defines it; plan.ts is the only file that calls it.
-    expect(users.sort()).toEqual(["contracts/src/app-templates/plan.ts", "contracts/src/app-templates/text.ts"]);
-    const plan = readFileSync(new URL("../src/app-templates/plan.ts", import.meta.url), "utf8");
+  it("has its users named, and none of them decides: a text pin on the source tree", () => {
+    // What reads a stored thing with the stored reading is the schema of an approved plan (plan.ts, three places) and
+    // the schema that shows a stored template version (spec.ts); the API shows a version through that schema in two
+    // places (the page of an application and the figures of a template) and nowhere else.
+    expect(usersOf("appStackStoredTextProblem")).toEqual([
+      "contracts/src/app-templates/parameters.ts",
+      "contracts/src/app-templates/plan.ts",
+      "contracts/src/app-templates/text.ts",
+    ]);
+    expect(usersOf("appStackStoredTaskArgvProblem")).toEqual(["contracts/src/app-templates/spec.ts", "contracts/src/app-templates/text.ts"]);
+    expect(usersOf("appTemplateStoredValueProblem")).toEqual(["contracts/src/app-templates/parameters.ts", "contracts/src/app-templates/spec.ts"]);
+    expect(usersOf("StoredAppTemplateSpecSchema")).toEqual([
+      "api/src/app-stacks/app-stacks.service.ts",
+      "api/src/app-templates/app-templates.service.ts",
+      "contracts/src/app-templates/spec.ts",
+    ]);
+    const source = (name: string): string => codeOf(new URL(`../src/app-templates/${name}`, import.meta.url));
+    const plan = source("plan.ts");
     expect(plan).not.toMatch(/\bappStackTextProblem\b/);
-    const text = readFileSync(new URL("../src/app-templates/text.ts", import.meta.url), "utf8");
-    expect([...text.matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(1);
+    // The three places that read a text of an approved plan, and no other: a second schema in plan.ts would add a call.
+    expect([...plan.matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(3);
+    expect([...source("text.ts").matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(1);
+    // The stored schema is built once, from the one definition of the whole one, and each service parses with it once.
+    expect([...source("spec.ts").matchAll(/specSchemasFor\(/g)]).toHaveLength(3);
+    const api = (name: string): string => codeOf(new URL(`../../../apps/api/src/${name}`, import.meta.url));
+    expect([...api("app-stacks/app-stacks.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
+    expect(api("app-stacks/app-stacks.service.ts")).toMatch(/#displaySpec\([^)]*\)[^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
+    expect([...api("app-templates/app-templates.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
+    expect(api("app-templates/app-templates.service.ts")).toMatch(/function summaryOf\([^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
   });
 });

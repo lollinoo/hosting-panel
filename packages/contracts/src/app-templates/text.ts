@@ -37,10 +37,12 @@ export function appStackTextProblem(text: string): AppStackTextProblem | null {
 }
 
 /**
- * The same rule as an approved plan already stored is read (ADR-0036 §8.4): an address is refused only in the shape the
- * rule saw before the scanner, a password whose user holds no "@". A plan that an administrator approved under that
- * rule must stay readable; the new shape is stopped earlier, where the plan is made from a template that is checked
- * with the whole rule. Its one user is the schema of an approved plan (plan.ts).
+ * The same rule as something already stored is read (ADR-0036 §8.4): an address is refused only in the shape the rule
+ * saw before the scanner, a password whose user holds no "@". An approved plan and a template version that were stored
+ * under that rule must stay readable; the new shape is stopped earlier, where a plan is made from a template that is
+ * checked with the whole rule, and where an application is installed from one. Its users are the schema of an approved
+ * plan (plan.ts) and the stored reading of a default and of a task command (parameters.ts, below), and nothing that
+ * decides: a source tree test lists them.
  */
 export function appStackStoredTextProblem(text: string): AppStackTextProblem | null {
   return textProblem(text, appStackUrlCredentials(text) === "credentials");
@@ -98,11 +100,20 @@ export type AppStackTaskArgvProblem = "empty" | "too_many" | "item" | "shell";
  * in. One rule for the spec schema, the API and the executor, which checks again what it is asked to run.
  */
 export function appStackTaskArgvProblem(argv: readonly unknown[]): AppStackTaskArgvProblem | null {
+  return taskArgvProblem(argv, appStackTextProblem);
+}
+
+/** The same rule with the text of each item read as a stored one is (appStackStoredTextProblem): to show a stored version. */
+export function appStackStoredTaskArgvProblem(argv: readonly unknown[]): AppStackTaskArgvProblem | null {
+  return taskArgvProblem(argv, appStackStoredTextProblem);
+}
+
+function taskArgvProblem(argv: readonly unknown[], textProblemOf: (text: string) => AppStackTextProblem | null): AppStackTaskArgvProblem | null {
   if (argv.length === 0) return "empty";
   if (argv.length > APP_TEMPLATE_LIMITS.argvItems) return "too_many";
   for (const [index, item] of argv.entries()) {
     if (typeof item !== "string" || item === "" || item.length > APP_TEMPLATE_LIMITS.argvItemLength) return "item";
-    if (appStackTextProblem(item) !== null) return "item";
+    if (textProblemOf(item) !== null) return "item";
     const problem = index === 0 ? appStackArgvExecutableProblem(item) : appStackArgvItemProblem(item);
     if (problem !== null) return problem === "shell" ? "shell" : "item";
   }

@@ -20,13 +20,14 @@ import {
   AppStackVolumeMountSchema,
   AppTemplateParameterKeySchema,
 } from "./limits.js";
-import { appTemplateValueProblem } from "./parameters.js";
+import { appTemplateStoredValueProblem, appTemplateValueProblem } from "./parameters.js";
 import {
   AppStackHealthcheckSchema,
   appStackContainerPathProblem,
   appStackEnvValueNameProblem,
   appStackSecretEnvNameProblem,
   appStackSecretEnvironmentNameProblem,
+  appStackStoredTaskArgvProblem,
   appStackTaskArgvProblem,
 } from "./text.js";
 
@@ -74,25 +75,25 @@ type ValueParameter =
   | z.infer<typeof BooleanParameter>
   | z.infer<typeof SizeParameter>;
 
+/**
+ * What reads a default and the command of a task: the whole rule (a template that is checked, and what decides), or the
+ * stored one (ADR-0036 §8.4: a version stored before the address rule grew, shown and never decided on).
+ */
+type Reading = "whole" | "stored";
+
 /** The rules of a parameter with a default: the same in both formats. */
-function refineValueParameter(parameter: ValueParameter, ctx: z.RefinementCtx): void {
+function refineValueParameter(parameter: ValueParameter, ctx: z.RefinementCtx, reading: Reading): void {
   if (parameter.type === "enum" && new Set(parameter.options).size !== parameter.options.length) {
     ctx.addIssue({ code: "custom", path: ["options"], message: "Options must be unique" });
   }
   if (parameter.type === "integer" && parameter.min !== undefined && parameter.max !== undefined && parameter.min > parameter.max) {
     ctx.addIssue({ code: "custom", path: ["min"], message: "The minimum must not exceed the maximum" });
   }
-  if (appTemplateValueProblem(parameter, parameter.default) !== null) {
+  const problem = reading === "whole" ? appTemplateValueProblem(parameter, parameter.default) : appTemplateStoredValueProblem(parameter, parameter.default);
+  if (problem !== null) {
     ctx.addIssue({ code: "custom", path: ["default"], message: `The default is not a valid ${parameter.type}` });
   }
 }
-
-/** A parameter of an `HCP-STACK/v1` template: a secret is always set by the customer. */
-export const AppTemplateParameterSchema = z
-  .discriminatedUnion("type", [EnumParameter, IntegerParameter, StringParameter, BooleanParameter, SizeParameter, SecretParameter])
-  .superRefine((parameter, ctx) => {
-    if (parameter.type !== "secret") refineValueParameter(parameter, ctx);
-  });
 
 /** How the platform makes a secret nobody types (v2). Bounds per kind: APP_SECRET_GENERATE_BOUNDS. */
 export const AppSecretGenerateSchema = z
@@ -117,20 +118,6 @@ const SecretParameterV2 = z
   })
   .strict();
 
-/** A parameter of an `HCP-STACK/v2` template. */
-export const AppTemplateParameterV2Schema = z
-  .discriminatedUnion("type", [EnumParameter, IntegerParameter, StringParameter, BooleanParameter, SizeParameter, SecretParameterV2])
-  .superRefine((parameter, ctx) => {
-    if (parameter.type !== "secret") return refineValueParameter(parameter, ctx);
-    if (parameter.generate === null) {
-      if (!parameter.customer) ctx.addIssue({ code: "custom", path: ["customer"], message: "A secret the customer does not set must be generated" });
-      return;
-    }
-    if (appSecretGenerateProblem(parameter.generate) !== null) {
-      ctx.addIssue({ code: "custom", path: ["generate", "length"], message: "The generated length is outside the bounds of its kind" });
-    }
-    if (!parameter.required) ctx.addIssue({ code: "custom", path: ["required"], message: "A generated secret is always required" });
-  });
 export type AppTemplateParameterV1 = z.infer<typeof AppTemplateParameterSchema>;
 export type AppTemplateParameterV2 = z.infer<typeof AppTemplateParameterV2Schema>;
 export type AppTemplateParameter = AppTemplateParameterV1 | AppTemplateParameterV2;
@@ -139,9 +126,6 @@ export type AppTemplateParameter = AppTemplateParameterV1 | AppTemplateParameter
 export function appTemplateSecretGenerate(parameter: AppTemplateParameter): AppSecretGenerate | null {
   return parameter.type === "secret" && "generate" in parameter ? parameter.generate : null;
 }
-
-/** A parameter of either format, as the administrator's pages receive it. */
-export const AppTemplateAnyParameterSchema = z.union([AppTemplateParameterSchema, AppTemplateParameterV2Schema]);
 
 /** What the install form asks and the customer may set afterwards, in the version 1 shape: the customer's parameters
  *  without the secrets the platform generates (nobody types those, even when the customer may replace them later). */
@@ -207,29 +191,12 @@ export function appTemplateServiceProfile(service: AppTemplateService): AppStack
 
 export const AppTemplateIngressSchema = z.object({ service: AppStackKeySchema, port: AppStackPortSchema }).strict();
 
-/**
- * A command the template declares for one of its components (ADR-0042). A customer runs it or chooses when it runs;
- * nobody sends its arguments, and nothing is filled into them.
- */
-export const AppTemplateTaskSchema = z
-  .object({
-    key: AppStackKeySchema.max(APP_STACK_COMPONENT_KEY_MAX),
-    label: z.string().min(1).max(APP_TEMPLATE_LIMITS.taskLabel).refine(noControlCharacter),
-    /** "" when the source has none. */
-    description: z.string().max(APP_TEMPLATE_LIMITS.taskDescription).refine(noControlCharacter),
-    service: AppStackKeySchema,
-    /** The arguments exactly as they are run: no placeholder, and a "$$" of the source is already "$". */
-    command: z.array(z.string()).refine((argv) => appStackTaskArgvProblem(argv) === null),
-    /** The default is already applied by the validator. */
-    timeoutSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.taskTimeoutMin).max(APP_TEMPLATE_LIMITS.taskTimeoutMax),
-  })
-  .strict();
 export type AppTemplateTask = z.infer<typeof AppTemplateTaskSchema>;
 
 type Path = (string | number)[];
 type SpecShape = {
   readonly schemaVersion: number;
-  readonly parameters: readonly AppTemplateParameter[];
+  readonly parameters: readonly { readonly key: string; readonly type: string }[];
   readonly services: readonly AppTemplateService[];
   readonly volumes: readonly { readonly key: string }[];
   readonly ingress: readonly { readonly service: string; readonly port: number }[];
@@ -319,42 +286,119 @@ const SpecHead = {
   /** "" when the source has none. */
   description: z.string().max(APP_TEMPLATE_LIMITS.stackDescription).refine(noControlCharacter),
 };
-const SpecTail = {
-  volumes: z.array(z.object({ key: AppStackKeySchema }).strict()).max(APP_TEMPLATE_LIMITS.volumes),
-  ingress: z.array(AppTemplateIngressSchema).max(APP_TEMPLATE_LIMITS.ingress),
-  /** Both formats (ADR-0042). Only when the source declares a task, in its order: a template without tasks keeps its spec and its hash. */
-  tasks: z.array(AppTemplateTaskSchema).min(1).max(APP_TEMPLATE_LIMITS.tasks).optional(),
-};
+/**
+ * Every schema that reads a default or the command of a task, built from this one definition for a reading and nothing
+ * else of them differs (ADR-0036 §8.4). Not exported: the results below are what a caller takes.
+ */
+function specSchemasFor(reading: Reading) {
+  /** A parameter of an `HCP-STACK/v1` template: a secret is always set by the customer. */
+  const parameter = z
+    .discriminatedUnion("type", [EnumParameter, IntegerParameter, StringParameter, BooleanParameter, SizeParameter, SecretParameter])
+    .superRefine((value, ctx) => {
+      if (value.type !== "secret") refineValueParameter(value, ctx, reading);
+    });
 
-/** `HCP-STACK/v1`: unchanged since ADR-0035; its stored specs and their hashes never move. */
-export const AppTemplateSpecV1Schema = z
-  .object({
-    schemaVersion: z.literal(APP_TEMPLATE_SPEC_VERSION),
-    ...SpecHead,
-    parameters: z.array(AppTemplateParameterSchema).max(APP_TEMPLATE_LIMITS.parameters),
-    services: z.array(AppTemplateServiceSchema).min(1).max(APP_TEMPLATE_LIMITS.services),
-    ...SpecTail,
-  })
-  .strict();
-/** `HCP-STACK/v2` (ADR-0036): generated secrets, environment secrets, a run profile per service. */
-export const AppTemplateSpecV2Schema = z
-  .object({
-    schemaVersion: z.literal(APP_TEMPLATE_SPEC_VERSION_2),
-    ...SpecHead,
-    parameters: z.array(AppTemplateParameterV2Schema).max(APP_TEMPLATE_LIMITS.parameters),
-    services: z.array(AppTemplateServiceV2Schema).min(1).max(APP_TEMPLATE_LIMITS.services),
-    ...SpecTail,
-  })
-  .strict();
+  /** A parameter of an `HCP-STACK/v2` template. */
+  const parameterV2 = z
+    .discriminatedUnion("type", [EnumParameter, IntegerParameter, StringParameter, BooleanParameter, SizeParameter, SecretParameterV2])
+    .superRefine((value, ctx) => {
+      if (value.type !== "secret") {
+        refineValueParameter(value, ctx, reading);
+        return;
+      }
+      if (value.generate === null) {
+        if (!value.customer) ctx.addIssue({ code: "custom", path: ["customer"], message: "A secret the customer does not set must be generated" });
+        return;
+      }
+      if (appSecretGenerateProblem(value.generate) !== null) {
+        ctx.addIssue({ code: "custom", path: ["generate", "length"], message: "The generated length is outside the bounds of its kind" });
+      }
+      if (!value.required) ctx.addIssue({ code: "custom", path: ["required"], message: "A generated secret is always required" });
+    });
+
+  /**
+   * A command the template declares for one of its components (ADR-0042). A customer runs it or chooses when it runs;
+   * nobody sends its arguments, and nothing is filled into them.
+   */
+  const task = z
+    .object({
+      key: AppStackKeySchema.max(APP_STACK_COMPONENT_KEY_MAX),
+      label: z.string().min(1).max(APP_TEMPLATE_LIMITS.taskLabel).refine(noControlCharacter),
+      /** "" when the source has none. */
+      description: z.string().max(APP_TEMPLATE_LIMITS.taskDescription).refine(noControlCharacter),
+      service: AppStackKeySchema,
+      /** The arguments exactly as they are run: no placeholder, and a "$$" of the source is already "$". */
+      command: z
+        .array(z.string())
+        .refine((argv) => (reading === "whole" ? appStackTaskArgvProblem(argv) : appStackStoredTaskArgvProblem(argv)) === null),
+      /** The default is already applied by the validator. */
+      timeoutSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.taskTimeoutMin).max(APP_TEMPLATE_LIMITS.taskTimeoutMax),
+    })
+    .strict();
+
+  const tail = {
+    volumes: z.array(z.object({ key: AppStackKeySchema }).strict()).max(APP_TEMPLATE_LIMITS.volumes),
+    ingress: z.array(AppTemplateIngressSchema).max(APP_TEMPLATE_LIMITS.ingress),
+    /** Both formats (ADR-0042). Only when the source declares a task, in its order: a template without tasks keeps its spec and its hash. */
+    tasks: z.array(task).min(1).max(APP_TEMPLATE_LIMITS.tasks).optional(),
+  };
+
+  /** `HCP-STACK/v1`: unchanged since ADR-0035; its stored specs and their hashes never move. */
+  const specV1 = z
+    .object({
+      schemaVersion: z.literal(APP_TEMPLATE_SPEC_VERSION),
+      ...SpecHead,
+      parameters: z.array(parameter).max(APP_TEMPLATE_LIMITS.parameters),
+      services: z.array(AppTemplateServiceSchema).min(1).max(APP_TEMPLATE_LIMITS.services),
+      ...tail,
+    })
+    .strict();
+  /** `HCP-STACK/v2` (ADR-0036): generated secrets, environment secrets, a run profile per service. */
+  const specV2 = z
+    .object({
+      schemaVersion: z.literal(APP_TEMPLATE_SPEC_VERSION_2),
+      ...SpecHead,
+      parameters: z.array(parameterV2).max(APP_TEMPLATE_LIMITS.parameters),
+      services: z.array(AppTemplateServiceV2Schema).min(1).max(APP_TEMPLATE_LIMITS.services),
+      ...tail,
+    })
+    .strict();
+  const spec = z.discriminatedUnion("schemaVersion", [specV1, specV2]).superRefine(appTemplateSpecRefine);
+  return { parameter, parameterV2, task, specV1, specV2, spec };
+}
+
+const WHOLE_READING = specSchemasFor("whole");
+const STORED_READING = specSchemasFor("stored");
+
+/** A parameter of an `HCP-STACK/v1` template: a secret is always set by the customer. */
+export const AppTemplateParameterSchema = WHOLE_READING.parameter;
+/** A parameter of an `HCP-STACK/v2` template. */
+export const AppTemplateParameterV2Schema = WHOLE_READING.parameterV2;
+/** A parameter of either format, as the administrator's pages receive it. */
+export const AppTemplateAnyParameterSchema = z.union([AppTemplateParameterSchema, AppTemplateParameterV2Schema]);
+/** A command the template declares for one of its components (ADR-0042). */
+export const AppTemplateTaskSchema = WHOLE_READING.task;
+export const AppTemplateSpecV1Schema = WHOLE_READING.specV1;
+export const AppTemplateSpecV2Schema = WHOLE_READING.specV2;
 
 /**
  * The last guard on what the validator produced (it reports each rule with a precise code first): a failure here is
  * SPEC_INTERNAL. Acyclicity is checked by the validator and by the plan order rule. A key of one format in a spec of
- * the other is an unknown key.
+ * the other is an unknown key. It applies the whole text rule to every default and every task command, so it is the
+ * schema of what decides.
  */
-export const AppTemplateSpecSchema = z
-  .discriminatedUnion("schemaVersion", [AppTemplateSpecV1Schema, AppTemplateSpecV2Schema])
-  .superRefine(appTemplateSpecRefine);
+export const AppTemplateSpecSchema = WHOLE_READING.spec;
+
+/**
+ * The schema that reads a version already stored, to show it (ADR-0036 §8.4): the same schema as AppTemplateSpecSchema,
+ * built from the same definition, with the same type. It differs in one thing: an address with a password is refused
+ * in a default and in a task command only in the shape the rule saw before the scanner of url-credentials.ts (a user
+ * without an "@"), as an approved plan is read (appStackStoredTextProblem). A version stored under that rule stays
+ * readable, so the page of an application installed from it, the plan of an upgrade away from it and the figures of its
+ * template do not fail. Nothing that decides reads through it: not the validator, the compile, an install, a deploy,
+ * an upgrade, a rollback, the saving of a private value, the tasks, the executor. A source tree test names its users.
+ */
+export const StoredAppTemplateSpecSchema: typeof AppTemplateSpecSchema = STORED_READING.spec;
 export type AppTemplateSpecV1 = z.infer<typeof AppTemplateSpecV1Schema>;
 export type AppTemplateSpecV2 = z.infer<typeof AppTemplateSpecV2Schema>;
 export type AppTemplateSpec = z.infer<typeof AppTemplateSpecSchema>;
