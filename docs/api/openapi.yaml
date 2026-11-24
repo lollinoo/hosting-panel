@@ -15768,8 +15768,8 @@ components:
           required: [allowed, reason]
           description: >-
             Whether a run can be asked now, the same answer for every task. `allowed` is true exactly when `reason` is
-            null. The reasons are the refusals of the run route: `forbidden` (403, the caller holds `app.read` and not
-            `app.control`), `unavailable` (422, the server has no task calls), `busy` (409, another action of the
+            null. The reasons are the refusals of the run route: `forbidden` (403, the caller does not hold `app.control` on
+            this application: by role, or by a grant or a denial given on it), `unavailable` (422, the server has no task calls), `busy` (409, another action of the
             application, or a run, is queued or running, or the application is changing) and `not_running` (409, the
             application is stopped, failed, or was never installed). The page turns «Run now» off with it; a run asked
             in the meantime is still refused by the route itself.
