@@ -87,7 +87,7 @@ L'operazione riesce solo se il comando finisce con codice 0. Se la risposta dell
 
 ### A7 — Quando
 
-Per ogni attività il cliente sceglie tra: **mai** (solo a mano), **ogni ora**, **ogni giorno** a un'ora, **ogni settimana** in un giorno e a un'ora. Le ore sono intere e in UTC, come quelle dei backup; la pagina le mostra anche nel fuso di chi guarda. Non c'è un'espressione cron.
+Per ogni attività il cliente sceglie tra: **mai** (solo a mano), **ogni ora**, **ogni giorno** a un'ora, **ogni settimana** in un giorno e a un'ora. Le ore sono intere e in UTC, come quelle dei backup; la pagina le mostra anche nel fuso di chi guarda. Il giorno e l'ora locali sono presi dallo stesso momento, la prossima volta in cui l'attività parte, e il giorno scelto resta quello UTC: «ogni lunedì alle 23:00 UTC (martedì alle 01:00 nel tuo fuso orario)». Un fuso che porta l'ora oltre la mezzanotte cambia quindi anche il giorno mostrato, e l'ora segue un cambio dell'ora legale fra adesso e quel momento; il modulo dice che il suo giorno è in UTC. Non c'è un'espressione cron.
 
 Una passata dell'API, ogni minuto, mette in coda ciò che è in programma:
 
