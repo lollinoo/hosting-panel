@@ -1457,5 +1457,24 @@ describe("@hosting-panel/database — tasks of applications", () => {
       // A run requested before the clock ends at the clock, as before.
       expect(await getAppStackTaskRun(db(), { runId: ordinaryRun.run.id })).toMatchObject({ status: "not_started", endedAt: now });
     });
+
+    it("ends a running run that started ahead of the clock at its start, never before it (issue #209)", async () => {
+      const now = at("2026-11-23T10:30:00.000Z");
+      const startedAhead = at("2026-11-25T10:30:00.000Z");
+      for (const id of ["stk_tk_orph_start_r", "stk_tk_orph_start_ok"]) await stack(id);
+      // Requested before the clock, started by a clock that ran ahead: only the start is later than `now`.
+      const aheadRun = await manual("stk_tk_orph_start_r", "cleanup", { now: at("2026-11-23T09:30:00.000Z") });
+      const ordinaryRun = await manual("stk_tk_orph_start_ok", "cleanup", { now: at("2026-11-23T09:30:00.000Z") });
+      if (aheadRun.outcome !== "queued" || ordinaryRun.outcome !== "queued") throw new Error("not queued");
+      const startedBefore = at("2026-11-23T10:00:00.000Z");
+      await startAppStackTaskRun(db(), { runId: aheadRun.run.id, startedAt: startedAhead });
+      await startAppStackTaskRun(db(), { runId: ordinaryRun.run.id, startedAt: startedBefore });
+      for (const id of ["stk_tk_orph_start_r", "stk_tk_orph_start_ok"]) await settle(id, "failed");
+
+      expect(await repairOrphanedAppStackTaskRunsTransactional(db(), now)).toBe(2);
+      expect(await getAppStackTaskRun(db(), { runId: aheadRun.run.id })).toMatchObject({ status: "unknown", startedAt: startedAhead, endedAt: startedAhead });
+      // One that started before the clock ends at the clock, as before.
+      expect(await getAppStackTaskRun(db(), { runId: ordinaryRun.run.id })).toMatchObject({ status: "unknown", startedAt: startedBefore, endedAt: now });
+    });
   });
 });

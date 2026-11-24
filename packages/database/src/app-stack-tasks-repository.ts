@@ -400,7 +400,7 @@ export async function finishAppStackTaskRun(db: DatabaseExecutor, input: FinishA
 /**
  * Runs left queued or running although their operation has ended (the panel stopped between the two writes): a queued
  * one never started, a running one has an outcome nobody knows. Neither is started again. A run ends no earlier than it
- * was requested: one stamped by a clock that ran ahead ends at its request.
+ * was requested or started: one stamped by a clock that ran ahead ends at that time.
  */
 export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseExecutor, now = new Date()): Promise<number> {
   const active = sql.join(
@@ -412,7 +412,8 @@ export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseEx
     .set({
       status: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'not_started' ELSE 'unknown' END`,
       problem: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'unavailable' ELSE 'outcome_lost' END`,
-      endedAt: sql`GREATEST(${now.toISOString()}::timestamptz, ${appStackTaskRuns.requestedAt})`,
+      // GREATEST ignores NULL: a queued run, which never started, has only its request to go by.
+      endedAt: sql`GREATEST(${now.toISOString()}::timestamptz, ${appStackTaskRuns.requestedAt}, ${appStackTaskRuns.startedAt})`,
     })
     .where(
       and(

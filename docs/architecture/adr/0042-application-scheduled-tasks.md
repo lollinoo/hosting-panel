@@ -167,7 +167,7 @@ Le scelte qui sotto sono state prese dall'agente durante la costruzione, dentro 
 - Un'esecuzione programmata che non può partire restituisce il suo orario: la riga del programma torna a doverlo, con il motivo (`busy` o `not_running`), e l'esecuzione, che non è partita, viene cancellata (un orario saltato non è un'esecuzione). La passata la rimette in coda dentro i 30 minuti; un orario partito non torna mai indietro.
 - Le applicazioni si cancellano scrivendo `deleted_at` (la riga resta): un trigger toglie le loro programmazioni e le loro esecuzioni. Le operazioni restano.
 - Per ogni attività restano le ultime 20 esecuzioni. Un'esecuzione che **non è partita** non ha un'ora di inizio, anche se era già stata inviata all'esecutore.
-- Un'esecuzione rimasta `queued` o `running` con l'operazione già chiusa (il pannello si è fermato fra le due scritture) viene chiusa dalla passata della programmazione: la prima come non partita, la seconda come esito non noto. Nessuna delle due viene rilanciata.
+- Un'esecuzione rimasta `queued` o `running` con l'operazione già chiusa (il pannello si è fermato fra le due scritture) viene chiusa dalla passata della programmazione: la prima come non partita, la seconda come esito non noto; la fine non è mai prima della richiesta né dell'inizio, anche se quei tempi vengono da un orologio che correva avanti. Nessuna delle due viene rilanciata.
 
 **Esecutore (`packages/executor-contracts`, `apps/docker-executor`).**
 
