@@ -302,6 +302,20 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   stackForget: "change",
 };
 
+/**
+ * The manual certificates' call (#202). A put or a publish whose answer is lost may have been made: the apply parks as
+ * unknown and its recovery fails it at once, with no read; the converge tick then publishes the stored set once
+ * (compare-and-set on the executor's own generation, which the apply reads again) and ends the version.
+ */
+const MANUAL_TLS_ANSWER_CLASS: Readonly<Record<ManualTlsRequest["action"], UnreadableAnswerClass>> = {
+  putVersion: "change",
+  publish: "change",
+  // Best effort: both callers ignore every failure, and the next converge collects what is left.
+  gc: "kept",
+  inventory: "read",
+  probe: "read",
+};
+
 const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], UnreadableAnswerClass>> = {
   list: "read",
   stat: "read",
@@ -645,7 +659,6 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: schema }).parse(json).data as BackupsResult<R["action"]>;
   }
 
-  /** putVersion, publish and gc kept as they are, see #202: the certificate applier's two paths are not read yet. */
   public async manualTls<R extends ManualTlsRequest>(req: R): Promise<ManualTlsResult<R["action"]>> {
     const timeoutMs =
       req.action === "putVersion"
@@ -657,8 +670,11 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
           : req.action === "probe"
             ? MANUAL_TLS_PROBE_TIMEOUT_MS
             : MANUAL_TLS_QUICK_TIMEOUT_MS;
-    const json = await this.sendSignedJsonRequest("POST", "/v1/ingress/manual-tls", req, timeoutMs);
     const schema = MANUAL_TLS_RESULT_SCHEMAS[req.action] as z.ZodTypeAny;
+    if (MANUAL_TLS_ANSWER_CLASS[req.action] === "change") {
+      return (await this.sendChange("/v1/ingress/manual-tls", req, timeoutMs, schema)) as ManualTlsResult<R["action"]>;
+    }
+    const json = await this.sendSignedJsonRequest("POST", "/v1/ingress/manual-tls", req, timeoutMs);
     return z.object({ data: schema }).parse(json).data as ManualTlsResult<R["action"]>;
   }
 
@@ -854,11 +870,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
 
   /**
    * A call of the closed list of changes (an application's: ADR-0035, ADR-0038, ADR-0042; a site's, a service's and
-   * the test mail: #182), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that
-   * fails the schema, an empty body included; a body that is not JSON; a 5xx without the executor's error envelope) is a
-   * lost one (`ambiguousOutcome`): the caller handles it as a lost connection and never sends the change again by itself.
-   * The outbox settles it from a read; the site provisioner fails its operation and leaves the site degraded. A refusal
-   * with the envelope, whatever its status, and a 4xx stay refusals. No `timeoutMs` is the client's default wait.
+   * the test mail: #182; the manual certificates' put and publish: #202), whose request may have changed the server once
+   * sent. An answer that cannot be read (a 2xx that fails the schema, an empty body included; a body that is not JSON; a
+   * 5xx without the executor's error envelope) is a lost one (`ambiguousOutcome`): the caller handles it as a lost
+   * connection and never sends the change again by itself. The outbox settles it from a read; the site provisioner fails
+   * its operation and leaves the site degraded. A refusal with the envelope, whatever its status, and a 4xx stay
+   * refusals. No `timeoutMs` is the client's default wait.
    */
   private async sendChange<S extends z.ZodTypeAny>(
     path: string,

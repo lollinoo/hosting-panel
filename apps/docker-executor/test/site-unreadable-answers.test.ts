@@ -3,19 +3,28 @@ import { rm } from "node:fs/promises";
 import http from "node:http";
 import {
   BACKUPS_RESULT_SCHEMAS,
+  MANUAL_TLS_RESULT_SCHEMAS,
   SITE_FILES_RESULT_SCHEMAS,
   createErrorEnvelope,
   type BackupsAction,
   type IpcSigningKey,
+  type ManualTlsAction,
   type SiteFilesOp,
 } from "@hosting-panel/contracts";
-import { createApprovedServiceSpec, type BackupsRequest, type SiteFilesRequest } from "@hosting-panel/executor-contracts";
+import {
+  createApprovedServiceSpec,
+  type BackupsRequest,
+  type ManualTlsRequest,
+  type SiteFilesRequest,
+} from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import { ExecutorIpcClientError, SignedDockerExecutorIpcClient } from "../src/index.js";
 
 // Issue #182: an answer the client cannot read after a site's change was sent is a lost answer, as it is for the
 // changes of an application (#173). The reads and the changes kept as they are fail as an ordinary error.
+// Issue #202 adds the manual certificates' putVersion and publish: the apply parks as unknown and the next converge
+// ends the version (the API's tls-apply tests).
 
 const SECRET = "0123456789abcdef0123456789abcdef-site-unreadable";
 const SIGNING_KEY: IpcSigningKey = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: SECRET };
@@ -110,6 +119,7 @@ const FILE_OPS: Readonly<Record<SiteFilesOp, readonly ["lost" | "failed", SiteFi
 const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   test: "failed",
   localInit: "lost",
+  // Kept: the WordPress update's copy is recovered with no bound on its status read (#202).
   start: "failed",
   status: "failed",
   forget: "failed",
@@ -135,6 +145,19 @@ const backupCall = (action: BackupsAction): Call => [
 ];
 const fileCall = (op: SiteFilesOp): Call => [`siteFiles ${op}`, (c) => c.siteFiles(FILE_OPS[op][1])];
 
+/** Each action of the manual certificates' call: "lost" for the two that change the executor, "failed" for the rest. */
+const MANUAL_TLS_ACTIONS: Readonly<Record<ManualTlsAction, "lost" | "failed">> = {
+  putVersion: "lost",
+  publish: "lost",
+  // Kept: best effort, both callers ignore a failure.
+  gc: "failed",
+  inventory: "failed",
+  probe: "failed",
+};
+const manualTlsCall = (action: ManualTlsAction): Call => [
+  `manualTls ${action}`,
+  (c) => c.manualTls({ action, baseGeneration: 1, entries: [], expect: [] } as unknown as ManualTlsRequest),
+];
 const spec = createApprovedServiceSpec({
   serviceInstanceId: SVC,
   siteId: "site_0123456789abcdef",
@@ -152,6 +175,7 @@ const spec = createApprovedServiceSpec({
 const CHANGES: readonly Call[] = [
   ["sendTestMail", (c) => c.sendTestMail({ to: "a@b.it", from: "c@d.it" })],
   ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "lost" && !a.startsWith("stack")).map(backupCall),
+  ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "lost").map(manualTlsCall),
   ...(Object.keys(FILE_OPS) as SiteFilesOp[]).filter((op) => FILE_OPS[op][0] === "lost").map(fileCall),
   ["deployService", (c) => c.deployService(spec)],
   ["restartService", (c) => c.restartService(SVC)],
@@ -182,15 +206,18 @@ const FAILED_READ = [
 ];
 
 describe("an answer the client cannot read after a site's change was sent", () => {
-  it("classifies every op of the files call and every action of the backups call", () => {
+  it("classifies every op of the files call and every action of the backups and the manual certificates calls", () => {
     expect(Object.keys(FILE_OPS).sort()).toEqual(Object.keys(SITE_FILES_RESULT_SCHEMAS).sort());
     expect(Object.keys(BACKUP_ACTIONS).sort()).toEqual(Object.keys(BACKUPS_RESULT_SCHEMAS).sort());
+    expect(Object.keys(MANUAL_TLS_ACTIONS).sort()).toEqual(Object.keys(MANUAL_TLS_RESULT_SCHEMAS).sort());
   });
 
   it("is a lost answer for every site call marked: sent once, never quoted", async () => {
     expect(CHANGES.map(([name]) => name)).toEqual([
       "sendTestMail",
       "backups localInit",
+      "manualTls putVersion",
+      "manualTls publish",
       "siteFiles write",
       "siteFiles mkdir",
       "siteFiles move",
@@ -235,7 +262,7 @@ describe("an answer the client cannot read after a site's change was sent", () =
   });
 
   it("leaves a read of each mixed call a failed read", async () => {
-    const reads: readonly Call[] = [fileCall("list"), backupCall("status")];
+    const reads: readonly Call[] = [fileCall("list"), backupCall("status"), manualTlsCall("inventory"), manualTlsCall("probe")];
     const seen = await (await answering())(reads, UNREADABLE);
     for (const [name] of reads) {
       expect(seen.filter(([n]) => n === name).map(([, s, v, n]) => `${String(s)} ${v} x${String(n)}`), name).toEqual(FAILED_READ);
@@ -246,8 +273,10 @@ describe("an answer the client cannot read after a site's change was sent", () =
     const others: readonly Call[] = [
       ...(Object.keys(FILE_OPS) as SiteFilesOp[]).filter((op) => FILE_OPS[op][0] === "failed").map(fileCall),
       ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "failed").map(backupCall),
+      ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "failed").map(manualTlsCall),
     ];
-    expect(others).toHaveLength(4 + 11);
+    // 4 reads of the files call, 11 backups actions, 3 of the manual certificates (gc, inventory, probe).
+    expect(others).toHaveLength(4 + 11 + 3);
     const seen = await (await answering())(others, UNREADABLE);
     expect(seen.filter(([, , v, n]) => v.startsWith("OPERATION_AMBIGUOUS") || v === "quotes the body" || n !== 1)).toEqual([]);
   });
