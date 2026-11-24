@@ -1,0 +1,348 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as React from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MAX_APP_STACKS_CEILING } from "@hosting-panel/contracts";
+import { errorMessage, format, type Messages } from "@/i18n";
+import { en } from "@/i18n/en";
+import { it as itMsgs } from "@/i18n/it";
+import { I18nProvider } from "@/i18n/provider";
+
+const fetchUpstream = vi.fn();
+const getServerSession = vi.fn();
+const getRequestLocale = vi.fn();
+const keyedSend = vi.fn();
+const refresh = vi.fn();
+
+vi.mock("@/lib/upstream", async () => ({
+  ...(await vi.importActual<object>("@/lib/upstream")),
+  fetchUpstream: (...args: unknown[]) => fetchUpstream(...args),
+}));
+vi.mock("@/lib/server-session", () => ({
+  getServerSession: (...args: unknown[]) => getServerSession(...args),
+}));
+vi.mock("@/i18n/server", () => ({ getRequestLocale: (...args: unknown[]) => getRequestLocale(...args) }));
+vi.mock("@/lib/keyed-send", () => ({ keyedSend: (...a: unknown[]) => keyedSend(...a) }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(`REDIRECT:${url}`);
+  },
+  useRouter: () => ({ push: vi.fn(), refresh: () => refresh() }),
+  usePathname: () => "/admin/sites",
+}));
+// Radix renders its content through a portal, which static markup skips: a stand-in that honours `open`.
+vi.mock("@/components/ui/dialog", async () => {
+  const { createElement: h } = await import("react");
+  const part = (tag: string) => ({ children }: { children?: React.ReactNode }) => h(tag, null, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) => (open ? children : null),
+    DialogTrigger: part("span"),
+    DialogContent: part("section"),
+    DialogHeader: part("header"),
+    DialogFooter: part("footer"),
+    DialogTitle: part("h2"),
+    DialogDescription: part("p"),
+  };
+});
+
+import AdminSitesPage from "@/app/admin/sites/page";
+import { CustomerAppLimit, appStackUsageText, parseAppStackLimit } from "@/components/admin/customer-app-limit";
+import { CustomerSiteLimits, type SiteLimitCustomer } from "@/components/admin/customer-site-limits";
+import { Button } from "@/components/ui/button";
+
+const locales = [
+  ["en", en],
+  ["it", itMsgs],
+] as const;
+
+const html = (m: Messages, node: ReactElement, locale: "en" | "it" = "en") =>
+  renderToStaticMarkup(createElement(I18nProvider, { locale, messages: m, children: node })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
+
+const customer = (over: Partial<SiteLimitCustomer> & { name: string }): SiteLimitCustomer => ({
+  organizationId: `org_${over.name.toLowerCase()}`,
+  ownerEmail: `${over.name.toLowerCase()}@example.test`,
+  maxSites: 5,
+  siteCount: 3,
+  maxAppStacks: null,
+  appStackCount: 2,
+  maxCpuMilli: null,
+  maxMemoryBytes: null,
+  usedCpuMilli: null,
+  usedMemoryBytes: null,
+  ...over,
+});
+
+const ACME = customer({ name: "Acme", maxAppStacks: 5, appStackCount: 2 });
+const FULL = customer({ name: "Fullco", maxAppStacks: 2, appStackCount: 2 });
+const OVER = customer({ name: "Overco", maxAppStacks: 1, appStackCount: 3 });
+const NONE = customer({ name: "Zeroco", maxAppStacks: 0, appStackCount: 0 });
+const FREE = customer({ name: "Freeco", maxAppStacks: null, appStackCount: 2 });
+
+// Calls a client component once with stand-in hooks so its handlers can run without a DOM; `state` fixes the slots a visitor would have filled.
+const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
+function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
+  let s = 0;
+  const sets: Array<[number, unknown]> = [];
+  const ctx = { locale: m === en ? "en" : "it", messages: m };
+  const prev = internals.H;
+  internals.H = {
+    useState: (v: unknown) => {
+      const k = s++;
+      return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
+    },
+    useRef: (v: unknown) => ({ current: v }),
+    useEffect: () => {},
+    useContext: () => ctx,
+  };
+  try {
+    return { tree: C(props), sets };
+  } finally {
+    internals.H = prev;
+  }
+}
+type El = ReactElement<Record<string, unknown>>;
+const els = (node: unknown): El[] => {
+  if (Array.isArray(node)) return node.flatMap(els);
+  if (!isValidElement(node)) return [];
+  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+};
+const textOf = (node: unknown): string =>
+  typeof node === "string" || typeof node === "number"
+    ? String(node)
+    : Array.isArray(node)
+      ? node.map(textOf).join("")
+      : isValidElement(node)
+        ? textOf((node.props as Record<string, unknown>).children)
+        : "";
+const count = (text: string, needle: string) => text.split(needle).length - 1;
+
+describe("parseAppStackLimit", () => {
+  it("reads a whole number from 0 up to the ceiling", () => {
+    expect(parseAppStackLimit("5", false)).toBe(5);
+    expect(parseAppStackLimit("0", false)).toBe(0);
+    expect(parseAppStackLimit(" 12 ", false)).toBe(12);
+    expect(parseAppStackLimit(String(MAX_APP_STACKS_CEILING), false)).toBe(MAX_APP_STACKS_CEILING);
+  });
+
+  it("unlimited is null whatever the field holds", () => {
+    expect(parseAppStackLimit("", true)).toBeNull();
+    expect(parseAppStackLimit("abc", true)).toBeNull();
+  });
+
+  it("anything else is invalid, including what the contract refuses", () => {
+    for (const input of ["", "  ", "-1", "1.5", "abc", "1e2", "+3", "0x10", String(MAX_APP_STACKS_CEILING + 1), "99999999999999999999"]) {
+      expect(parseAppStackLimit(input, false), input).toBe("invalid");
+    }
+  });
+});
+
+describe("appStackUsageText", () => {
+  it("shows the count and the limit, or the count with no limit", () => {
+    for (const [, m] of locales) {
+      const t = m.admin.sites.customers;
+      expect(appStackUsageText(t, 2, 5)).toBe(format(t.appUsage, { used: 2, max: 5 }));
+      expect(appStackUsageText(t, 2, null)).toBe(format(t.appUsageUnlimited, { used: 2 }));
+      expect(appStackUsageText(t, 0, 0)).toBe(format(t.appUsage, { used: 0, max: 0 }));
+    }
+    expect(appStackUsageText(en.admin.sites.customers, 2, null)).toBe("2 applications, no limit");
+    expect(appStackUsageText(en.admin.sites.customers, 2, 5)).toBe("2 applications, limit 5");
+    expect(appStackUsageText(itMsgs.admin.sites.customers, 2, null)).toBe("2 applicazioni, nessun limite");
+    expect(appStackUsageText(itMsgs.admin.sites.customers, 2, 5)).toBe("2 applicazioni, limite 5");
+  });
+});
+
+describe("the application limit in the customer row", () => {
+  const table = (m: Messages, customers: SiteLimitCustomer[], locale: "en" | "it", applications = true) =>
+    html(m, createElement(CustomerSiteLimits, { customers, csrfToken: "csrf", applications }), locale);
+
+  it("shows how many applications a customer has and the limit, in both languages", () => {
+    for (const [locale, m] of locales) {
+      const t = m.admin.sites.customers;
+      const out = table(m, [ACME, FREE], locale);
+      expect(out).toContain(t.colApps);
+      expect(out).toContain(appStackUsageText(t, 2, 5));
+      expect(out).toContain(appStackUsageText(t, 2, null));
+      // The site limit of the same row is still there.
+      expect(out).toContain(t.colSites);
+      expect(out).toContain(format(t.usage, { used: 3, max: 5 }));
+    }
+    expect(table(en, [FREE], "en")).toContain("2 applications, no limit");
+  });
+
+  it("marks only the customers whose count has reached the limit", () => {
+    for (const [locale, m] of locales) {
+      const full = m.admin.sites.customers.full;
+      // The site limit of each customer here (3 of 5) is not full: every badge counted belongs to the application limit.
+      expect(count(table(m, [ACME, FREE], locale), full)).toBe(0);
+      expect(count(table(m, [ACME, FULL, FREE], locale), full)).toBe(1);
+      expect(count(table(m, [OVER, NONE, ACME], locale), full)).toBe(2);
+    }
+  });
+
+  it("gives each application edit button a label naming the customer", () => {
+    for (const [locale, m] of locales) {
+      const t = m.admin.sites.customers;
+      const out = table(m, [ACME, FULL], locale);
+      expect(out).toContain(`aria-label="${format(t.appEditAria, { name: "Acme" })}"`);
+      expect(out).toContain(`aria-label="${format(t.appEditAria, { name: "Fullco" })}"`);
+      expect(t.appEditAria).not.toBe(t.editAria);
+    }
+  });
+
+  it("keeps the form closed until a customer is picked", () => {
+    const out = table(en, [ACME], "en");
+    expect(out).not.toContain("app-limit-max");
+    expect(out).not.toContain("app-limit-unlimited");
+  });
+
+  it("shows nothing about applications when they are not turned on", () => {
+    for (const [locale, m] of locales) {
+      const t = m.admin.sites.customers;
+      const out = table(m, [ACME, FREE], locale, false);
+      expect(out).not.toContain(t.colApps);
+      expect(out).not.toContain(appStackUsageText(t, 2, 5));
+      expect(out).not.toContain(appStackUsageText(t, 2, null));
+      expect(out).not.toContain(t.appEditAria.split("{name}")[0]!);
+    }
+    // The prop has no default that turns it on.
+    const bare = html(en, createElement(CustomerSiteLimits, { customers: [ACME], csrfToken: "csrf" }));
+    expect(bare).not.toContain(en.admin.sites.customers.colApps);
+  });
+});
+
+describe("CustomerAppLimit", () => {
+  const URL = (id: string) => `/api/admin/organizations/${id}/app-stack-limit`;
+  const OPEN = 0;
+  const UNLIMITED = 1;
+  const VALUE = 2;
+  const ERROR = 4;
+
+  const submit = async (tree: ReactNode) => {
+    const form = els(tree).find((e) => e.type === "form")!;
+    await (form.props.onSubmit as (e: { preventDefault(): void }) => Promise<void>)({ preventDefault() {} });
+  };
+
+  beforeEach(() => {
+    keyedSend.mockReset();
+    refresh.mockClear();
+  });
+
+  it("opens the form with the customer's own limit in it", () => {
+    const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en);
+    const button = els(tree).find((e) => e.type === Button)!;
+    expect(textOf(button)).toBe(en.admin.sites.customers.edit);
+    (button.props.onClick as () => void)();
+    expect(sets).toContainEqual([OPEN, true]);
+    expect(sets).toContainEqual([UNLIMITED, false]);
+    expect(sets).toContainEqual([VALUE, "5"]);
+
+    const free = callHooks(CustomerAppLimit, { customer: FREE, csrfToken: "csrf" }, en);
+    (els(free.tree).find((e) => e.type === Button)!.props.onClick as () => void)();
+    expect(free.sets).toContainEqual([UNLIMITED, true]);
+    expect(free.sets).toContainEqual([VALUE, ""]);
+  });
+
+  it("sends the new limit to the application-limit route and refreshes the page", async () => {
+    keyedSend.mockResolvedValue({ ok: true, data: {} });
+    const { tree, sets } = callHooks(CustomerAppLimit, { customer: FREE, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "7" });
+    await submit(tree);
+    expect(keyedSend).toHaveBeenCalledTimes(1);
+    expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "app-limit:org_freeco", "PATCH", URL("org_freeco"), { maxAppStacks: 7 });
+    expect(sets).toContainEqual([OPEN, false]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends null for No limit, and 0 for a limit of none", async () => {
+    keyedSend.mockResolvedValue({ ok: true, data: {} });
+    await submit(callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: true, [VALUE]: "5" }).tree);
+    expect(keyedSend.mock.calls[0]![5]).toEqual({ maxAppStacks: null });
+    await submit(callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, en, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "0" }).tree);
+    expect(keyedSend.mock.calls[1]![5]).toEqual({ maxAppStacks: 0 });
+  });
+
+  it.each(locales)("a value the contract refuses is not sent and says why (%s)", async (_l, m) => {
+    for (const value of ["", "-1", "1.5", "abc", String(MAX_APP_STACKS_CEILING + 1)]) {
+      const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: value });
+      await submit(tree);
+      expect(sets.filter(([k]) => k === ERROR).at(-1), value).toEqual([ERROR, m.admin.sites.customers.invalid]);
+    }
+    expect(keyedSend).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(locales)("a refusal keeps the form open and shows its sentence (%s)", async (_l, m) => {
+    keyedSend.mockResolvedValue({ ok: false, code: "PERMISSION_DENIED" });
+    const { tree, sets } = callHooks(CustomerAppLimit, { customer: ACME, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "4" });
+    await submit(tree);
+    expect(sets.filter(([k]) => k === ERROR).at(-1)).toEqual([ERROR, errorMessage(m, "PERMISSION_DENIED")]);
+    expect(sets).not.toContainEqual([OPEN, false]);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(locales)("warns when the limit is set below what the customer already has (%s)", (locale, m) => {
+    const t = m.admin.sites.customers;
+    const below = html(m, createElement(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }), locale);
+    // Closed: no form, so no warning yet.
+    expect(below).not.toContain("app-limit-max");
+    const { tree } = callHooks(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "1" });
+    const text = textOf(tree);
+    expect(text).toContain(format(t.appBelowUsage, { name: "Overco", used: 3, max: 1 }));
+    const fine = callHooks(CustomerAppLimit, { customer: OVER, csrfToken: "csrf" }, m, { [OPEN]: true, [UNLIMITED]: false, [VALUE]: "3" });
+    expect(textOf(fine.tree)).not.toContain(format(t.appBelowUsage, { name: "Overco", used: 3, max: 3 }));
+    const ids = els(tree).map((e) => e.props.id);
+    expect(ids).toContain("app-limit-unlimited");
+    expect(ids).toContain("app-limit-max");
+  });
+});
+
+describe("/admin/sites page", () => {
+  beforeEach(() => {
+    fetchUpstream.mockReset();
+    getServerSession.mockReset();
+    getRequestLocale.mockReset();
+    getServerSession.mockResolvedValue({ csrfToken: "csrf", user: { isServerAdmin: true } });
+    getRequestLocale.mockResolvedValue("en");
+  });
+
+  const render = async (customers: SiteLimitCustomer[], applicationStacksAvailable: boolean | undefined) => {
+    fetchUpstream.mockImplementation(async (path: string) => {
+      if (path === "v1/me") return { ok: true, status: 200, data: { data: { platformCapabilities: { applicationStacksAvailable } } } };
+      if (path === "v1/admin/app-stacks") return { ok: true, status: 200, data: { data: { stacks: [], truncated: false } } };
+      return { ok: true, status: 200, data: { data: { sites: [], customers, certificateAlerts: [] } } };
+    });
+    return html(en, (await AdminSitesPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+  };
+
+  it("shows the application limit of each customer when applications are on", async () => {
+    const out = await render([ACME, FREE], true);
+    expect(out).toContain(en.admin.sites.customers.colApps);
+    expect(out).toContain("2 applications, limit 5");
+    expect(out).toContain("2 applications, no limit");
+  });
+
+  it("shows no application limit when applications are off or the flag is missing", async () => {
+    for (const flag of [false, undefined]) {
+      const out = await render([ACME, FREE], flag);
+      expect(out).toContain(en.admin.sites.customers.title);
+      expect(out).not.toContain(en.admin.sites.customers.colApps);
+      expect(out).not.toContain("2 applications, no limit");
+    }
+  });
+});
+
+describe("application limit copy", () => {
+  it("has the sentences in both languages, with the placeholders the code fills", () => {
+    for (const [, m] of locales) {
+      const t = m.admin.sites.customers;
+      expect(t.appUsage).toContain("{used}");
+      expect(t.appUsage).toContain("{max}");
+      expect(t.appUsageUnlimited).toContain("{used}");
+      expect(t.appEditAria).toContain("{name}");
+      expect(t.appEditTitle).toContain("{name}");
+      expect(t.appBelowUsage).toContain("{name}");
+      expect(t.appBelowUsage).toContain("{used}");
+      expect(t.appBelowUsage).toContain("{max}");
+      for (const key of ["colApps", "appIntro", "appMaxLabel"] as const) expect(t[key].length, key).toBeGreaterThan(0);
+    }
+  });
+});

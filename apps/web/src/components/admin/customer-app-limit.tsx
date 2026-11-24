@@ -1,0 +1,120 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { UpdateOrganizationAppStackLimitInputSchema } from "@hosting-panel/contracts";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { SiteLimitCustomer } from "@/components/admin/customer-site-limits";
+import { errorMessage, format, type Messages } from "@/i18n";
+import { useMessages } from "@/i18n/provider";
+import { keyedSend } from "@/lib/keyed-send";
+
+/** "2 applicazioni, limite 5", or "2 applicazioni, nessun limite" without a limit. */
+export function appStackUsageText(t: Messages["admin"]["sites"]["customers"], used: number, max: number | null): string {
+  return max === null ? format(t.appUsageUnlimited, { used }) : format(t.appUsage, { used, max });
+}
+
+/** The form's value as the request body wants it: "No limit" is null; what the contract would refuse is "invalid". */
+export function parseAppStackLimit(input: string, unlimited: boolean): number | null | "invalid" {
+  if (unlimited) return null;
+  const text = input.trim();
+  const parsed = UpdateOrganizationAppStackLimitInputSchema.safeParse({ maxAppStacks: /^\d+$/.test(text) ? Number(text) : text });
+  return parsed.success ? parsed.data.maxAppStacks : "invalid";
+}
+
+/** One customer's multi-service applications against their limit, with the editor of the limit. */
+export function CustomerAppLimit({ customer, csrfToken }: { customer: SiteLimitCustomer; csrfToken: string }) {
+  const m = useMessages();
+  const t = m.admin.sites.customers;
+  const router = useRouter();
+  const keys = useRef<Record<string, string>>({});
+  const [open, setOpen] = useState(false);
+  const [unlimited, setUnlimited] = useState(customer.maxAppStacks === null);
+  const [value, setValue] = useState(customer.maxAppStacks === null ? "" : String(customer.maxAppStacks));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const parsed = open ? parseAppStackLimit(value, unlimited) : null;
+
+  function edit() {
+    setOpen(true);
+    setUnlimited(customer.maxAppStacks === null);
+    setValue(customer.maxAppStacks === null ? "" : String(customer.maxAppStacks));
+    setError(null);
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const maxAppStacks = parseAppStackLimit(value, unlimited);
+    if (maxAppStacks === "invalid") return setError(t.invalid);
+    setBusy(true);
+    setError(null);
+    const orgId = customer.organizationId;
+    const sent = await keyedSend(keys.current, csrfToken, `app-limit:${orgId}`, "PATCH", `/api/admin/organizations/${orgId}/app-stack-limit`, { maxAppStacks });
+    setBusy(false);
+    if (!sent.ok) return setError(errorMessage(m, sent.code));
+    setOpen(false);
+    router.refresh();
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>{appStackUsageText(t, customer.appStackCount, customer.maxAppStacks)}</span>
+        {customer.maxAppStacks !== null && customer.appStackCount >= customer.maxAppStacks && <Badge variant="warning">{t.full}</Badge>}
+        <Button size="sm" variant="outline" aria-label={format(t.appEditAria, { name: customer.name })} onClick={edit}>
+          {t.edit}
+        </Button>
+      </div>
+
+      <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
+        <DialogContent>
+          <form onSubmit={save} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>{format(t.appEditTitle, { name: customer.name })}</DialogTitle>
+            </DialogHeader>
+            <label className="flex items-center gap-2 text-sm" htmlFor="app-limit-unlimited">
+              <input id="app-limit-unlimited" type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} />
+              {t.unlimitedLabel}
+            </label>
+            <div className="space-y-2">
+              <Label htmlFor="app-limit-max">{t.appMaxLabel}</Label>
+              <Input
+                id="app-limit-max"
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                value={value}
+                disabled={unlimited}
+                onChange={(e) => setValue(e.target.value)}
+              />
+              {typeof parsed === "number" && parsed < customer.appStackCount && (
+                <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                  {format(t.appBelowUsage, { name: customer.name, used: customer.appStackCount, max: parsed })}
+                </p>
+              )}
+            </div>
+            {error && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+                {t.cancel}
+              </Button>
+              <Button type="submit" disabled={busy}>
+                {busy ? t.saving : t.save}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
