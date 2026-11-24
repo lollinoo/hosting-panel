@@ -20,9 +20,9 @@ import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "
 
 // Issue #110, ADR-0036 section 8.4: an address whose user holds an "@" and a password is refused from now on, in a
 // default and in a task command. A version a release before this rule accepted is stored with it. The application
-// installed from that version is shown with the reading it was stored under: the page of the application, the plan of
-// an upgrade, the health of a draft and the figures of the template stay readable, while every door that decides
-// (install, deploy, the tasks) stays shut on today's check.
+// installed from that version is shown with the reading it was stored under: the page of the application, every
+// plan, the health of a draft and the figures of the template stay readable, while every door that decides
+// (install, redeploy, the way back, a private value, the tasks) stays shut on today's check.
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Reply = Awaited<ReturnType<AppStackHarness["call"]>>;
@@ -188,21 +188,6 @@ describe("an application installed from a version whose address the rule now ref
       expect(page.body.data).toMatchObject({ componentCount: 2, hasVolumes: true });
     });
 
-    it("keeps the doors that decide shut: no install, no redeploy with or without a change, nothing written", async () => {
-      const before = await h.counts();
-      const stale = { reason: "STACK_TEMPLATE_INVALID" };
-      expectRefusal(await post("", { templateVersionId: only.versionId, name: "again", deploy: false, parameters: [] }), 400, "VALIDATION_ERROR", stale);
-      // A redeploy compiles the source of the installed version again, whatever it changes.
-      expectRefusal(await post(`/${installed}/deploy`, {}), 400, "VALIDATION_ERROR", stale);
-      expectRefusal(await post(`/${installed}/deploy`, { parameters: [CHANGES[kind]] }), 400, "VALIDATION_ERROR", stale);
-      expectRefusal(await post(`/${installed}/plan`, {}), 400, "VALIDATION_ERROR", stale);
-      expect(await h.counts()).toEqual(before);
-      // What needs no template runs from the plan that was approved.
-      expect((await post(`/${installed}/restart`, {})).status).toBe(202);
-      for (let round = 0; round < 10 && (await stackRow(installed)).status !== "running"; round += 1) await worker.processPendingOnce();
-      expect((await stackRow(installed)).status).toBe("running");
-    });
-
     it("plans the upgrade of the installed application to a new valid version, and the upgrade goes through", async () => {
       const toNewer = { templateVersionId: upgradable.newerId };
       const before = await h.counts();
@@ -216,6 +201,29 @@ describe("an application installed from a version whose address the rule now ref
       const upgraded = await post(`/${deployed}/upgrade`, { ...toNewer, planHash: diff.body.data.planHash });
       expect(upgraded.status, upgraded.raw).toBe(202);
       expect((await revisions(deployed)).map((r) => r.templateVersionId)).toEqual([upgradable.versionId, upgradable.newerId]);
+    });
+
+    it("keeps the doors that decide shut: no install, no redeploy with or without a change, no way back, no private value, nothing written", async () => {
+      const before = await h.counts();
+      const stale = { reason: "STACK_TEMPLATE_INVALID" };
+      expectRefusal(await post("", { templateVersionId: only.versionId, name: "again", deploy: false, parameters: [] }), 400, "VALIDATION_ERROR", stale);
+      // A redeploy compiles the source of the installed version again, whatever it changes.
+      expectRefusal(await post(`/${installed}/deploy`, {}), 400, "VALIDATION_ERROR", stale);
+      expectRefusal(await post(`/${installed}/deploy`, { parameters: [CHANGES[kind]] }), 400, "VALIDATION_ERROR", stale);
+      expectRefusal(await post(`/${installed}/plan`, {}), 400, "VALIDATION_ERROR", stale);
+      // A way back to a revision of the stored version plans that version's source again (the upgrade above left it earlier
+      // than the current one, so it is not "the current version").
+      const [oldest, current] = await revisions(deployed);
+      expect(current, "the upgrade above made a second revision").toBeDefined();
+      expect(oldest!.templateVersionId).toBe(upgradable.versionId);
+      expectRefusal(await post(`/${deployed}/plan`, { revisionId: oldest!.id }), 400, "VALIDATION_ERROR", stale);
+      // A private value is written under the rule of the installed version's source, as it is today.
+      expectRefusal(await post(`/${installed}/secrets`, { parameterKey: "alert_token", value: "a-private-value-long-enough-0123456789" }), 400, "VALIDATION_ERROR", stale);
+      expect(await h.counts()).toEqual(before);
+      // What needs no template runs from the plan that was approved.
+      expect((await post(`/${installed}/restart`, {})).status).toBe(202);
+      for (let round = 0; round < 10 && (await stackRow(installed)).status !== "running"; round += 1) await worker.processPendingOnce();
+      expect((await stackRow(installed)).status).toBe("running");
     });
 
     if (kind === "a task command") {
