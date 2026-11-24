@@ -3344,6 +3344,7 @@ x-hp-ingress:
       replace: "Replace",
       setNow: "Set",
       replaceNamed: "Replace {label}",
+      forUpgrade: "Kept for the update to version {n}: the update uses it.",
       newValue: "New value for {label}",
       writeOnly: "The current value cannot be read: you can only replace it.",
       save: "Save the value",

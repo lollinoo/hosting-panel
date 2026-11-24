@@ -3372,6 +3372,7 @@ x-hp-ingress:
       replace: "Sostituisci",
       setNow: "Imposta",
       replaceNamed: "Sostituisci {label}",
+      forUpgrade: "Conservato per l'aggiornamento alla versione {n}: l'aggiornamento lo usa.",
       newValue: "Nuovo valore per {label}",
       writeOnly: "Il valore attuale non si può leggere: puoi solo sostituirlo.",
       save: "Salva il valore",

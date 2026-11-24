@@ -396,6 +396,118 @@ describe("an upgrade to a version that adds a required private value (issue #89)
     expect(envOf(stackId, "worker")).toContain(`MAIL_PASSWORD=${MAIL_PASSWORD}`);
   }, 120_000);
 
+  describe("a private value kept after an upgrade taken back (issue #193)", () => {
+    const REPLACED = "Replaced mail password 3c9d";
+    const secrets = (stackId: string) => `${stacks()}/${stackId}/secrets`;
+    const save = (stackId: string, parameterKey: string, value: string, token = h.a.token, base = secrets(stackId)) =>
+      h.call(token, "POST", base, { parameterKey, value });
+    const detailOf = (stackId: string) => h.call(h.a.token, "GET", `${stacks()}/${stackId}`);
+    const rotations = async (stackId: string) =>
+      (await audits("app.stack.secret.rotate", stackId))
+        .map((row) => `${String((row.details as Json).parameterKey)}:${String((row.details as Json).version)}`)
+        .sort();
+
+    /** Version 1 runs; the upgrade to version 2 was taken back before create and the application keeps the mail password it was given. */
+    async function takenBack(name: string): Promise<{ stackId: string; v1: string; v2: string; planHash: string }> {
+      const made = await installed(name);
+      const reviewed = await plan(made.stackId, made.v2);
+      const planHash = reviewed.body.data.planHash as string;
+      sim.appStacks.failNextAppStackStep("pull", "pull_failed");
+      const failed = await upgrade(made.stackId, {
+        templateVersionId: made.v2,
+        planHash,
+        secrets: [{ parameterKey: "mail_password", value: MAIL_PASSWORD }],
+      });
+      expect(failed.status, failed.raw).toBe(202);
+      await runUntilSettled(made.stackId);
+      expect(await stackRow(made.stackId)).toMatchObject({ templateVersionId: made.v1 });
+      expect(await versionsOf(made.stackId)).toEqual(["mail_password:1", "session_key:1"]);
+      return { ...made, planHash };
+    }
+
+    it("the kept value is replaced as the next version, and the next review of the upgrade pins it", async () => {
+      capture();
+      const { stackId, v2, planHash } = await takenBack("job-kept");
+      const replaced = await save(stackId, "mail_password", REPLACED);
+      expect(replaced.status, replaced.raw).toBe(200);
+      expect(replaced.body.data).toEqual({ key: "mail_password", isSet: true, version: 2, setAt: expect.any(String) });
+      expect(await versionsOf(stackId)).toEqual(["mail_password:1", "mail_password:2", "session_key:1"]);
+      expect(await valueOf(stackId, "mail_password", 2)).toBe(REPLACED);
+      expect(await valueOf(stackId, "mail_password", 1)).toBe(MAIL_PASSWORD);
+      // The audit row of any save: the key and the version, never the value.
+      expect(await rotations(stackId)).toEqual(["mail_password:1", "mail_password:2"]);
+
+      // The review the customer had pins version 1: it is stale now, and the next one pins version 2 by itself.
+      const stale = await upgrade(stackId, { templateVersionId: v2, planHash });
+      expectRefusal(stale, 400, { field: "planHash", reason: "plan_changed" });
+      const again = await plan(stackId, v2);
+      expect(again.status, again.raw).toBe(200);
+      expect(again.body.data.newSecrets).toEqual([]);
+      expect(again.body.data.planHash).not.toBe(planHash);
+      const queued = await upgrade(stackId, { templateVersionId: v2, planHash: again.body.data.planHash as string });
+      expect(queued.status, queued.raw).toBe(202);
+      await runUntilSettled(stackId);
+      expect(await upgradeOps(stackId)).toEqual(["failed", "succeeded"]);
+      expect(await versionsOf(stackId)).toEqual(["mail_password:1", "mail_password:2", "session_key:1"]);
+      expect(envOf(stackId, "worker")).toContain(`MAIL_PASSWORD=${REPLACED}`);
+      expect(envOf(stackId, "worker")).not.toContain(`MAIL_PASSWORD=${MAIL_PASSWORD}`);
+      for (const text of [replaced.raw, again.raw, queued.raw, (await detailOf(stackId)).raw, printed.join("\n"), json(await audits("app.stack.secret.rotate", stackId))]) {
+        expectNoValue(text, REPLACED, "an answer, an audit row or the console");
+      }
+      for (const row of await secretRows(stackId)) expectNoValue(json(row), REPLACED, "an app_stack_secrets row");
+    }, 120_000);
+
+    it("the page lists the kept value for the update, without its value, and lists nothing for an application that kept none", async () => {
+      const { stackId } = await takenBack("job-kept-page");
+      const listed = await detailOf(stackId);
+      expect(listed.status, listed.raw).toBe(200);
+      const offered = listed.body.data.upgrade as { versionNumber: number };
+      expect(listed.body.data.secretParameters).toEqual([
+        { key: "mail_password", label: "Mail password", required: true, isSet: true, version: 1, setAt: expect.any(String), forUpgradeVersion: offered.versionNumber },
+      ]);
+      expectNoValue(listed.raw, MAIL_PASSWORD, "the detail");
+      expect(listed.raw).not.toContain("session_key");
+      const replaced = await save(stackId, "mail_password", REPLACED);
+      expect(replaced.status, replaced.raw).toBe(200);
+      expect((await detailOf(stackId)).body.data.secretParameters).toEqual([
+        { key: "mail_password", label: "Mail password", required: true, isSet: true, version: 2, setAt: expect.any(String), forUpgradeVersion: offered.versionNumber },
+      ]);
+
+      // No upgrade was ever tried: version 2 is offered, it asks for its required value, and the page lists no private value.
+      const fresh = await installed("job-nothing-kept");
+      const untouched = await detailOf(fresh.stackId);
+      expect(untouched.body.data.upgrade).toMatchObject({ templateVersionId: fresh.v2 });
+      expect(untouched.body.data.secretParameters).toEqual([]);
+    }, 120_000);
+
+    it("a key with no stored value, a generated key, an unknown key and another customer's application are refused as before, and store nothing", async () => {
+      const { stackId } = await takenBack("job-kept-refused");
+      const before = await h.counts();
+      for (const key of ["api_token", "session_key", "no_such_key"]) {
+        const refused = await save(stackId, key, "typed by hand 4e1d");
+        expectRefusal(refused, 400, { field: "parameterKey", reason: "STACK_PARAMETER_INVALID" });
+      }
+      const stranger = await save(stackId, "mail_password", REPLACED, h.b.token, `/v1/organizations/${h.b.orgId}/app-stacks/${stackId}/secrets`);
+      expect(stranger.status, stranger.raw).toBe(404);
+      expect(await h.counts()).toEqual(before);
+      expect(await versionsOf(stackId)).toEqual(["mail_password:1", "session_key:1"]);
+    }, 120_000);
+
+    it("a kept key the offered version no longer has is refused as before, and the page lists no row for it", async () => {
+      const { stackId } = await takenBack("job-kept-dropped");
+      const { templateId } = await stackRow(stackId);
+      // The default version is now one with the token only: the mail password is a key of no version on offer.
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${templateId}/versions`, { source: JOB_V1_TOKEN, makeDefault: true });
+      expect(added.status, added.raw).toBe(201);
+      const before = await h.counts();
+      const refused = await save(stackId, "mail_password", REPLACED);
+      expectRefusal(refused, 400, { field: "parameterKey", reason: "STACK_PARAMETER_INVALID" });
+      expect(await h.counts()).toEqual(before);
+      const listed = await detailOf(stackId);
+      expect(listed.body.data.secretParameters).toEqual([]);
+    }, 120_000);
+  });
+
   it("an optional value the application has had since before the review is not needed, however often it is reviewed again", async () => {
     const { stackId, v2 } = await installed("job-optional", JOB_V2, JOB_V1_TOKEN);
     const set = await h.call(h.a.token, "POST", `${stacks()}/${stackId}/secrets`, { parameterKey: "api_token", value: "token set long before" });

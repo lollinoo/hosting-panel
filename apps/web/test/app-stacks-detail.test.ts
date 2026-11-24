@@ -601,6 +601,20 @@ describe("private values", () => {
     expect(h).not.toMatch(/type="password"/);
   });
 
+  it.each([
+    ["en", en, "update to version 3"],
+    ["it", itMsgs, "aggiornamento alla versione 3"],
+  ] as const)("a value kept for the update says which version it is for, and a row of the installed version says nothing of it (issue #193, %s)", (_l, m, words) => {
+    const kept = { key: "mail_password", label: "Mail password", required: true, isSet: true, version: 1, setAt: NOW, forUpgradeVersion: 3 };
+    const h = html(createElement(AppStackSecrets, { ...props, secrets: [...DETAIL.secretParameters, kept] }), m);
+    // One sentence, on the kept row only, and the row is replaced like any other.
+    expect(h.split(words)).toHaveLength(2);
+    expect(h.indexOf(words)).toBeGreaterThan(h.indexOf("Mail password"));
+    expect(h).toContain(`aria-label="${format(m.apps.secrets.replaceNamed, { label: "Mail password" })}"`);
+    expect(h).not.toContain(PLANTED);
+    expect(html(createElement(AppStackSecrets, props), m)).not.toContain(words);
+  });
+
   it("the replace dialog is a write-only password field with its label and help", () => {
     const { out } = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" });
     const h = html(out);
