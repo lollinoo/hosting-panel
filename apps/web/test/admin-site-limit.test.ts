@@ -45,6 +45,10 @@ const customer = (over: Partial<SiteLimitCustomer> & { name: string }): SiteLimi
   siteCount: 3,
   maxAppStacks: null,
   appStackCount: 0,
+  maxCpuMilli: null,
+  maxMemoryBytes: null,
+  usedCpuMilli: null,
+  usedMemoryBytes: null,
   ...over,
 });
 

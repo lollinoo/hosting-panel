@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CustomerAppLimit } from "@/components/admin/customer-app-limit";
+import { CustomerResourceLimits } from "@/components/admin/customer-resource-limits";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -31,7 +32,7 @@ export function parseSiteLimit(input: string, unlimited: boolean): number | null
   return parsed.success ? parsed.data.maxSites : "invalid";
 }
 
-/** What each customer may have and uses, with the editor of the limit; `applications` adds the limit of multi-service applications to each row. */
+/** What each customer may have and uses, with the editor of the limit; `applications` adds the limit of multi-service applications and the processor and memory maxima to each row. */
 export function CustomerSiteLimits({
   customers,
   csrfToken,
@@ -82,6 +83,7 @@ export function CustomerSiteLimits({
         <CardTitle>{t.title}</CardTitle>
         <CardDescription>{t.intro}</CardDescription>
         {applications && <CardDescription>{t.appIntro}</CardDescription>}
+        {applications && <CardDescription>{t.resourceIntro}</CardDescription>}
       </CardHeader>
       <CardContent>
         <Table>
@@ -90,6 +92,7 @@ export function CustomerSiteLimits({
               <TableHead>{t.colCustomer}</TableHead>
               <TableHead>{t.colSites}</TableHead>
               {applications && <TableHead>{t.colApps}</TableHead>}
+              {applications && <TableHead>{t.colResources}</TableHead>}
               <TableHead className="text-right">{t.colActions}</TableHead>
             </TableRow>
           </TableHeader>
@@ -109,6 +112,11 @@ export function CustomerSiteLimits({
                 {applications && (
                   <TableCell>
                     <CustomerAppLimit customer={c} csrfToken={csrfToken} />
+                  </TableCell>
+                )}
+                {applications && (
+                  <TableCell>
+                    <CustomerResourceLimits customer={c} csrfToken={csrfToken} />
                   </TableCell>
                 )}
                 <TableCell className="text-right">
