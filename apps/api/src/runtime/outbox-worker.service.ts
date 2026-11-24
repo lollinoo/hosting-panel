@@ -1088,7 +1088,7 @@ export class OutboxWorkerService {
               : op.kind === "site.wordpress.update"
               ? await this.#wordpressApplier.recover(op)
               : op.kind === WORDPRESS_IMPORT_KIND
-                ? await this.#wordpressImportApplier.recover(op)
+                ? await this.#wordpressImportApplier.recover(op, this.recoveryReads)
                 : await this.#backupsApplier.recover(op, this.recoveryReads);
           if (outcome === "pending") {
             continue;
