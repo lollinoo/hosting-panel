@@ -1145,7 +1145,15 @@ describe("words, not colours", () => {
       fetchUpstream.mockImplementation(async (p: string) =>
         p === UP
           ? ok({ ...DETAIL, status, outcomeUnknown, revisionNumber: null })
-          : ok(p.endsWith("/links") ? { ...LINKS, links: [] } : p.endsWith("/backups") ? { backups: [], unavailableReason: null, goBackTo: null } : []),
+          : ok(
+              p.endsWith("/links")
+                ? { ...LINKS, links: [] }
+                : p.endsWith("/backups")
+                  ? { backups: [], unavailableReason: null, goBackTo: null }
+                  : p.endsWith("/tasks")
+                    ? { tasks: [], run: { allowed: true, reason: null } }
+                    : [],
+            ),
       );
       const h = html(await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) }), m);
       expect(withRole(h, "status").join(" "), status).toContain(text);
