@@ -3525,6 +3525,12 @@ x-hp-ingress:
     tasks: {
       intro: "Operazioni previste da questa applicazione: puoi eseguirle subito o scegliere quando partono da sole.",
       runNow: "Esegui ora",
+      runOff: {
+        busy: "Un'altra azione su questa applicazione è in corso. Potrai eseguirla quando finisce.",
+        not_running: "L'applicazione non è in funzione. Avviala per eseguirla.",
+        unavailable: "Al momento le attività non si possono eseguire. Riprova tra qualche minuto.",
+        forbidden: "Il tuo ruolo può vedere le attività ma non eseguirle. Chiedi a un proprietario dell'account.",
+      },
       accepted: "Attività avviata.",
       step: "Esecuzione dell'attività",
       saved: "Programmazione salvata.",

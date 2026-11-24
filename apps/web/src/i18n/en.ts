@@ -3496,6 +3496,12 @@ x-hp-ingress:
     tasks: {
       intro: "What this application can do on request: run a task now or choose when it runs by itself.",
       runNow: "Run now",
+      runOff: {
+        busy: "Another action on this application is in progress. You can run this when it ends.",
+        not_running: "The application is not running. Start it to run this.",
+        unavailable: "Tasks cannot be run right now. Try again in a few minutes.",
+        forbidden: "Your role can see the tasks but not run them. Ask an account owner.",
+      },
       accepted: "Task started.",
       step: "Running the task",
       saved: "Schedule saved.",

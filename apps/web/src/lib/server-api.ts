@@ -58,7 +58,6 @@ import type {
   AppStackDomainDto,
   AppStackBackupsDto,
   AppStackLinksDto,
-  AppStackTaskDto,
   AppStackTasksDto,
 } from "@hosting-panel/contracts";
 
@@ -395,8 +394,8 @@ export async function fetchServerOrgAppStackLinks(orgId: string, stackId: string
   return orNull(await serverGet<AppStackLinksDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/links`));
 }
 
-/** The tasks of the installed version (ADR-0042); null when the read failed. */
-export async function fetchServerOrgAppStackTasks(orgId: string, stackId: string): Promise<AppStackTaskDto[] | null> {
+/** The tasks of the installed version and whether a run can be asked now (ADR-0042); null when the read failed. */
+export async function fetchServerOrgAppStackTasks(orgId: string, stackId: string): Promise<AppStackTasksDto | null> {
   if (!segments(stackId)) return null;
-  return orNull(await serverGet<AppStackTasksDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/tasks`))?.tasks ?? null;
+  return orNull(await serverGet<AppStackTasksDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/tasks`));
 }

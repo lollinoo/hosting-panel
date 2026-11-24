@@ -11,6 +11,7 @@ import {
   type AppStackLinkDto,
   type AppStackLinksDto,
   type AppStackTaskDto,
+  type AppStackTasksDto,
   type AppStackTaskRunDto,
 } from "@hosting-panel/contracts";
 
@@ -1536,7 +1537,7 @@ describe("scheduled tasks", () => {
       outputTruncated: false,
     },
   ];
-  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS };
+  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS, run: { allowed: true, reason: null } as AppStackTasksDto["run"] };
   const local = (hour: number, locale: string) => {
     const d = new Date();
     d.setUTCHours(hour, 0, 0, 0);
@@ -1544,14 +1545,14 @@ describe("scheduled tasks", () => {
   };
 
   it("the page shows the section after the logs only when the installed version has tasks", async () => {
-    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS }) });
+    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
     const h = await page();
     const s = en.apps.detail.section;
     expect(h2s(h)).toEqual([s.components, s.logs, s.tasks, s.settings, s.links, s.domains, s.data, s.backups, s.resources, s.history, s.danger]);
     expect(h).toContain("Save now");
     expect(h).toContain("Writes the data to disk.");
     expect(h).toContain(en.apps.tasks.runNow);
-    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [] }) });
+    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
     expect(h2s(await page())).not.toContain(s.tasks);
   });
 
@@ -1595,6 +1596,40 @@ describe("scheduled tasks", () => {
     expect(buttons(callHooks(AppStackTasks, props).out, en.apps.tasks.runNow)).toHaveLength(2);
     // The component the task belongs to is not named to the customer.
     expect(h).not.toMatch(/cache|exit|srun_/);
+  });
+
+  it("«Run now» is off, with the reason the run route would give, when a run cannot be asked now (issue #156)", async () => {
+    const off = (reason: NonNullable<AppStackTasksDto["run"]["reason"]>, m: Messages = en, initial: AppStackTaskDto[] = TASKS) =>
+      callHooks(AppStackTasks, { ...props, initial, run: { allowed: false, reason } }, m).out;
+    const times = (text: string, in_: string) => in_.split(text).length - 1;
+    for (const m of [en, itMsgs]) {
+      const t = m.apps.tasks;
+      expect(new Set(Object.values(t.runOff)).size).toBe(4);
+      for (const reason of ["busy", "not_running", "unavailable", "forbidden"] as const) {
+        const out = off(reason, m);
+        // Every task of the list: the button cannot be pressed, and the reason is written beside it.
+        expect(buttons(out, t.runNow).map((b) => b.props.disabled), reason).toEqual([true, true]);
+        expect(times(t.runOff[reason], html(out, m)), reason).toBe(2);
+      }
+      // A task whose own run is queued or running is already told by its status: no second sentence, the button stays off.
+      const own: AppStackTaskDto[] = [{ ...TASKS[0]!, lastRun: { ...TASKS[0]!.lastRun!, status: "running", endedAt: null } }, TASKS[1]!];
+      const out = off("busy", m, own);
+      expect(buttons(out, t.runNow).map((b) => b.props.disabled)).toEqual([true, true]);
+      expect(times(t.runOff.busy, html(out, m))).toBe(1);
+      expect(html(out, m)).toContain(t.status.running);
+      // Only the busy reason is told by that status: a run that cannot be asked for another reason still says why.
+      expect(times(t.runOff.forbidden, html(off("forbidden", m, own), m))).toBe(2);
+    }
+    // Allowed: the buttons are on (the page's own request in flight still turns them off) and nothing explains.
+    const allowed = callHooks(AppStackTasks, props).out;
+    expect(buttons(allowed, en.apps.tasks.runNow).map((b) => b.props.disabled)).toEqual([false, false]);
+    for (const text of Object.values(en.apps.tasks.runOff)) expect(html(allowed)).not.toContain(text);
+    expect(buttons(callHooks(AppStackTasks, props, en, { 1: true }).out, en.apps.tasks.runNow).map((b) => b.props.disabled)).toEqual([true, true]);
+    // A refused run that was pressed before the state was read keeps its 409 sentence.
+    keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "stopped" });
+    const { out, sets } = callHooks(AppStackTasks, props);
+    await (buttons(out, en.apps.tasks.runNow)[0]!.props.onClick as () => Promise<void>)();
+    expect(sets).toContainEqual([2, format(en.apps.reasons.status, { status: en.apps.status.stopped })]);
   });
 
   it("tells a scheduled time still tried from one given up, in both languages", () => {

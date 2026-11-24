@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { appStackTaskPrintedButNotKept, type AppStackTaskDto, type AppStackTaskRunDto, type AppStackTaskSchedule } from "@hosting-panel/contracts";
+import {
+  appStackTaskPrintedButNotKept,
+  type AppStackTaskDto,
+  type AppStackTaskRunDto,
+  type AppStackTaskSchedule,
+  type AppStackTasksDto,
+} from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -58,11 +64,14 @@ export function AppStackTasks({
   stackId,
   csrfToken,
   initial,
+  run,
 }: {
   orgId: string;
   stackId: string;
   csrfToken: string;
   initial: AppStackTaskDto[];
+  /** Whether a run can be asked now, as the server read it with the list (the page asks again after every change). */
+  run: AppStackTasksDto["run"];
 }) {
   const m = useMessages();
   const t = m.apps.tasks;
@@ -149,6 +158,9 @@ export function AppStackTasks({
         {tasks.map((task) => {
           const id = `app-task-${task.key}`;
           const last = task.lastRun;
+          // Busy because of a run of its own, queued or running, is already told by its status: no second sentence.
+          const own = last?.status === "queued" || last?.status === "running";
+          const offReason = run.reason === null || (run.reason === "busy" && own) ? null : t.runOff[run.reason];
           return (
             <li key={task.key} className="space-y-2 p-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -156,10 +168,21 @@ export function AppStackTasks({
                   <h3 className="font-medium">{task.label}</h3>
                   {task.description !== "" && <p className="text-muted-foreground">{task.description}</p>}
                 </div>
-                <Button type="button" size="sm" disabled={busy} onClick={() => runNow(task.key)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !run.allowed}
+                  aria-describedby={offReason === null ? undefined : `${id}-run-off`}
+                  onClick={() => runNow(task.key)}
+                >
                   {t.runNow}
                 </Button>
               </div>
+              {offReason !== null && (
+                <p id={`${id}-run-off`} className="text-muted-foreground">
+                  {offReason}
+                </p>
+              )}
               <p>{appStackTaskScheduleText(m, task.schedule, locale)}</p>
               {task.nextRunAt && <p className="text-muted-foreground">{format(t.next, { date: when(task.nextRunAt) })}</p>}
               {task.skipped && (
