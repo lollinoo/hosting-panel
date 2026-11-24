@@ -43,6 +43,7 @@ import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import { SiteWordpressApplier } from "../src/sites/site-wordpress-applier.js";
 import { SITE_WORDPRESS_IMPORT_STEPS, SiteWordpressImportApplier } from "../src/sites/site-wordpress-import-applier.js";
 import type { ControlPlaneRuntimeConfig } from "../src/tokens.js";
+import { startUnreadableExecutor, UNREADABLE_BODY, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 // Every lease renewal and every executor call lands in one ordered log.
 const events = vi.hoisted(() => [] as string[]);
@@ -1123,6 +1124,102 @@ describe("SiteWordpressImportApplier", () => {
         expect(new Set(answers)).toEqual(new Set(["pending"]));
         expect(await opRow(op.id)).toMatchObject({ status: "unknown" });
         expect(await lastImport()).toBeNull();
+      });
+
+      // Issue #202: the executor starts the copy and its answer cannot be read. The start goes through the real client
+      // to a server that runs the simulator and answers garbage, so the error the API sees is the client's own.
+      describe("a copy whose start answer cannot be read (issue #202)", () => {
+        let executor: UnreadableExecutor;
+        let direct: typeof sim.backups;
+        let garbleStatus = false;
+        beforeEach(async () => {
+          garbleStatus = false;
+          direct = sim.backups;
+          executor = await startUnreadableExecutor(sim, (path, body) => {
+            if (path !== "/v1/backups") return false;
+            return body["action"] === "start" || (garbleStatus && body["action"] === "status");
+          });
+          const { client } = executor;
+          sim.backups = ((req: Parameters<typeof sim.backups>[0]) => client.backups(req)) as typeof sim.backups;
+        });
+        afterEach(async () => {
+          sim.backups = direct;
+          await executor.stop();
+        });
+
+        const starts = () => executor.seen.filter(([path, action]) => path === "/v1/backups" && action === "start");
+        const onlyReadsSince = () => executor.seen.filter(([, action]) => action !== "start").every(([, action]) => action === "status");
+
+        /** The import ran its check, the copy was started and the answer is lost: it parks as the worker parks it. */
+        async function parkedByAnUnreadableStart() {
+          const calls = log();
+          await fill();
+          const op = await enqueue(true);
+          await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+          await dbClient.db
+            .update(operationSteps)
+            .set({ status: "unknown" })
+            .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
+          await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
+          expect(executor.garbled()).toBe(1);
+          expect(starts()).toHaveLength(1);
+          expect(await steps(op.id)).toMatchObject({ check: "succeeded", backup: "unknown", unpack: "pending" });
+          // Nothing of the site was touched yet: only the check ran.
+          expect(names(calls)).toEqual(["import.stat"]);
+          return { op: { ...op, status: "unknown" as const }, calls };
+        }
+
+        it("the status of the copy it started says succeeded: recorded as succeeded, one start, the site untouched", async () => {
+          const { op, calls } = await parkedByAnUnreadableStart();
+          expect(await pass(op)).toBe("settled");
+
+          const [row] = await dbClient.db.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id));
+          const copies = (await listSiteBackupCopies(dbClient.db, [row!.id])).get(row!.id) ?? [];
+          expect(copies.length).toBeGreaterThan(0);
+          expect(copies.every((c) => c.status === "succeeded")).toBe(true);
+          expect(await lastImport()).toMatchObject({ outcome: "nothing_changed", reason: "interrupted", backup: "taken" });
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+          expect(starts()).toHaveLength(1);
+          expect(onlyReadsSince()).toBe(true);
+          expect(names(calls).filter((n) => NEVER_TWICE.includes(n))).toEqual([]);
+          expect(JSON.stringify(await stepNotes(op.id))).not.toContain(UNREADABLE_BODY);
+          await expectLockFree();
+        });
+
+        it("a copy job the executor does not know ends as it ends for a lost answer, with nothing sent again", async () => {
+          const { op, calls } = await parkedByAnUnreadableStart();
+          sim.backupState.simulateRestart();
+          expect(await pass(op)).toBe("settled");
+
+          const [row] = await dbClient.db.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id));
+          const copies = (await listSiteBackupCopies(dbClient.db, [row!.id])).get(row!.id) ?? [];
+          expect(copies.every((c) => c.status === "failed" && c.problem === "interrupted")).toBe(true);
+          expect(await lastImport()).toMatchObject({ outcome: "nothing_changed", reason: "interrupted", backup: "failed" });
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+          expect(starts()).toHaveLength(1);
+          expect(names(calls)).toEqual(["import.stat"]);
+          await expectLockFree();
+        });
+
+        it("a status that keeps failing is closed by the bound, the lock is released and only status is read", async () => {
+          const { op, calls } = await parkedByAnUnreadableStart();
+          garbleStatus = true;
+          expect(await pass(op)).toBe("pending");
+          clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+          expect(await pass(op)).toBe("pending");
+          expect((await opRow(op.id)).status).toBe("unknown");
+          await expect(enqueue()).rejects.toThrow();
+
+          clock.t += 1;
+          expect(await pass(op)).toBe("unconfirmed");
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+          expect(await lastImport()).toMatchObject({ outcome: "nothing_changed", reason: "interrupted", backup: "failed" });
+          expect(await unconfirmedAudits(op.id)).toHaveLength(1);
+          expect(starts()).toHaveLength(1);
+          expect(onlyReadsSince()).toBe(true);
+          expect(names(calls)).toEqual(["import.stat"]);
+          await expectLockFree();
+        });
       });
     });
 

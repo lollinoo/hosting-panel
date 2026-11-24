@@ -276,9 +276,9 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // Writes a marker and probes the volume. No test result is recorded, the API answers with its existing "connectivity
   // test timed out" error, and running the set-up again is safe (ADR-0032).
   localInit: "change",
-  // Kept for now (#202): the WordPress update recovers its pre-update copy with no bound on the status read, so an unknown
-  // start there would hold the site's lock until `hp-break-glass unlock`. The other callers are bounded.
-  start: "kept",
+  // A lost answer parks the copy of a site (a requested or nightly backup, the copy before an update or an import); its
+  // recovery only reads (`status`), bounded by #183, #199 and #218 and the deadline, and a job is never started twice (#202).
+  start: "change",
   status: "read",
   // A failed forget and a lost one end the same way for the retention: it is tried again the next night.
   forget: "kept",

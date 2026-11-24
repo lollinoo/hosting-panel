@@ -23,8 +23,8 @@ import { ExecutorIpcClientError, SignedDockerExecutorIpcClient } from "../src/in
 
 // Issue #182: an answer the client cannot read after a site's change was sent is a lost answer, as it is for the
 // changes of an application (#173). The reads and the changes kept as they are fail as an ordinary error.
-// Issue #202 adds the manual certificates' putVersion and publish and the backups' panelStart, archive and restore: each
-// has an end, shown in the API's tests, for the unknown outcome it now gives.
+// Issue #202 adds the manual certificates' putVersion and publish and the backups' start, panelStart, archive and restore:
+// each has an end, shown in the API's tests, for the unknown outcome it now gives.
 
 const SECRET = "0123456789abcdef0123456789abcdef-site-unreadable";
 const SIGNING_KEY: IpcSigningKey = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: SECRET };
@@ -119,8 +119,7 @@ const FILE_OPS: Readonly<Record<SiteFilesOp, readonly ["lost" | "failed", SiteFi
 const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   test: "failed",
   localInit: "lost",
-  // Kept: the WordPress update's copy is recovered with no bound on its status read (#202).
-  start: "failed",
+  start: "lost",
   status: "failed",
   forget: "failed",
   restore: "lost",
@@ -216,6 +215,7 @@ describe("an answer the client cannot read after a site's change was sent", () =
     expect(CHANGES.map(([name]) => name)).toEqual([
       "sendTestMail",
       "backups localInit",
+      "backups start",
       "backups restore",
       "backups archive",
       "backups panelStart",
@@ -278,9 +278,9 @@ describe("an answer the client cannot read after a site's change was sent", () =
       ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "failed").map(backupCall),
       ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "failed").map(manualTlsCall),
     ];
-    // 4 reads of the files call, 8 backups actions (test, start, status, forget, readArchive, discardArchive, settle,
+    // 4 reads of the files call, 7 backups actions (test, status, forget, readArchive, discardArchive, settle,
     // siteState), 3 of the manual certificates (gc, inventory, probe).
-    expect(others).toHaveLength(4 + 8 + 3);
+    expect(others).toHaveLength(4 + 7 + 3);
     const seen = await (await answering())(others, UNREADABLE);
     expect(seen.filter(([, , v, n]) => v.startsWith("OPERATION_AMBIGUOUS") || v === "quotes the body" || n !== 1)).toEqual([]);
   });
