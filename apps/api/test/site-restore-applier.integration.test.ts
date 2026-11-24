@@ -1940,6 +1940,84 @@ describe("site restore and download applier (M3b)", () => {
     });
   });
 
+  // Issue #202: the database password job of a restore. The job id is the same on every recovery pass and the executor
+  // gives a job no dedupe: every send runs it again (it writes the same stored password, so it is safe to repeat). The
+  // answer goes through the real client, to a server that runs the simulator and answers garbage.
+  describe("the database password job of a restore whose answer cannot be read (issue #202)", () => {
+    const PASS_MS = 5_000; // the outbox's pass while it listens: the shortest gap between two recovery passes
+    const clock = { t: Date.now() };
+    const callsOf = (opId: string) => executorScript.calls.filter((c) => "jobId" in c && c.jobId === opId).map((c) => c.action);
+    const opRow = async (id: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
+    const restoreOf = async (backupId: string) =>
+      (
+        await dbClient.db
+          .select({ status: siteBackups.restoreStatus, problem: siteBackups.restoreProblem })
+          .from(siteBackups)
+          .where(eq(siteBackups.id, backupId))
+      )[0]!;
+    const unconfirmed = (id: string) =>
+      dbClient.db
+        .select()
+        .from(auditEvents)
+        .where(and(eq(auditEvents.targetId, id), eq(auditEvents.action, RECOVERY_UNCONFIRMED_AUDIT_ACTION)));
+    let executor: UnreadableExecutor;
+    let direct: typeof sim.runSiteJob;
+    beforeEach(async () => {
+      clock.t = Date.now();
+      await giveNewDatabasePassword();
+      direct = sim.runSiteJob;
+      executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/jobs/run" && String(body["jobId"]).endsWith("_rdbpw"));
+      const { client } = executor;
+      sim.runSiteJob = ((req: Parameters<typeof sim.runSiteJob>[0]) => client.runSiteJob(req)) as typeof sim.runSiteJob;
+    });
+    afterEach(async () => {
+      sim.runSiteJob = direct;
+      await executor.stop();
+    });
+
+    it(
+      "is sent at most 362 times: once at the apply, then once per pass of 5 s until the 30 minutes close the restore as not confirmed",
+      async () => {
+        const { backupId } = await seedSucceededBackup();
+        const { operationId: opId } = await enqueueRestore(backupId);
+        const jobId = `job_${opId.replace(/^op_/, "")}_rdbpw`;
+        const sent = () => sim.jobs.filter((j) => j.jobId === jobId).length;
+
+        // The restore ran at the executor; the password job answered and the answer is garbage: parked, not failed.
+        expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+        expect(await opRow(opId)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+        expect(await restoreOf(backupId)).toEqual({ status: "running", problem: null });
+        expect(sent()).toBe(1);
+        expect(executor.garbled()).toBe(1);
+
+        app.outboxWorker.recoveryReads = new RecoveryReadBound(() => clock.t);
+        let passes = 0;
+        while ((await opRow(opId)).status === "unknown") {
+          expect(passes).toBeLessThan(400);
+          await app.outboxWorker.recoverUnknownOperations();
+          passes += 1;
+          clock.t += PASS_MS;
+        }
+
+        // The first pass counts the first failure; the pass that finds 30 minutes behind it closes the restore.
+        expect(passes).toBe(361);
+        expect(sent()).toBe(362);
+        expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+        expect(await restoreOf(backupId)).toEqual({ status: "failed", problem: "outcome_unconfirmed" });
+        const closed = await unconfirmed(opId);
+        expect(closed).toHaveLength(1);
+        expect(closed[0]!.details).toMatchObject({ minutesWaited: 30, failure: "unreadable_answer" });
+        expect((await newAudits()).filter((a) => a.action === "site.backups.restore.finished")).toEqual([]);
+        // Nothing but the password job was sent to the site: no address job, and nothing after the close.
+        expect([...new Set(sim.jobs.map((j) => j.jobId))]).toEqual([jobId]);
+        await app.outboxWorker.recoverUnknownOperations();
+        expect(sent()).toBe(362);
+        expect(callsOf(opId).filter((a) => a === "restore")).toEqual(["restore"]);
+      },
+      120_000,
+    );
+  });
+
   it("retention discards archives of deleted/forgotten rows once and ignores discardArchive errors", async () => {
     const oldDate = new Date(Date.now() - 20 * 86_400_000);
     const newerDate = new Date(Date.now() - 1 * 86_400_000);

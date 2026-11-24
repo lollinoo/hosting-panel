@@ -45,6 +45,7 @@ import {
 import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import {
   SITE_WORDPRESS_INSPECT_STEPS,
+  SITE_WORDPRESS_INTERRUPTED,
   SITE_WORDPRESS_UPDATE_STEPS,
   SiteWordpressApplier,
 } from "../src/sites/site-wordpress-applier.js";
@@ -797,6 +798,72 @@ describe("SiteWordpressApplier", () => {
         expect(calls).toEqual([]);
         expect(executor.seen.filter(([, action]) => action !== "start").every(([, action]) => action === "status")).toBe(true);
         await expect(enqueue("site.wordpress.inspect")).resolves.toBeTruthy();
+      });
+    });
+
+    // Issue #202: a job of the update or of the check answers and the answer cannot be read. The calls go through the
+    // real client to a server that runs the simulator and answers garbage. The simulator's own list is what was sent.
+    describe("a job whose answer cannot be read (issue #202)", () => {
+      let executor: UnreadableExecutor;
+      let direct: typeof sim.runSiteJob;
+      let garbleKind = "";
+      beforeEach(async () => {
+        direct = sim.runSiteJob;
+        executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/jobs/run" && body["kind"] === garbleKind);
+        const { client } = executor;
+        sim.runSiteJob = ((req: SiteJobRequest) => client.runSiteJob(req)) as typeof sim.runSiteJob;
+      });
+      afterEach(async () => {
+        sim.runSiteJob = direct;
+        await executor.stop();
+      });
+
+      const sent = (op: Op) => sim.jobs.filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`)).map((j) => j.kind);
+      /** The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown. */
+      async function park(op: Op) {
+        await dbClient.db
+          .update(operationSteps)
+          .set({ status: "unknown" })
+          .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
+        await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
+      }
+
+      it("an update job that ran and cannot be read parks the update; recovery settles it and the job is never sent again", async () => {
+        garbleKind = "wordpress.update";
+        const op = await enqueue("site.wordpress.update", { scope: "all" });
+        await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+        expect(executor.garbled()).toBe(1);
+        // Parked as it is: no end written, no settle sent yet.
+        expect(sent(op)).toEqual(["wordpress.update"]);
+        expect(await opRow(op.id)).toMatchObject({ status: "processing" });
+        expect((await stored())?.lastUpdate ?? null).toBeNull();
+        expect((await steps(op.id))["update"]!.status).toBe("running");
+
+        await park(op);
+        expect(await applier().recover(op)).toBe("settled");
+        expect(sent(op)).toEqual(["wordpress.update", "wordpress.settle", "wordpress.inspect"]);
+        expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: UNKNOWN_SENTENCE });
+        const s = await steps(op.id);
+        expect([s["update"]!.status, s["settle"]!.status]).toEqual(["failed", "succeeded"]);
+        expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({ problem: "outcome_unknown", items: [] });
+        expect(await finishedAudits(op.id)).toHaveLength(1);
+        expect(JSON.stringify(await steps(op.id))).not.toContain(UNREADABLE_BODY);
+      });
+
+      it("a check that cannot be read is parked with the stored state untouched; recovery fails it without asking again", async () => {
+        garbleKind = "wordpress.inspect";
+        await saveSiteWordpressState(dbClient.db, { organizationId: orgId, siteId, state: { kept: true } });
+        const op = await enqueue("site.wordpress.inspect");
+        await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+        expect(await opRow(op.id)).toMatchObject({ status: "processing" });
+        expect((await steps(op.id))["inspect"]!.status).toBe("running");
+        expect((await stored())!.state).toEqual({ kept: true });
+
+        await park(op);
+        expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 1 });
+        expect(await opRow(op.id)).toMatchObject({ status: "failed", errorMessage: SITE_WORDPRESS_INTERRUPTED });
+        expect(sent(op)).toEqual(["wordpress.inspect"]);
+        expect((await stored())!.state).toEqual({ kept: true });
       });
     });
 

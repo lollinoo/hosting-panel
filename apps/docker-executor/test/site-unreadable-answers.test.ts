@@ -16,6 +16,7 @@ import {
   type BackupsRequest,
   type ManualTlsRequest,
   type SiteFilesRequest,
+  type SiteJobRequest,
 } from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { ZodError } from "zod";
@@ -23,8 +24,8 @@ import { ExecutorIpcClientError, SignedDockerExecutorIpcClient } from "../src/in
 
 // Issue #182: an answer the client cannot read after a site's change was sent is a lost answer, as it is for the
 // changes of an application (#173). The reads and the changes kept as they are fail as an ordinary error.
-// Issue #202 adds the manual certificates' putVersion and publish and the backups' start, panelStart, archive and restore:
-// each has an end, shown in the API's tests, for the unknown outcome it now gives.
+// Issue #202 adds the manual certificates' putVersion and publish, the backups' start, panelStart, archive and restore, and
+// every site job: each has an end, shown in the API's tests, for the unknown outcome it now gives.
 
 const SECRET = "0123456789abcdef0123456789abcdef-site-unreadable";
 const SIGNING_KEY: IpcSigningKey = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: SECRET };
@@ -157,6 +158,13 @@ const manualTlsCall = (action: ManualTlsAction): Call => [
   `manualTls ${action}`,
   (c) => c.manualTls({ action, baseGeneration: 1, entries: [], expect: [] } as unknown as ManualTlsRequest),
 ];
+/** The site jobs are all marked: one of each family of callers (a refusal-ending one, a repeated one, an import one). */
+const SITE_JOB_KINDS = ["db.provision", "wordpress.update", "db.import"] as const;
+const siteJobCall = (kind: (typeof SITE_JOB_KINDS)[number]): Call => [
+  `runSiteJob ${kind}`,
+  (c) => c.runSiteJob({ jobId: "job_0123456789abcdef", kind, siteId: "site_0123456789abcdef", organizationId: "org_1", params: {} } as unknown as SiteJobRequest),
+];
+
 const spec = createApprovedServiceSpec({
   serviceInstanceId: SVC,
   siteId: "site_0123456789abcdef",
@@ -175,6 +183,7 @@ const CHANGES: readonly Call[] = [
   ["sendTestMail", (c) => c.sendTestMail({ to: "a@b.it", from: "c@d.it" })],
   ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "lost" && !a.startsWith("stack")).map(backupCall),
   ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "lost").map(manualTlsCall),
+  ...SITE_JOB_KINDS.map(siteJobCall),
   ...(Object.keys(FILE_OPS) as SiteFilesOp[]).filter((op) => FILE_OPS[op][0] === "lost").map(fileCall),
   ["deployService", (c) => c.deployService(spec)],
   ["restartService", (c) => c.restartService(SVC)],
@@ -221,6 +230,9 @@ describe("an answer the client cannot read after a site's change was sent", () =
       "backups panelStart",
       "manualTls putVersion",
       "manualTls publish",
+      "runSiteJob db.provision",
+      "runSiteJob wordpress.update",
+      "runSiteJob db.import",
       "siteFiles write",
       "siteFiles mkdir",
       "siteFiles move",

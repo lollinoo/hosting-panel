@@ -500,7 +500,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return this.sendChange("/v1/services/deploy", payload, DEPLOY_TIMEOUT_MS, ExecutionResultDataEnvelopeSchema.shape.data);
   }
 
-  /** Kept as it is, see #202: the restore's database-password job is sent again on every recovery pass. */
+  /**
+   * Every kind of site job is a change (#202): an answer that cannot be read leaves the job's outcome unknown, and the
+   * callers treat it as a lost one. The few that send a job again do it under a bound: the restore's database-password
+   * job on every recovery pass and the import's undo, both ended by #199 after thirty minutes without a readable answer.
+   * The executor runs a job once per send (the id is only a label), so a caller that sends the same id again runs it again.
+   */
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
     const payload: SiteJobIpcRequest = {
       jobId: req.jobId,
@@ -511,13 +516,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
       params: { ...req.params },
       ...(req.resolvedSecrets !== undefined ? { resolvedSecrets: { ...req.resolvedSecrets } } : {}),
     };
-    const json = await this.sendSignedJsonRequest(
-      "POST",
+    const { result, ...data } = await this.sendChange(
       "/v1/jobs/run",
       payload,
       siteJobWaitMs(req.kind),
+      SiteJobResultDataEnvelopeSchema.shape.data,
     );
-    const { result, ...data } = SiteJobResultDataEnvelopeSchema.parse(json).data;
     // Checked again on this side against the kind's own schema; a result that fails is dropped (result_unreadable).
     const checked = result === undefined ? undefined : SITE_JOB_SPECS[req.kind].result?.safeParse(result);
     return checked?.success === true ? { ...data, result: checked.data } : data;
@@ -868,8 +872,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
 
   /**
    * A call of the closed list of changes (an application's: ADR-0035, ADR-0038, ADR-0042; a site's, a service's and
-   * the test mail: #182; the manual certificates' put and publish and the backups' restore, archive and panel copy:
-   * #202), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that fails the
+   * the test mail: #182; the manual certificates' put and publish, the backups' start, restore, archive and panel copy
+   * and every site job: #202), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that fails the
    * schema, an empty body included; a body that is not JSON; a 5xx without the executor's error envelope) is a lost one
    * (`ambiguousOutcome`): the caller handles it as a lost connection and never sends the change again by itself. The
    * outbox settles it from a read; the site provisioner fails its operation and leaves the site degraded. A refusal with

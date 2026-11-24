@@ -1221,6 +1221,93 @@ describe("SiteWordpressImportApplier", () => {
           await expectLockFree();
         });
       });
+
+      // Issue #202: a job of the import answers and the answer cannot be read. The calls go through the real client to a
+      // server that runs the simulator and answers garbage. The simulator's own list is the count of what was sent.
+      describe("a job whose answer cannot be read (issue #202)", () => {
+        let executor: UnreadableExecutor;
+        let direct: typeof sim.runSiteJob;
+        let garbleWhen: (body: Json) => boolean;
+        beforeEach(async () => {
+          garbleWhen = () => false;
+          direct = sim.runSiteJob;
+          executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/jobs/run" && garbleWhen(body));
+          const { client } = executor;
+          sim.runSiteJob = ((req: SiteJobRequest) => client.runSiteJob(req)) as typeof sim.runSiteJob;
+        });
+        afterEach(async () => {
+          sim.runSiteJob = direct;
+          await executor.stop();
+        });
+
+        const isJob = (body: Json, kind: string, step?: string) =>
+          body["kind"] === kind && (step === undefined || (body["params"] as Json)["step"] === step);
+        /** What was sent for this operation, in order: the kind, and the step of a database job. */
+        const sent = (op: Op) =>
+          sim.jobs
+            .filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`))
+            .map((j) => (j.kind === "db.import" ? `db.import:${j.params?.["step"]}` : j.kind));
+        /** The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown. */
+        async function park(op: Op) {
+          await dbClient.db
+            .update(operationSteps)
+            .set({ status: "unknown" })
+            .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
+          await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
+          return { ...op, status: "unknown" as const };
+        }
+
+        it("a load that ran and cannot be read parks the import; recovery undoes it once and never sends the load again", async () => {
+          garbleWhen = (body) => isJob(body, "db.import-load");
+          await fill();
+          const op = await enqueue();
+          await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+          expect(executor.garbled()).toBe(1);
+          // Parked as it is: nothing undone, nothing written about the end.
+          expect(sent(op)).toEqual(["db.import:prepare", "db.import-load"]);
+          expect(await lastImport()).toBeNull();
+          expect(await opRow(op.id)).toMatchObject({ status: "processing" });
+
+          const parked = await park(op);
+          expect(await pass(parked)).toBe("settled");
+          expect(sent(op)).toEqual(["db.import:prepare", "db.import-load", "db.import:undo"]);
+          expect(await lastImport()).toMatchObject({ outcome: "nothing_changed", reason: "interrupted" });
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+          expect(JSON.stringify(await stepNotes(op.id))).not.toContain(UNREADABLE_BODY);
+          await expectLockFree();
+        });
+
+        it("an undo that cannot be read on every pass is sent at most 362 times, then the import ends as not confirmed", async () => {
+          // The load fails for a known reason, so the apply undoes it at once; the undo is the call that cannot be read.
+          sim.failNextJob("db.import-load", 1, "");
+          garbleWhen = (body) => isJob(body, "db.import", "undo");
+          await fill();
+          const op = await enqueue();
+          await expect(applier().apply(op)).rejects.toMatchObject({ code: "OPERATION_AMBIGUOUS" });
+          expect(sent(op)).toEqual(["db.import:prepare", "db.import-load", "db.import:undo"]);
+          const parked = await park(op);
+
+          const answers: string[] = [];
+          while (answers[answers.length - 1] !== "unconfirmed") {
+            expect(answers.length).toBeLessThan(400);
+            answers.push(await pass(parked));
+            clock.t += 5_000; // the outbox's pass while it listens
+          }
+
+          // One undo at the apply, one per pass; the pass that finds 30 minutes behind the first failure ends it.
+          expect(answers).toHaveLength(361);
+          expect(answers.slice(0, -1).every((a) => a === "pending")).toBe(true);
+          expect(sent(op).filter((n) => n === "db.import:undo")).toHaveLength(362);
+          // Nothing but the undo after the apply: the load is not sent again, and neither is the preparation.
+          expect(sent(op).filter((n) => n !== "db.import:undo")).toEqual(["db.import:prepare", "db.import-load"]);
+          expect(await lastImport()).toMatchObject({ outcome: "unconfirmed", reason: "other" });
+          expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+          const closed = await unconfirmedAudits(op.id);
+          expect(closed).toHaveLength(1);
+          expect(closed[0]!.details).toMatchObject({ failure: "unreadable_answer", minutesWaited: 30 });
+          await expectLockFree();
+        }, 120_000);
+      });
     });
 
     it("no branch sends a call of R151", async () => {
