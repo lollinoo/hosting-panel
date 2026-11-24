@@ -264,6 +264,34 @@ describe("install.sh public addresses", () => {
     expect(same.stdout).toBe("went-on\n");
   });
 
+  it("after setup it warns for a recorded value that is not digits and dots, as stored", () => {
+    const warn = (line: string, inUse: string) =>
+      spawnSync(
+        "bash",
+        ["-c", `source "${SCRIPT}"; set -euo pipefail; recorded_ipv4_warning "$1" "$2"; echo went-on`, "bash",
+          `{"installationId":"pin_1","hostId":"hst_1"}\n${line}`, inUse],
+        { encoding: "utf8" },
+      );
+    const sentence = (shown: string) =>
+      `  WARNING: the panel has ${shown} recorded as this server's public IPv4, but this run uses 203.0.113.8. ` +
+      "Run the installer again with --ipv4 <address> to record the right one.\nwent-on\n";
+    const word = warn('{"recordedIpv4":"not-an-ip"}', "203.0.113.8");
+    expect(word.status, word.stderr).toBe(0);
+    expect(word.stdout).toBe(sentence("not-an-ip"));
+    // JSON.stringify prints a quote inside the value as \" and the line still ends at the last quote.
+    const quoted = warn('{"recordedIpv4":"10.0.0.1\\"x"}', "203.0.113.8");
+    expect(quoted.status, quoted.stderr).toBe(0);
+    expect(quoted.stdout).toBe(sentence('10.0.0.1\\"x'));
+    // A format in the value is printed, never used as one.
+    const format = warn('{"recordedIpv4":"%s%n"}', "203.0.113.8");
+    expect(format.status, format.stderr).toBe(0);
+    expect(format.stdout).toBe(sentence("%s%n"));
+    // An empty value stays silent, as before: setup writes one on a fresh install and an empty one needs a hand edit.
+    const empty = warn('{"recordedIpv4":""}', "203.0.113.8");
+    expect(empty.status, empty.stderr).toBe(0);
+    expect(empty.stdout).toBe("went-on\n");
+  });
+
   it("--ipv6 hands the address to hp-accounts setup, --ipv6 none removes the recorded one", () => {
     expect(install(["--help"]).out).toContain("--ipv6 <addr> | --ipv6 none");
     const given = dry({}, ["--ipv4", "203.0.113.7", "--ipv6", "2001:db8::1"]);

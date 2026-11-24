@@ -74,7 +74,9 @@ is_private_ipv4() { # is_private_ipv4 <addr>: RFC1918, CGNAT, loopback, link-loc
 # executor.env and the panel with different addresses. Only --ipv4 changes the recorded one, so this only tells.
 recorded_ipv4_warning() {
   local recorded
-  recorded="$(sed -n 's/^{"recordedIpv4":"\([0-9.]*\)"}$/\1/p' <<<"$1")"
+  # Whatever sits between the quotes, as JSON printed it: [^"]* would stop at an escaped quote and stay silent.
+  # An empty value stays silent too (setup always writes one; an empty row needs a hand edit).
+  recorded="$(sed -n 's/^{"recordedIpv4":"\(.*\)"}$/\1/p' <<<"$1")"
   [[ -n "${recorded}" && "${recorded}" != "$2" ]] || return 0
   info "WARNING: the panel has ${recorded} recorded as this server's public IPv4, but this run uses $2. Run the installer again with --ipv4 <address> to record the right one."
 }
