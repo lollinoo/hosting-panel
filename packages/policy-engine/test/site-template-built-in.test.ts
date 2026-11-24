@@ -10,6 +10,7 @@ import {
   SITE_TEMPLATE_MODULES,
   SUPPORTED_PHP_VERSIONS,
   SiteTemplateSpecSchema,
+  appStackUrlCredentials,
   interpolateSiteTemplateValue,
   listSiteTemplateVariables,
   parseTemplateYaml,
@@ -30,6 +31,12 @@ function specOf(source: string): SiteTemplateSpec {
 }
 
 describe("the built-in WordPress template", () => {
+  // Issue #110: a site template version the rule on addresses refuses cannot be offered or used for a new site.
+  it("holds no credentials in an address, so the rule of an address cannot lock it", () => {
+    expect(appStackUrlCredentials(BUILT_IN_WORDPRESS_SOURCE)).toBeNull();
+    expect(validateSiteTemplateSource(BUILT_IN_WORDPRESS_SOURCE, "wordpress").ok).toBe(true);
+  });
+
   it("validates to exactly the spec the contracts hold", () => {
     const result = validateSiteTemplateSource(BUILT_IN_WORDPRESS_SOURCE, "wordpress");
     expect(result).toEqual({ ok: true, spec: BUILT_IN_WORDPRESS_SPEC });

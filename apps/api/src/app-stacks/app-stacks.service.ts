@@ -5,7 +5,7 @@ import {
   APP_STACK_HEALTH_STALE_AFTER_MS,
   APP_STACK_REVISION_KINDS,
   APP_STACK_SECRET_ENV_LIMITS,
-  AppTemplateSpecSchema,
+  StoredAppTemplateSpecSchema,
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appStackAllowedActions,
@@ -945,9 +945,12 @@ export class AppStacksService {
     return checked.ok ? checked.spec : null;
   }
 
-  /** Display figures and labels only (H10): every use re-validates the source instead. */
+  /**
+   * Display figures and labels only (H10): every use re-validates the source instead. Read with the stored reading of
+   * a default and a task command (ADR-0036 §8.4): a version stored before the address rule grew still shows.
+   */
   #displaySpec(version: AppTemplateVersionRow): AppTemplateSpec {
-    const parsed = AppTemplateSpecSchema.safeParse(version.compiledSchema);
+    const parsed = StoredAppTemplateSpecSchema.safeParse(version.compiledSchema);
     if (!parsed.success) throw damaged("The stored application is damaged.");
     return parsed.data;
   }
