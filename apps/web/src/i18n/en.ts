@@ -902,6 +902,10 @@ export const en: Messages = {
           "The last step of the restore couldn't be completed, so everything was put back as it was. This can happen while the site is very busy: try again in a few minutes.",
         undo_incomplete:
           "The restore stopped halfway and couldn't be undone by itself, so the site is not available to visitors. Restore a backup again to repair it; if that doesn't work either, contact your hosting provider.",
+        outcome_unconfirmed:
+          "We could not confirm how this restore ended. Open your site: if it shows a maintenance page, a database connection error or content you did not expect, restore the copy you want again (if the panel names a time, try again then); if that fails too, ask your server administrator.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so this one was not started. Ask your server administrator to settle it, then restore again.",
         definer_missing:
           "This backup holds database views, triggers or procedures that belong to a database user deleted after the backup was made. Create that user again with the same name in the Databases tab, then try again; if you don't know which one, contact your hosting provider.",
         address_not_updated:
@@ -961,6 +965,10 @@ export const en: Messages = {
           "The last step of the restore couldn't be completed, so everything was put back as it was. This can happen while the site is very busy: try again in a few minutes.",
         undo_incomplete:
           "The restore stopped halfway and couldn't be undone by itself, so the site is not available to visitors. Restore a backup again to repair it; if that doesn't work either, contact your hosting provider.",
+        outcome_unconfirmed:
+          "We could not confirm how this restore ended. Open your site: if it shows a maintenance page, a database connection error or content you did not expect, restore the copy you want again (if the panel names a time, try again then); if that fails too, ask your server administrator.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so this one was not started. Ask your server administrator to settle it, then restore again.",
         definer_missing:
           "This backup holds database views, triggers or procedures that belong to a database user deleted after the backup was made. Create that user again with the same name in the Databases tab, then try again; if you don't know which one, contact your hosting provider.",
         address_not_updated:
@@ -1207,6 +1215,7 @@ export const en: Messages = {
             nothing_changed: "it stopped, nothing was changed.",
             site_restored: "it failed, the site was put back as it was.",
             undo_incomplete: "it failed and the site could not be fully put back.",
+            unconfirmed: "we could not confirm how it ended.",
           },
         },
         stepOf: "Step {n} of 5",
@@ -1283,6 +1292,8 @@ export const en: Messages = {
             "On {date} the import failed and the site could not be fully put back as it was. To go back, restore from Backups the copy taken just before that import. If you have restored a copy since then, nothing more is needed.",
           undoNoCopy:
             "On {date} the import failed and the site could not be fully put back as it was. That import took no copy first: restore an earlier copy from Backups, or ask your administrator. If you have restored a copy since then, nothing more is needed.",
+          unconfirmed:
+            'We could not confirm how this import ended, and your site may still be closed to visitors. If it answers "Service Unavailable" or "Forbidden", restore from Backups the copy taken just before the import (not a newer one), then import again; if there is no such copy, ask your server administrator.',
           errorNumber: "Error number: {number}.",
           backup: {
             taken: "A copy was taken before the import; you find it in Backups.",
@@ -2553,6 +2564,10 @@ export const en: Messages = {
           "A restore could not complete its last step and put the site back as it was. Usually a long query was holding the database: try again later.",
         undo_incomplete:
           'A restore stopped halfway and the site was not put back: until a restore of this site succeeds, the site answers "temporarily unavailable" or shows its own database connection error. The customer can start one from the site\'s Backups tab; what the failed attempt left behind is removed by the next restore that succeeds. If that restore fails too, check journalctl -u hp-docker-executor.',
+        outcome_unconfirmed:
+          "The panel could not confirm how a restore ended and closed it without a result. The site may be closed to visitors or show a database connection error: open it, and if it does not work, restore the copy you want again. If that fails too, check journalctl -u hp-docker-executor.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so a new one was not started. Restart hp-docker-executor (systemctl restart hp-docker-executor): at startup it settles a restore left unfinished. Then try the restore again.",
         definer_missing:
           "The backup holds views, triggers or routines whose database user no longer exists; the site was not touched. Create the user again with the same name, then restore again.",
         address_not_updated:

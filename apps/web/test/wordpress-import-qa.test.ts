@@ -126,6 +126,9 @@ const card = (initial: SiteWordpressImportDto, locale: Locale) =>
 
 // W4 plus the names the contract uses internally.
 const W4 = /\b(docker|container|image|network|volume|service|template|job|organization|revision|drift|schema|staging|dump|slot|executor)\b/i;
+// What a visitor's browser shows, quoted so the customer can recognise it (issue #199): the web server's own words.
+// Only this exact quoted message is let through the jargon scans; the same word elsewhere is still caught.
+const QUOTED_BROWSER_MESSAGE = /(?:\\"|["«])Service Unavailable(?:\\"|["»])/g;
 const RAW_NAMES = [...WORDPRESS_IMPORT_REASONS, ...WORDPRESS_IMPORT_REFUSALS, ...WORDPRESS_IMPORT_OUTCOMES];
 const UNDERSCORED = RAW_NAMES.filter((n) => n.includes("_"));
 const BARE = [...RAW_NAMES.filter((n) => !n.includes("_")), ...WORDPRESS_IMPORT_STEP_KEYS];
@@ -138,7 +141,7 @@ function problems(html: string): string[] {
   for (const node of textNodes(html)) if ((BARE as readonly string[]).includes(node)) out.push(`raw name ${node}`);
   const filler = text.match(/\{[A-Za-z]+\}|\bundefined\b|\bnull\b|\bNaN\b|\[object Object\]/);
   if (filler) out.push(`unfilled ${filler[0]}`);
-  const jargon = text.match(W4);
+  const jargon = text.replace(QUOTED_BROWSER_MESSAGE, "").match(W4);
   if (jargon) out.push(`jargon ${jargon[0]}`);
   if (/op_[0-9a-f]{32}/.test(text)) out.push("operation id");
   if (html.includes(".htpanel-")) out.push(".htpanel-");
@@ -696,8 +699,11 @@ describe("6. the jargon scan sees the new screen", () => {
     expect(scan).toMatch(/\bschema\b/);
     // The scan's own regex refuses a copy of an import sentence with a forbidden word put in.
     const jargon = new RegExp(scan.match(/const jargon = \/(.+)\/i;/)![1]!, "i");
-    expect(JSON.stringify(en.site.wordpress.import)).not.toMatch(jargon);
-    expect(JSON.stringify(itCatalog.site.wordpress.import)).not.toMatch(jargon);
+    expect(JSON.stringify(en.site.wordpress.import).replace(QUOTED_BROWSER_MESSAGE, "")).not.toMatch(jargon);
+    expect(JSON.stringify(itCatalog.site.wordpress.import).replace(QUOTED_BROWSER_MESSAGE, "")).not.toMatch(jargon);
+    // Only that quoted message: the bare word is still jargon.
+    expect("If it shows Service Unavailable, wait.".replace(QUOTED_BROWSER_MESSAGE, "")).toMatch(jargon);
+    expect('If it shows "Service Unavailable", the service is down.'.replace(QUOTED_BROWSER_MESSAGE, "")).toMatch(jargon);
     for (const word of ["schema", "container", "organization"]) {
       expect(en.site.wordpress.import.reasons.dump_unsafe.replace("database export", `database ${word}`)).toMatch(jargon);
     }

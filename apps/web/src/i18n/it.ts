@@ -913,6 +913,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -975,6 +979,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -1227,6 +1235,7 @@ export const it = {
             nothing_changed: "si è fermata, non è cambiato nulla.",
             site_restored: "non è riuscita, il sito è stato riportato com'era.",
             undo_incomplete: "non è riuscita e il sito non è stato riportato del tutto com'era.",
+            unconfirmed: "non è stato possibile confermare com'è finita.",
           },
         },
         stepOf: "Passo {n} di 5",
@@ -1304,6 +1313,8 @@ export const it = {
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Per tornare indietro, ripristina da Backup la copia salvata subito prima di quell'importazione. Se da allora hai già ripristinato una copia, non serve altro.",
           undoNoCopy:
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Quell'importazione non aveva salvato una copia: ripristina una copia precedente da Backup oppure chiedi al tuo amministratore. Se da allora hai già ripristinato una copia, non serve altro.",
+          unconfirmed:
+            "Non è stato possibile confermare com'è finita questa importazione, e il sito potrebbe essere ancora chiuso ai visitatori. Se risponde «Service Unavailable» o «Forbidden», ripristina da Backup la copia fatta subito prima dell'importazione (non una più recente), poi importa di nuovo; se quella copia non c'è, rivolgiti all'amministratore del server.",
           errorNumber: "Numero di errore: {number}.",
           backup: {
             taken: "Prima dell'importazione è stata salvata una copia; la trovi in Backup.",
@@ -2580,6 +2591,10 @@ export const it = {
           "Un ripristino non ha completato l'ultimo passaggio e ha rimesso il sito com'era. Di solito una query lunga teneva occupato il database: riprova più tardi.",
         undo_incomplete:
           "Un ripristino si è fermato a metà e il sito non è stato rimesso com'era: finché un ripristino di questo sito non riesce, il sito risponde «temporaneamente non disponibile» oppure mostra il proprio errore di connessione al database. Il cliente può avviarne uno dalla scheda Backup del sito; ciò che il tentativo fallito ha lasciato viene rimosso dal primo ripristino riuscito. Se non riesce nemmeno quello, controlla journalctl -u hp-docker-executor.",
+        outcome_unconfirmed:
+          "Il pannello non è riuscito a confermare come sia finito un ripristino e lo ha chiuso senza un esito. Il sito potrebbe essere chiuso ai visitatori o mostrare un errore di connessione al database: aprilo e, se non funziona, ripristina di nuovo la copia che vuoi. Se fallisce anche quello, controlla journalctl -u hp-docker-executor.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi uno nuovo non è partito. Riavvia hp-docker-executor (systemctl restart hp-docker-executor): all'avvio sistema un ripristino rimasto a metà. Poi riprova il ripristino.",
         definer_missing:
           "Il backup contiene viste, trigger o routine il cui utente del database non esiste più; il sito non è stato toccato. Ricrea l'utente con lo stesso nome e ripeti il ripristino.",
         address_not_updated:
