@@ -3458,6 +3458,8 @@ x-hp-ingress:
       downtime: "The application will not answer for a few moments.",
       dataRemoved: "This version no longer uses some data: it is kept but the application will not see it.",
       dataWarning: "Going back to an earlier version does not bring the data back: changes the new version makes to it stay.",
+      dataKept:
+        "The update replaces the programs the application runs. What the application keeps in its own data (for a site: its pages, themes and plugins) stays as it is: update those from inside the application.",
       secretsTitle: "Private values of the new version",
       secretsHint:
         "The new version needs these private values to work: type them to update. They are saved with the update, and you can replace them later among the private values.",

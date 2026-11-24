@@ -279,7 +279,7 @@ function PlanDialog({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        {diff && !loading && <PlanDiff diff={diff} m={m} />}
+        {diff && !loading && <PlanDiff diff={diff} m={m} mode={mode} />}
         {asked.length > 0 && (
           <fieldset className="space-y-3">
             <legend className="text-sm font-medium">{m.apps.upgrade.secretsTitle}</legend>
@@ -340,7 +340,7 @@ function PlanDialog({
   );
 }
 
-function PlanDiff({ diff, m }: { diff: AppStackPlanDiffDto; m: Messages }) {
+function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; mode: "upgrade" | "rollback" }) {
   const t = m.apps.upgrade;
   const list = (title: string, rows: { key: string; change: keyof typeof t.change; note?: string }[]) =>
     rows.length > 0 && (
@@ -374,6 +374,8 @@ function PlanDiff({ diff, m }: { diff: AppStackPlanDiffDto; m: Messages }) {
           <AlertDescription>{t.dataRemoved}</AlertDescription>
         </Alert>
       )}
+      {/* An update replaces the programs, never the data the application keeps (issue #178); going back is not an update. */}
+      {mode === "upgrade" && diff.components.some((c) => c.change === "updated") && <p className="text-sm text-muted-foreground">{t.dataKept}</p>}
       <p className="text-sm text-muted-foreground">{t.dataWarning}</p>
     </div>
   );
