@@ -39,7 +39,7 @@ Un'importazione è **una** operazione recuperabile (`site.wordpress.import`) con
 
 Non esiste un'operazione `import.cleanup`. La pulizia prima dello scambio usa la stessa coppia dell'annullamento (`§2.2`).
 
-**Mai inviate una seconda volta, una volta partite:** `import.unpack`, `db.import{prepare}`, `db.import-load`, `import.switch`, `db.import{switch}`, `wordpress.import-finalize`. Se la loro fine non è nota, il pannello non le ripete: annulla. Per le chiamate `import.*` che cambiano i file, `import.unpack` e `import.switch` comprese, una risposta dell'executor che il pannello non riesce a leggere (corpo non JSON o fuori schema, `5xx` senza la busta d'errore) è una fine non nota; per i lavori `db.import`, `db.import-load` e `wordpress.import-finalize` resta un fallimento ordinario, come prima (issue #182, issue #202).
+**Mai inviate una seconda volta, una volta partite:** `import.unpack`, `db.import{prepare}`, `db.import-load`, `import.switch`, `db.import{switch}`, `wordpress.import-finalize`. Se la loro fine non è nota, il pannello non le ripete: annulla. Per le chiamate `import.*` che cambiano i file, `import.unpack` e `import.switch` comprese, una risposta dell'executor che il pannello non riesce a leggere (corpo non JSON o fuori schema, `5xx` senza la busta d'errore) è una fine non nota (issue #182). Lo stesso vale per i lavori `db.import`, `db.import-load` e `wordpress.import-finalize` (issue #202): una risposta illeggibile non è più un fallimento ordinario ma un esito ignoto. L'applicazione lascia l'operazione in corso, che passa a `unknown` con `OPERATION_AMBIGUOUS`, e non invia mai più quel lavoro; la recovery lo annulla con `db.import{undo}`, che è ripetibile (`R151`) e parte a ogni giro con un identificativo nuovo. Se anche la risposta dell'annullamento non si riesce a leggere, il limite di 30 minuti della recovery (issue #199) la conta: al più 362 invii dell'annullamento (uno all'applicazione e 361 dalla recovery), poi l'importazione è chiusa «esito non confermato».
 
 **Ripetibili senza danno (`R151`):** `import.stat`, `db.import{undo}`, `import.undo`, `import.finish`, `db.import{finish}`.
 
@@ -54,24 +54,25 @@ Regole:
 - `import.undo` parte solo dopo che `db.import{undo}` ha risposto con uscita `0` nello stesso giro.
 - `import.undo` toglie il cancello solo quando ogni voce spostata è tornata al suo posto. Altrimenti risponde `{complete:false}` e il sito resta chiuso.
 - Solo due risposte chiudono un'importazione come `undo_incomplete`: `db.import{undo}` con uscita `92`, oppure `import.undo` con `{complete:false}`.
-- Ogni altro fallimento della coppia non decide nulla. L'operazione resta `unknown` e tiene il blocco del sito; la ripresa (`§2.3`) riprova e intanto risponde «in attesa». La via d'uscita dell'amministratore è lo sblocco d'emergenza (break-glass) già spedito.
+- Ogni altro fallimento della coppia non decide nulla. L'operazione resta `unknown` e tiene il blocco del sito; la ripresa (`§2.3`) riprova e intanto risponde «in attesa». Non per sempre: se la coppia, `import.finish` o la lettura della copia fatta prima continuano a fallire per 30 minuti di fila per una ragione che l'attesa non cura (un rifiuto certo, una risposta che non si riesce a leggere), l'importazione è chiusa con l'esito `unconfirmed` e l'operazione `failed` con `OPERATION_AMBIGUOUS`, nella stessa transazione, e il pannello non invia altro. Un executor irraggiungibile, un sito occupato o una chiamata senza risposta restano attese e non contano. Prima di quel limite la via d'uscita dell'amministratore è lo sblocco d'emergenza (break-glass) già spedito.
 - `sites.status` non cambia mai per un'importazione.
 
-**Le tre fini.** Ogni importazione finisce in uno di questi modi, con uno dei quattro esiti del contratto e una delle `29` ragioni:
+**Le quattro fini.** Ogni importazione finisce in uno di questi modi, con uno dei cinque esiti del contratto e una delle `29` ragioni:
 
 | Fine | Esito | Stato del sito |
 |---|---|---|
 | importato | `imported` | il sito nuovo, aperto |
 | come prima | `nothing_changed` (fallita prima dello scambio) oppure `site_restored` (fallita durante o dopo lo scambio, rimesso com'era) | il sito di prima, aperto (salvo i casi di `§4.29`) |
 | non rimesso | `undo_incomplete` | chiuso dal cancello (i visitatori ricevono `403`); la via indietro è la copia presa prima (`§4.26`) |
+| non confermata | `unconfirmed` | non si sa: il sito può essere ancora chiuso dal cancello (`403`, oppure `503`); la via indietro è la copia presa subito prima, non una più recente, o l'amministratore (`§4.26`); la ragione salvata è `other` |
 
 **La fine di `finish` (`R162`):**
-- `import.finish` non viene mai abbandonata: un suo fallimento o una sua fine sconosciuta non decide nulla e l'operazione aspetta la ripresa.
+- `import.finish` non viene mai abbandonata a un fallimento che l'attesa può curare: un suo fallimento o una sua fine sconosciuta non decide nulla e l'operazione aspetta la ripresa, che dopo 30 minuti di rifiuti certi chiude l'importazione `unconfirmed` (`§2.2`).
 - `db.import{finish}` parte solo dopo che `import.finish` è riuscita.
 - Un fallimento di `db.import{finish}` o del controllo finale non fa fallire l'importazione: il sito è già quello nuovo. Un `db.import{finish}` fallito però può lasciare nel database le tabelle del vecchio sito, con i dati dei suoi utenti (`§4.27`).
 - Finché `import.finish` non è chiusa, nessun esito viene salvato.
 
-**Una copia che fallisce.** L'operazione finisce con il codice della copia stessa, prima che l'importazione scriva il suo esito (`R164.6.1`). La ragione salvata è comunque `backup_failed`, con esito `nothing_changed`.
+**Una copia che fallisce.** L'operazione finisce con il codice della copia stessa, prima che l'importazione scriva il suo esito (`R164.6.1`). La ragione salvata è comunque `backup_failed`, con esito `nothing_changed`. Se è la lettura dell'esito della copia a fallire per 30 minuti di fila, il sito non è stato toccato (lo scambio parte dopo la copia): le copie sono chiuse come per ogni altro backup, l'importazione finisce come quando l'executor non conosce più il lavoro della copia (`nothing_changed`, ragione `interrupted`, copia non presa) e l'operazione è chiusa `failed` con `OPERATION_AMBIGUOUS` nella stessa transazione.
 
 ### 2.3 La ripresa dopo un riavvio
 
@@ -251,7 +252,7 @@ La pagina ha cinque sezioni:
 
 - I caricamenti riusano la coda a pezzi del file manager (`512 KiB` per pezzo), con la ripresa.
 - La pagina segue l'importazione ogni `2 s` e smette dopo `10 minuti`; l'importazione continua anche se il cliente chiude la pagina.
-- Ogni esito e ogni ragione ha una frase in italiano e in inglese che dice cosa è successo e cosa fare. Hanno una frase propria anche: un `undo_incomplete` vecchio (con o senza copia), `is_a_directory`, `staging_unsafe`, il tetto delle azioni pesanti, una fine sconosciuta, una connessione persa, la copia che può rimuovere la più vecchia, gli strumenti WordPress rifiutati durante un'importazione.
+- Ogni esito e ogni ragione ha una frase in italiano e in inglese che dice cosa è successo e cosa fare. Hanno una frase propria anche: un `undo_incomplete` vecchio (con o senza copia), un `unconfirmed`, `is_a_directory`, `staging_unsafe`, il tetto delle azioni pesanti, una fine sconosciuta, una connessione persa, la copia che può rimuovere la più vecchia, gli strumenti WordPress rifiutati durante un'importazione.
 
 ## 3. Alternative scartate
 
@@ -328,7 +329,7 @@ Ogni limite qui sotto viene da una regola (`R…`) o dal progetto: una sezione d
 
 **Quando l'annullamento non riesce**
 
-26. **Senza copia, solo l'amministratore può riparare il sito** (`R152.5`, `R173`, `R174`, `R175`). Se i backup non sono configurati e l'importazione finisce `undo_incomplete`, il sito resta chiuso. L'operazione è chiusa e il blocco del sito è libero: lo sblocco d'emergenza vale solo per un'operazione `unknown` e qui non serve. Sotto, `<id>` è l'id dell'operazione senza `op_` (`§2.6`). Lo stato dipende dalla risposta che ha chiuso l'importazione:
+26. **Senza copia, solo l'amministratore può riparare il sito** (`R152.5`, `R173`, `R174`, `R175`). Se i backup non sono configurati e l'importazione finisce `undo_incomplete` (o `unconfirmed`, quando il sito è ancora chiuso), il sito resta chiuso. L'operazione è chiusa e il blocco del sito è libero: lo sblocco d'emergenza vale solo per un'operazione `unknown` e qui non serve. Sotto, `<id>` è l'id dell'operazione senza `op_` (`§2.6`). Lo stato dipende dalla risposta che ha chiuso l'importazione:
     - **`db.import{undo}` con uscita `92`** (per esempio un trigger o una vista fatti dal codice importato, `§5`). Il database non è tornato: le tabelle importate sono nello schema del sito, quelle del vecchio sito in `hp_ia_<id>`; restano anche `hp_is_<id>` (vuoto) e `hp_im_<id>`. `import.undo` non è partita: i file sono quelli importati; le voci del vecchio sito sono in `.htpanel-import/<id>/aside/`; i due file salvati sono `.htpanel-import/<id>/wp-config.live` e `htaccess.live` (oppure `htaccess.absent`, se il sito non aveva un `.htaccess`). Il cancello è su.
     - **`import.undo` con `{complete:false}`, con la cartella `.htpanel-import/<id>/`.** Il database è tornato e i suoi resti sono rimossi. I file sono rimessi solo in parte (passo 3.3), o per niente: se un nome che il piano elenca come `O` e come `I` non ha più né `aside/<rel>` né `site/<rel>`, il programma non sposta nulla (passo 3). Il piano, quello che resta in `aside/` e in `site/`, i due file salvati e il cancello restano come erano.
     - **`import.undo` con `{complete:false}`, senza la cartella di lavoro o con un `.htpanel-import/<id>` che non è una cartella** (`R164.5.4`). Il database è tornato. Non ci sono piano, `aside/` né file salvati: dalla cartella di lavoro non si può rimettere nulla. Resta solo da togliere a mano quello che il cancello ha aggiunto: in testa a `wp-config.php` la riga di `HP_IMPORT_GATE_CONFIG`, `"<?php if (PHP_SAPI !== \"cli\") { header(\"Retry-After: 60\", true, 503); exit; } /* hosting-panel import gate */ ?>\n"`, e in fondo a `.htaccess` il blocco di `HP_IMPORT_GATE_HTACCESS`, `"\n# BEGIN hosting-panel import gate\n<If \"true\">\nRequire all denied\n</If>\n# END hosting-panel import gate\n"` (`apps/docker-executor/src/site-files-program.ts`). Prima va guardato quale sito sono i file, il vecchio o quello importato: il pannello non lo sa, e sopra il database di prima i file importati non vanno aperti. E va guardato il `table_prefix` in `wp-config.php`: può essere quello del sito importato (passo 5.1), non quello delle tabelle di prima.
@@ -354,8 +355,8 @@ Ogni limite qui sotto viene da una regola (`R…`) o dal progetto: una sezione d
     - dopo un `undo_incomplete` con uscita `92`: `hp_is_<id>`, `hp_ia_<id>`, `hp_im_<id>` (`§4.26`);
     - dopo un `db.import{finish}` fallito su un sito importato. L'esito resta `imported` e il passo `finish` dell'operazione è `failed` (lo è anche quando fallisce solo il controllo finale: il segno certo è che `hp_ia_<id>` o `hp_im_<id>` esiste ancora). Restano gli schemi che il passo non ha fatto in tempo a rimuovere; li rimuove in quest'ordine: `hp_is_<id>` (vuoto), `hp_ia_<id>` (le tabelle del sito di prima, con i dati dei suoi utenti), `hp_im_<id>`. `hp_is_<id>` può quindi non esserci più. L'account `'hp_iu_<id>'@'%'` non resta: lo scambio lo rimuove prima del `RENAME TABLE`.
     - *Cosa deve fare l'amministratore:* rimuoverli a mano con l'account root del server del database (dopo aver rimesso il sito, nel primo caso). Il pannello non ha uno strumento per farlo.
-28. **Una cartella resa non scrivibile dal codice importato** fa fallire `import.undo` e `import.finish` ogni volta; l'operazione resta `unknown` con il blocco del sito (`R165.5`). Rimandato a M6.
-    - *Cosa deve fare l'amministratore:* correggere i permessi via SFTP, oppure usare lo sblocco d'emergenza.
+28. **Una cartella resa non scrivibile dal codice importato** fa fallire `import.undo` e `import.finish` ogni volta; l'operazione resta `unknown` con il blocco del sito per 30 minuti, poi l'importazione è chiusa `unconfirmed` (`R165.5`, `§2.2`). Rimandato a M6.
+    - *Cosa deve fare l'amministratore:* correggere i permessi via SFTP, oppure, nei primi 30 minuti, usare lo sblocco d'emergenza.
 29. **Casi dell'annullamento non coperti** (`R166.5`, `R168.4`, `R175.4`), tutti rimandati a M6:
     - se il codice importato toglie entrambi i cancelli e un file salvato va perso, `import.undo` risponde `{complete:true}` senza rimettere nulla;
     - una cartella di lavoro cancellata a metà può ancora portare dentro una voce del sito aperto;

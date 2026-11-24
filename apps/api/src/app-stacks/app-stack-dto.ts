@@ -1,5 +1,4 @@
 import {
-  effectiveComponentHealth,
   sumAppStackPlanResources,
   type AppStackAcceptedEnvelope,
   type AppStackAllowedAction,
@@ -9,6 +8,7 @@ import {
   type AppStackDomainDto,
   type AppStackOperationKind,
   type AppStackPlatformWork,
+  type AppStackStatus,
   type AppStackSummaryDto,
   type AppTemplateSpec,
   type ApprovedStackPlan,
@@ -26,14 +26,15 @@ import type {
   AppStackVolumeRow,
   AppStackWriteResult,
 } from "@hosting-panel/database";
-import { appStackDisplayStatus, appStackRoutesPending } from "./app-stack-runtime-policy.js";
+import { keptCustomerSecrets } from "./app-stack-compile.js";
+import { appStackDisplayStatus, appStackRoutesPending, shownComponentHealth } from "./app-stack-runtime-policy.js";
 
 const iso = (at: Date | null): string | null => at?.toISOString() ?? null;
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function componentHealth(row: AppStackComponentRow | undefined, now: Date) {
+function componentHealth(row: AppStackComponentRow | undefined, stackStatus: AppStackStatus, now: Date) {
   return {
-    health: row ? effectiveComponentHealth(row.health, row.healthObservedAt, now) : ("unknown" as const),
+    health: row ? shownComponentHealth(stackStatus, row.health, row.healthObservedAt, now) : ("unknown" as const),
     healthObservedAt: iso(row?.healthObservedAt ?? null),
   };
 }
@@ -43,6 +44,8 @@ export function appStackSummaryDto(input: {
   templateName: string;
   templateVersionNumber: number;
   installed: { revisionNumber: number; templateVersionNumber: number } | null;
+  /** The plan of the revision that runs; null when none was applied or it cannot be read: the stored status is shown. */
+  appliedPlan: ApprovedStackPlan | null;
   components: readonly AppStackComponentRow[];
   domains: readonly AppStackDomainRow[];
   now: Date;
@@ -52,13 +55,14 @@ export function appStackSummaryDto(input: {
   return {
     id: stack.id,
     name: stack.name,
-    status: stack.status,
+    // The status of the list and of the page is this one: computed at read from what runs (ADR-0035).
+    status: appStackDisplayStatus({ stack, plan: input.appliedPlan, components, domainCount: domains.length, now }),
     templateId: stack.templateId,
     templateName: input.templateName,
     templateVersionNumber: input.templateVersionNumber,
     installed: input.installed,
     componentCount: components.length,
-    unhealthyCount: components.filter((c) => ["unhealthy", "missing"].includes(componentHealth(c, now).health)).length,
+    unhealthyCount: components.filter((c) => ["unhealthy", "missing"].includes(componentHealth(c, stack.status, now).health)).length,
     primaryHostname: (domains.find((d) => d.status === "active") ?? domains[0])?.hostname ?? null,
     updatedAt: stack.updatedAt.toISOString(),
   };
@@ -83,6 +87,8 @@ export function appStackDetailDto(input: {
   installed: { revisionNumber: number; templateVersionNumber: number } | null;
   platformWork: AppStackPlatformWork | null;
   upgrade: { templateVersionId: string; versionNumber: number } | null;
+  /** The display spec of the version `upgrade` offers; the private values the application keeps for it are listed (issue #193). */
+  upgradeSpec?: AppTemplateSpec | null;
   rollback: { revisionId: string; revisionNumber: number; templateVersionNumber: number } | null;
   now: Date;
 }): AppStackDetailDto {
@@ -104,6 +110,7 @@ export function appStackDetailDto(input: {
         memoryBytes: spec.services.reduce((sum, s) => sum + BigInt(s.limits.memoryBytes), BigInt(0)).toString(),
       };
   const publicParameters = new Map(spec.parameters.filter((p) => p.type !== "secret").map((p) => [p.key, p.label]));
+  const offeredNumber = input.upgrade?.versionNumber;
   const latestSecrets = new Map<string, AppStackSecretMetadata>();
   for (const meta of input.secrets) {
     if ((latestSecrets.get(meta.parameterKey)?.version ?? 0) < meta.version) latestSecrets.set(meta.parameterKey, meta);
@@ -111,8 +118,7 @@ export function appStackDetailDto(input: {
   // The status follows what runs: the applied revision's plan, also while the desired one differs.
   const applied = desired !== null && desired.revision.id === stack.appliedRevisionId ? desired.plan : input.appliedPlan;
   return {
-    ...appStackSummaryDto(input),
-    status: appStackDisplayStatus({ stack, plan: applied, components: input.components, domainCount: input.domains.length, now }),
+    ...appStackSummaryDto({ ...input, appliedPlan: applied }),
     templateVersionId: stack.templateVersionId,
     createdAt: stack.createdAt.toISOString(),
     activeOperationId: input.activeOperationId,
@@ -123,7 +129,7 @@ export function appStackDetailDto(input: {
     revisionNumber: desired?.revision.revisionNumber ?? null,
     components: components.map((c) => ({
       key: c.key,
-      ...componentHealth(rows.get(c.key), now),
+      ...componentHealth(rows.get(c.key), stack.status, now),
       dependsOn: c.dependsOn,
       ingress: ingress.some((i) => i.componentKey === c.key),
       cpuMilli: c.resources.cpuMilli,
@@ -136,21 +142,46 @@ export function appStackDetailDto(input: {
       })
       .sort((a, b) => byText(a.key, b.key)),
     // A secret the platform generated and the customer may not replace (ADR-0036) is not listed.
-    secretParameters: spec.parameters.flatMap((p) => {
-      if (p.type !== "secret" || !p.customer) return [];
-      const meta = latestSecrets.get(p.key);
-      return [
-        {
-          key: p.key,
-          label: p.label,
-          required: p.required,
-          isSet: meta !== undefined,
-          version: meta?.version ?? null,
-          setAt: iso(meta?.rotatedAt ?? null),
-        },
-      ];
-    }),
-    volumes: input.volumes.map((v) => ({ key: v.volumeKey, status: v.status, retentionPolicy: v.retentionPolicy })),
+    secretParameters: [
+      ...spec.parameters.flatMap((p) => {
+        if (p.type !== "secret" || !p.customer) return [];
+        const meta = latestSecrets.get(p.key);
+        return [
+          {
+            key: p.key,
+            label: p.label,
+            required: p.required,
+            isSet: meta !== undefined,
+            version: meta?.version ?? null,
+            setAt: iso(meta?.rotatedAt ?? null),
+          },
+        ];
+      }),
+      // A value kept for the offered update, which the installed version does not have: written like any other, used by the update.
+      ...(offeredNumber !== undefined && input.upgradeSpec
+        ? keptCustomerSecrets(spec, input.upgradeSpec, new Set(latestSecrets.keys())).flatMap((p) => {
+            const meta = latestSecrets.get(p.key);
+            return meta === undefined
+              ? []
+              : [
+                  {
+                    key: p.key,
+                    label: p.label,
+                    required: p.required,
+                    isSet: true,
+                    version: meta.version,
+                    setAt: iso(meta.rotatedAt),
+                    forUpgradeVersion: offeredNumber,
+                  },
+                ];
+          })
+        : []),
+    ],
+    // A volume that was never created is not listed: its row is `pending` and the revision that runs does not have it (an
+    // upgrade that was taken back asked for it; the row stays for a later attempt, ADR-0035).
+    volumes: input.volumes
+      .filter((v) => v.status !== "pending" || (applied?.volumes.some((a) => a.key === v.volumeKey) ?? false))
+      .map((v) => ({ key: v.volumeKey, status: v.status, retentionPolicy: v.retentionPolicy })),
     ingress,
     // A path must point at an entry point of the plan that runs too (the API refuses any other).
     pathTargets: ingress.filter((i) => input.appliedPlan?.ingress.some((a) => a.componentKey === i.componentKey && a.port === i.port) ?? true),

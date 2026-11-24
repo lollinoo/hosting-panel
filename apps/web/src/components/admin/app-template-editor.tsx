@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   APP_TEMPLATE_SLUG_PATTERN,
@@ -11,6 +11,7 @@ import {
 } from "@hosting-panel/contracts";
 import { CodeEditor, type CodeEditorMarker } from "@/components/admin/code-editor";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
+import { createInAppNavigationHandler } from "@/components/customer/file-uploads";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -68,17 +69,21 @@ export function AppIssueList({ issues }: { issues: readonly AppTemplateIssue[] }
  * The editor of an application template source (HCP-STACK/v1 or v2): instant syntax feedback, the server's validation
  * with the sanitised plan, and the save. `initialResult` is the server's verdict on `initialSource` when the caller
  * already has it (the Compose import): the editor then opens with it, and the first edit drops it like any other.
+ * A source that differs from `initialSource` is never dropped without a confirm: closing the page and following a
+ * link ask, and `onDirtyChange` tells the parent, which asks before it removes the editor itself.
  */
 export function AppTemplateEditor({
   csrfToken,
   initialSource,
   initialResult = null,
   target,
+  onDirtyChange,
 }: {
   csrfToken: string;
   initialSource: string;
   initialResult?: AppTemplateValidationDto | null;
   target: AppEditorTarget;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const m = useMessages();
   const router = useRouter();
@@ -92,6 +97,36 @@ export function AppTemplateEditor({
   const [slug, setSlug] = useState("");
   const [unchanged, setUnchanged] = useState(false);
   const keys = useRef<Record<string, string>>({});
+  const leaving = useRef(false);
+
+  const dirty = source !== initialSource;
+  // The parent hears it while the editor is on the page, and hears "clean" when the editor goes.
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty]);
+  // Like the upload guard: the browser asks before the page closes, a capture-phase click asks before a link of the app.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (ev: BeforeUnloadEvent) => {
+      if (leaving.current) return;
+      ev.preventDefault();
+      ev.returnValue = e.discard;
+    };
+    const guard = createInAppNavigationHandler({
+      hasActive: () => !leaving.current,
+      getWarning: () => e.discard,
+      confirm: (message) => window.confirm(message),
+      currentOrigin: window.location.origin,
+      currentHref: window.location.href,
+    });
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", guard, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", guard, true);
+    };
+  }, [dirty, e.discard]);
 
   const parsed = parseTemplateYaml(source);
   const syntaxError = parsed.ok ? null : parsed.errors[0];
@@ -137,6 +172,12 @@ export function AppTemplateEditor({
     setBusy(null);
   }
 
+  /** The source is stored and the page is about to change by itself: nothing is lost, so nothing asks. */
+  function leave() {
+    leaving.current = true;
+    onDirtyChange?.(false);
+  }
+
   async function save() {
     setBusy("save");
     setError(null);
@@ -151,8 +192,12 @@ export function AppTemplateEditor({
       if (sent.ok) {
         const data = (sent.data as { data?: { id?: string; created?: boolean } } | null)?.data;
         // Stay busy while the page changes, so a second click cannot save twice.
-        if (target.kind === "create") return router.push(`/admin/templates/apps/${encodeURIComponent(data?.id ?? "")}`);
+        if (target.kind === "create") {
+          leave();
+          return router.push(`/admin/templates/apps/${encodeURIComponent(data?.id ?? "")}`);
+        }
         if (data?.created !== false) {
+          leave();
           router.push(`/admin/templates/apps/${encodeURIComponent(target.templateId)}`);
           return router.refresh();
         }

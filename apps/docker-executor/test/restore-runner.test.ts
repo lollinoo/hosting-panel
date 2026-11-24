@@ -5,6 +5,7 @@ import {
   DEFAULT_PHP_VERSION,
   RESTIC_IMAGE,
   SHARED_MARIADB_IMAGE,
+  RESTORE_EARLIER_UNSETTLED_REASON,
   SITE_FILE_CHUNK_BYTES,
   resolveWordpressImage,
   siteDatabasePrefix,
@@ -2155,5 +2156,78 @@ describe("BackupRunner restore with createVolume", () => {
     expect(ctx.harness.liveVolumes.has("hp_vol_svc_old_html")).toBe(true);
     expect(await readNote(restoresDir, jFlag)).not.toHaveProperty("createdVolume");
     ctx.harness.assertCp01AndNoLeaks([], [NEW_VOL]);
+  });
+});
+
+// Issue #199: the API closes a restore whose outcome it cannot confirm, and the next start of this executor would
+// then run the old undo over a restore started after it. A restore is refused while another job's restore of the same
+// site is left at its switch with no end.
+describe("BackupRunner restore while an earlier restore of the site was left at its switch", () => {
+  const note = (
+    jobId: string,
+    siteId: string,
+    stage: "prepare" | "switch" | "switched" | "ended",
+  ): Parameters<typeof writeRestoreNote>[1] =>
+    stage === "ended"
+      ? {
+          v: 1, jobId, siteId, serviceInstanceId: `svc_${siteId}`, stage,
+          state: "failed", failure: "switch_undone", endedAt: new Date().toISOString(),
+        }
+      : { v: 1, jobId, siteId, serviceInstanceId: `svc_${siteId}`, stage };
+
+  it("refuses with the fixed reason, sends nothing to Docker, and gives back the lane and the slot", async () => {
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(300), "site1", "switch"));
+
+    const refused = await ctx.runner.run(restoreReq(jobHex(301))).catch((err: unknown) => err);
+    expect(refused).toMatchObject({ code: "RESOURCE_LOCKED", reason: RESTORE_EARLIER_UNSETTLED_REASON });
+    expect((refused as Error).message).not.toBe("Another backup job is already in progress");
+    expect(ctx.harness.requests).toEqual([]);
+    expect(ctx.harness.createdSequence).toEqual([]);
+    expect(await readRestoreNote(ctx.restoresDir, jobHex(301))).toBeNull();
+    // Every further start of the site is refused the same way, and no refusal keeps the lane or a slot (limit: two).
+    await expect(ctx.runner.run(restoreReq(jobHex(302)))).rejects.toMatchObject({ reason: RESTORE_EARLIER_UNSETTLED_REASON });
+    await expect(ctx.runner.run(restoreReq(jobHex(303)))).rejects.toMatchObject({ reason: RESTORE_EARLIER_UNSETTLED_REASON });
+    await expect(ctx.runner.run(restoreReq(jobHex(304), "site2", "svc_site2"))).resolves.toMatchObject({ state: "running" });
+    await expect(ctx.runner.run(restoreReq(jobHex(305), "site3", "svc_site3"))).resolves.toMatchObject({ state: "running" });
+    await waitForSettled(ctx.runner, jobHex(304));
+    await waitForSettled(ctx.runner, jobHex(305));
+  });
+
+  it.each(["prepare", "switched", "ended"] as const)("accepts a restore when the earlier note of the site is at %s", async (stage) => {
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(310), "site1", stage));
+    const jobId = jobHex(311);
+    await expect(ctx.runner.run(restoreReq(jobId))).resolves.toMatchObject({ jobId, state: "running" });
+    expect(await waitForSettled(ctx.runner, jobId)).toMatchObject({ state: "succeeded" });
+  });
+
+  it("accepts a restore when the note at switch is another site's", async () => {
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(320), "site2", "switch"));
+    const jobId = jobHex(321);
+    await expect(ctx.runner.run(restoreReq(jobId))).resolves.toMatchObject({ jobId, state: "running" });
+    expect(await waitForSettled(ctx.runner, jobId)).toMatchObject({ state: "succeeded" });
+  });
+
+  it("answers the same job id from its own note, even when that note is at switch", async () => {
+    const ctx = await setupRestoreRunner();
+    const jobId = jobHex(330);
+    await writeRestoreNote(ctx.restoresDir, note(jobId, "site1", "switch"));
+    expect(await ctx.runner.run(restoreReq(jobId))).toEqual({ jobId, state: "running", failure: null, snapshot: null });
+    expect(ctx.harness.requests).toEqual([]);
+  });
+
+  it("still refuses by the lane, as a wait, while a worker of the site runs", async () => {
+    const ctx = await setupRestoreRunner({ harnessOpts: { stages: { rs_fetch: { waitExitCode: "hang" } } } });
+    const running = jobHex(340);
+    await ctx.runner.run(restoreReq(running));
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(341), "site1", "switch"));
+    const refused = await ctx.runner.run(restoreReq(jobHex(342))).catch((err: unknown) => err);
+    expect(refused).toMatchObject({ code: "RESOURCE_LOCKED", message: "Another backup job is already in progress" });
+    expect(refused).not.toHaveProperty("reason");
+    await waitUntil(() => ctx.harness.pendingWaitResolvers.has(`hp_bk_${running}_rs_fetch`));
+    ctx.harness.resolvePendingWait(`hp_bk_${running}_rs_fetch`, 0);
+    await waitForSettled(ctx.runner, running);
   });
 });

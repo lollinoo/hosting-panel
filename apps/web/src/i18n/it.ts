@@ -913,6 +913,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -975,6 +979,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -1227,6 +1235,7 @@ export const it = {
             nothing_changed: "si è fermata, non è cambiato nulla.",
             site_restored: "non è riuscita, il sito è stato riportato com'era.",
             undo_incomplete: "non è riuscita e il sito non è stato riportato del tutto com'era.",
+            unconfirmed: "non è stato possibile confermare com'è finita.",
           },
         },
         stepOf: "Passo {n} di 5",
@@ -1304,6 +1313,8 @@ export const it = {
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Per tornare indietro, ripristina da Backup la copia salvata subito prima di quell'importazione. Se da allora hai già ripristinato una copia, non serve altro.",
           undoNoCopy:
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Quell'importazione non aveva salvato una copia: ripristina una copia precedente da Backup oppure chiedi al tuo amministratore. Se da allora hai già ripristinato una copia, non serve altro.",
+          unconfirmed:
+            "Non è stato possibile confermare com'è finita questa importazione, e il sito potrebbe essere ancora chiuso ai visitatori. Se risponde «Service Unavailable» o «Forbidden», ripristina da Backup la copia fatta subito prima dell'importazione (non una più recente), poi importa di nuovo; se quella copia non c'è, rivolgiti all'amministratore del server.",
           errorNumber: "Numero di errore: {number}.",
           backup: {
             taken: "Prima dell'importazione è stata salvata una copia; la trovi in Backup.",
@@ -2061,6 +2072,28 @@ export const it = {
         maxLabel: "Numero massimo di applicazioni WordPress",
         unlimitedLabel: "Nessun limite",
         belowUsage: "{name} ha già {used} applicazioni WordPress: restano attive, ma non potrà crearne altre finché non scende sotto {max}.",
+        colApps: "Applicazioni multi-servizio",
+        appIntro: "Quante applicazioni multi-servizio può installare ogni cliente. Abbassare il limite non tocca quelle installate: blocca solo l'installazione di nuove.",
+        appUsage: "{used} applicazioni, limite {max}",
+        appUsageUnlimited: "{used} applicazioni, nessun limite",
+        appUsageOne: "{used} applicazione, limite {max}",
+        appUsageUnlimitedOne: "{used} applicazione, nessun limite",
+        appEditAria: "Modifica il limite di applicazioni multi-servizio di {name}",
+        appEditTitle: "Limite di applicazioni multi-servizio di {name}",
+        appMaxLabel: "Numero massimo di applicazioni multi-servizio",
+        appBelowUsage: "{name} ha già {used} applicazioni multi-servizio: restano attive, ma non potrà installarne altre finché non scende sotto {max}.",
+        appBelowUsageOne: "{name} ha già {used} applicazione multi-servizio: resta attiva, ma non potrà installarne altre finché non scende sotto {max}.",
+        colResources: "Processore e memoria",
+        resourceIntro:
+          "Quanto processore e quanta memoria possono usare, insieme, le applicazioni di ogni cliente. I massimi partono dalla dimensione del server del cliente e non lo seguono: dopo aver ridimensionato un server, alzali qui. Un massimo sotto l'uso non ferma mai le applicazioni installate: blocca solo ciò che aumenterebbe l'uso.",
+        resourceUsage: "Processore: {cpuUsed} su {cpuMax} in uso · memoria: {memoryUsed} su {memoryMax} in uso",
+        resourceNone: "Nessuna quota di processore e memoria configurata",
+        resourceEditAria: "Modifica i massimi di processore e memoria di {name}",
+        resourceEditTitle: "Processore e memoria di {name}",
+        resourceCpuLabel: "Massimo di processore (vCPU)",
+        resourceMemoryLabel: "Massimo di memoria (MB)",
+        resourceBelowUsage: "{name} usa già più di questo: le applicazioni restano attive, ma non si potrà installare né ingrandire nulla finché l'uso non scende sotto il massimo.",
+        resourceInvalid: "Inserisci il processore in vCPU, da 0.001 a {cpu} con il punto e al massimo tre decimali, e la memoria come numero intero di MB da 1 a {memory}.",
         invalid: "Inserisci un numero intero da 0 in su, oppure scegli «Nessun limite».",
         save: "Salva",
         saving: "Salvataggio...",
@@ -2580,6 +2613,10 @@ export const it = {
           "Un ripristino non ha completato l'ultimo passaggio e ha rimesso il sito com'era. Di solito una query lunga teneva occupato il database: riprova più tardi.",
         undo_incomplete:
           "Un ripristino si è fermato a metà e il sito non è stato rimesso com'era: finché un ripristino di questo sito non riesce, il sito risponde «temporaneamente non disponibile» oppure mostra il proprio errore di connessione al database. Il cliente può avviarne uno dalla scheda Backup del sito; ciò che il tentativo fallito ha lasciato viene rimosso dal primo ripristino riuscito. Se non riesce nemmeno quello, controlla journalctl -u hp-docker-executor.",
+        outcome_unconfirmed:
+          "Il pannello non è riuscito a confermare come sia finito un ripristino e lo ha chiuso senza un esito. Il sito potrebbe essere chiuso ai visitatori o mostrare un errore di connessione al database: aprilo e, se non funziona, ripristina di nuovo la copia che vuoi. Se fallisce anche quello, controlla journalctl -u hp-docker-executor.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi uno nuovo non è partito. Riavvia hp-docker-executor (systemctl restart hp-docker-executor): all'avvio sistema un ripristino rimasto a metà. Poi riprova il ripristino.",
         definer_missing:
           "Il backup contiene viste, trigger o routine il cui utente del database non esiste più; il sito non è stato toccato. Ricrea l'utente con lo stesso nome e ripeti il ripristino.",
         address_not_updated:
@@ -2873,6 +2910,8 @@ export const it = {
         makeDefault: "Rendi predefinita",
         isDefault: "Predefinita",
         newFrom: "Nuova versione da questa",
+        versionInvalid: "La versione {n} non supera più i controlli attuali, quindi la modifica è stata rifiutata.",
+        versionInvalidOpen: "Apri la versione {n} per vedere cosa correggere",
         createdAt: "Creata",
         usage: "Installazioni",
         usageEmpty: "Nessuna installazione.",
@@ -2924,6 +2963,7 @@ export const it = {
         slugHint: "Minuscole, cifre e trattini, 2–48 caratteri; non si cambia più.",
         unchanged: "Sorgente identico all'ultima versione: nulla è stato salvato.",
         storedInvalid: "Questa versione non supera più i controlli attuali:",
+        discard: "Le modifiche al sorgente non sono salvate. Scartarle?",
         starter: `# HCP-STACK/v1
 x-hp-stack:
   schemaVersion: 1
@@ -2986,6 +3026,7 @@ x-hp-ingress:
         STACK_VOLUME_IN_USE: "Volume ancora in uso.",
         STACK_UNSUPPORTED_FEATURE: "Funzione non supportata in questa release.",
         STACK_PARAMETER_INVALID: "Valore di parametro non valido.",
+        STACK_IMAGE_VOLUME_UNCOVERED: "L'immagine dichiara una cartella su cui non è montato alcun volume del componente: pubblica una versione che dia un volume a quella cartella.",
         slug_taken: "Esiste già un modello con questo slug.",
         template_archived: "Il modello è archiviato.",
         built_in: "I modelli di sistema non si archiviano.",
@@ -3371,6 +3412,7 @@ x-hp-ingress:
       replace: "Sostituisci",
       setNow: "Imposta",
       replaceNamed: "Sostituisci {label}",
+      forUpgrade: "Conservato per l'aggiornamento alla versione {n}: l'aggiornamento lo usa.",
       newValue: "Nuovo valore per {label}",
       writeOnly: "Il valore attuale non si può leggere: puoi solo sostituirlo.",
       save: "Salva il valore",
@@ -3485,6 +3527,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      dataKept:
+        "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
       secretsHint:
         "La nuova versione ha bisogno di questi valori riservati per funzionare: scrivili per aggiornare. Vengono salvati con l'aggiornamento e potrai sostituirli in seguito tra i valori riservati.",
@@ -3580,6 +3624,8 @@ x-hp-ingress:
         error: "Impossibile leggere le esecuzioni.",
         output: "Cosa ha scritto",
         noOutput: "Non ha scritto nulla.",
+        notKept:
+          "Questa esecuzione ha scritto qualcosa, ma non è stato conservato. Succede quando quello che ha scritto è una sola riga molto lunga, oppure quando il pannello non ha potuto leggere i valori riservati dell'applicazione per nasconderli. Se succede di nuovo, riavvia l'applicazione ed esegui di nuovo l'attività; se succede ancora dopo il riavvio, rivolgiti all'amministratore del server.",
         truncated: "Sono mostrate solo le ultime righe.",
       },
     },
@@ -3676,6 +3722,10 @@ x-hp-ingress:
       STACK_TEMPLATE_UNPUBLISHED: "Questa applicazione o versione non è più offerta nel catalogo.",
       STACK_IMAGE_NOT_ALLOWED: "Il software di questa applicazione non è approvato su questo server.",
       STACK_QUOTA_EXCEEDED: "Hai raggiunto il limite di applicazioni o di risorse del tuo piano.",
+      cpu_limit_reached:
+        "Le tue applicazioni userebbero più processore di quello che hai a disposizione su questo server. Elimina un'applicazione che non ti serve o chiedi all'amministratore.",
+      memory_limit_reached:
+        "Le tue applicazioni userebbero più memoria di quella che hai a disposizione su questo server. Elimina un'applicazione che non ti serve o chiedi all'amministratore.",
       STACK_DEPENDENCY_CYCLE: "I componenti di questa applicazione dipendono l'uno dall'altro in cerchio: contatta l'assistenza.",
       STACK_HEALTH_TIMEOUT: "L'applicazione non è diventata pronta in tempo. I dati sono conservati: guarda i registri e riprova.",
       STACK_PORT_UNAVAILABLE: "La porta richiesta non è disponibile.",
@@ -3683,6 +3733,8 @@ x-hp-ingress:
       STACK_VOLUME_IN_USE: "I dati di questa applicazione sono ancora in uso: riprova tra poco.",
       STACK_UNSUPPORTED_FEATURE: "Questa funzione non è disponibile su questo server.",
       STACK_PARAMETER_INVALID: "Controlla le impostazioni evidenziate.",
+      STACK_IMAGE_VOLUME_UNCOVERED:
+        "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",
       name_taken: "Hai già un'applicazione con questo nome.",
       status: "Non è possibile ora: l'applicazione è nello stato «{status}».",
       notNow: "Questa azione non è disponibile in questo momento. Ricarica la pagina per vedere le azioni che puoi usare ora.",

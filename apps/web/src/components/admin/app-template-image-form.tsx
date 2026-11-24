@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   APP_SINGLE_IMAGE_DEFAULT_COMPONENT_KEY,
   APP_SINGLE_IMAGE_SETTINGS_MAX,
@@ -113,6 +113,8 @@ export function AppTemplateImageForm({
   const [fields, setFields] = useState<AppImageFormFields>(emptyAppImageForm(repositories[0] ?? "", categories[0] ?? ""));
   const [problems, setProblems] = useState<readonly AppSingleImageProblem[]>([]);
   const [source, setSource] = useState<string | null>(null);
+  // Whether the editor holds a source that differs from the one written here; it tells us, and a ref needs no render.
+  const edited = useRef(false);
   const set = (change: Partial<AppImageFormFields>) => setFields({ ...fields, ...change });
   const setSetting = (index: number, change: Partial<AppImageFormSetting>) =>
     set({ settings: fields.settings.map((s, i) => (i === index ? { ...s, ...change } : s)) });
@@ -143,10 +145,17 @@ export function AppTemplateImageForm({
         <Alert role="status">
           <AlertDescription>{t.written}</AlertDescription>
         </Alert>
-        <Button type="button" variant="outline" onClick={() => setSource(null)}>
+        <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(m.admin.appTemplates.editor.discard)) setSource(null); }}>
           {t.backToForm}
         </Button>
-        <AppTemplateEditor csrfToken={csrfToken} target={{ kind: "create" }} initialSource={source} />
+        <AppTemplateEditor
+          csrfToken={csrfToken}
+          target={{ kind: "create" }}
+          initialSource={source}
+          onDirtyChange={(dirty) => {
+            edited.current = dirty;
+          }}
+        />
       </div>
     );
   }

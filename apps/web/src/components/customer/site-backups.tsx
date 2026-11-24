@@ -168,7 +168,8 @@ export interface RestoreBannerModel {
   text: string;
 }
 
-// Build the restore status/outcome banner shown above the backups table (R78: undo_incomplete stands alone).
+// Build the restore status/outcome banner shown above the backups table (R78: undo_incomplete stands alone, and
+// so do the two words whose sentence already says what happened and what to do, issue #199).
 export function restoreBanner(
   m: Messages,
   lastRestore: BackupLastRestoreDto | null,
@@ -193,11 +194,15 @@ export function restoreBanner(
     };
   }
 
-  if (lastRestore.problem === "undo_incomplete") {
+  if (
+    lastRestore.problem === "undo_incomplete" ||
+    lastRestore.problem === "outcome_unconfirmed" ||
+    lastRestore.problem === "earlier_restore_unsettled"
+  ) {
     return {
       variant: "destructive",
       role: "alert",
-      text: t.copyProblem.undo_incomplete,
+      text: t.copyProblem[lastRestore.problem],
     };
   }
 

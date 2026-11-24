@@ -40,6 +40,7 @@ import {
   type SiteBackupsApplier,
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
 
@@ -109,8 +110,11 @@ export class SiteWordpressApplier {
     }
   }
 
-  /** Settles an update whose outcome is unknown; "pending" leaves it for the next pass. Never resends the update. */
-  public async recover(op: WordpressOperation): Promise<"settled" | "pending"> {
+  /**
+   * Settles an update whose outcome is unknown; "pending" leaves it for the next pass. Never resends the update.
+   * `reads` bounds a status read of the copy that keeps failing (issue #218): see the copy's branch below.
+   */
+  public async recover(op: WordpressOperation, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     const stored = await getSiteWordpressState(this.dbClient.db, { organizationId: op.organizationId, siteId: op.resourceId });
     const known = SiteWordpressLastUpdateDtoSchema.safeParse(stored?.lastUpdate);
     if (known.success && known.data.operationId === op.id) {
@@ -133,9 +137,18 @@ export class SiteWordpressApplier {
     const backupStatus = steps.get("backup") ?? "skipped";
 
     if (!isTerminalStepStatus(backupStatus)) {
-      const settled = await this.backupsApplier.settleBackupJob(op.id);
-      if (settled === "pending") {
-        return "pending";
+      // The update job is sent only after the copy step ended (#applyUpdate), so while that step is open nothing of the
+      // site was changed. A read of the copy that is given up ends the update as when the executor no longer knows
+      // the copy job: stopped before anything was changed, closed with the copy as #183 closes an operation.
+      const unknownCopy: Outcome = { status: "failed", problem: "interrupted", backup: "failed", items: [] };
+      const settled = reads
+        ? await this.backupsApplier.settleBackupJobWithin(op.id, reads, async (tx) => {
+            await this.#skipRest(op.id, tx);
+            await this.#writeEnd(tx, op, target, unknownCopy);
+          })
+        : await this.backupsApplier.settleBackupJob(op.id);
+      if (settled === "pending" || settled === "unconfirmed") {
+        return settled;
       }
       if (settled === "succeeded") {
         // The copy finished but the update never started: nothing was changed.
@@ -337,9 +350,50 @@ export class SiteWordpressApplier {
     return "settled";
   }
 
-  async #skipRest(opId: string): Promise<void> {
-    await this.#step(opId, "update", "skipped", "Skipped because nothing could be updated");
-    await this.#step(opId, "settle", "skipped", "Skipped because nothing was updated");
+  async #skipRest(opId: string, db?: HostingPanelDatabase): Promise<void> {
+    await this.#step(opId, "update", "skipped", "Skipped because nothing could be updated", db);
+    await this.#step(opId, "settle", "skipped", "Skipped because nothing was updated", db);
+  }
+
+  /** What an end writes besides the status of the operation: lastUpdate, the end audit and the copy row. */
+  async #writeEnd(
+    db: HostingPanelDatabase,
+    op: WordpressOperation,
+    target: SiteWordpressUpdateRequest | null,
+    outcome: Outcome,
+  ): Promise<void> {
+    const [site] = await db
+      .select({ id: sites.id })
+      .from(sites)
+      .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
+    // lastUpdate needs a readable target and a site to belong to.
+    if (target && site) {
+      const lastUpdate = SiteWordpressLastUpdateDtoSchema.parse({
+        operationId: op.id,
+        target,
+        finishedAt: new Date().toISOString(),
+        ...outcome,
+      });
+      await saveSiteWordpressLastUpdate(db, { organizationId: op.organizationId, siteId: op.resourceId, lastUpdate });
+    }
+    await appendAuditEvent(db, {
+      actorId: null,
+      actorType: "system",
+      organizationId: op.organizationId,
+      action: "site.wordpress.update.finished",
+      targetType: "site",
+      targetId: op.resourceId,
+      details: {
+        operationId: op.id,
+        target,
+        status: outcome.status,
+        problem: outcome.problem,
+        backup: outcome.backup,
+        updated: outcome.items.filter((i) => i.status === "updated").length,
+        failed: outcome.items.filter((i) => i.status === "failed").length,
+      },
+    });
+    await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
   }
 
   /** Saves lastUpdate, writes the end audit and settles the operation and its copy row, in one transaction. */
@@ -350,40 +404,9 @@ export class SiteWordpressApplier {
     errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED" = "INTERNAL_ERROR",
   ): Promise<void> {
     await this.dbClient.db.transaction(async (tx) => {
-      const [site] = await tx
-        .select({ id: sites.id })
-        .from(sites)
-        .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
-      // lastUpdate needs a readable target and a site to belong to.
-      if (target && site) {
-        const lastUpdate = SiteWordpressLastUpdateDtoSchema.parse({
-          operationId: op.id,
-          target,
-          finishedAt: new Date().toISOString(),
-          ...outcome,
-        });
-        await saveSiteWordpressLastUpdate(tx, { organizationId: op.organizationId, siteId: op.resourceId, lastUpdate });
-      }
-      await appendAuditEvent(tx, {
-        actorId: null,
-        actorType: "system",
-        organizationId: op.organizationId,
-        action: "site.wordpress.update.finished",
-        targetType: "site",
-        targetId: op.resourceId,
-        details: {
-          operationId: op.id,
-          target,
-          status: outcome.status,
-          problem: outcome.problem,
-          backup: outcome.backup,
-          updated: outcome.items.filter((i) => i.status === "updated").length,
-          failed: outcome.items.filter((i) => i.status === "failed").length,
-        },
-      });
-      await settleSiteBackup(tx, op.id, { status: "failed", problem: "interrupted" });
-      // Same moves as succeedOperation / failOperation, inside this transaction.
       const db = tx as unknown as HostingPanelDatabase;
+      await this.#writeEnd(db, op, target, outcome);
+      // Same moves as succeedOperation / failOperation, inside this transaction.
       const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
       if (!row || isTerminalOperationStatus(row.status)) return;
       if (outcome.problem === null) {
@@ -397,8 +420,14 @@ export class SiteWordpressApplier {
     });
   }
 
-  #step(opId: string, key: string, status: "running" | "succeeded" | "failed" | "skipped", message: string) {
-    return this.backupsApplier.safeUpdateStep(opId, key, status, message);
+  #step(
+    opId: string,
+    key: string,
+    status: "running" | "succeeded" | "failed" | "skipped",
+    message: string,
+    db?: HostingPanelDatabase,
+  ) {
+    return this.backupsApplier.safeUpdateStep(opId, key, status, message, db);
   }
 }
 

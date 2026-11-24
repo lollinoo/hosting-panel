@@ -37,6 +37,7 @@ import {
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type AppStackTaskReadIpcRequest,
   type AppStackTaskReadIpcResult,
@@ -276,30 +277,46 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // Writes a marker and probes the volume. No test result is recorded, the API answers with its existing "connectivity
   // test timed out" error, and running the set-up again is safe (ADR-0032).
   localInit: "change",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
-  start: "kept",
+  // A lost answer parks the copy of a site (a requested or nightly backup, the copy before an update or an import); its
+  // recovery only reads (`status`), bounded by #183, #199 and #218 and the deadline, and a job is never started twice (#202).
+  start: "change",
   status: "read",
   // A failed forget and a lost one end the same way for the retention: it is tried again the next night.
   forget: "kept",
-  // See #202: the restore settles through a call that repeats (#199).
-  restore: "kept",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
-  archive: "kept",
+  // A lost answer parks the restore; its recovery only reads (`settle`) and the bound of #199 or the deadline ends it (#202).
+  restore: "change",
+  // A lost answer parks the download; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
+  archive: "change",
   readArchive: "read",
   // Best effort: the caller ignores every failure, and the executor drops an archive nobody collects.
   discardArchive: "kept",
   // The restore recovery's own settling call: any failure leaves the restore pending, and the next pass asks again.
   settle: "kept",
-  // See #202: as a change its operation would hold the lock until the status read answers or the bound of #183
-  // closes it.
-  panelStart: "kept",
+  // A lost answer parks the nightly panel copy; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
+  panelStart: "change",
   siteState: "read",
   // The backup jobs of an application (ADR-0038).
   stackStart: "change",
   stackRestore: "change",
   stackForget: "change",
+};
+
+/**
+ * The manual certificates' call (#202). A put or a publish whose answer is lost may have been made: the apply parks as
+ * unknown and its recovery fails it at once, with no read. The converge tick then publishes the stored set (compare-and-set
+ * on the executor's own generation, which it reads again) and ends the version, but only when something makes it dirty: a
+ * version the apply left `applying`, or a desired generation above the confirmed one (`#converge`, tls-publish.service.ts).
+ * An apply whose changes carry no such version (only versions already active, or none: back to the automatic certificate)
+ * leaves the converge idle until the next start of the API, whose first pass compares the executor's set with the
+ * database's and publishes the database's. Until then the executor may serve a set the database does not record.
+ */
+const MANUAL_TLS_ANSWER_CLASS: Readonly<Record<ManualTlsRequest["action"], UnreadableAnswerClass>> = {
+  putVersion: "change",
+  publish: "change",
+  // Best effort: both callers ignore every failure, and the next converge collects what is left.
+  gc: "kept",
+  inventory: "read",
+  probe: "read",
 };
 
 const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], UnreadableAnswerClass>> = {
@@ -323,17 +340,27 @@ const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], Unreadabl
   "import.finish": "change",
 };
 
+/** The fixed start of the message of an answer to a change that could not be read (the one place that writes it). */
+export const UNREADABLE_CHANGE_ANSWER_PREFIX = "Unreadable docker-executor IPC answer after mutating command dispatch: ";
+
 /**
  * An answer the client could not read after a change was sent: the executor may have made the change, so it is a lost
  * answer, not a refusal. The words are fixed: never the body, never a schema message that could quote it.
  */
 function unreadableChangeAnswer(what: string): ExecutorIpcClientError {
-  return new ExecutorIpcClientError(
-    `Unreadable docker-executor IPC answer after mutating command dispatch: ${what}`,
-    "OPERATION_AMBIGUOUS",
-    502,
-    true,
-  );
+  return new ExecutorIpcClientError(`${UNREADABLE_CHANGE_ANSWER_PREFIX}${what}`, "OPERATION_AMBIGUOUS", 502, true);
+}
+
+/**
+ * True for the error {@link unreadableChangeAnswer} makes: the executor answered, and the answer was not readable.
+ * Every other OPERATION_AMBIGUOUS of the client (a timeout, a lost connection, a dropped stream) is a change that got
+ * no answer at all, which waiting can cure. Duck-typed on the code and the fixed words, so it holds for an error
+ * that crossed a package copy.
+ */
+export function isUnreadableChangeAnswer(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const { code, message } = err as { code?: unknown; message?: unknown };
+  return code === "OPERATION_AMBIGUOUS" && typeof message === "string" && message.startsWith(UNREADABLE_CHANGE_ANSWER_PREFIX);
 }
 
 export interface SignedDockerExecutorIpcClientOptions {
@@ -478,7 +505,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return this.sendChange("/v1/services/deploy", payload, DEPLOY_TIMEOUT_MS, ExecutionResultDataEnvelopeSchema.shape.data);
   }
 
-  /** Kept as it is, see #202: the restore's database-password job is sent again on every recovery pass. */
+  /**
+   * Every kind of site job is a change (#202): an answer that cannot be read leaves the job's outcome unknown, and the
+   * callers treat it as a lost one. The few that send a job again do it under a bound: the restore's database-password
+   * job on every recovery pass and the import's undo, both ended by #199 after thirty minutes without a readable answer.
+   * The executor runs a job once per send (the id is only a label), so a caller that sends the same id again runs it again.
+   */
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
     const payload: SiteJobIpcRequest = {
       jobId: req.jobId,
@@ -489,13 +521,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
       params: { ...req.params },
       ...(req.resolvedSecrets !== undefined ? { resolvedSecrets: { ...req.resolvedSecrets } } : {}),
     };
-    const json = await this.sendSignedJsonRequest(
-      "POST",
+    const { result, ...data } = await this.sendChange(
       "/v1/jobs/run",
       payload,
       siteJobWaitMs(req.kind),
+      SiteJobResultDataEnvelopeSchema.shape.data,
     );
-    const { result, ...data } = SiteJobResultDataEnvelopeSchema.parse(json).data;
     // Checked again on this side against the kind's own schema; a result that fails is dropped (result_unreadable).
     const checked = result === undefined ? undefined : SITE_JOB_SPECS[req.kind].result?.safeParse(result);
     return checked?.success === true ? { ...data, result: checked.data } : data;
@@ -635,7 +666,6 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: schema }).parse(json).data as BackupsResult<R["action"]>;
   }
 
-  /** putVersion, publish and gc kept as they are, see #202: the certificate applier's two paths are not read yet. */
   public async manualTls<R extends ManualTlsRequest>(req: R): Promise<ManualTlsResult<R["action"]>> {
     const timeoutMs =
       req.action === "putVersion"
@@ -647,8 +677,11 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
           : req.action === "probe"
             ? MANUAL_TLS_PROBE_TIMEOUT_MS
             : MANUAL_TLS_QUICK_TIMEOUT_MS;
-    const json = await this.sendSignedJsonRequest("POST", "/v1/ingress/manual-tls", req, timeoutMs);
     const schema = MANUAL_TLS_RESULT_SCHEMAS[req.action] as z.ZodTypeAny;
+    if (MANUAL_TLS_ANSWER_CLASS[req.action] === "change") {
+      return (await this.sendChange("/v1/ingress/manual-tls", req, timeoutMs, schema)) as ManualTlsResult<R["action"]>;
+    }
+    const json = await this.sendSignedJsonRequest("POST", "/v1/ingress/manual-tls", req, timeoutMs);
     return z.object({ data: schema }).parse(json).data as ManualTlsResult<R["action"]>;
   }
 
@@ -767,7 +800,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return this.sendChange("/v1/app-stacks/restart", req, APP_STACK_COMPONENT_TIMEOUT_MS, AppStackComponentActionIpcResultSchema);
   }
 
-  public async stopAppStack(req: AppStackRefIpcRequest): Promise<AppStackStopIpcResult> {
+  public async stopAppStack(req: AppStackStopIpcRequest): Promise<AppStackStopIpcResult> {
     return this.sendChange("/v1/app-stacks/stop", req, APP_STACK_STOP_TIMEOUT_MS, AppStackStopIpcResultSchema);
   }
 
@@ -844,11 +877,12 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
 
   /**
    * A call of the closed list of changes (an application's: ADR-0035, ADR-0038, ADR-0042; a site's, a service's and
-   * the test mail: #182), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that
-   * fails the schema, an empty body included; a body that is not JSON; a 5xx without the executor's error envelope) is a
-   * lost one (`ambiguousOutcome`): the caller handles it as a lost connection and never sends the change again by itself.
-   * The outbox settles it from a read; the site provisioner fails its operation and leaves the site degraded. A refusal
-   * with the envelope, whatever its status, and a 4xx stay refusals. No `timeoutMs` is the client's default wait.
+   * the test mail: #182; the manual certificates' put and publish, the backups' start, restore, archive and panel copy
+   * and every site job: #202), whose request may have changed the server once sent. An answer that cannot be read (a 2xx that fails the
+   * schema, an empty body included; a body that is not JSON; a 5xx without the executor's error envelope) is a lost one
+   * (`ambiguousOutcome`): the caller handles it as a lost connection and never sends the change again by itself. The
+   * outbox settles it from a read; the site provisioner fails its operation and leaves the site degraded. A refusal with
+   * the envelope, whatever its status, and a 4xx stay refusals. No `timeoutMs` is the client's default wait.
    */
   private async sendChange<S extends z.ZodTypeAny>(
     path: string,

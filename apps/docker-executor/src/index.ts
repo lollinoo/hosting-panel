@@ -175,6 +175,8 @@ export {
   SITE_FILES_DELETE_TIMEOUT_MS,
   SITE_FILES_TIMEOUT_MS,
   SignedDockerExecutorIpcClient,
+  UNREADABLE_CHANGE_ANSWER_PREFIX,
+  isUnreadableChangeAnswer,
   type SignedDockerExecutorIpcClientOptions,
 } from "./client.js";
 
@@ -282,6 +284,7 @@ export {
   appStackRouteFileName,
   appStackSecretDirKey,
   appStackTaskReadPath,
+  appStackUncoveredImageFolder,
   appStackVolumeLabels,
   appStackVolumeName,
   assertAppStackCreateSecretContents,
@@ -458,6 +461,7 @@ export {
   RESTORE_STAGES,
   RESTORE_SWITCH_EXIT_CODES,
   RESTORE_UNDO_EXIT_CODES,
+  RestoreEarlierUnsettledError,
   RestoreNoteSchema,
   buildRestoreOwnContainerPayload,
   readRestoreNote,

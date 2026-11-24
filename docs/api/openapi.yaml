@@ -1912,7 +1912,7 @@ paths:
     post:
       tags: [Services]
       operationId: createService
-      summary: Instantiate service with initial stack revision #1 (service.create, then server administrator)
+      summary: "Instantiate service with initial stack revision #1 (service.create, then server administrator)"
       description: >-
         Server administrators only (R207 addendum 4 A): the caller needs `service.create` in the organization
         and then the server-administrator permission. A server administrator is not a member of a
@@ -1932,7 +1932,7 @@ paths:
               $ref: "#/components/schemas/CreateServiceInstanceInput"
       responses:
         "201":
-          description: Service and immutable revision #1 created
+          description: "Service and immutable revision #1 created"
           headers:
             X-Request-ID:
               $ref: "#/components/headers/XRequestId"
@@ -2100,9 +2100,17 @@ paths:
       description: >-
         Newest first: by `submittedAt` descending, then by `id` descending. `meta.total` counts every
         operation of the organization, not the page. The cursor is the `id` of the last operation of
-        the previous page; an unknown cursor gives an empty page. For a caller who may not read
-        applications (`app.read`), the operations of applications (`resourceType` `stack`) are left
-        out of the page and of `meta.total`, and a cursor naming one is an unknown cursor.
+        the previous page; an unknown cursor gives an empty page. Beyond `operation.read`, an
+        operation is read by a caller who may read the resource it is about: `site` and `service`
+        need `site.read` on that site (a service on the site it belongs to), `stack` needs
+        `app.read` on that application, and `host`, `allocation`, `quota` and `domain` need
+        nothing more. A caller who holds the permission for the whole organization reads every
+        operation of that type, one of a deleted site too, except those of a resource a denial
+        refuses; a caller who does not reads those of the resources they were granted. Once a site
+        is deleted, a grant or a denial on it decides nothing more, so its operations and those of
+        its services are read only with the permission for the whole organization. What the
+        caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
+        an unknown cursor.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -2138,8 +2146,8 @@ paths:
       operationId: getOperation
       summary: Retrieve specific operation timeline and progress (operation.read)
       description: >-
-        For a caller who may not read applications (`app.read`), an operation of an application
-        (`resourceType` `stack`) answers `404 NOT_FOUND` with the body of an unknown operation.
+        An operation the caller may not read (see the list route: the permission on the site or
+        application it is about) answers `404 NOT_FOUND` with the body of an unknown operation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - in: path
@@ -4715,6 +4723,47 @@ paths:
           description: Customer not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/organizations/{orgId}/resource-limits:
+    patch:
+      tags: [Admin Sites]
+      operationId: adminUpdateOrganizationResourceLimits
+      summary: Set the processor and memory maxima the customer's applications are charged against (server administrator only; audited as admin.customer.resource_limits)
+      description: >-
+        Both maxima are required. A maximum below the use is stored and keeps the running applications; only
+        a new charge that raises the use past it is refused (`QUOTA_EXCEEDED`). The maxima start at the size of
+        the server when the customer gets it and do not follow a server that is resized later. The row is the one a
+        new application is charged to, that of the customer's oldest active dedicated allocation. A customer with no
+        such row, and the platform-ops organization, answer `NOT_FOUND`; no row is created.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrganizationResourceLimitsInput"
+      responses:
+        "200":
+          description: The maxima now in force and the use charged against them
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/OrganizationResourceLimitsDto"
+        "400":
+          description: Invalid maxima (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Customer not found, or it has no quota row (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/site-templates:
     get:
       tags: [Site Templates]
@@ -5441,8 +5490,8 @@ paths:
       summary: List the applications installed from an application template, across customers (server administrator only)
       description: >-
         Deleted applications are left out; at most 200, by customer name then application name (`truncated` says
-        more exist). Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
-        `applicationTemplatesAvailable` is false.
+        more exist). The `status` of a row is the one the customer's page shows (issue #130). Returns 422 NOT_SUPPORTED
+        (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationTemplatesAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/AppTemplateIdParam"
       responses:
@@ -5473,8 +5522,9 @@ paths:
       summary: List every customer's applications installed from application templates (server administrator only, read-only)
       description: >-
         Deleted applications are left out; at most 200, by customer name then application name (`truncated` says
-        more exist). Never carries a secret, a setting value or a plan. Returns 422 NOT_SUPPORTED (reason
-        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        more exist). The `status` of a row is the one the customer's page shows (issue #130). Never carries a secret, a
+        setting value or a plan. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
       responses:
         "200":
           description: The applications
@@ -5775,7 +5825,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
+          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet, or need a dedicated server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5943,7 +5993,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`, `details[0].field: domains`, `details[0].reason: address_removing`); try again in a few minutes, or, when it is still refused, after a restart of the application (or a stop, if it does not start)
+          description: "Only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`, `details[0].field: domains`, `details[0].reason: address_removing`); try again in a few minutes, or, when it is still refused, after a restart of the application (or a stop, if it does not start)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5989,7 +6039,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan exceeds the allocation (`QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          description: "Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan would use more processor or memory than the customer has (`QUOTA_EXCEEDED`; `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6195,7 +6245,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan exceeds the allocation (`QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          description: "Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan would use more processor or memory than the customer has (`QUOTA_EXCEEDED`; `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6247,7 +6297,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan exceeds the allocation (`QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          description: "Another operation is running, the status does not allow it, or only web addresses being removed still point at what the new revision drops (`RESOURCE_LOCKED`; `details[0].reason: address_removing` for the last), the plan would use more processor or memory than the customer has (`QUOTA_EXCEEDED`; `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6355,8 +6405,10 @@ paths:
       operationId: getAppStackComponentHealth
       summary: Show the last observed health of one component of an application (app.read)
       description: >-
-        An observation older than five minutes reads as `unknown` with `stale: true`. Returns 422 NOT_SUPPORTED
-        (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        An observation older than five minutes reads as `unknown` with `stale: true`; the `stopped` reading of an
+        application stored as `stopped` is the exception and stays `stopped` however old (`stale` still says it is old,
+        issue #208). Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -6393,7 +6445,14 @@ paths:
         answer says only that a value is set, its version and when. Nothing is queued: the next deploy uses it. A key
         that is not a secret of the application is refused (`VALIDATION_ERROR`, `details[0].field: parameterKey`,
         `details[0].reason: STACK_PARAMETER_INVALID`); a secret the template declares `customer: false` is answered
-        exactly like an unknown key, so the answer does not reveal that it exists. A secret the application reads from
+        exactly like an unknown key, so the answer does not reveal that it exists. The secrets of the application are
+        those of its installed version the customer writes and, while an update is offered (`upgrade` of the detail),
+        those of the offered version that the installed version does not declare at all and whose value the
+        application keeps (an upgrade taken back before create leaves one; the detail lists it with
+        `forUpgradeVersion`): such a value is replaced under the rules of the offered version, stored as the next
+        version, and the next review of that update pins it. A key with no stored value, one the offered version
+        lacks or declares `customer: false`, and one the installed version declares as generated are refused as
+        above. A secret the application reads from
         a component's environment (`HCP-STACK/v2`) holds at most 4096 bytes of UTF-8; a longer value is refused
         (`VALIDATION_ERROR`, `details[0].field: value`, `details[0].reason: value_too_long`,
         `details[0].limit: environment`) and nothing is stored. A secret delivered as a file holds at most 24576 bytes
@@ -10960,6 +11019,9 @@ components:
           type: integer
         maxServices:
           type: integer
+          description: >-
+            The limit of the earlier generic services. Applications add their components to `usedServices` but this
+            number never refuses one: only `maxCpuMilli` and `maxMemoryBytes` do.
         maxCpuMilli:
           type: integer
         maxMemoryBytes:
@@ -10970,6 +11032,8 @@ components:
           type: integer
         usedServices:
           type: integer
+          description: >-
+            Services plus the components of the customer's applications. It can be above `maxServices`.
         usedCpuMilli:
           type: integer
         usedMemoryBytes:
@@ -11288,7 +11352,7 @@ components:
           type: array
           items:
             type: object
-            required: [organizationId, name, ownerEmail, maxSites, siteCount]
+            required: [organizationId, name, ownerEmail, maxSites, siteCount, maxAppStacks, appStackCount, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
             properties:
               organizationId:
                 type: string
@@ -11305,6 +11369,35 @@ components:
                 type: integer
                 minimum: 0
                 description: Sites the customer holds now, whatever their status; the number the limit is checked against
+              maxAppStacks:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The customer's limit of multi-service applications; `null` means unlimited
+              appStackCount:
+                type: integer
+                minimum: 0
+                description: Applications the customer holds now, deleted ones not counted; the number the limit is checked against
+              maxCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor maximum the customer's applications are charged against, in thousandths of a core; `null` when the customer has no quota row
+              maxMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory maximum the customer's applications are charged against, in bytes; `null` when the customer has no quota row
+              usedCpuMilli:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The processor already charged to the customer's applications, in thousandths of a core; `null` when the customer has no quota row
+              usedMemoryBytes:
+                type: integer
+                minimum: 0
+                nullable: true
+                description: The memory already charged to the customer's applications, in bytes; `null` when the customer has no quota row
 
     AddSiteDomainInput:
       type: object
@@ -11965,6 +12058,8 @@ components:
         - local_target_readonly
         - local_target_unsafe
         - backup_copy_missing
+        - outcome_unconfirmed
+        - earlier_restore_unsettled
 
     BackupSettingsInput:
       type: object
@@ -12928,7 +13023,7 @@ components:
           format: date-time
         outcome:
           type: string
-          enum: [imported, nothing_changed, site_restored, undo_incomplete]
+          enum: [imported, nothing_changed, site_restored, undo_incomplete, unconfirmed]
         reason:
           type: string
           nullable: true
@@ -13260,6 +13355,45 @@ components:
           type: integer
           minimum: 0
           description: Applications the customer holds now that are not deleted
+
+    UpdateOrganizationResourceLimitsInput:
+      type: object
+      additionalProperties: false
+      required: [maxCpuMilli, maxMemoryBytes]
+      properties:
+        maxCpuMilli:
+          type: integer
+          minimum: 1
+          maximum: 1024000
+          description: The processor maximum, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 1
+          maximum: 4398046511104
+          description: The memory maximum, in bytes
+
+    OrganizationResourceLimitsDto:
+      type: object
+      required: [organizationId, maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes]
+      properties:
+        organizationId:
+          type: string
+        maxCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor maximum now in force, in thousandths of a core
+        maxMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory maximum now in force, in bytes
+        usedCpuMilli:
+          type: integer
+          minimum: 0
+          description: The processor already charged, in thousandths of a core
+        usedMemoryBytes:
+          type: integer
+          minimum: 0
+          description: The memory already charged, in bytes
 
     SiteTemplateParameterValue:
       description: The value of a template parameter; its type follows the parameter (`enum`, `string` and `size` are strings, `integer` an integer, `boolean` a boolean)
@@ -13751,7 +13885,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED]
         message:
           type: string
           minLength: 1
@@ -14792,7 +14926,13 @@ components:
         name:
           type: string
         status:
-          $ref: "#/components/schemas/AppStackStatus"
+          allOf:
+            - $ref: "#/components/schemas/AppStackStatus"
+          description: >-
+            The status the application page shows (issue #130): the stored status, except for a `running` or `degraded`
+            application with a revision applied, where it follows the health of the components of that revision (a
+            crashed essential component reads `failed`, a missing or stale reading `unknown`). The list and the page
+            compute it the same way, from the revision that runs, so they never disagree
         templateId:
           $ref: "#/components/schemas/AppEntityId"
         templateName:
@@ -14933,7 +15073,10 @@ components:
                       - type: boolean
             secretParameters:
               type: array
-              description: Whether each secret is set, never its value
+              description: >-
+                Whether each secret is set, never its value. After the secrets of the installed version come those
+                the application keeps for the offered update (`upgrade`) that the installed version does not declare
+                (issue #193), each with `forUpgradeVersion`
               items:
                 type: object
                 required: [key, label, required, isSet, version, setAt]
@@ -14954,8 +15097,18 @@ components:
                     type: string
                     format: date-time
                     nullable: true
+                  forUpgradeVersion:
+                    type: integer
+                    minimum: 1
+                    description: >-
+                      Only on a value kept for the offered update: the number of the version it is kept for. A value
+                      the installed version declares has no such field
             volumes:
               type: array
+              description: >-
+                A volume that was never created (`pending`) is listed only when the version that runs has it. A volume
+                that an upgrade created before it was taken back exists (`present`) and is listed, though the version
+                that runs does not use it: backups include it and a later attempt reuses it.
               items:
                 type: object
                 required: [key, status, retentionPolicy]
@@ -15054,7 +15207,11 @@ components:
         problem:
           type: string
           nullable: true
-          description: An UPPER_SNAKE reason or error code, never free text
+          description: >-
+            An UPPER_SNAKE reason or error code, never free text. `STACK_IMAGE_VOLUME_UNCOVERED`: a deploy, upgrade or
+            rollback was refused before anything changed because the application's software keeps data in a folder the
+            application does not declare; the operation fails with `HOST_POLICY_DENIED` and only the server
+            administrator can fix it, by publishing a version that gives that folder a volume.
         startedAt:
           type: string
           format: date-time
@@ -15438,7 +15595,10 @@ components:
           nullable: true
         stale:
           type: boolean
-          description: The last observation is older than five minutes (health then reads `unknown`)
+          description: >-
+            The last observation is older than five minutes. Its health then reads `unknown`, except the `stopped`
+            reading of an application stored as `stopped`, which stays `stopped` (issue #208); `observedAt` is always the
+            stored time of the last check
         source:
           type: string
           enum: [tcp, http, running_state]
@@ -15536,9 +15696,10 @@ components:
             output:
               type: string
               maxLength: 16384
-              description: The last lines the run printed, secrets masked; empty while it is queued or running
+              description: The last lines the run printed, secrets masked; empty while it is queued or running. Empty with `outputTruncated` true means the run printed something and none of it was kept
             outputTruncated:
               type: boolean
+              description: True when lines of the output were left out. With an empty `output` it means the run printed something and none of it was kept, because it was one very long line or because the panel could not read the private values of the application to mask it
 
     AppStackTaskRunsDto:
       type: object

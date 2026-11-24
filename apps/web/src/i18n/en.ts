@@ -902,6 +902,10 @@ export const en: Messages = {
           "The last step of the restore couldn't be completed, so everything was put back as it was. This can happen while the site is very busy: try again in a few minutes.",
         undo_incomplete:
           "The restore stopped halfway and couldn't be undone by itself, so the site is not available to visitors. Restore a backup again to repair it; if that doesn't work either, contact your hosting provider.",
+        outcome_unconfirmed:
+          "We could not confirm how this restore ended. Open your site: if it shows a maintenance page, a database connection error or content you did not expect, restore the copy you want again (if the panel names a time, try again then); if that fails too, ask your server administrator.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so this one was not started. Ask your server administrator to settle it, then restore again.",
         definer_missing:
           "This backup holds database views, triggers or procedures that belong to a database user deleted after the backup was made. Create that user again with the same name in the Databases tab, then try again; if you don't know which one, contact your hosting provider.",
         address_not_updated:
@@ -961,6 +965,10 @@ export const en: Messages = {
           "The last step of the restore couldn't be completed, so everything was put back as it was. This can happen while the site is very busy: try again in a few minutes.",
         undo_incomplete:
           "The restore stopped halfway and couldn't be undone by itself, so the site is not available to visitors. Restore a backup again to repair it; if that doesn't work either, contact your hosting provider.",
+        outcome_unconfirmed:
+          "We could not confirm how this restore ended. Open your site: if it shows a maintenance page, a database connection error or content you did not expect, restore the copy you want again (if the panel names a time, try again then); if that fails too, ask your server administrator.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so this one was not started. Ask your server administrator to settle it, then restore again.",
         definer_missing:
           "This backup holds database views, triggers or procedures that belong to a database user deleted after the backup was made. Create that user again with the same name in the Databases tab, then try again; if you don't know which one, contact your hosting provider.",
         address_not_updated:
@@ -1207,6 +1215,7 @@ export const en: Messages = {
             nothing_changed: "it stopped, nothing was changed.",
             site_restored: "it failed, the site was put back as it was.",
             undo_incomplete: "it failed and the site could not be fully put back.",
+            unconfirmed: "we could not confirm how it ended.",
           },
         },
         stepOf: "Step {n} of 5",
@@ -1283,6 +1292,8 @@ export const en: Messages = {
             "On {date} the import failed and the site could not be fully put back as it was. To go back, restore from Backups the copy taken just before that import. If you have restored a copy since then, nothing more is needed.",
           undoNoCopy:
             "On {date} the import failed and the site could not be fully put back as it was. That import took no copy first: restore an earlier copy from Backups, or ask your administrator. If you have restored a copy since then, nothing more is needed.",
+          unconfirmed:
+            'We could not confirm how this import ended, and your site may still be closed to visitors. If it answers "Service Unavailable" or "Forbidden", restore from Backups the copy taken just before the import (not a newer one), then import again; if there is no such copy, ask your server administrator.',
           errorNumber: "Error number: {number}.",
           backup: {
             taken: "A copy was taken before the import; you find it in Backups.",
@@ -2036,6 +2047,28 @@ export const en: Messages = {
         maxLabel: "Maximum number of WordPress applications",
         unlimitedLabel: "No limit",
         belowUsage: "{name} already has {used} WordPress applications: they keep running, but no new one can be created until the count is below {max}.",
+        colApps: "Multi-service applications",
+        appIntro: "How many multi-service applications each customer may install. Lowering the limit never touches installed ones: it only blocks new ones.",
+        appUsage: "{used} applications, limit {max}",
+        appUsageUnlimited: "{used} applications, no limit",
+        appUsageOne: "{used} application, limit {max}",
+        appUsageUnlimitedOne: "{used} application, no limit",
+        appEditAria: "Change the multi-service application limit of {name}",
+        appEditTitle: "Multi-service application limit of {name}",
+        appMaxLabel: "Maximum number of multi-service applications",
+        appBelowUsage: "{name} already has {used} multi-service applications: they keep running, but no new one can be installed until the count is below {max}.",
+        appBelowUsageOne: "{name} already has {used} multi-service application: it keeps running, but no new one can be installed until the count is below {max}.",
+        colResources: "Processor and memory",
+        resourceIntro:
+          "How much processor and memory each customer's applications may use together. The maxima start at the size of the customer's server and do not follow it: raise them here after a server is resized. A maximum below the use never stops installed applications: it only blocks what would add to the use.",
+        resourceUsage: "Processor: {cpuUsed} of {cpuMax} in use · memory: {memoryUsed} of {memoryMax} in use",
+        resourceNone: "No processor and memory quota set up",
+        resourceEditAria: "Change the processor and memory maxima of {name}",
+        resourceEditTitle: "Processor and memory of {name}",
+        resourceCpuLabel: "Processor maximum (vCPU)",
+        resourceMemoryLabel: "Memory maximum (MB)",
+        resourceBelowUsage: "{name} already uses more than this: the applications keep running, but nothing can be installed or enlarged until the use is below the maximum.",
+        resourceInvalid: "Enter the processor in vCPU, from 0.001 to {cpu} with at most three decimals, and the memory as a whole number of MB from 1 to {memory}.",
         invalid: 'Enter a whole number from 0 up, or choose "No limit".',
         save: "Save",
         saving: "Saving...",
@@ -2553,6 +2586,10 @@ export const en: Messages = {
           "A restore could not complete its last step and put the site back as it was. Usually a long query was holding the database: try again later.",
         undo_incomplete:
           'A restore stopped halfway and the site was not put back: until a restore of this site succeeds, the site answers "temporarily unavailable" or shows its own database connection error. The customer can start one from the site\'s Backups tab; what the failed attempt left behind is removed by the next restore that succeeds. If that restore fails too, check journalctl -u hp-docker-executor.',
+        outcome_unconfirmed:
+          "The panel could not confirm how a restore ended and closed it without a result. The site may be closed to visitors or show a database connection error: open it, and if it does not work, restore the copy you want again. If that fails too, check journalctl -u hp-docker-executor.",
+        earlier_restore_unsettled:
+          "An earlier restore of this site was left unfinished, so a new one was not started. Restart hp-docker-executor (systemctl restart hp-docker-executor): at startup it settles a restore left unfinished. Then try the restore again.",
         definer_missing:
           "The backup holds views, triggers or routines whose database user no longer exists; the site was not touched. Create the user again with the same name, then restore again.",
         address_not_updated:
@@ -2846,6 +2883,8 @@ export const en: Messages = {
         makeDefault: "Make default",
         isDefault: "Default",
         newFrom: "New version from this one",
+        versionInvalid: "Version {n} no longer passes the current checks, so the change was refused.",
+        versionInvalidOpen: "Open version {n} to see what to fix",
         createdAt: "Created",
         usage: "Installations",
         usageEmpty: "No installations.",
@@ -2897,6 +2936,7 @@ export const en: Messages = {
         slugHint: "Lowercase letters, digits and dashes, 2–48 characters; it cannot change later.",
         unchanged: "Same source as the latest version: nothing was stored.",
         storedInvalid: "This version no longer passes the current checks:",
+        discard: "The changes to the source are not saved. Discard them?",
         starter: `# HCP-STACK/v1
 x-hp-stack:
   schemaVersion: 1
@@ -2959,6 +2999,7 @@ x-hp-ingress:
         STACK_VOLUME_IN_USE: "Volume still in use.",
         STACK_UNSUPPORTED_FEATURE: "Feature not supported in this release.",
         STACK_PARAMETER_INVALID: "Invalid parameter value.",
+        STACK_IMAGE_VOLUME_UNCOVERED: "The image declares a folder with no volume of the component mounted at it: publish a version that gives that folder a volume.",
         slug_taken: "A template with this slug already exists.",
         template_archived: "The template is archived.",
         built_in: "Built-in templates cannot be archived.",
@@ -3343,6 +3384,7 @@ x-hp-ingress:
       replace: "Replace",
       setNow: "Set",
       replaceNamed: "Replace {label}",
+      forUpgrade: "Kept for the update to version {n}: the update uses it.",
       newValue: "New value for {label}",
       writeOnly: "The current value cannot be read: you can only replace it.",
       save: "Save the value",
@@ -3456,6 +3498,8 @@ x-hp-ingress:
       downtime: "The application will not answer for a few moments.",
       dataRemoved: "This version no longer uses some data: it is kept but the application will not see it.",
       dataWarning: "Going back to an earlier version does not bring the data back: changes the new version makes to it stay.",
+      dataKept:
+        "The update replaces the programs the application runs. What the application keeps in its own data (for a site: its pages, themes and plugins) stays as it is: update those from inside the application.",
       secretsTitle: "Private values of the new version",
       secretsHint:
         "The new version needs these private values to work: type them to update. They are saved with the update, and you can replace them later among the private values.",
@@ -3551,6 +3595,8 @@ x-hp-ingress:
         error: "Cannot read the runs.",
         output: "What it printed",
         noOutput: "It printed nothing.",
+        notKept:
+          "This run printed something, but it was not kept. This happens when the output is one very long line, or when the panel could not read the application's private values to hide them. If it happens again, restart the application and run the task again; if it still happens after a restart, ask your server administrator.",
         truncated: "Only the last lines are shown.",
       },
     },
@@ -3647,6 +3693,10 @@ x-hp-ingress:
       STACK_TEMPLATE_UNPUBLISHED: "This application or version is no longer offered in the catalog.",
       STACK_IMAGE_NOT_ALLOWED: "This application's software is not approved on this server.",
       STACK_QUOTA_EXCEEDED: "You have reached the application or resource limit of your plan.",
+      cpu_limit_reached:
+        "Your applications would use more processor than you have on this server. Delete an application you no longer need, or ask your administrator.",
+      memory_limit_reached:
+        "Your applications would use more memory than you have on this server. Delete an application you no longer need, or ask your administrator.",
       STACK_DEPENDENCY_CYCLE: "This application's components depend on each other in a loop: contact support.",
       STACK_HEALTH_TIMEOUT: "The application did not become ready in time. Your data is kept: check the logs and try again.",
       STACK_PORT_UNAVAILABLE: "The requested port is not available.",
@@ -3654,6 +3704,8 @@ x-hp-ingress:
       STACK_VOLUME_IN_USE: "This application's data is still in use: try again shortly.",
       STACK_UNSUPPORTED_FEATURE: "This feature is not available on this server.",
       STACK_PARAMETER_INVALID: "Check the highlighted settings.",
+      STACK_IMAGE_VOLUME_UNCOVERED:
+        "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",
       name_taken: "You already have an application with this name.",
       status: "Not possible right now: the application is «{status}».",
       notNow: "This action is not available at the moment. Reload the page to see the actions you can use now.",

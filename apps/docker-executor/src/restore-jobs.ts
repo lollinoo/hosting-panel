@@ -7,6 +7,7 @@ import {
   BACKUP_FAILURE_CLASSES,
   BACKUP_JOB_STATES,
   RESTIC_IMAGE,
+  RESTORE_EARLIER_UNSETTLED_REASON,
   SHARED_MARIADB_IMAGE,
   siteDatabasePrefix,
   type BackupFailureClass,
@@ -616,6 +617,20 @@ export const RestoreNoteSchema = z
   });
 
 export type RestoreNote = z.infer<typeof RestoreNoteSchema>;
+
+/**
+ * RESOURCE_LOCKED for a restore that was not started because another job's restore of the same site is left at its
+ * switch with no end (issue #199). `reason` is the executor-internal condition that travels in `details[0].reason`, so
+ * the API can tell it from a busy site, which waits.
+ */
+export class RestoreEarlierUnsettledError extends ExecutorCodedError {
+  public readonly reason = RESTORE_EARLIER_UNSETTLED_REASON;
+
+  public constructor() {
+    super("An earlier restore of this site was not finished", "RESOURCE_LOCKED");
+    this.name = "RestoreEarlierUnsettledError";
+  }
+}
 
 function assertRestoreJobId(jobId: string): { readonly jobId: string; readonly hexId: string } {
   if (!RESTORE_JOB_ID_PATTERN.test(jobId)) {

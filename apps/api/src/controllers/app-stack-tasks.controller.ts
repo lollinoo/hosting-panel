@@ -98,7 +98,13 @@ export class AppStackTasksController {
 
   async #guard(req: FastifyRequest, orgId: string, stackId: string, permission: PermissionKey): Promise<AuthenticatedRequestContext> {
     const auth = await this.authz.authenticateRequest(req);
-    await this.authz.requireOrgPermission(auth, req, { organizationId: orgId, permission, targetType: "app_stack", targetId: stackId });
+    await this.authz.requireOrgPermission(auth, req, {
+      organizationId: orgId,
+      permission,
+      targetType: "app_stack",
+      targetId: stackId,
+      resource: { id: stackId, organizationId: orgId },
+    });
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return auth;
   }

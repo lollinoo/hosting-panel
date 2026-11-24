@@ -110,7 +110,8 @@ export class AppStacksController {
     const auth = await this.#guard(req, orgId, "app.read", stackId);
     const stack = await this.stacks.require(orgId, stackId);
     // The actions on offer are this caller's: the permission each route asks, decided as its guard decides.
-    return { data: await this.stacks.detail(stack, (permission) => this.authz.allowsOrgPermission(auth, orgId, permission)) };
+    const resource = { id: stack.id, organizationId: orgId };
+    return { data: await this.stacks.detail(stack, (permission) => this.authz.allowsOrgPermission(auth, orgId, permission, resource)) };
   }
 
   /** Writes nothing: the diff whose `planHash` an upgrade or rollback must send back; secrets appear by name only. */
@@ -350,7 +351,8 @@ export class AppStacksController {
         organizationId: orgId,
         permission: key,
         targetType: "app_stack",
-        ...(stackId === null ? {} : { targetId: stackId }),
+        // A grant or a denial given on this application decides, as on the sites' routes.
+        ...(stackId === null ? {} : { targetId: stackId, resource: { id: stackId, organizationId: orgId } }),
       });
     }
     requireAppFeature(this.gate, "applicationStacksAvailable");
