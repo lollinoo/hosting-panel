@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { BackupsIpcRequest, BackupTarget } from "@hosting-panel/contracts";
@@ -11,6 +11,7 @@ import {
   type BackupRunnerDeps,
   type DockerRequest,
 } from "../src/index.js";
+import { writeRestoreNote } from "../src/restore-jobs.js";
 import { createAppStackFakeEngine } from "./support/app-stack-fake-engine.js";
 import { TEST_ALLOWLIST, appStackTestPlan } from "./support/app-stack-plans.js";
 
@@ -272,6 +273,7 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     root,
     secretsRootDir,
     backupKeyFile,
+    deps,
     docker,
     created,
     requests,
@@ -824,6 +826,139 @@ describe("the safety copy a write-back needs (HARNESS.md, ADR-0038 K5)", () => {
     expect(done).toMatchObject({ state: "succeeded" });
     await expect(env.runner.run(restoreReq(OP(2, "-apply")))).resolves.toEqual(done);
     expect(env.createdNames()).toEqual([`hp_bk_${OP(2, "-apply")}_rs_data`, `hp_bk_${OP(2, "-apply")}_rs_db`]);
+  });
+});
+
+describe("the end of a restore job survives a restart of the executor (ADR-0038 K6)", () => {
+  const notesDir = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores");
+  const noteFiles = async (env: Env): Promise<string[]> => (await readdir(notesDir(env)).catch(() => [])).sort();
+  const HOUR = 3_600_000;
+  /** An executor started a day and an hour later than the one that ran the jobs. */
+  const nextDay = (env: Env): BackupRunner => new BackupRunner({ ...env.deps, now: () => Date.now() + 25 * HOUR });
+
+  async function restored(env: Env, n = 2): Promise<void> {
+    await copied(env, n);
+    await env.runner.run(restoreReq(OP(n, "-apply")));
+    await settled(env.runner, OP(n, "-apply"));
+  }
+  const noteOf = async (env: Env, n = 2): Promise<Record<string, unknown>> =>
+    JSON.parse(await readFile(path.join(notesDir(env), `${OP(n, "-apply")}.json`), "utf8")) as Record<string, unknown>;
+  const status = (runner: BackupRunner, n = 2) => runner.run({ action: "status", jobId: OP(n, "-apply") });
+
+  it("answers a restore that ended well after the executor is built again", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "succeeded", failure: null, snapshot: null });
+  });
+
+  it("answers the failure class of a restore that failed", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode: 12 } : upStep(name)) });
+    await restored(env);
+    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "failed", failure: "wrong_key", snapshot: null });
+  });
+
+  it("keeps the job, the application and the end of it, and nothing of the data or the destination", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    expect(await noteOf(env)).toEqual({
+      v: 1,
+      jobId: OP(2, "-apply"),
+      stackId: STACK,
+      state: "succeeded",
+      failure: null,
+      endedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+    });
+    const text = await readFile(path.join(notesDir(env), `${OP(2, "-apply")}.json`), "utf8");
+    for (const secret of [SNAPSHOT_ID, TARGET_ID, "hp_appvol_", BACKUP_KEY]) expect(text).not.toContain(secret);
+  });
+
+  it("keeps no note for a copy, a removal or a restore that is still running", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await env.runner.run(forgetReq(OP(4, "-forget")));
+    await settled(env.runner, OP(4, "-forget"));
+    expect(await noteFiles(env)).toEqual([]);
+
+    const writing = env.gate(/_rs_data\/start/);
+    await env.runner.run(restoreReq(OP(2, "-apply")));
+    await writing.reached;
+    expect(await noteFiles(env)).toEqual([]);
+    // A job that was cut off in the middle is not known after a restart: the panel then leaves the application stopped.
+    await expect(status(env.newRunner())).resolves.toMatchObject({ state: "unknown" });
+    writing.release();
+    await settled(env.runner, OP(2, "-apply"));
+    expect(await noteFiles(env)).toEqual([`${OP(2, "-apply")}.json`]);
+  });
+
+  it("still refuses a write-back after a restart when a note says the restore ended well", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    env.created.length = 0;
+    const rebuilt = env.newRunner();
+    await expect(rebuilt.run(restoreReq(OP(2, "-apply")))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(env.created).toEqual([]);
+    // The note answers for the job it records; it never counted as the safety copy.
+    await expect(status(rebuilt)).resolves.toMatchObject({ state: "succeeded" });
+  });
+
+  it.each<[string, (note: Record<string, unknown>, file: string) => Promise<void>]>([
+    ["is not JSON", (_note, file) => writeFile(file, "{ not json")],
+    ["names another job", (note, file) => writeFile(file, JSON.stringify({ ...note, jobId: OP(3, "-apply") }))],
+    ["says succeeded with a failure class", (note, file) => writeFile(file, JSON.stringify({ ...note, failure: "other" }))],
+    ["holds a field that is not its own", (note, file) => writeFile(file, JSON.stringify({ ...note, snapshotId: SNAPSHOT_ID }))],
+    [
+      "is a link to a good note",
+      async (_note, file) => {
+        await rename(file, `${file}.real`);
+        await symlink(`${file}.real`, file);
+      },
+    ],
+  ])("answers unknown, never succeeded, when a note %s", async (_label, damage) => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    const file = path.join(notesDir(env), `${OP(2, "-apply")}.json`);
+    await damage(await noteOf(env), file);
+    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "unknown", failure: null, snapshot: null });
+  });
+
+  it("answers unknown for a note older than a status is kept", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    await expect(status(nextDay(env))).resolves.toMatchObject({ state: "unknown" });
+  });
+
+  it("removes at startup the notes that are old and touches nothing else, the notes of sites included", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    const recent = OP(7, "-apply");
+    const ended = new Date(Date.now() + 24 * HOUR).toISOString();
+    await writeFile(
+      path.join(notesDir(env), `${recent}.json`),
+      JSON.stringify({ v: 1, jobId: recent, stackId: STACK, state: "failed", failure: "other", endedAt: ended }),
+    );
+    await writeFile(path.join(notesDir(env), "readme.txt"), "not a note");
+    await writeFile(path.join(notesDir(env), `${OP(8)}.json`), "a name of a site note");
+    const siteNotes = path.join(env.tmp, "backup-work", "restores");
+    await writeRestoreNote(siteNotes, {
+      v: 1,
+      jobId: OP(9),
+      siteId: "site_1",
+      serviceInstanceId: "svc_1",
+      stage: "ended",
+      state: "succeeded",
+      failure: null,
+      endedAt: ended,
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await nextDay(env).settleRestores();
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+
+    expect(await noteFiles(env)).toEqual([`${recent}.json`, "readme.txt", `${OP(8)}.json`].sort());
+    expect(await readdir(siteNotes)).toEqual([`${OP(9)}.json`]);
   });
 });
 

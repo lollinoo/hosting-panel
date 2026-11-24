@@ -81,6 +81,11 @@ import {
   type RestoreNote,
 } from "./restore-jobs.js";
 import {
+  appStackRestoreNoteStatus,
+  sweepAppStackRestoreNotes,
+  writeAppStackRestoreNote,
+} from "./app-stack-restore-notes.js";
+import {
   APP_STACK_REST_STATES,
   appStackBackupJobAwake,
   buildAppStackBackupCopyContainerPayload,
@@ -307,6 +312,7 @@ export class BackupRunner {
   private readonly resolveSiteType: (key: SiteTypeKey) => ExecutorSiteType;
   private readonly backupWorkDir: string;
   private readonly restoresDir: string;
+  private readonly appRestoresDir: string;
   private readonly archivesDir: string;
   private readonly sharedDbDataDir: string;
   private readonly panelDumpDir: string;
@@ -327,6 +333,7 @@ export class BackupRunner {
     this.resolveSiteType = deps.resolveSiteType ?? resolveExecutorSiteType;
     this.backupWorkDir = path.resolve(deps.backupWorkDir ?? DEFAULT_BACKUP_WORK_DIR);
     this.restoresDir = path.join(this.backupWorkDir, "restores");
+    this.appRestoresDir = path.join(this.backupWorkDir, "app-restores");
     this.archivesDir = path.join(this.backupWorkDir, "archives");
     this.sharedDbDataDir = path.resolve(deps.sharedDbDataDir ?? DEFAULT_SHARED_DB_DATA_DIR);
     this.panelDumpDir = path.resolve(deps.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR);
@@ -390,6 +397,7 @@ export class BackupRunner {
   private async ensureBackupWorkDirs(): Promise<void> {
     await this.ensureDir0700(this.backupWorkDir);
     await this.ensureDir0700(this.restoresDir);
+    await this.ensureDir0700(this.appRestoresDir);
     await this.ensureDir0700(this.archivesDir);
   }
 
@@ -2583,6 +2591,7 @@ export class BackupRunner {
     stackId: string,
     entry: JobRecord,
     body: (ctx: AppStackJobContext) => Promise<AppStackJobOutcome>,
+    onEnd?: (outcome: AppStackJobOutcome) => Promise<void>,
   ): Promise<void> {
     const ctx: AppStackJobContext = { createdRefs: [], secretIds: [] };
     let outcome = appStackJobFailed("other");
@@ -2592,6 +2601,12 @@ export class BackupRunner {
       outcome = appStackJobFailed("other");
     } finally {
       await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      // Written before the status settles, so a poll that sees the end of the job finds its note.
+      await onEnd?.(outcome).catch((err: unknown) => {
+        this.logRunnerError("app_restore_note_write_failed", {
+          code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+        });
+      });
       this.activeSiteIds.delete(appStackBackupLane(stackId));
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
       // Settle only after cleanup and locks are released so status polls never observe pre-release state.
@@ -2652,7 +2667,7 @@ export class BackupRunner {
    * first volume that fails: the caller leaves the application stopped, since some volumes are already changed.
    */
   private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
-    return this.runAppStackJob(req.stackId, entry, async (ctx) => {
+    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
       const opened = await this.openAppStackRepository(req, "restore", ctx);
       if (!opened.ok) return appStackJobFailed(opened.failure);
       const { repo } = opened;
@@ -2676,7 +2691,18 @@ export class BackupRunner {
         }
       }
       return APP_STACK_JOB_DONE;
-    });
+    };
+    // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
+    return this.runAppStackJob(req.stackId, entry, body, (outcome) =>
+      writeAppStackRestoreNote(this.appRestoresDir, {
+        v: 1,
+        jobId: req.jobId,
+        stackId: req.stackId,
+        state: outcome.state,
+        failure: outcome.failure,
+        endedAt: new Date(this.nowMs()).toISOString(),
+      }),
+    );
   }
 
   /** Removes the listed snapshots from the repository of an application. */
@@ -2828,7 +2854,9 @@ export class BackupRunner {
         if (found) {
           return cloneJobStatus(found.status) as BackupsResultByAction[R["action"]];
         }
-        const fromNote = await this.readStatusFromNote(request.jobId);
+        const fromNote =
+          (await this.readStatusFromNote(request.jobId)) ??
+          (await appStackRestoreNoteStatus(this.appRestoresDir, request.jobId, this.nowMs(), BACKUP_STATUS_TTL_MS));
         return (fromNote ?? {
           jobId: request.jobId,
           state: "unknown",
@@ -3216,6 +3244,11 @@ export class BackupRunner {
   /** Settles leftover restore crash notes at startup within the bounded startup wait window. */
   public async settleRestores(): Promise<void> {
     await this.ensureBackupWorkDirs();
+    const pruneFailed = (err: unknown): void =>
+      this.logRunnerError("app_restore_note_prune_failed", {
+        code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+      });
+    await sweepAppStackRestoreNotes(this.appRestoresDir, this.nowMs(), BACKUP_STATUS_TTL_MS, pruneFailed).catch(pruneFailed);
     const notes = await this.listRestoreNotesSafe({ logErrors: true });
     const now = this.nowMs();
     const unsettled: RestoreNote[] = [];
