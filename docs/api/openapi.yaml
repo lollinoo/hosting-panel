@@ -2106,7 +2106,9 @@ paths:
         `app.read` on that application, and `host`, `allocation`, `quota` and `domain` need
         nothing more. A caller who holds the permission for the whole organization reads every
         operation of that type, one of a deleted site too, except those of a resource a denial
-        refuses; a caller who does not reads those of the resources they were granted. What the
+        refuses; a caller who does not reads those of the resources they were granted. Once a site
+        is deleted, a grant or a denial on it decides nothing more, so its operations and those of
+        its services are read only with the permission for the whole organization. What the
         caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
         an unknown cursor.
       parameters:
