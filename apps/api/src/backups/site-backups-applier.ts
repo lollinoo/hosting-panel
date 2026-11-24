@@ -269,7 +269,7 @@ export class SiteBackupsApplier {
   /**
    * The same, for a recovery with a bound on its reads (issue #199): a copy whose status cannot be read for the whole
    * bound closes as #183 closes it and answers "unconfirmed", the operation closed with it. `alsoClose` writes what the
-   * caller's own end needs in that same transaction (the WordPress import's end, its steps); it runs only then.
+   * caller's own end needs in that same transaction (an import's end, its steps); it runs only then.
    */
   public async settleBackupJobWithin(
     opId: string,
