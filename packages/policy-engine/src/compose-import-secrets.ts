@@ -4,6 +4,7 @@
  * lets through is published with the template, while one it takes for a secret by mistake is replaced or dropped with a
  * note. Pure, synchronous and never throws.
  */
+import { appStackUrlCredentials } from "@hosting-panel/contracts";
 import { envNameProblem, envValueProblem } from "./site-template-env.js";
 
 /** A word of a name that ends in one of these holds a secret: PGPASSWORD, SMTP_PASS, MYSQL_PWD, CLIENTSECRET. */
@@ -117,6 +118,13 @@ function nextAt(text: string, from: number): number {
   return -1;
 }
 
+/** Where the address that starts at `from` ends: its first '/' or blank, or the end of the text. */
+function addressEnd(text: string, from: number): number {
+  let end = from;
+  while (end < text.length && text[end] !== "/" && !is(BLANK, text[end])) end += 1;
+  return end;
+}
+
 /** R1: the '@' that ends the user and password of the address read from `start`, and where its host ends; null when none does. */
 function separatorAfter(text: string, start: number): { readonly at: number; readonly hostEnd: number } | null {
   for (let at = nextAt(text, start); at !== -1; at = nextAt(text, at + 1)) {
@@ -139,7 +147,9 @@ export interface UrlCredentials {
  * - R1: the user and password end at the first '@' before any '/' or blank that a host follows (`hostEnd`);
  * - R2: without a ':' before that '@' there is a user alone, which is not a secret; else the password runs from the
  *   first ':' to the '@', and an empty one is none;
- * - R3: a '?' or a '#' before the '@' is where a URL parser may end the address: it is left as written, and unclear;
+ * - R3: a '?' or a '#' before the '@' is where a URL parser may end the address: it is left as written, and unclear,
+ *   unless the rule of a template reads the address as one whose query or fragment holds the '@' and no credentials
+ *   (`appStackUrlCredentials` finds nothing in it): then it is an address like any other and nothing is said of it;
  * - R4: another '@' after the host, before the path or a blank, means the password could end there: unclear.
  * Each character is read a bounded number of times, however many '@' or '://' the text piles up.
  */
@@ -157,8 +167,10 @@ export function urlCredentials(text: string): UrlCredentials[] {
     const userinfo = text.slice(start, separator.at);
     const colon = userinfo.indexOf(":");
     if (colon === -1 || colon === userinfo.length - 1) continue;
-    if (/[?#]/.test(userinfo)) found.push({ password: null, unclear: true });
-    else found.push({ password: { start: start + colon + 1, end: separator.at }, unclear: nextAt(text, separator.hostEnd) !== -1 });
+    if (/[?#]/.test(userinfo)) {
+      // The address as the rule of a template reads it: from its '://' to the first '/' or blank. One the rule lets through is no concern.
+      if (appStackUrlCredentials(text.slice(start - 3, addressEnd(text, start))) !== null) found.push({ password: null, unclear: true });
+    } else found.push({ password: { start: start + colon + 1, end: separator.at }, unclear: nextAt(text, separator.hostEnd) !== -1 });
   }
   return found;
 }

@@ -16,6 +16,7 @@ import {
 } from "../src/compose-import-environment.js";
 import { ParameterRegistry, VariableCensus } from "../src/compose-import-parameters.js";
 import { ImportReport } from "../src/compose-import-report.js";
+import { hidesUrlPassword, urlCredentials } from "../src/compose-import-secrets.js";
 
 /** Distinctive on purpose: eight characters or more, of two kinds. */
 const MARKER = "hunter2XQ";
@@ -254,10 +255,10 @@ describe("a secret in the password of an address", () => {
 
 describe("the rule that reads the password of an address (ADR-0036 §8.4)", () => {
   /**
-   * The value in the draft: its text, a secret parameter that replaces it whole, the value kept for the template check
-   * to refuse, or an entry the importer refuses itself.
+   * The value in the draft: its text, a secret parameter that replaces it whole, or the value kept for the template check
+   * to refuse.
    */
-  type Draft = string | { readonly secret: string } | "refused" | "unreadable";
+  type Draft = string | { readonly secret: string } | "refused";
   /**
    * The value of ADDR; its draft; the parameters its passwords became, first address first; the passwords the rule reads
    * there, each taken out when a parameter is given for it and left where it is otherwise; whether the report asks for a
@@ -296,12 +297,17 @@ describe("the rule that reads the password of an address (ADR-0036 §8.4)", () =
     ["git@github.com:org/repo.git", "git@github.com:org/repo.git", [], [], false],
     ["ssh://git@host/repo", "ssh://git@host/repo", [], [], false],
     // R3: a '?' or a '#' before the '@': kept as written, for the template check to refuse; nothing is looked for elsewhere.
-    ["http://hooks:8443?to=ops@example.com", "refused", [], ["8443?to=ops"], true],
+    // Unless the check lets the address through (a host, a port, then a query or a fragment that holds the '@'): then it is
+    // an address like any other, and the importer reads no password in it and says nothing of it.
+    ["http://hooks:8443?to=ops@example.com", "http://hooks:8443?to=ops@example.com", [], [], false],
+    ["redis://cache:6379?client=me@host", "redis://cache:6379?client=me@host", [], [], false],
+    ["http://host:80#x@y", "http://host:80#x@y", [], [], false],
+    ["https://user@host:8443?to=ops@example.com", "https://user@host:8443?to=ops@example.com", [], [], false],
     ["postgres://app:pa?ss@db/app", "refused", [], ["pa?ss"], true],
     ["postgres://app:pa#ss@db/app", "refused", [], ["pa#ss"], true],
     ["redis://:pa?ss1234@cache:6379", "refused", [], ["pa?ss1234"], true],
-    // One the template check cannot see (a user with an '@') refuses its entry: no secret is made of a value not read.
-    ["smtp://me@x.org:pa#ss1234@mail:587", "unreadable", [], ["pa#ss1234"], true],
+    // A user with an '@' before the ':' of a password: the template check sees credentials there too, and refuses the draft.
+    ["smtp://me@x.org:pa#ss1234@mail:587", "refused", [], ["pa#ss1234"], true],
     // No host after the '@': no password is read, and the template check's credentials make the value a secret whole.
     ["redis://:pw@/0", { secret: "addr" }, [], ["pw"], false],
     // R4: another '@' after the host and before a '?', ',' or ';' asks for a check; after a '/' it is in the path (decided).
@@ -348,55 +354,90 @@ describe("the rule that reads the password of an address (ADR-0036 §8.4)", () =
       expect(converted(environment)).toEqual([...echoes, { name: "ADDR", value }]);
       return;
     }
-    if (draft === "unreadable") {
-      expect(refusalsOf(result)).toEqual(["refused SECRET_ADDRESS_REFUSED services.web.environment.ADDR"]);
-      expect(converted(environment)).toEqual(echoes);
-      return;
-    }
     expect(environmentOf(result)).toEqual([...echoes, typeof draft === "string" ? { name: "ADDR", value: draft } : { name: "ADDR", secretParameter: draft.secret }]);
     const secrets = specOf(result).parameters.flatMap((parameter) => (parameter.type === "secret" ? [parameter.key] : []));
     expect(secrets).toEqual(expect.arrayContaining([...keys]));
   });
 
-  describe("an address it cannot read one way only, which the template check cannot see either", () => {
+  describe("an address it cannot read one way only, which the template check refuses as it is", () => {
     const REPO = "ssh://git@host:repo?ref=a@b";
-    const refused = (path: string): string => `refused SECRET_ADDRESS_REFUSED ${path}`;
+    const unclear = (path: string): string => `info SECRET_ADDRESS_UNCLEAR ${path}`;
+    const refusedAt = (index: number): string => `refused DRAFT_INVALID services.web.environment[${index}].value`;
 
-    it.each([REPO, "smtp://alerts@example.com:starttls?from=ops@example.com"])("refuses its entry with a check by hand, and makes no secret of it: %s", (value) => {
+    it.each([REPO, "smtp://alerts@example.com:starttls?from=ops@example.com"])("keeps its entry as written, asks for a check by hand, and the template check refuses the draft: %s", (value) => {
       const result = run(webWith({ REPO: value }));
       expect(result.ok).toBe(false);
-      expect(secretNotes(result)).toEqual([refused("services.web.environment.REPO")]);
-      expect(messagesOf(result, "SECRET_ADDRESS_REFUSED")[0]).toContain(CHECK_BY_HAND);
+      expect(secretNotes(result)).toEqual([unclear("services.web.environment.REPO")]);
+      expect(messagesOf(result, "SECRET_ADDRESS_UNCLEAR")[0]).toContain(CHECK_BY_HAND);
+      expect(refusalsOf(result)).toEqual([refusedAt(0)]);
+      expect(converted({ REPO: value })).toEqual([{ name: "REPO", value }]);
     });
 
-    it("looks for none of its text elsewhere: a value that repeats it is refused too, not cut", () => {
+    it("looks for none of its text elsewhere: a value that repeats it is kept as written too, and refused by the check", () => {
       const result = run(webWith({ REPO, NOTE: `see ${REPO}` }));
-      expect(secretNotes(result)).toEqual([refused("services.web.environment.REPO"), refused("services.web.environment.NOTE")]);
+      expect(secretNotes(result)).toEqual([unclear("services.web.environment.REPO"), unclear("services.web.environment.NOTE")]);
+      expect(refusalsOf(result)).toEqual([refusedAt(0), refusedAt(1)]);
     });
 
-    it("makes no secret of a variable whose default holds one, and keeps that default", () => {
+    it("makes a secret of a variable whose default holds one, as of any default the template check refuses: the default is not kept", () => {
       const environment = { A: `\${REPO:-${REPO}}`, B: "${REPO}" };
       const result = run(webWith(environment));
-      expect(secretNotes(result)).toEqual([refused("services.web.environment.A"), "info PARAMETER_FROM_VARIABLE services.web.environment.B"]);
-      expect(converted(environment)).toEqual([{ name: "B", value: "${repo}" }]);
+      expect(result.ok).toBe(true);
+      expect(secretNotes(result)).toEqual(["changed SECRET_GENERATED services.web.environment.A"]);
+      expect(JSON.stringify(result)).not.toContain("git@host");
+      expect(converted(environment)).toEqual([
+        { name: "A", secret: "repo" },
+        { name: "B", secret: "repo" },
+      ]);
     });
 
-    it("refuses a command item that holds one with the same note, and not as a secret", () => {
+    it("refuses a command item that holds one, as a command cannot carry a secret", () => {
       const result = run(web(`command: ["serve", "${REPO}"]`));
-      expect(refusalsOf(result)).toEqual(["refused SECRET_ADDRESS_REFUSED services.web.command[1]"]);
+      expect(refusalsOf(result)).toEqual(["refused COMMAND_SECRET_REFUSED services.web.command[1]"]);
+    });
+  });
+
+  describe("an address it cannot read one way only, in a value the template check stops at before its credentials", () => {
+    // The Docker socket is the check's first answer: the importer refuses the entry itself, and no draft is given.
+    const REPO = "ssh://git@host:repo?ref=a@b";
+    const SOCKET = "/var/run/docker.sock";
+
+    it("is what hidesUrlPassword says, and only then", () => {
+      expect(urlCredentials(REPO).some((found) => found.password === null)).toBe(true);
+      expect(hidesUrlPassword(REPO)).toBe(false);
+      expect(hidesUrlPassword(`${REPO} ${SOCKET}`)).toBe(true);
+      // An address the check lets through has none the importer would hide.
+      expect(hidesUrlPassword(`http://hooks:8443?to=ops@example.com ${SOCKET}`)).toBe(false);
+    });
+
+    it("refuses the entry of a variable whose default holds one", () => {
+      const result = run(webWith({ A: `\${REPO:-${REPO} ${SOCKET}}` }));
+      expect(result.ok).toBe(false);
+      expect(refusalsOf(result)).toEqual(["refused SECRET_ADDRESS_REFUSED services.web.environment.A"]);
       expect(messagesOf(result, "SECRET_ADDRESS_REFUSED")[0]).toContain(CHECK_BY_HAND);
+    });
+
+    it("refuses a command item whose variable default holds one", () => {
+      const result = run(web(`command: ["serve", "\${REPO:-${REPO} ${SOCKET}}"]`));
+      expect(refusalsOf(result)).toEqual(["refused SECRET_ADDRESS_REFUSED services.web.command[1]"]);
     });
   });
 
   it.each([
     ["under a name that looks like a secret's", "HOOK_TOKEN_URL", "http://hooks:8443?to=ops@example.com"],
-    ["whose '$' form cannot be read", "HOOK_URL", "http://hooks:8443?to=ops@example.com&r=${R:+x}"],
+    ["whose '$' form cannot be read", "HOOK_URL", "ssh://git@host:repo?ref=a@b&r=${R:+x}"],
   ])("looks for no password of an address it cannot read one way only, in a value replaced whole %s", (_title, name, value) => {
     const result = run(webWith({ NOTE: "port=8443?to=ops", [name]: value }));
     expect(environmentOf(result)).toEqual([
       { name: "NOTE", value: "port=8443?to=ops" },
       { name, secretParameter: name.toLowerCase() },
     ]);
+  });
+
+  it("treats an address the template check lets through as any other text: an unreadable '$' form drops the variable, and nothing is said of a password", () => {
+    const result = run(webWith({ NOTE: "port=8443?to=ops", HOOK_URL: "http://hooks:8443?to=ops@example.com&r=${R:+x}" }));
+    expect(environmentOf(result)).toEqual([{ name: "NOTE", value: "port=8443?to=ops" }]);
+    expect(secretNotes(result)).toEqual(["dropped ENV_VARIABLE_SYNTAX services.web.environment.HOOK_URL"]);
   });
 
   it("gives a value with no password the draft the importer gave it before the rule (f15fe65)", () => {
