@@ -32,6 +32,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatDate } from "@/lib/file-browser";
 
@@ -82,10 +83,10 @@ export function toAddSftpUserError(m: Messages, code: string): AddSftpUserError 
   };
 }
 
-async function readErrorCode(res: Response): Promise<string> {
+export async function readErrorCode(res: Response): Promise<string> {
   if (res.status === 502 || res.status === 504) return "OPERATION_AMBIGUOUS";
-  const json = (await res.json().catch(() => null)) as { error?: { code?: string } } | null;
-  return json?.error?.code ?? "";
+  const json = (await res.json().catch(() => null)) as { error?: { code?: string; details?: { reason?: string }[] } } | null;
+  return refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
 }
 
 type SftpDialog =

@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { SITE_FORM_FIELDS, SiteForm, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { useMessages } from "@/i18n/provider";
 
@@ -28,6 +29,8 @@ export function createErrorView(
   optionKeys: readonly string[] = [],
 ): { error: string | null; fieldErrors: Record<string, string>; refresh: boolean } {
   const view = { error: null, fieldErrors: {}, refresh: false };
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever else the refusal says.
+  if (refusalCode(code, details[0]?.reason) === CSRF_STALE_CODE) return { ...view, error: errorMessage(m, CSRF_STALE_CODE) };
   if (code === "DOMAIN_CONFLICT") return { ...view, fieldErrors: { domain: m.site.create.domainConflict } };
   // Someone else may have used the last place: reloading shows the usage and the full state.
   if (code === "QUOTA_EXCEEDED" && details[0]?.reason === SITE_LIMIT_REACHED_REASON) {

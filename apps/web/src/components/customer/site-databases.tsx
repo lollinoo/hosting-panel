@@ -35,6 +35,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 
@@ -119,12 +120,12 @@ async function requestJson<T>(url: string, init: RequestInit): Promise<DatabaseR
   try {
     const res = await fetch(url, init);
     const parsed = (await res.json().catch(() => null)) as
-      | { data?: T; error?: { code?: unknown } }
+      | { data?: T; error?: { code?: unknown; details?: { reason?: string }[] } }
       | null;
     if (!res.ok) {
       const code =
         parsed?.error && typeof parsed.error.code === "string"
-          ? parsed.error.code
+          ? refusalCode(parsed.error.code, parsed.error.details?.[0]?.reason)
           : res.status === 401
             ? "UNAUTHENTICATED"
             : "INTERNAL_ERROR";

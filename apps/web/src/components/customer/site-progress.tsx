@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { errorMessage, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 type Progress = Pick<OperationDto, "id" | "status" | "steps">;
@@ -80,7 +81,7 @@ export function SiteProgress({
       const body = await res.json().catch(() => null);
       if (res.status === 202 && body?.data?.operationId) {
         setOp({ id: body.data.operationId, status: "accepted", steps: [] });
-      } else setError(errorMessage(m, body?.error?.code ?? ""));
+      } else setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
     } catch {
       setError(m.errors.generic);
     } finally {
