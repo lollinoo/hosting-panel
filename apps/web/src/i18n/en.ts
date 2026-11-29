@@ -3111,6 +3111,7 @@ x-hp-ingress:
       "Your account isn't ready yet. Contact your administrator to finish setting it up.",
     PASSWORD_CHANGE_REQUIRED: "Choose a new password to go on: reload the page.",
     PERMISSION_DENIED: "You don't have permission to do this. Ask your administrator.",
+    csrfStale: "This page is out of date after a new sign-in. Reload it to continue.",
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",

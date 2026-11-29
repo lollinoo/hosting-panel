@@ -3139,6 +3139,7 @@ x-hp-ingress:
       "Il tuo account non è ancora pronto. Contatta il tuo amministratore per completare la configurazione.",
     PASSWORD_CHANGE_REQUIRED: "Per continuare scegli una nuova password: ricarica la pagina.",
     PERMISSION_DENIED: "Non hai i permessi per questa operazione. Chiedi al tuo amministratore.",
+    csrfStale: "Questa pagina non è più aggiornata dopo un nuovo accesso. Ricaricala per continuare.",
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
