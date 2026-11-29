@@ -11,6 +11,7 @@ import {
   type AppStackLinkConnectionDto,
   type AppStackLinkDto,
   type AppStackLinksDto,
+  type AppStackStatus,
   type CreateAppStackLinkInput,
   type PermissionKey,
 } from "@hosting-panel/contracts";
@@ -57,7 +58,7 @@ export const LINK_CANDIDATES_LIMIT = 500;
  */
 export const LINK_ANSWER_WAIT_MS = 5_000;
 /** A database in one of these cannot take a new link. */
-const NOT_OFFERED = new Set<string>(["deleting", "delete_failed"]);
+const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
 
 /** What the caller may do with one application: the policy engine's answer for that application, grants and denials included. */
 export type MayOnApplication = (permission: PermissionKey, stackId: string) => boolean;
@@ -279,7 +280,7 @@ export class AppStackLinksService {
           eq(appStacks.organizationId, stack.organizationId),
           isNull(appStacks.deletedAt),
           eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
-          not(inArray(appStacks.status, [...NOT_OFFERED])),
+          not(inArray(appStacks.status, NOT_OFFERED)),
           not(inArray(appStacks.id, [...linked])),
         ),
       )
