@@ -195,6 +195,31 @@ function bracketed(text: string, open: number): string {
   throw new Error("unbalanced brackets");
 }
 
+/**
+ * Whether the arguments of a helper call hold a `body:` check that runs for every method of the route: a property of
+ * the options object that is an argument of its own. A check inside a conditional spread (`...(m === "PATCH" ? { body } : {})`)
+ * or behind a method test (`m === "PATCH" ? { body } : {}`) leaves the other methods forwarding anything, so it does not
+ * count. A method test inside the check itself (`body: (b) => m === "PATCH" ? schema.safeParse(b).success : emptyBody(b)`)
+ * is a check for each method and does.
+ */
+function bodyChecked(args: string): boolean {
+  const open: { char: string; argument: boolean }[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const c = args[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; i < args.length && args[i] !== c; i += 1) if (args[i] === "\\") i += 1;
+    } else if ("([{".includes(c)) {
+      const before = args.slice(0, i).trimEnd().slice(-1);
+      open.push({ char: c, argument: open.length === 0 && (before === "" || before === ",") });
+    } else if (")]}".includes(c)) {
+      open.pop();
+    } else if (open.length === 1 && open[0]!.char === "{" && open[0]!.argument && !/[\w$.]/.test(args[i - 1] ?? "")) {
+      if (/^body\s*:(?!\s*undefined\b)/.test(args.slice(i))) return true;
+    }
+  }
+  return false;
+}
+
 /** "<route file under app/api> <METHOD>" for every mutating helper call, and whether the call carries a `body:` check. */
 function mutatingCalls(): { entry: string; checked: boolean }[] {
   const calls: { entry: string; checked: boolean }[] = [];
@@ -207,7 +232,7 @@ function mutatingCalls(): { entry: string; checked: boolean }[] {
       if (literal === "GET") continue;
       // A method passed on by a local function: every mutating verb the file names is meant.
       const methods = literal ? [literal] : [...new Set([...c.matchAll(/"(POST|PUT|PATCH|DELETE)"/g)].map((x) => x[1]!))];
-      const checked = /\bbody\s*:\s*(?!undefined\b)/.test(args);
+      const checked = bodyChecked(args);
       for (const method of methods) calls.push({ entry: `${name} ${method}`, checked });
     }
   }
@@ -298,6 +323,21 @@ describe("M6 web guards: every BFF route that forwards a mutating call checks it
   it("a route with a mutating call and no `body:` check is in the frozen list, and the list holds nothing else", () => {
     expect(without(unchecked, BODY_UNCHECKED), "give these routes a `body:` check (a schema of @hosting-panel/contracts, or emptyBody)").toEqual([]);
     expect(without(BODY_UNCHECKED, unchecked), "these routes check their body now: delete them from BODY_UNCHECKED").toEqual([]);
+  });
+
+  it("a `body:` check counts only when every method of the route runs it: a conditional spread or a method test around it does not", () => {
+    const call = (options: string) => `req, "v1/admin/things/1", method, undefined, ${options}`;
+    // Checks for every method.
+    expect(bodyChecked(call("{ timeoutMs: 20_000, body: emptyBody }"))).toBe(true);
+    expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b).success : emptyBody(b)) }'))).toBe(true);
+    expect(bodyChecked('req, { path, method: "POST", body: emptyBody }')).toBe(true);
+    // A check for the PATCH only: the DELETE of the same route forwards any body.
+    expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b).success } : {}) }'))).toBe(false);
+    expect(bodyChecked(call('method === "PATCH" ? { body: emptyBody } : {}'))).toBe(false);
+    // No check at all.
+    expect(bodyChecked(call("{ timeoutMs: 20_000 }"))).toBe(false);
+    expect(bodyChecked(call("{ body: undefined }"))).toBe(false);
+    expect(bodyChecked(call('{ headers: { body: "x" } }'))).toBe(false);
   });
 });
 

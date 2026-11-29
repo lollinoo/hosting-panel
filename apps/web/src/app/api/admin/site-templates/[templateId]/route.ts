@@ -1,4 +1,5 @@
 import { UpdateSiteTemplateInputSchema } from "@hosting-panel/contracts";
+import { emptyBody } from "@/lib/bff-body";
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
@@ -10,7 +11,8 @@ async function forward(req: Request, context: Ctx, method: "PATCH" | "DELETE") {
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/site-templates/${templateId}`, method, undefined, {
     timeoutMs: 20_000,
-    ...(method === "PATCH" ? { body: (b: unknown) => UpdateSiteTemplateInputSchema.safeParse(b).success } : {}),
+    // The archive takes no body; the page sends none.
+    body: (b: unknown) => (method === "PATCH" ? UpdateSiteTemplateInputSchema.safeParse(b).success : emptyBody(b)),
   });
 }
 

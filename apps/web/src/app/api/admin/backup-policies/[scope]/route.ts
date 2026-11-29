@@ -16,7 +16,8 @@ async function forward(req: Request, context: Ctx, method: "GET" | "PATCH") {
   const schema = scope === "default" ? UpdateDefaultSiteBackupPolicyInputSchema : UpdatePanelBackupPolicyInputSchema;
   return forwardToUpstream(req, `v1/admin/backup-policies/${scope}`, method, undefined, {
     timeoutMs: 20_000,
-    ...(method === "PATCH" ? { body: (b: unknown) => schema.safeParse(b).success } : {}),
+    // A GET never reads the body, so the check runs for the PATCH only.
+    body: (b: unknown) => schema.safeParse(b).success,
   });
 }
 
