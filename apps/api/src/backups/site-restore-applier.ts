@@ -638,6 +638,8 @@ export class SiteRestoreApplier {
       .limit(1);
     // A succeeded restore step already wrote it.
     if (!site || !writer || restoreStep?.status === "succeeded") return null;
+    // The job may pull its image first and outlive the lease the last poll left (issue #238).
+    await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
     try {
       const serviceInstanceId =
         ctx?.serviceInstanceId ??
@@ -666,6 +668,14 @@ export class SiteRestoreApplier {
     } catch (err) {
       // R104: an unknown outcome is left to recovery, which runs the job again.
       if (isAmbiguousError(err)) throw err;
+      // The executor refuses a site job while one of the same kind runs, and the restore holds the site: that is this
+      // job, sent again while the first send still runs (issue #238).
+      if (extractKnownErrorCode(err) === "RESOURCE_LOCKED") {
+        throw new ControlPlaneError(
+          "OPERATION_AMBIGUOUS",
+          "Restore outcome is unknown; recovery will settle job state.",
+        );
+      }
       return new ControlPlaneError(extractKnownErrorCode(err) ?? "INTERNAL_ERROR", RESTORE_FAILED_MSG);
     }
   }

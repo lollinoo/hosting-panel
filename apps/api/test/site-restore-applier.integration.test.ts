@@ -1218,6 +1218,85 @@ describe("site restore and download applier (M3b)", () => {
     expect(sim.jobs[0]?.resolvedSecrets).toEqual({ HP_DB_PASSWORD: MOVED_PW });
   });
 
+  // Issue #238: the executor refuses a second job of the same site and kind while one runs. For the password job that
+  // is the answer to an earlier send of the same job, not a failure of this one.
+  const alreadyRunning = () => Object.assign(new Error("Site job already running"), { code: "RESOURCE_LOCKED" });
+
+  it("a database password job refused as already running is left to recovery, which settles the restore from the job's result (#238)", async () => {
+    await giveNewDatabasePassword();
+    const { backupId } = await seedSucceededBackup();
+    const { operationId } = await enqueueRestore(backupId);
+    let sends = 0;
+    sim.onJob = async (req) => {
+      if (req.kind !== "wordpress.settle") return;
+      sends += 1;
+      if (sends === 1) throw alreadyRunning();
+    };
+
+    expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]).toMatchObject({
+      status: "unknown",
+      errorCode: "OPERATION_AMBIGUOUS",
+    });
+    const [pending] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(pending?.restoreStatus).toBe("running");
+    expect(pending?.restoreProblem).toBeNull();
+    expect(kinds()).toEqual(["wordpress.settle"]);
+
+    // The next pass sends it again once the first one has ended: it answers, the restore succeeds and the address job runs.
+    expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+    expect(kinds()).toEqual(["wordpress.settle", "wordpress.settle", "wordpress.set-url"]);
+    const [settled] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(settled?.restoreStatus).toBe("succeeded");
+    expect(settled?.restoreProblem).toBeNull();
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]?.status).toBe("succeeded");
+  });
+
+  it("holds SITE_STEP_LEASE_MS during the database password job so recovery does not send it again or free the site lock (#238)", async () => {
+    await giveNewDatabasePassword();
+    applier.leaseMs = 80;
+    applier.pollMs = 10;
+    const { backupId } = await seedSucceededBackup();
+    const { operationId } = await enqueueRestore(backupId);
+
+    let sends = 0;
+    let releaseFirstSend!: () => void;
+    const firstSendEntered = new Promise<void>((resolve) => {
+      const gate = new Promise<void>((release) => {
+        releaseFirstSend = release;
+      });
+      sim.onJob = async (req) => {
+        if (req.kind !== "wordpress.settle") return;
+        sends += 1;
+        if (sends === 1) {
+          resolve();
+          await gate;
+        } else {
+          throw alreadyRunning();
+        }
+      };
+    });
+
+    const runPromise = app.outboxWorker.processPendingOnce();
+    try {
+      await firstSendEntered;
+      // Longer than the short lease of the restore, while the job still runs.
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      const midRecovery = await app.outboxWorker.recoverUnknownOperations();
+      expect(midRecovery.markedUnknown).toBe(0);
+      expect(kinds().filter((k) => k === "wordpress.settle")).toHaveLength(1);
+    } finally {
+      releaseFirstSend();
+      await runPromise.catch(() => undefined);
+    }
+
+    expect(await runPromise).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
+    expect(kinds()).toEqual(["wordpress.settle", "wordpress.set-url"]);
+    const [row] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(row?.restoreStatus).toBe("succeeded");
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]?.status).toBe("succeeded");
+  });
+
   it("a site type without the database password job runs nothing for it at a restore (C1)", async () => {
     const config = app.nestApp.get<ControlPlaneRuntimeConfig>(CONTROL_PLANE_CONFIG_TOKEN);
     const restorer = new SiteRestoreApplier(applier, dbClient, sim, config, () => ({
