@@ -22,7 +22,7 @@ export function AppStackComponents({ components, m, locale }: { components: Comp
             </div>
             <p className="text-muted-foreground">
               {c.healthObservedAt ? (
-                <LocalTime iso={c.healthObservedAt} locale={locale} template={t.lastCheck} />
+                <LocalTime iso={c.healthObservedAt} locale={locale} sentence={t.lastCheck} />
               ) : (
                 t.neverChecked
               )}

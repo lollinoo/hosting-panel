@@ -75,7 +75,7 @@ describe("LocalTime", () => {
   });
 
   it("puts the time inside a sentence that stays within the same element", () => {
-    const { out } = callHooks(LocalTime, { iso: NOW, locale: "en" as const, template: "Last check: {time}", zone: "Europe/Rome" }, false);
+    const { out } = callHooks(LocalTime, { iso: NOW, locale: "en" as const, sentence: "Last check: {time}", zone: "Europe/Rome" }, false);
     expect(text(out)).toBe(`<time dateTime="${NOW}">Last check: Nov 22, 2026, 10:00 AM UTC</time>`);
   });
 

@@ -42,10 +42,10 @@ export function useTimeText(locale: Locale, zone?: string): (iso: string) => str
 }
 
 /**
- * `template` holds `{time}`: the text around the time stays inside the same <time> element.
+ * `sentence` holds `{time}`: the text around the time stays inside the same <time> element.
  * `zone` replaces the reader's zone (tests and fixed-zone callers).
  */
-export function LocalTime({ iso, locale, template, zone }: { iso: string; locale: Locale; template?: string; zone?: string }) {
+export function LocalTime({ iso, locale, sentence, zone }: { iso: string; locale: Locale; sentence?: string; zone?: string }) {
   const text = useTimeText(locale, zone)(iso);
-  return <time dateTime={iso}>{template === undefined ? text : template.replace("{time}", text)}</time>;
+  return <time dateTime={iso}>{sentence === undefined ? text : sentence.replace("{time}", text)}</time>;
 }
