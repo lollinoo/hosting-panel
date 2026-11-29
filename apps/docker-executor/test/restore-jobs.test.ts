@@ -62,6 +62,7 @@ import {
   buildRestoreGateScript,
   buildRestoreFilesContainerPayload,
   buildRestoreCleanupContainerPayload,
+  buildRestoreDropContainerPayload,
   buildRestoreFinishContainerPayload,
   buildRestorePrepareContainerPayload,
   buildRestoreSwitchContainerPayload,
@@ -534,6 +535,38 @@ describe("restore-jobs container payload builders", () => {
     expect(arm("cleanup")).not.toContain("gate_off");
     expect(arm("cleanup").split("\n").slice(2)).toEqual(finish.slice(1));
     expect(buildRestoreFinishContainerPayload(input).payload.Env).toContain("HP_STEP=finish");
+  });
+
+  it("builds the drop of a deleted site's restore schemas with no volume, no gate and no file step (#261)", () => {
+    const spec = buildRestoreDropContainerPayload({
+      siteType: WP,
+      jobId: JOB_ID,
+      siteId: SITE_ID,
+      sharedDbNetworkName: SHARED_DB_NET,
+      secretBinds: DB_SECRET_BINDS,
+      secretFileEnv: DB_SECRET_ENV,
+    });
+    expect(spec.containerName).toBe(`hp_bk_${JOB_ID}_rs_drop`);
+    // Docker creates a named volume a container names: with the site gone, the drop must name none.
+    expect(spec.payload.HostConfig.Binds).toEqual([...DB_SECRET_BINDS]);
+    expect(spec.payload.Env).toContain("HP_STEP=drop");
+    expect(spec.payload.Env.some((e) => e.startsWith("HP_PREFIX="))).toBe(false);
+    expect(spec.payload.Cmd).toEqual(["sh", "-c", RESTORE_DB_SCRIPT]);
+    assertHardenedContainer(spec);
+
+    const arm = new RegExp("\\ndrop\\)\\n[\\s\\S]*?;;").exec(RESTORE_DB_SCRIPT)![0];
+    expect(arm).toContain("drop_temp_schemas");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain("rm -rf");
+  });
+
+  it("reads a restore note that says its site was deleted, and nothing else new (#261)", async () => {
+    const { RestoreNoteSchema } = await import("../src/restore-jobs.js");
+    const note = { v: 1, jobId: JOB_ID, siteId: SITE_ID, serviceInstanceId: SERVICE_ID, stage: "switched", state: "succeeded" };
+    expect(RestoreNoteSchema.parse({ ...note, siteDeleted: true })).toMatchObject({ siteDeleted: true });
+    expect(RestoreNoteSchema.parse(note).siteDeleted).toBeUndefined();
+    expect(RestoreNoteSchema.safeParse({ ...note, siteDeleted: false }).success).toBe(false);
+    expect(RestoreNoteSchema.safeParse({ ...note, other: 1 }).success).toBe(false);
   });
 
   it("calls a switched note with state succeeded a note whose gate is off (#260)", () => {

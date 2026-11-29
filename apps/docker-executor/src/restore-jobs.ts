@@ -496,6 +496,11 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   // The clean-up alone, for a note whose gate is already off: the gate now belongs to whoever holds it, never to this job.
   "cleanup)",
   ...cleanupBody,
+  // The schemas alone, for a site that is being deleted: its volumes are going, and a container that named one that is
+  // gone would have Docker create it, so this step mounts none.
+  "drop)",
+  "  wait_db",
+  `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED} ;;`,
   "*) exit 1 ;;",
   "esac",
   ].join("\n");
@@ -595,6 +600,9 @@ export const RestoreNoteSchema = z
     endedAt: z.string().datetime().optional(),
     // Set before this job creates the site files volume; it is removed again only while this flag is on.
     createdVolume: z.literal(true).optional(),
+    // Set when the site was deleted while this note still named schemas to drop; the next start drops them and removes
+    // the note. An executor rolled back to a release without the field cannot read such a note.
+    siteDeleted: z.literal(true).optional(),
   })
   .strict()
   .superRefine((note, ctx) => {
@@ -701,7 +709,7 @@ function assertExecutorUser(executorUser: string): string {
 }
 
 function buildRestoreDbStepPayload(input: {
-  readonly step: "prepare" | "switch" | "undo" | "finish" | "cleanup";
+  readonly step: "prepare" | "switch" | "undo" | "finish" | "cleanup" | "drop";
   readonly suffix: string;
   readonly jobId: string;
   readonly siteId: string;
@@ -709,24 +717,30 @@ function buildRestoreDbStepPayload(input: {
   readonly sharedDbNetworkName: string;
   readonly secretBinds: readonly string[];
   readonly secretFileEnv: readonly string[];
-} & ({ readonly stagingVolumeName: string } | { readonly serviceInstanceId: string })): BackupContainerSpec {
+} & (
+  | { readonly stagingVolumeName: string }
+  | { readonly serviceInstanceId: string }
+  | { readonly noVolume: true }
+)): BackupContainerSpec {
   const t = input.siteType;
   const script = buildRestoreDbScript(t);
   const { jobId, hexId } = assertRestoreJobId(input.jobId);
   const siteId = assertSafeIdentifier(input.siteId, "siteId");
   assertDbOnlySecrets(input.secretBinds, input.secretFileEnv);
 
-  // C2: the staging volume, or the site volume (finish, cleanup), never both.
+  // C2: the staging volume, or the site volume (finish, cleanup), never both; the drop mounts neither.
   const volume =
-    "stagingVolumeName" in input
-      ? `${assertSafeIdentifier(input.stagingVolumeName, "stagingVolumeName")}:/var/tmp`
-      : `${getManagedVolumeName(assertSafeIdentifier(input.serviceInstanceId, "serviceInstanceId"), t.def.files.volumeSuffix)}:${t.def.files.mountPath}`;
-  const binds = [volume, ...input.secretBinds];
+    "noVolume" in input
+      ? null
+      : "stagingVolumeName" in input
+        ? `${assertSafeIdentifier(input.stagingVolumeName, "stagingVolumeName")}:/var/tmp`
+        : `${getManagedVolumeName(assertSafeIdentifier(input.serviceInstanceId, "serviceInstanceId"), t.def.files.volumeSuffix)}:${t.def.files.mountPath}`;
+  const binds = [...(volume === null ? [] : [volume]), ...input.secretBinds];
 
   const env = [
     `HP_STEP=${input.step}`,
     `HP_H=${hexId}`,
-    ...(input.step !== "finish" && input.step !== "cleanup" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
+    ...(input.step !== "finish" && input.step !== "cleanup" && input.step !== "drop" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
     `HP_LOCK_S=${String(BACKUP_RESTORE_LOCK_WAIT_S)}`,
     ...input.secretFileEnv,
   ];
@@ -946,6 +960,32 @@ export function buildRestoreCleanupContainerPayload(input: {
     step: "cleanup",
     suffix: "rs_finish",
     ...input,
+  });
+}
+
+/**
+ * Builds the MariaDB `_rs_drop` container that drops the temporary schemas of one restore and nothing else. It mounts
+ * no volume: the site it serves may be gone (a deleted site's restore note), and a missing volume it named would be
+ * created by Docker.
+ */
+export function buildRestoreDropContainerPayload(input: {
+  readonly jobId: string;
+  readonly siteId: string;
+  readonly siteType: ExecutorSiteType;
+  readonly sharedDbNetworkName: string;
+  readonly secretBinds: readonly string[];
+  readonly secretFileEnv: readonly string[];
+}): BackupContainerSpec {
+  return buildRestoreDbStepPayload({
+    step: "drop",
+    suffix: "rs_drop",
+    jobId: input.jobId,
+    siteId: input.siteId,
+    siteType: input.siteType,
+    sharedDbNetworkName: input.sharedDbNetworkName,
+    secretBinds: input.secretBinds,
+    secretFileEnv: input.secretFileEnv,
+    noVolume: true,
   });
 }
 

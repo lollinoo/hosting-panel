@@ -113,6 +113,7 @@ type RestoreStageSuffix =
   | "rs_switch"
   | "rs_files"
   | "rs_finish"
+  | "rs_drop"
   | "rs_undo_files"
   | "rs_undo_db"
   | "zip"
@@ -149,6 +150,7 @@ function suffixForName(name: string): RestoreStageSuffix {
     "rs_switch",
     "rs_files",
     "rs_finish",
+    "rs_drop",
     "zip",
     "repo",
     "dump",
@@ -2099,6 +2101,83 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     expect(await readdir(ctx.archivesDir)).toContain(`${jArch2}.zip`);
   });
 
+  it("forgetSite drops the temporary schemas of a restore whose gate is off in a container with no volume, then removes its note (#261)", async () => {
+    const gateOff = jobHex(440);
+    const other = jobHex(441);
+    const ctx = await setupRestoreRunner();
+    const gateOffNote = (jobId: string, siteId: string): RestoreNote => ({
+      v: 1,
+      jobId,
+      siteId,
+      serviceInstanceId: `svc_${siteId}`,
+      stage: "switched",
+      state: "succeeded",
+    });
+    await writeRestoreNote(ctx.restoresDir, gateOffNote(gateOff, "site1"));
+    await writeRestoreNote(ctx.restoresDir, gateOffNote(other, "site2"));
+
+    await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+
+    // One drop container, mounting no volume (the site's volume is not there to name, and Docker would create it).
+    expect(ctx.harness.createdSequence).toEqual([`hp_bk_${gateOff}_rs_drop`]);
+    const spec = ctx.harness.containerPayloads.get(`hp_bk_${gateOff}_rs_drop`) as { Env: string[]; HostConfig: { Binds: string[] } };
+    expect(spec.Env).toContain("HP_STEP=drop");
+    expect(spec.HostConfig.Binds.length).toBeGreaterThan(0);
+    expect(spec.HostConfig.Binds.every((b) => b.startsWith(ctx.secretsRootDir))).toBe(true);
+    expect(ctx.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
+    const arm = stepArm(stepOf(ctx.harness, `hp_bk_${gateOff}_rs_drop`).script, "drop");
+    expect(arm).toContain("drop_temp_schemas || exit 97");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain("rm -rf");
+    expect(await readRestoreNote(ctx.restoresDir, gateOff)).toBeNull();
+    expect(await readRestoreNote(ctx.restoresDir, other)).not.toBeNull();
+    ctx.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite keeps the note of a restore whose schemas it could not drop, goes on, and the next start drops them (#261)", async () => {
+    const jid = jobHex(442);
+    const first = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } } });
+    await writeRestoreNote(first.restoresDir, {
+      v: 1,
+      jobId: jid,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(first.runner.forgetSite("site1")).resolves.toBeUndefined();
+    expect(first.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(await readRestoreNote(first.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded", siteDeleted: true });
+    // Nothing holds the site any more: the delete is not refused for the note.
+    expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+
+    // The next start with the database still away keeps it, and logs the job and the exit code only.
+    const second = await setupRestoreRunner({
+      tmpDir: first.tmpDir,
+      keyContent: null,
+      dbRootContent: null,
+      harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_DB_UNREACHABLE } } },
+    });
+    await second.runner.settleRestores();
+    expect(second.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(await readRestoreNote(second.restoresDir, jid)).toMatchObject({ stage: "switched", siteDeleted: true });
+    const logged = errSpy.mock.calls.flat().map(String).join("\n");
+    expect(logged).toContain("restore_cleanup_retry_failed");
+    expect(logged).toContain(jid);
+    expect(logged).toContain(`"exitCode":${RESTORE_EXIT_DB_UNREACHABLE}`);
+    expect(logged).not.toContain(GOOD_SNAPSHOT_ID);
+    errSpy.mockRestore();
+
+    // Then it runs only the drop (never the finish, which would name the site volume Docker creates when it is missing).
+    const third = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+    await third.runner.settleRestores();
+    expect(third.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(third.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
+    expect(await readRestoreNote(third.restoresDir, jid)).toBeNull();
+    third.harness.assertCp01AndNoLeaks();
+  });
+
   it("maps RESTORE_EXIT_INVALID_OBJECT_NAME in prepare and switch and logs only allowlisted objectKind and database", async () => {
     const dbPrefix = siteDatabasePrefix("site1");
     const validDb = `${dbPrefix}_shop`;
@@ -2647,6 +2726,19 @@ describe("BackupRunner siteIdle", () => {
     await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
     expect(await readRestoreNote(ctx.restoresDir, jobHex(421))).toBeNull();
     expect(await readRestoreNote(ctx.restoresDir, jobHex(420))).not.toBeNull();
+  });
+
+  it("answers null for a note whose gate is off, and still restore for the other switched notes (#261)", async () => {
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, { ...note(jobHex(430), "site1", "switched"), state: "succeeded" });
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: null });
+    // A gate-off note next to an unsettled one of the same site: the unsettled one still holds the site.
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(431), "site1", "switched"));
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: "restore" });
+    // Only a switched note with state succeeded says the gate is off.
+    await writeRestoreNote(ctx.restoresDir, { ...note(jobHex(432), "site2", "switch"), state: "succeeded" });
+    expect(await idle(ctx.runner, "site2")).toEqual({ busy: "restore" });
+    expect(ctx.harness.requests).toEqual([]);
   });
 
   it("refuses an unsafe site id", async () => {
