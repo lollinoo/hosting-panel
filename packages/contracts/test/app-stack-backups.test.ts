@@ -176,6 +176,19 @@ describe("application backups: executor requests", () => {
     expect(ok({ ...forget, organizationId: "org_1" })).toBe(false);
   });
 
+  it("a forget names the copies that lost their snapshot id by the job that made them, never by a path or a tag of its own", () => {
+    const jobIds = [OP, `${OP}-t2`];
+    expect(ok({ ...forget, jobIds })).toBe(true);
+    expect(ok({ ...forget, snapshotIds: undefined, jobIds })).toBe(true);
+    expect(ok({ ...forget, snapshotIds: [], jobIds })).toBe(false);
+    expect(ok({ ...forget, snapshotIds: undefined, jobIds: undefined })).toBe(false);
+    for (const bad of [[], [`${OP}-apply`], [`${OP}-forget`], [`${OP}-forget-t2`], [`${OP}-t3`], ["latest"], [`${OP}; rm -rf /`], [OP, OP]]) {
+      expect(ok({ ...forget, jobIds: bad }), JSON.stringify(bad)).toBe(false);
+    }
+    expect(ok({ ...forget, jobIds: Array.from({ length: 101 }, (_, i) => `op_${i.toString(16).padStart(32, "0")}`) })).toBe(false);
+    expect(ok({ ...forget, jobIds, tag: "x" })).toBe(false);
+  });
+
   it("the job id pattern gains only the apply suffix", () => {
     expect(BACKUP_JOB_ID_PATTERN.test(`${OP}-apply`)).toBe(true);
     for (const id of [`${OP}-restore`, `${OP}-archive`, `${OP}-apply-t2`, `${OP}-applyx`, `${OP}-t2-apply`]) {

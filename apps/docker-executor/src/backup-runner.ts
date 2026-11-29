@@ -90,6 +90,7 @@ import {
   appStackBackupJobAwake,
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
+  buildAppStackJobSnapshotsContainerPayload,
   buildAppStackPartialSnapshotDropContainerPayload,
   buildAppStackRepoContainerPayload,
   buildAppStackRestoreContainerPayload,
@@ -112,7 +113,7 @@ import {
   buildPanelRepoContainerPayload,
   buildPanelUploadContainerPayload,
 } from "./panel-jobs.js";
-import { demuxDockerLogStream } from "./docker-logs.js";
+import { demuxDockerLogStream, readJobStdout } from "./docker-logs.js";
 import {
   guardLocalTarget,
   initLocalTarget,
@@ -288,6 +289,35 @@ interface RestoreIds {
 /** The note's siteType field: absent for the legacy type (R205 2.3). */
 const noteSiteType = (key: string | undefined): { readonly siteType?: string } =>
   key === undefined || key === LEGACY_SITE_TYPE ? {} : { siteType: key };
+
+/** What one `restic snapshots --json` of a single tag may print: it holds one snapshot, a few hundred bytes. */
+const APP_STACK_SNAPSHOT_LISTING_MAX_BYTES = 256 * 1024;
+const APP_STACK_FORGET_MAX_SNAPSHOTS = 100;
+const LISTED_SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * The ids `restic snapshots --tag <tag> --json` printed, or null when the answer cannot be trusted: anything that is not
+ * a plain list of snapshots, each with a full id and the tag asked for, is refused whole, so an id the tag did not select
+ * is never forgotten.
+ */
+function parseTaggedSnapshotIds(stdout: string, tag: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const found: string[] = [];
+  for (const entry of parsed as unknown[]) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { id, tags } = entry as { id?: unknown; tags?: unknown };
+    if (typeof id !== "string" || !LISTED_SNAPSHOT_ID_PATTERN.test(id)) return null;
+    if (!Array.isArray(tags) || !tags.includes(tag)) return null;
+    found.push(id);
+  }
+  return found;
+}
 
 const cloneJobStatus = (status: BackupJobStatus): BackupJobStatus => {
   const cloned: BackupJobStatus = {
@@ -606,12 +636,24 @@ export class BackupRunner {
       .join("\n");
   }
 
+  /** Every byte a finished container wrote to stdout, unlike the tail above; "" when it is unreadable or past `ceiling`. */
+  private async readWholeStdout(containerRef: string, ceiling: number): Promise<string> {
+    const res = await this.callDocker(
+      "GET",
+      `/containers/${encodeURIComponent(containerRef)}/logs?stdout=1&stderr=0`,
+    );
+    if (res.statusCode !== 200) return "";
+    return readJobStdout(res.body, ceiling) ?? "";
+  }
+
   private async runContainer(
     spec: BackupContainerSpec,
     createdRefs: string[],
     timeoutMs: number,
     options?: {
       readonly captureStdout?: boolean;
+      /** Reads the whole stdout, never a tail of it: "" when it is longer than this many bytes. */
+      readonly wholeStdoutUpTo?: number;
       readonly captureStderr?: boolean;
       readonly signal?: AbortSignal;
     },
@@ -697,9 +739,12 @@ export class BackupRunner {
         throw new ExecutorCodedError("Invalid backup container exit code", "DOCKER_ENGINE_UNAVAILABLE");
       }
 
-      const stdout = options?.captureStdout
-        ? await this.readContainerLogStream(containerRef, "stdout", 20)
-        : "";
+      const stdout =
+        options?.wholeStdoutUpTo !== undefined
+          ? await this.readWholeStdout(containerRef, options.wholeStdoutUpTo)
+          : options?.captureStdout
+            ? await this.readContainerLogStream(containerRef, "stdout", 20)
+            : "";
       const stderr =
         options?.captureStderr && exitCode !== 0
           ? await this.readContainerLogStream(containerRef, "stderr", 50)
@@ -2741,8 +2786,29 @@ export class BackupRunner {
       const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
       if (repoProblem !== null) return appStackJobFailed(repoProblem);
 
+      // A copy that never recorded its snapshot id is found by the tag of its job; nothing else selects a snapshot.
+      const snapshotIds = [...new Set(req.snapshotIds ?? [])];
+      for (const [index, copyJobId] of (req.jobIds ?? []).entries()) {
+        const listing = await this.runContainer(
+          buildAppStackJobSnapshotsContainerPayload({ ...base, copyJobId, index }),
+          ctx.createdRefs,
+          BACKUP_REPO_STEP_TIMEOUT_MS,
+          { captureStderr: true, wholeStdoutUpTo: APP_STACK_SNAPSHOT_LISTING_MAX_BYTES },
+        );
+        if (listing.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        const listingProblem = classifyResticExitCode(listing.exitCode, listing.stderr, repo.kind);
+        if (listingProblem !== null) return appStackJobFailed(listingProblem);
+        const found = parseTaggedSnapshotIds(listing.stdout, copyJobId);
+        if (found === null) return appStackJobFailed("other");
+        for (const id of found) if (!snapshotIds.includes(id)) snapshotIds.push(id);
+      }
+      // No job made a snapshot: the copies were never written, and there is nothing to remove.
+      if (snapshotIds.length === 0) return APP_STACK_JOB_DONE;
+      // A removal takes a bounded list; a longer one fails whole, so the rows stay and no copy is reported removed.
+      if (snapshotIds.length > APP_STACK_FORGET_MAX_SNAPSHOTS) return appStackJobFailed("other");
+
       const forget = await this.runContainer(
-        buildAppStackForgetContainerPayload({ ...base, snapshotIds: req.snapshotIds }),
+        buildAppStackForgetContainerPayload({ ...base, snapshotIds }),
         ctx.createdRefs,
         BACKUP_FORGET_TIMEOUT_MS,
         { captureStderr: true },

@@ -2,6 +2,7 @@ import {
   APP_STACK_KEY_PATTERN,
   APP_STACK_RESTORE_JOB_ID_PATTERN,
   APP_TEMPLATE_LIMITS,
+  BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_JOB_ID_PATTERN,
 } from "@hosting-panel/contracts";
 import { appStackVolumeName } from "./app-stacks/names.js";
@@ -36,6 +37,8 @@ export const APP_STACK_BACKUP_OF_LABEL = "io.hostingpanel.app_backup_of" as cons
 export const APP_STACK_REST_STATES: ReadonlySet<string> = new Set(["created", "exited", "dead"]);
 const SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_FORGET_SNAPSHOTS = 100;
+/** One listing container per job id, and a forget names at most this many job ids. */
+const MAX_LISTED_JOBS = 100;
 
 type WithCapabilities = BackupContainerSpec & {
   readonly payload: { readonly HostConfig: { readonly CapAdd: readonly string[] } };
@@ -52,6 +55,13 @@ interface JobIds {
 function assertJobId(jobId: string): string {
   if (typeof jobId !== "string" || !BACKUP_JOB_ID_PATTERN.test(jobId)) {
     throw new ExecutorCodedError("Invalid backup jobId", "VALIDATION_ERROR");
+  }
+  return jobId;
+}
+
+function assertCopyJobId(jobId: string): string {
+  if (typeof jobId !== "string" || !BACKUP_COPY_JOB_ID_PATTERN.test(jobId)) {
+    throw new ExecutorCodedError("Invalid backup copy jobId", "VALIDATION_ERROR");
   }
   return jobId;
 }
@@ -275,6 +285,31 @@ export function buildAppStackForgetContainerPayload(
       labels: buildAppStackJobLabels(stackId, jobId),
       user: APP_STACK_JOB_USER,
       cmd: [...input.repo.resticOptions, "forget", "--prune", ...input.snapshotIds.map(assertSnapshotId)],
+    }),
+  };
+}
+
+/**
+ * Lists the snapshots one copy's job tagged (`restic backup --tag <jobId>`), for a copy that never recorded the id of its
+ * snapshot. One tag a call: several `--tag` flags would select the union, and a list in one flag the intersection.
+ */
+export function buildAppStackJobSnapshotsContainerPayload(
+  input: JobIds & { readonly copyJobId: string; readonly index: number },
+): BackupContainerSpec {
+  const { jobId, stackId } = ids(input);
+  const copyJobId = assertCopyJobId(input.copyJobId);
+  if (!Number.isInteger(input.index) || input.index < 0 || input.index >= MAX_LISTED_JOBS) {
+    throw new ExecutorCodedError("Invalid snapshot listing index", "VALIDATION_ERROR");
+  }
+  return {
+    containerName: `hp_bk_${jobId}_ls_${String(input.index)}`,
+    payload: buildResticBasePayload({
+      repo: input.repo,
+      secretBinds: input.secretBinds,
+      secretFileEnv: input.secretFileEnv,
+      labels: buildAppStackJobLabels(stackId, jobId),
+      user: APP_STACK_JOB_USER,
+      cmd: [...input.repo.resticOptions, "snapshots", "-q", "--tag", copyJobId, "--json"],
     }),
   };
 }

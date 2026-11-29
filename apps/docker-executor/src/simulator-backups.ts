@@ -38,6 +38,8 @@ interface SimBackupJob {
   // Service instance whose files volume this restore creates, if any.
   readonly createsVolumeFor: string | null;
   readonly snapshotIdsToForget: readonly string[];
+  /** Jobs whose snapshots a forget removes: the real repository finds them by the tag each copy was written with. */
+  readonly jobIdsToForget: readonly string[];
   readonly plannedFailure: BackupFailureClass | null;
   /** The planned failure of a write-back happens before any volume is touched (the real job's mark). */
   readonly plannedWroteNothing: boolean;
@@ -166,6 +168,8 @@ export class SimulatedBackups {
 
   private readonly jobs = new Map<string, SimBackupJob>();
   private readonly snapshotsByRepo = new Map<string, string[]>();
+  /** The job each snapshot was written by (its tag), kept like the snapshot itself across a restart. */
+  private readonly jobBySnapshot = new Map<string, string>();
   private readonly readyArchives = new Map<string, string>();
   private readonly archiveBySite = new Map<string, string>();
   private readonly pendingFailures: Array<{ readonly problem: BackupFailureClass; readonly wroteNothing: boolean }> = [];
@@ -256,7 +260,8 @@ export class SimulatedBackups {
 
       case "stackForget":
         return this.enqueueJob("forget", req.jobId, stackLane(req.stackId), {
-          snapshotIdsToForget: req.snapshotIds,
+          snapshotIdsToForget: req.snapshotIds ?? [],
+          jobIdsToForget: req.jobIds ?? [],
           target: req.target,
         }) as BackupsResultByAction[R["action"]];
 
@@ -472,6 +477,7 @@ export class SimulatedBackups {
     siteId: string,
     options: {
       snapshotIdsToForget?: readonly string[];
+      jobIdsToForget?: readonly string[];
       requiredSnapshotId?: string;
       failure?: BackupFailureClass | undefined;
       createsVolumeFor?: string | null;
@@ -502,6 +508,7 @@ export class SimulatedBackups {
       targetKey,
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
+      jobIdsToForget: options.jobIdsToForget ? [...options.jobIdsToForget] : [],
       plannedFailure: queuedFailure ?? (missingSnapshot ? "other" : null),
       // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
       plannedWroteNothing: action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true),
@@ -613,6 +620,7 @@ export class SimulatedBackups {
       const siteSnapshots = this.snapshotsByRepo.get(key) ?? [];
       siteSnapshots.push(snapshot.snapshotId);
       this.snapshotsByRepo.set(key, siteSnapshots);
+      this.jobBySnapshot.set(snapshot.snapshotId, job.jobId);
       job.state = "succeeded";
       job.failure = null;
       job.snapshot = snapshot;
@@ -624,7 +632,10 @@ export class SimulatedBackups {
       const existing = this.snapshotsByRepo.get(key);
       if (existing) {
         const toRemove = new Set(job.snapshotIdsToForget);
-        const remaining = existing.filter((id) => !toRemove.has(id));
+        const tagged = new Set(job.jobIdsToForget);
+        const isRemoved = (id: string): boolean => toRemove.has(id) || tagged.has(this.jobBySnapshot.get(id) ?? "");
+        const remaining = existing.filter((id) => !isRemoved(id));
+        for (const id of existing) if (isRemoved(id)) this.jobBySnapshot.delete(id);
         if (remaining.length > 0) {
           this.snapshotsByRepo.set(key, remaining);
         } else {

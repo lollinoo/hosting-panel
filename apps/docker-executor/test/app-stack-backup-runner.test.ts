@@ -1146,6 +1146,165 @@ describe("the removal of an application's snapshots", () => {
   });
 });
 
+describe("the removal of the snapshots of copies that lost their snapshot id (ADR-0038 K7)", () => {
+  const listed = (id: string, tag: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    short_id: id.slice(0, 8),
+    time: "2026-01-01T00:00:00Z",
+    paths: ["/data/data"],
+    hostname: "hp-backup",
+    tags: [tag],
+    ...extra,
+  });
+  const forgetJobs = (jobId: string, jobIds: string[], extra: Record<string, unknown> = {}): ForgetRequest =>
+    ({ action: "stackForget", jobId, stackId: STACK, target: LOCAL_TARGET, jobIds, ...extra }) as ForgetRequest;
+  /** What `restic snapshots --tag <job> --json` prints for each job: one line, nothing else. */
+  const listing =
+    (byTag: Record<string, readonly unknown[]>, exitCode = 0) =>
+    (name: string): StepBehavior => {
+      const at = /_ls_(\d+)$/.exec(name);
+      if (at === null) return {};
+      const tag = Object.keys(byTag)[Number(at[1])] ?? "";
+      return { exitCode, stdout: JSON.stringify(byTag[tag] ?? []) };
+    };
+  const second = "0f".repeat(32);
+  const FORGET = OP(9, "-forget");
+
+  it("finds the snapshots of each job by its tag, one tag a call, and forgets those and only those", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [listed(SNAPSHOT_ID, OP(1))], [OP(2, "-t2")]: [listed(second, OP(2, "-t2"))] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1), OP(2, "-t2")]));
+    await expect(settled(env.runner, FORGET)).resolves.toEqual({ jobId: FORGET, state: "succeeded", failure: null, snapshot: null });
+
+    expect(env.createdNames()).toEqual([
+      `hp_bk_${FORGET}_repo`,
+      `hp_bk_${FORGET}_ls_0`,
+      `hp_bk_${FORGET}_ls_1`,
+      `hp_bk_${FORGET}_forget`,
+    ]);
+    const [repo, ls0, ls1, forget] = env.created;
+    expect(repo?.payload.Env).toContain("HP_INIT=0");
+    expect(ls0?.payload.Cmd).toEqual(["snapshots", "-q", "--tag", OP(1), "--json"]);
+    expect(ls1?.payload.Cmd).toEqual(["snapshots", "-q", "--tag", OP(2, "-t2"), "--json"]);
+    expect(forget?.payload.Cmd).toEqual(["forget", "--prune", SNAPSHOT_ID, second]);
+    for (const c of env.created) {
+      expect(c.payload.HostConfig.CapAdd).toBeUndefined();
+      expect(c.payload.HostConfig.Binds?.filter((b) => b.startsWith("hp_appvol_"))).toEqual([]);
+    }
+    await expectClean(env);
+  });
+
+  it("reads a listing longer than one log line, and adds the snapshot ids it was given", async () => {
+    const wide = listed(SNAPSHOT_ID, OP(1), { paths: Array.from({ length: 60 }, (_, i) => `/data/${"v".repeat(40)}${String(i)}`) });
+    const env = await setup({ steps: listing({ [OP(1)]: [wide] }) });
+    expect(JSON.stringify([wide]).length).toBeGreaterThan(2_000);
+    await env.runner.run(forgetJobs(FORGET, [OP(1)], { snapshotIds: [second, SNAPSHOT_ID] }));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    // Each id once, the ones asked by id first.
+    expect(env.created.at(-1)?.payload.Cmd).toEqual(["forget", "--prune", second, SNAPSHOT_ID]);
+    await expectClean(env);
+  });
+
+  it("has nothing to forget when no snapshot carries the tag: the job succeeds and no forget runs", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.createdNames()).toEqual([`hp_bk_${FORGET}_repo`, `hp_bk_${FORGET}_ls_0`]);
+    await expectClean(env);
+  });
+
+  it("still forgets the snapshot ids it was given when a job's tag finds nothing", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)], { snapshotIds: [SNAPSHOT_ID] }));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.at(-1)?.payload.Cmd).toEqual(["forget", "--prune", SNAPSHOT_ID]);
+  });
+
+  it("has nothing to list when the repository does not exist", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_repo") ? { exitCode: 10 } : {}) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.createdNames()).toEqual([`hp_bk_${FORGET}_repo`]);
+  });
+
+  it("forgets nothing it cannot prove carries the tag: a snapshot of another tag, a bad id or a stranger in the answer fails the job", async () => {
+    const answers: unknown[][] = [
+      [listed(SNAPSHOT_ID, OP(7))],
+      [listed(SNAPSHOT_ID, OP(1)), listed(second, OP(1, "-t2"))],
+      [listed(SNAPSHOT_ID, OP(1), { tags: [] })],
+      [listed(SNAPSHOT_ID, OP(1), { tags: undefined })],
+      [listed("latest", OP(1))],
+      [listed(SNAPSHOT_ID.toUpperCase(), OP(1))],
+      [{ short_id: "a1b2c3d4", tags: [OP(1)] }],
+      [null],
+      [listed(`${SNAPSHOT_ID}:/etc`, OP(1))],
+    ];
+    for (const answer of answers) {
+      const env = await setup({ steps: listing({ [OP(1)]: answer }) });
+      await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+      await expect(settled(env.runner, FORGET), JSON.stringify(answer)).resolves.toMatchObject({ state: "failed", failure: "other" });
+      expect(env.createdNames().some((n) => n.endsWith("_forget")), JSON.stringify(answer)).toBe(false);
+      await expectClean(env);
+    }
+  });
+
+  it("fails the job, and forgets nothing, when a listing cannot be read", async () => {
+    const wrong = { exitCode: 12, stdout: "", stderr: "Fatal: wrong password" };
+    const cases: Array<[string, StepBehavior, string]> = [
+      ["not json", { stdout: "Fatal: something" }, "other"],
+      ["not an array", { stdout: JSON.stringify({ id: SNAPSHOT_ID }) }, "other"],
+      ["groups, not snapshots", { stdout: JSON.stringify([{ group_key: {}, snapshots: [listed(SNAPSHOT_ID, OP(1))] }]) }, "other"],
+      ["no answer at all", { stdout: "" }, "other"],
+      ["a locked repository", { exitCode: 11, stdout: "", stderr: "Fatal: repository is already locked" }, "repository_locked"],
+      ["a wrong key", wrong, "wrong_key"],
+      ["a timeout", { exitCode: 124, stdout: "" }, "timeout"],
+      ["an answer past the ceiling", { stdout: JSON.stringify([listed(SNAPSHOT_ID, OP(1), { paths: ["/".padEnd(400_000, "x")] })]) }, "other"],
+    ];
+    for (const [label, behavior, failure] of cases) {
+      const env = await setup({ steps: (name) => (name.endsWith("_ls_0") ? behavior : {}) });
+      await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+      await expect(settled(env.runner, FORGET), label).resolves.toMatchObject({ state: "failed", failure });
+      expect(env.createdNames().some((n) => n.endsWith("_forget")), label).toBe(false);
+      await expectClean(env);
+    }
+  });
+
+  it("does not forget part of the list when one of its listings fails", async () => {
+    const env = await setup({
+      steps: (name) =>
+        name.endsWith("_ls_0")
+          ? { stdout: JSON.stringify([listed(SNAPSHOT_ID, OP(1))]) }
+          : name.endsWith("_ls_1")
+            ? { exitCode: 1, stdout: "", stderr: "Fatal: boom" }
+            : {},
+    });
+    await env.runner.run(forgetJobs(FORGET, [OP(1), OP(2)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "failed" });
+    expect(env.createdNames().some((n) => n.endsWith("_forget"))).toBe(false);
+  });
+
+  it("fails, rather than forget a part, when the listings find more than one removal can take", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => listed(i.toString(16).padStart(64, "0"), OP(1)));
+    const env = await setup({ steps: listing({ [OP(1)]: many }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "failed", failure: "other" });
+    expect(env.createdNames().some((n) => n.endsWith("_forget"))).toBe(false);
+  });
+
+  it("refuses, before any container, a request that names neither a snapshot nor a job, or a name that is not a copy's job id", async () => {
+    for (const req of [
+      forgetJobs(FORGET, [], { snapshotIds: undefined }),
+      forgetJobs(FORGET, [`${OP(1)}-apply`]),
+      forgetJobs(FORGET, [`${OP(1)}; rm -rf /`]),
+      forgetJobs(FORGET, Array.from({ length: 101 }, (_, i) => OP(i + 1))),
+    ]) {
+      const env = await setup();
+      await expect(env.runner.run(req)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(env.created).toEqual([]);
+      await expect(env.runner.run({ action: "status", jobId: FORGET })).resolves.toMatchObject({ state: "unknown" });
+    }
+  });
+});
+
 describe("the job lane of an application", () => {
   /** A copy held inside its upload container until `release()` is called. */
   async function held() {

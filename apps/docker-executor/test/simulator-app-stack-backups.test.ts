@@ -146,6 +146,40 @@ describe("simulated jobs of application backups", () => {
     expect(await status(sim, OP(6, "-forget"))).toMatchObject({ state: "succeeded" });
   });
 
+  it("forgets the snapshots a job made by the job id, as the tag of the real repository does, even after a restart", async () => {
+    const sim = new SimulatedBackups();
+    const first = await copied(sim, OP(1));
+    const second = await copied(sim, OP(2));
+    const onLocal = await copied(sim, OP(1, "-t2"), { target: LOCAL });
+    const other = await copied(sim, OP(4), { stackId: OTHER_STACK });
+    // The executor forgot the copies it made (a restart): the repository still holds their snapshots.
+    sim.simulateRestart();
+    expect(await status(sim, OP(1))).toMatchObject({ state: "unknown" });
+
+    const forget = (jobId: string, jobIds: string[], extra: Record<string, unknown> = {}) =>
+      sim.handle({ action: "stackForget", jobId, stackId: STACK, target: S3, jobIds, ...extra } as BackupsIpcRequest);
+    await forget(OP(5, "-forget"), [OP(1)]);
+    expect(await status(sim, OP(5, "-forget"))).toMatchObject({ state: "succeeded", failure: null });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([second]);
+    // The job id selects its own tag in its own repository: another target, another application and another copy stay.
+    expect(sim.appStackSnapshots(STACK, LOCAL)).toEqual([onLocal]);
+    expect(sim.appStackSnapshots(OTHER_STACK)).toEqual([other]);
+
+    // Asked together, the ids and the jobs both go; a job that made nothing is not an error.
+    await forget(OP(6, "-forget"), [OP(2), OP(3)], { snapshotIds: [first] });
+    expect(await status(sim, OP(6, "-forget"))).toMatchObject({ state: "succeeded" });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([]);
+  });
+
+  it("keeps the snapshots of a forget by job id that failed", async () => {
+    const sim = new SimulatedBackups();
+    const first = await copied(sim, OP(1));
+    sim.failNext("unreachable");
+    await sim.handle({ action: "stackForget", jobId: OP(5, "-forget"), stackId: STACK, target: S3, jobIds: [OP(1)] } as BackupsIpcRequest);
+    expect(await status(sim, OP(5, "-forget"))).toMatchObject({ state: "failed", failure: "unreachable" });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([first]);
+  });
+
   it("fails the next job with failNext(problem) and every job on an unmounted local destination", async () => {
     const sim = new SimulatedBackups();
     sim.failNext("no_space");
