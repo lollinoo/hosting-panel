@@ -30,6 +30,7 @@ import {
   repairOrphanedAppStackStatusesTransactional,
   seedPhase1Dataset,
   sites,
+  takeBackAppStacksOfPanelRestoreTransactional,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import {
@@ -385,6 +386,12 @@ export async function createControlPlaneApp(
   await repairLegacyBackupCopies(dbClient.db);
   // Stacks left busy by an operation that no longer runs (API stopped mid-step) get a settled status (idempotent).
   await repairOrphanedAppStackStatusesTransactional(dbClient.db);
+  // An upgrade or a rollback that hp-restore-panel.sql marked PANEL_RESTORED goes back to the revision it replaced, before
+  // any request is served (idempotent). A failure on one application is logged by id and code and stops neither start nor the rest.
+  const panelRestoreTakeBack = await takeBackAppStacksOfPanelRestoreTransactional(dbClient.db);
+  for (const failure of panelRestoreTakeBack.failed) {
+    console.warn(JSON.stringify({ event: "app_stack_panel_restore_takeback_failed", stackId: failure.stackId, code: failure.code }));
+  }
 
   const oidcIssuer =
     options?.oidcIssuer ?? process.env["OIDC_ISSUER"] ?? "https://auth.hcp.local";
