@@ -3693,7 +3693,7 @@ x-hp-ingress:
         protect: "Proteggi con password",
         protectHint: "Il browser chiede nome utente e password prima di mostrare l'applicazione.",
         protectSelfCalls:
-          "Anche le chiamate dell'applicazione a questo indirizzo sono rifiutate: in WordPress si fermano gli articoli programmati e il controllo degli aggiornamenti.",
+          "Anche le chiamate dell'applicazione a questo indirizzo sono rifiutate: in WordPress gli articoli programmati e gli aggiornamenti automatici possono fermarsi.",
         username: "Nome utente",
         password: "Password",
         passwordNew: "Almeno 12 caratteri. Non verrà più mostrata.",

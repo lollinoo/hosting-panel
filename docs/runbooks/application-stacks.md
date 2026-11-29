@@ -694,7 +694,7 @@ administrator's console has no such action, and nobody writes proxy configuratio
    route file; nobody can read the password back. A forgotten password is replaced from **Opzioni** with a new one of
    at least 12 characters. Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
    verifier can be attacked offline. The application never receives the user name or the password. The protection also
-   refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, stops.
+   refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, may stop.
 4. **The password travels in clear over HTTP** until the address has a usable certificate, and always on a server
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
