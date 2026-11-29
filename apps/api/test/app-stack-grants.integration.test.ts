@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type PermissionKey } from "@hosting-panel/contracts";
 import {
+  and,
   appStackLinks,
   appStacks,
   auditEvents,
@@ -8,6 +9,7 @@ import {
   ensureBuiltInAppTemplates,
   eq,
   inArray,
+  isNull,
   organizations,
   resourceGrants,
   resourceQuotas,
@@ -534,6 +536,95 @@ x-hp-tasks:
       for (const database of [updateDenied, readDenied]) expect((await connect(h.a, application, database)).status).toBe(403);
       // The link still names the database it joins: reading the application is enough.
       expect(page.links).toEqual([expect.objectContaining({ databaseStackId: linked, databaseName: expect.any(String), applicationStackId: application })]);
+    });
+  });
+
+  describe("the list of applications leaves out one the caller is denied, and the limit still counts it (issue #215)", () => {
+    const list = (c: HarnessCustomer, query = "limit=100") => h.call(c.token, "GET", `${root(c)}?${query}`);
+    const idsOf = (res: Reply) => (res.body.data as Json[]).map((s) => s.id as string);
+    const liveCount = async () =>
+      (await h.dbClient.db.select({ id: appStacks.id }).from(appStacks).where(and(eq(appStacks.organizationId, h.a.orgId), isNull(appStacks.deletedAt)))).length;
+    /** The customer's count of applications as the administrator's read model shows it: the one the limit is read against. */
+    const limitCount = async () =>
+      ((await h.call(h.adminToken, "GET", "/v1/admin/sites")).body.data.customers as Json[]).find((c) => c.organizationId === h.a.orgId)!.appStackCount as number;
+    /** Three applications; the list shows the newest first, so it reads `newer`, `denied`, `older`. */
+    async function three() {
+      const older = await draft();
+      const denied = await draft();
+      const newer = await draft();
+      return { older, denied, newer };
+    }
+
+    it("an owner denied `app.read` on one application does not find it in the rows, the total or the paging, and a cursor naming it gives an empty page", async () => {
+      const { older, denied, newer } = await three();
+      const before = await list(h.a);
+      expect(before.status, before.raw).toBe(200);
+      const everyone = idsOf(before);
+      expect(everyone).toEqual(expect.arrayContaining([newer, denied, older]));
+      expect(before.body.meta.total).toBe(everyone.length);
+
+      await grant(h.a.userId, denied, ["app.read"], "deny");
+
+      const after = await list(h.a);
+      expect(after.status, after.raw).toBe(200);
+      expect(idsOf(after)).toEqual(everyone.filter((id) => id !== denied));
+      expect(after.body.meta.total).toBe(everyone.length - 1);
+      expect(after.raw).not.toContain(denied);
+
+      // A page of one steps over it: after the newer one comes the older one.
+      const first = await list(h.a, "limit=1");
+      expect([idsOf(first), first.body.page]).toEqual([[newer], { nextCursor: newer, hasMore: true }]);
+      const second = await list(h.a, `limit=1&cursor=${newer}`);
+      expect(idsOf(second)).toEqual([older]);
+
+      // A cursor naming it is a cursor that names nothing: an empty page, with the total of what the caller may open.
+      const named = await list(h.a, `limit=100&cursor=${denied}`);
+      expect(named.status, named.raw).toBe(200);
+      expect(named.body.data).toEqual([]);
+      expect(named.body.page).toEqual({ nextCursor: null, hasMore: false });
+      expect(named.body.meta.total).toBe(everyone.length - 1);
+    });
+
+    it("a caller with no denial on it sees every application, and so does the owner when another member is the one denied", async () => {
+      const { older, denied, newer } = await three();
+      const second = await h.addMember(h.a.orgId, "role_customer_owner");
+      await grant(second.userId, denied, ["app.read"], "deny");
+
+      const owner = await list(h.a);
+      expect(owner.status, owner.raw).toBe(200);
+      expect(idsOf(owner)).toEqual(expect.arrayContaining([newer, denied, older]));
+      expect(idsOf(owner).indexOf(newer)).toBeLessThan(idsOf(owner).indexOf(denied));
+      expect(idsOf(owner).indexOf(denied)).toBeLessThan(idsOf(owner).indexOf(older));
+      expect(owner.body.meta.total).toBe(idsOf(owner).length);
+      expect(owner.body.meta.total).toBe(await liveCount());
+      expect(idsOf(await list(h.a, `limit=1&cursor=${newer}`))).toEqual([denied]);
+
+      // The member it is denied to does not find it.
+      const denial = await list(second);
+      expect(denial.status, denial.raw).toBe(200);
+      expect(idsOf(denial)).toEqual(idsOf(owner).filter((id) => id !== denied));
+      expect(denial.body.meta.total).toBe(owner.body.meta.total - 1);
+    });
+
+    it("the customer's count of applications and the limit read against it still count the one the caller is denied", async () => {
+      const { denied } = await three();
+      await grant(h.a.userId, denied, ["app.read"], "deny");
+      const live = await liveCount();
+      const shown = await list(h.a);
+      expect(shown.body.meta.total).toBe(live - 1);
+      expect(await limitCount()).toBe(live);
+
+      // At a limit equal to that count the next application is refused: the denied one takes its place.
+      const set = await h.call(h.adminToken, "PATCH", `/v1/admin/organizations/${h.a.orgId}/app-stack-limit`, { maxAppStacks: live });
+      expect(set.status, set.raw).toBe(200);
+      try {
+        const over = await h.call(h.a.token, "POST", root(), { templateVersionId: notes, name: `grt-${randomUUID().slice(0, 8)}`, deploy: false }, idem());
+        expect([over.status, code(over)], over.raw).toEqual([409, "QUOTA_EXCEEDED"]);
+      } finally {
+        const reset = await h.call(h.adminToken, "PATCH", `/v1/admin/organizations/${h.a.orgId}/app-stack-limit`, { maxAppStacks: null });
+        expect(reset.status, reset.raw).toBe(200);
+      }
+      expect(await liveCount()).toBe(live);
     });
   });
 

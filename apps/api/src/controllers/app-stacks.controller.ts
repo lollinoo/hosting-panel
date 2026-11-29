@@ -38,6 +38,7 @@ import { appStackAcceptedEnvelope } from "../app-stacks/app-stack-dto.js";
 import { AppStacksService, type AppStackRequestContext } from "../app-stacks/app-stacks.service.js";
 import { appRefusal } from "../app-templates/app-template-errors.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
+import { ask } from "../auth/operation-read-rules.js";
 import { parsePaginationQuery, requireIdempotencyKey, resolveRequestId, type PaginationParams } from "../common/control-plane.error.js";
 import { peekBody } from "../common/deferred-body-error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
@@ -97,8 +98,10 @@ export class AppStacksController {
 
   @Get()
   public async list(@Req() req: FastifyRequest, @Param("orgId") orgId: string, @Query() rawQuery?: RawQuery): Promise<Listed<AppStackSummaryDto>> {
-    await this.#guard(req, orgId, "app.read", null);
-    return this.#listed(req, rawQuery, (page) => this.stacks.list(orgId, page));
+    const auth = await this.#guard(req, orgId, "app.read", null);
+    // The guard asks for the whole organisation; the applications the caller is denied are left out, as for operations.
+    const { refused } = ask(this.authz, auth, orgId, "app.read", await this.stacks.liveIds(orgId));
+    return this.#listed(req, rawQuery, (page) => this.stacks.list(orgId, page, refused));
   }
 
   @Get(":stackId")
