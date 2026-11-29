@@ -527,23 +527,26 @@ export class AppStackBackupRuntime {
 
   /**
    * Writes the chosen backup back: the first good copy, by priority, whose destination is still configured, and only
-   * the volumes that both the backup and the application have (ADR-0038 K5).
+   * the volumes that both the backup and the application have. The second good copy, on another destination, rides
+   * in the same request: the executor reads it only when the first one could not be opened, so the job still writes
+   * once (ADR-0038 K5).
    */
   async #restore(ctx: Ctx, st: Progress, safety: AppStackBackupRow, source: AppStackBackupRow): Promise<void> {
     const { db, executor, config } = this.#deps;
     const { op } = ctx;
     ctx.current = "restore";
-    let from: { snapshotId: string; target: DispatchTarget } | null = null;
+    // At most two sources, in priority order. The database holds one copy of a backup per destination (UNIQUE
+    // (backup_id, target_id)), so two copies are always on two destinations and the second one is never the first again.
+    const sources: { snapshotId: string; target: DispatchTarget }[] = [];
     for (const copy of (await listAppStackBackupCopies(db, [source.id])).get(source.id) ?? []) {
+      if (sources.length === 2) break;
       if (copy.status !== "succeeded" || copy.snapshotId === null) continue;
       const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
-      if (target !== null) {
-        from = { snapshotId: copy.snapshotId, target };
-        break;
-      }
+      if (target !== null) sources.push({ snapshotId: copy.snapshotId, target });
     }
+    const [from, fallback] = sources;
     const volumeKeys = source.volumeKeys.filter((key) => safety.volumeKeys.includes(key));
-    if (from === null || volumeKeys.length === 0) throw new BackupStepFailure("backup_copy_missing");
+    if (from === undefined || volumeKeys.length === 0) throw new BackupStepFailure("backup_copy_missing");
 
     // Marked as started before the request leaves: recovery reads this to know whether the data may have changed.
     await this.#renew(ctx);
@@ -559,6 +562,8 @@ export class AppStackBackupRuntime {
         volumeKeys,
         snapshotId: from.snapshotId,
         target: from.target,
+        // With one copy the request has no such key at all: it is the request of before.
+        ...(fallback === undefined ? {} : { fallback }),
       });
     } catch (err) {
       throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
