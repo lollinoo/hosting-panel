@@ -113,7 +113,7 @@ La chiamata non avvia, non riavvia e non ricrea nessun container. La risposta di
 
 L'API la invoca in tre momenti, sempre con l'elenco completo letto dal database del pannello e un passaggio alla volta per ogni database:
 
-- quando un collegamento è creato o tolto (la risposta alla richiesta del cliente dice già se è attivo);
+- quando un collegamento è creato o tolto (la richiesta aspetta il passaggio per al più cinque secondi, meno del limite di otto della pagina web, e risponde con i collegamenti come sono: `active`, oppure `pending` o `removing` se il passaggio non è ancora finito; il passaggio continua e la pagina mostra lo stato che ne risulta);
 - all'inizio del passo di avvio di un'installazione, aggiornamento, ritorno, avvio o riavvio: per un'applicazione ogni database a cui è collegata (la sua rete può essere appena nata); per un database i suoi collegamenti (il container può essere appena stato sostituito e ha perso gli attacchi). Per un database la chiamata parte **sempre**, anche senza collegamenti registrati: un attacco rimasto verso una rete che non esiste più viene così tolto prima dell'avvio che farebbe fallire (§1);
 - dall'osservatore, a ogni suo giro completo (ogni minuto, se l'intervallo non è impostato diversamente; un giro che dura di più è seguito da un solo giro, non da uno per ogni minuto passato), per al più 20 database senza operazioni in corso, quello che aspetta da più tempo per primo: quelli che hanno un collegamento da togliere, il collegamento di un'applicazione cancellata, oppure un collegamento in attesa verso un'applicazione senza operazioni in corso, quando database e applicazione hanno già una versione. Dopo 45 secondi il giro non chiama più l'esecutore per un altro database (una chiamata già partita arriva alla fine): un database che il giro ha raggiunto passa in fondo all'ordine, perché la risposta dell'esecutore, la sua mancanza o una versione a cui non si può chiedere nulla aggiornano le sue righe, e il giro dopo comincia da quelli non raggiunti. Così un esecutore lento non trattiene a lungo le richieste sugli indirizzi web, che aspettano lo stesso giro, e nessun database resta indietro per sempre.
 
@@ -137,7 +137,7 @@ Nessun permesso nuovo: `app.read` per leggere i collegamenti, `app.update` per c
 ### D11 — API
 
 - `GET /v1/organizations/:orgId/app-stacks/:stackId/links` — che cosa è l'applicazione (`database` o `application`), i suoi collegamenti e il loro limite; se è un database il suo indirizzo interno, se non lo è i database che si possono ancora collegare (al più 50, per nome).
-- `POST /v1/organizations/:orgId/app-stacks/:stackId/links` con `{ databaseStackId }` — collega un database all'applicazione `:stackId`. Si chiama solo dalla parte dell'applicazione. Risponde `201` con l'elenco aggiornato, che dice già se il collegamento è attivo.
+- `POST /v1/organizations/:orgId/app-stacks/:stackId/links` con `{ databaseStackId }` — collega un database all'applicazione `:stackId`. Si chiama solo dalla parte dell'applicazione. Risponde `201` con l'elenco aggiornato, dopo al più cinque secondi (D9): il collegamento può essere ancora `pending`.
 - `DELETE /v1/organizations/:orgId/app-stacks/:stackId/links/:linkId` — toglie il collegamento, da una qualunque delle due parti, e risponde l'elenco aggiornato.
 
 Le tre route sono sincrone come quelle degli indirizzi web: nessuna `Idempotency-Key`, nessuna operazione. L'indirizzo interno (nome e porta) è vuoto per un database che non è collegabile.
