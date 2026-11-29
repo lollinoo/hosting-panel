@@ -151,6 +151,7 @@ const detailInput = (change: Partial<Parameters<typeof appStackDetailDto>[0]> = 
   upgrade: null,
   rollback: null,
   isDatabase: false,
+  can: { update: true, control: true },
   now: NOW,
   ...change,
 });
@@ -238,6 +239,19 @@ describe("appStackSummaryDto", () => {
 });
 
 describe("appStackDetailDto", () => {
+  it("says what the caller may change, as the service decided it, and the answer still parses (issue #217)", () => {
+    for (const can of [
+      { update: true, control: true },
+      { update: false, control: true },
+      { update: true, control: false },
+      { update: false, control: false },
+    ]) {
+      const dto = appStackDetailDto(detailInput({ can }));
+      expect(dto.can).toEqual(can);
+      expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+    }
+  });
+
   it("a draft shows the spec services by key, no revision and the spec totals", () => {
     const dto = appStackDetailDto(detailInput());
     expect(dto).toMatchObject({

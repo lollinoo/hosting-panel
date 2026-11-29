@@ -488,6 +488,8 @@ export class AppStacksService {
       installed,
       platformWork,
       isDatabase: isDatabaseCategory(template.category),
+      // The two permissions the page's buttons need beyond the lifecycle ones, asked as the routes' guards ask them.
+      can: { update: may("app.update"), control: may("app.control") },
       upgrade: latest ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
       // The kept values of the offered version are listed only when the route would accept them: its source, checked as today.
       // Only an application that stores a key its installed version lacks pays for the check (the source is at most 64 KiB).

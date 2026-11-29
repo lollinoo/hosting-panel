@@ -15008,7 +15008,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, isDatabase, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -15061,6 +15061,21 @@ components:
                 The application is a database (its template is of the database category). It is the role the links of
                 the application report (`database`, otherwise `application`), answered with the application itself so
                 that the page names its sections after it even when the links could not be read
+            can:
+              type: object
+              required: [update, control]
+              additionalProperties: false
+              description: >-
+                What the caller may change on this application, decided as the routes' guards decide it: a grant or a
+                denial on this one application counts. The page offers no button its caller is refused; the routes stay
+                the authority
+              properties:
+                update:
+                  type: boolean
+                  description: The caller holds `app.update` on the application (private values, links, addresses)
+                control:
+                  type: boolean
+                  description: The caller holds `app.control` on the application (task runs and schedules)
             revisionNumber:
               type: integer
               minimum: 1

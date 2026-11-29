@@ -148,7 +148,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false,
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -230,6 +230,17 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     const { isDatabase: _gone, ...bare } = detail;
     expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
     expect(AppStackDetailDtoSchema.safeParse({ ...detail, isDatabase: "yes" }).success).toBe(false);
+  });
+
+  it("a detail says what the caller may change, two booleans: one that does not say, or says it otherwise, does not parse (#217)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ can: { update: true, control: false } });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, can: { update: false, control: true } })).toMatchObject({ can: { update: false, control: true } });
+    const { can: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    for (const can of [{ update: true }, { control: true }, { update: "yes", control: true }, { update: true, control: 1 }, null, true]) {
+      expect(AppStackDetailDtoSchema.safeParse({ ...detail, can }).success, JSON.stringify(can)).toBe(false);
+    }
   });
 
   it("the §5.3 key list has no forbidden key", () => {

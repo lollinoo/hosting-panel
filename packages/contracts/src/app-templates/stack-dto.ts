@@ -178,6 +178,10 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
   isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
+  // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
+  // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
+  // (`app.control`). The page offers no button its caller is refused; the routes stay the authority.
+  can: z.object({ update: z.boolean(), control: z.boolean() }),
   revisionNumber: z.number().int().positive().nullable(), // desired revision; null for a draft
   // desired plan order; a draft: spec services by key
   components: z.array(

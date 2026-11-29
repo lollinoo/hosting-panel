@@ -233,6 +233,50 @@ describe("a grant or a denial on one application decides what the caller may do 
     expect((await deploy(collaborator, granted)).status).toBe(202);
   });
 
+  it("the page of an application says what its caller may change on it: a grant or a denial on that application decides `can` (issue #217)", async () => {
+    const owner = await h.addMember(h.a.orgId, "role_customer_owner");
+    const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+    const [plain, updateDenied, controlDenied, bothDenied, readUpdate, readControl] = [
+      await draft(),
+      await draft(),
+      await draft(),
+      await draft(),
+      await draft(),
+      await draft(),
+    ];
+    await grant(owner.userId, updateDenied, ["app.update"], "deny");
+    await grant(h.a.userId, controlDenied, ["app.control"], "deny");
+    await grant(owner.userId, bothDenied, ["app.update", "app.control"], "deny");
+    await grant(collaborator.userId, readUpdate, ["app.read", "app.update"], "allow");
+    await grant(collaborator.userId, readControl, ["app.read", "app.control"], "allow");
+
+    const can = async (c: HarnessCustomer, stackId: string) => {
+      const res = await get(c, stackId);
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data.can as { update: boolean; control: boolean };
+    };
+    // The owner's role gives both; a sibling that no grant names answers the same.
+    expect(await can(h.a, plain)).toEqual({ update: true, control: true });
+    expect(await can(owner, plain)).toEqual({ update: true, control: true });
+    // A denial on this application takes away the one permission it names, for the member it names, and nothing else.
+    expect(await can(owner, updateDenied)).toEqual({ update: false, control: true });
+    expect(await can(h.a, updateDenied)).toEqual({ update: true, control: true });
+    expect(await can(h.a, controlDenied)).toEqual({ update: true, control: false });
+    expect(await can(owner, bothDenied)).toEqual({ update: false, control: false });
+    // The collaborator's role gives no `app.*`: only what a grant on this application gives, only there.
+    expect(await can(collaborator, readUpdate)).toEqual({ update: true, control: false });
+    expect(await can(collaborator, readControl)).toEqual({ update: false, control: true });
+
+    // Each `false` is a refusal on a route the buttons call, and each `true` is not one.
+    const secret = (c: HarnessCustomer, stackId: string) => h.call(c.token, "POST", `${root(c)}/${stackId}/secrets`, { parameterKey: "app_secret", value: "first-value" }, idem());
+    const schedule = (c: HarnessCustomer, stackId: string) => h.call(c.token, "PUT", `${root(c)}/${stackId}/tasks/save/schedule`, {}, idem());
+    expect([(await secret(owner, updateDenied)).status, code(await secret(owner, updateDenied))]).toEqual([403, "PERMISSION_DENIED"]);
+    expect([(await schedule(h.a, controlDenied)).status, code(await schedule(h.a, controlDenied))]).toEqual([403, "PERMISSION_DENIED"]);
+    expect((await secret(collaborator, readUpdate)).status).toBe(200);
+    expect(code(await schedule(collaborator, readUpdate))).toBe("PERMISSION_DENIED");
+    expect(code(await schedule(collaborator, readControl))).not.toBe("PERMISSION_DENIED");
+  });
+
   describe("tasks: «Run now» is offered by the grants on that application, as the run route will answer (issue #156)", () => {
     let tasked: string;
     beforeAll(async () => {

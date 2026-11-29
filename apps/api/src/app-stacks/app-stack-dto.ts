@@ -92,6 +92,8 @@ export function appStackDetailDto(input: {
   rollback: { revisionId: string; revisionNumber: number; templateVersionNumber: number } | null;
   /** Whether its template is a database (`isDatabaseCategory`): the page names its sections after it. */
   isDatabase: boolean;
+  /** What the caller may change on this application: `app.update` and `app.control`, asked with the application as the resource. */
+  can: { update: boolean; control: boolean };
   now: Date;
 }): AppStackDetailDto {
   const { stack, spec, desired, now } = input;
@@ -129,6 +131,7 @@ export function appStackDetailDto(input: {
     // Only an operation whose outcome is in doubt stores `unknown`; a stale reading leaves the stored status as it was.
     outcomeUnknown: stack.status === "unknown",
     isDatabase: input.isDatabase,
+    can: input.can,
     revisionNumber: desired?.revision.revisionNumber ?? null,
     components: components.map((c) => ({
       key: c.key,
