@@ -312,7 +312,11 @@ export class AppStackRuntime {
           () => null,
           (e: unknown) => e,
         );
-        if (!isAmbiguousFailure(cleanupError)) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
+        // The refusal is told only when the settle closed the deployment and the operation as failed. A settle that failed
+        // for any reason leaves them open and the application busy, and nothing says whether a change was made: the
+        // operation is parked unknown, and its recovery reads the executor, then settles (an upgrade or a rollback whose
+        // create step never started is taken back there).
+        if (cleanupError === null) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
       }
       await parkAppStackOperationUnknown(this.#deps.db, ctx.op, ctx.deploymentId);
       throw new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
