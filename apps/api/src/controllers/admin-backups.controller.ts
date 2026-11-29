@@ -69,7 +69,7 @@ export class AdminBackupsController {
     return { data: await this.backupSettings.test(auth.user.id) };
   }
 
-  /** Lists per-site backup status across all existing sites. */
+  /** Lists per-site backup status across the existing sites of a type that can be backed up. */
   @Get("sites")
   public async listSites(@Req() req: FastifyRequest): Promise<{ data: AdminSiteBackupStatusDto[] }> {
     await requireServerAdmin(this.authz, req, null, TARGET);
