@@ -744,9 +744,17 @@ async function main() {
       const t0 = Date.now();
       const r = await adapter2.ensureIngressProxy();
       assert(r.status === "running", "ensureIngressProxy answers running", JSON.stringify(r));
+      // Traefik may answer a handshake with its default certificate for a moment after the start, before the file
+      // provider has loaded host f's file: wait for the first answer (any certificate), then give the certificate 20 s.
       const first = await until("the recreated proxy answers TLS for host f", 40_000, () => servedCert(hostF, PORT2.https));
       const downMs = Date.now() - t0;
       info(`upgrade: ${String(downMs)} ms from the ensureIngressProxy call to the first TLS answer of the recreated proxy (host f)`);
+      let seenF = first;
+      const servedF2 = await until("the recreated proxy serves host f its dynamic certificate", 20_000, async () => {
+        seenF = await servedCert(hostF, PORT2.https);
+        return seenF.fp === certF.fp ? seenF : null;
+      }).catch(() => null); // until throws at its bound and returns nothing: the assertion below reports the last answer
+      info(`upgrade: ${String(Date.now() - t0)} ms from the ensureIngressProxy call to host f served its own certificate again`);
       const c = await inspectOf(proxy2);
       assert(c.Id !== legacyId, "the proxy was recreated: its container id is not the legacy one", c.Id);
       assert(c.Config.Labels["io.hostingpanel.static_sha256"] === staticNowSha2, "the new container's static label is the sha256 of the current static text", `${String(c.Config.Labels["io.hostingpanel.static_sha256"]).slice(0, 12)} vs ${staticNowSha2.slice(0, 12)}`);
@@ -754,7 +762,7 @@ async function main() {
       assert(createHash("sha256").update(onDisk).digest("hex") === staticNowSha2 && (onDisk.match(/^ {8}readTimeout: 300s$/gm) ?? []).length === 2, "the static file on disk is the current text: readTimeout: 300s on both entry points", "other");
       assert(Buffer.compare(acmeBefore, await readFile(acmeFile2)) === 0, "the upgrade left acme.json byte-identical", "changed");
       assert(JSON.stringify(mountsOf(c)) === JSON.stringify(mountsBefore), "the new container has the same bind mounts (source and destination) as the legacy one", `${mountsBefore.join(" | ")} => ${mountsOf(c).join(" | ")}`);
-      assert(first.fp === servedBefore.fp && !first.proxyDefault, "host f's first answer after the upgrade is the same certificate fingerprint as before it", `${short(servedBefore.fp)} -> ${short(first.fp)}${first.proxyDefault ? " (the proxy's default certificate)" : ""}`);
+      assert(servedF2 !== null && servedF2.fp === servedBefore.fp, "within 20 s of its first answer the recreated proxy serves host f the same certificate fingerprint as before the upgrade", `${short(servedBefore.fp)} -> last seen ${short(seenF.fp)}${seenF.proxyDefault ? " (the proxy's default certificate)" : ""}`);
       await until("host d answers TLS again (no claim about which certificate: it has none here)", 20_000, () => servedCert(hostD, PORT2.https));
       assert(c.State.Running === true && c.RestartCount === 0, "the new proxy runs, RestartCount 0", `${String(c.State.Status)} ${String(c.RestartCount)}`);
       const again = await adapter2.ensureIngressProxy();
