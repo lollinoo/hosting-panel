@@ -667,8 +667,9 @@ administrator's console has no such action, and nobody writes proxy configuratio
    address of an application queues it like any other change. A stop, a recovery or an older release that writes the
    routes hash alone leaves the fingerprint unknown, which reads as pending while routes are published; with nothing
    published (stopped, never installed) nothing is pending. On a running or degraded application the observer ends the
-   unknown fingerprint with one routes-only refresh: the route file already holds those routes, so the refresh writes
-   no file and only stores the fingerprint of the addresses it read. The observer also counts addresses with neither a
+   unknown fingerprint with one routes-only refresh, which stores the fingerprint of the addresses it read. For routes
+   an older release published, the file already holds them, so the refresh writes no file; after a recovery it writes
+   them again. The observer also counts addresses with neither a
    routes hash nor a fingerprint recorded (not pending) as a change: the request that adds the first address queues
    the refresh, and the first pass after the API starts does not wait out the pause after a failed action. A refresh
    that fails is tried again after that ten-minute pause, like any other (issue #113). After an update from a release
