@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   APP_STACK_STEPS_BY_KIND,
   ApprovedStackPlanSchema,
+  StoredStackPlanSchema,
   type AppStackOperationKind,
   type AppStackPlanComponent,
   type AppStackPlanComponentV2,
@@ -508,6 +509,73 @@ describe("AppStackRuntime (RT3)", () => {
       expect(stack.appliedRevisionId).toBe(rev.revisionId);
       expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "missing" });
       expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", problem: "DOCKER_ENGINE_UNAVAILABLE" });
+    });
+
+    /**
+     * The plan an application runs on, in the state a release before the rule of issue #135 left it in: the mark of a
+     * platform feature in an environment value of `web`, the plan hash made again from it. A stored revision never
+     * changes, so the trigger that keeps it so is off for that one write only.
+     */
+    async function withMark(revisionId: string): Promise<void> {
+      const [row] = await db().select().from(appStackRevisions).where(eq(appStackRevisions.id, revisionId));
+      const plan = structuredClone(row!.plan) as Json & { components: { key: string; environment: { name: string; value: string }[] }[]; planHash: string };
+      plan.components.find((c) => c.key === "web")!.environment.push({ name: "NOTE", value: "kept HP_TASK_RUN=srun_1" });
+      plan.planHash = computeAppStackPlanHash(plan as never);
+      expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(false);
+      expect(StoredStackPlanSchema.safeParse(plan).success).toBe(true);
+      await db().execute(sql`ALTER TABLE app_stack_revisions DISABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+      try {
+        await db().update(appStackRevisions).set({ plan, planHash: plan.planHash }).where(eq(appStackRevisions.id, revisionId));
+      } finally {
+        await db().execute(sql`ALTER TABLE app_stack_revisions ENABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+      }
+    }
+
+    // Issue #248: the plan that runs is only compared with the new one (the components to replace, the dependents to
+    // restart, the health to show); nothing sends it to the executor, so a deploy reads it as stored, whatever it holds.
+    describe("the plan that runs holds the mark of a platform feature (#248)", () => {
+      it("a dependent of the replaced component is restarted, as when the plan that runs is clean", async () => {
+        const { stackId, rev } = await running([CACHE, WEB, WORKER]);
+        await withMark(rev.revisionId);
+        const v2 = revision(stackId, [CACHE, WEB_V2, WORKER]);
+
+        expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
+
+        expect(trace().filter((c) => /^(start|restart)AppStackComponent/.test(c))).toEqual([
+          "startAppStackComponent:cache",
+          "startAppStackComponent:web",
+          "restartAppStackComponent:worker",
+        ]);
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: v2.revisionId, desiredRevisionId: v2.revisionId });
+      });
+
+      it("a refusal before create keeps the status that the observed state shows, and takes the target back", async () => {
+        const { stackId, rev } = await running([CACHE, WEB]);
+        await withMark(rev.revisionId);
+        const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+        fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+
+        expectFailure(await run(upgrade), "DOCKER_ENGINE_UNAVAILABLE");
+
+        expect(trace()).toEqual(["pullAppStackImage", "getAppStackStatus"]);
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId, desiredRevisionId: rev.revisionId });
+      });
+
+      it("a failure after create removes only the replaced component, and the revision that ran stays applied", async () => {
+        const webFirst = component("web");
+        const { stackId, rev } = await running([webFirst, CACHE]);
+        await withMark(rev.revisionId);
+        const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [{ ...webFirst, environment: [{ name: "CACHE_HOST", value: "cache" }] }, CACHE]));
+        fake.failNext("startAppStackComponent", "definite");
+
+        expectFailure(await run(upgrade), "DOCKER_ENGINE_UNAVAILABLE");
+
+        const removal = fake.calls.filter((c) => c.method === "removeAppStackComponents");
+        expect(removal.map((c) => (c.request as { componentKeys: string[] }).componentKeys)).toEqual([["web"]]);
+        expect([...fake.stack(stackId).components.keys()]).toEqual(["cache"]);
+        expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: rev.revisionId });
+        expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "missing" });
+      });
     });
 
     it("a start in doubt inside an upgrade removes nothing: the recovery settles from what runs", async () => {

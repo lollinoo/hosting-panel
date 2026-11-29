@@ -391,11 +391,14 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     // `#rollbackCandidate`, which only tells a damaged revision from one that today's rule refuses, and then reads the
     // plan with the whole rule), the status the administrator's list and the usage of a template show, and the health
     // pass of the observer (`#observedPlan`: it sends the executor the ids of the stack, never a plan; its routes pass,
-    // `#appliedPlan`, keeps the whole rule). What runs an application or reaches the executor (the runtime, the executor,
-    // the IPC requests, the domains and links) reads with the whole one.
+    // `#appliedPlan`, keeps the whole rule), and the one comparison of the runtime: a deploy reads the plan it replaces
+    // (`st.previous`, issue #248) as stored, since that plan only decides what to replace, restart or remove and is never
+    // sent. What runs an application or reaches the executor (the plan a deploy sends, a start, a restart, a stop, a backup
+    // or a restore, the executor, the IPC requests, the domains and links) reads with the whole one.
     expect(usersOf("StoredStackPlanSchema")).toEqual([
       "api/src/app-stacks/app-stack-display-status.ts",
       "api/src/app-stacks/app-stack-observer.service.ts",
+      "api/src/app-stacks/app-stack-runtime.ts",
       "api/src/app-stacks/app-stacks.service.ts",
       "contracts/src/app-templates/plan.ts",
     ]);
@@ -416,6 +419,19 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     expect(observer).toMatch(/async #appliedPlan\([^)]*\)[^{]*\{\s*const parsed = ApprovedStackPlanSchema\.safeParse\(/);
     expect(observer).toMatch(/const plan = await this\.#observedPlan\(stack\);\s*if \(plan === null\) return;[^]*port\.getAppStackStatus\(\{ stackId: stack\.stackId, organizationId: stack\.organizationId \}\)/);
     expect(observer).toMatch(/const plan = await this\.#appliedPlan\(stack\);\s*if \(plan === null\) return false;/);
+    // The runtime reads the stored plan through one switch of `readAppStackPlan`, and exactly one call asks for it: the
+    // plan a deploy replaces. Every other read of a plan (the one sent, a start, a restart, a stop, the backup runtime)
+    // keeps the default, the whole rule.
+    const runtime = api("app-stacks/app-stack-runtime.ts");
+    expect([...runtime.matchAll(/\bStoredStackPlanSchema\b/g)]).toHaveLength(2);
+    expect([...runtime.matchAll(/ApprovedStackPlanSchema\b/g)]).toHaveLength(2);
+    expect(runtime).toMatch(/\(reading === "stored" \? StoredStackPlanSchema : ApprovedStackPlanSchema\)\.safeParse\(revision\?\.plan\)/);
+    expect(runtime).toMatch(/reading: "approved" \| "stored" = "approved",\s*\): Promise<ApprovedStackPlan \| null> \{/);
+    expect([...runtime.matchAll(/"stored"/g)]).toHaveLength(4);
+    expect([...runtime.matchAll(/, "stored"\)/g)]).toHaveLength(1);
+    expect(runtime).toMatch(/if \(deploy\) st\.previous = await this\.#planOf\(ctx, st\.stack\.appliedRevisionId, "stored"\);/);
+    expect(runtime).toMatch(/st\.plan = await this\.#planOf\(\s*ctx,\s*deploy \? \(ctx\.revisionId \?\? st\.stack\.desiredRevisionId\)/);
+    expect([...codeOf(new URL("../../../apps/api/src/app-stacks/app-stack-backup-runtime.ts", import.meta.url)).matchAll(/"stored"/g)]).toHaveLength(0);
     const method = (from: string, to?: string): string => stacksService.slice(stacksService.indexOf(from), to === undefined ? undefined : stacksService.indexOf(to));
     expect(method("async #desired(", "async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
     expect(method("async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);

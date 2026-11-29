@@ -349,12 +349,13 @@ export const ApprovedStackPlanSchema = planSchemaFor("approved");
  * ApprovedStackPlanSchema, built from the same definition (planSchemaFor), with the same shape and the same type. It
  * differs in one thing: a value or an argument that holds the mark of a platform feature is not refused. A setting that
  * held one was stored before the rule that refuses it, and the plan made from it still holds it; the page of that
- * application and the lists, its health (the page's and the observer's pass) and the preview or the deploy that replaces
- * the setting read that plan, and must open instead of failing as a damaged application. Nothing that sends a plan to
- * the executor or runs the application reads through it: not a start, a restart, a stop, a deploy's own compile, a way
- * back to that plan, the executor itself, the addresses and the links. The rule of ADR-0041 (one rule, the mark in no
- * value, argument or secret of a component) stays as it was: it is applied when a plan is made and again by the
- * executor. A source tree test names the users of this schema.
+ * application and the lists, its health (the page's and the observer's pass), the preview or the deploy that replaces
+ * the setting, and the runtime's comparison of a deploy with the plan it replaces (what to replace, restart or remove:
+ * that plan is never sent) read that plan, and must open instead of failing as a damaged application. Nothing that
+ * sends a plan to the executor or runs the application reads through it: not a start, a restart, a stop, a backup, a
+ * restore, a deploy's own compile, a way back to that plan, the executor itself, the addresses and the links. The rule
+ * of ADR-0041 (one rule, the mark in no value, argument or secret of a component) stays as it was: it is applied when a
+ * plan is made and again by the executor. A source tree test names the users of this schema.
  */
 export const StoredStackPlanSchema: typeof ApprovedStackPlanSchema = planSchemaFor("stored");
 export type ApprovedStackPlanV1 = z.infer<typeof ApprovedStackPlanV1Schema>;

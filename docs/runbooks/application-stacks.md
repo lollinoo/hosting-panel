@@ -1037,8 +1037,11 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
     setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
     it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
-    start works again once it is the current one. A private value saved before this rule that holds such text is
-    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    start works again once it is the current one. That deploy is compared with the stored plan like any other deploy;
+    if it fails once the new containers are being created, the marked revision stays the applied one and the
+    containers it replaced are removed, as after any failed deploy; the new revision stays the one asked for and the
+    customer presses **Reinstalla** once the cause is fixed. A private value saved before this rule that holds such
+    text is replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
     expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2
