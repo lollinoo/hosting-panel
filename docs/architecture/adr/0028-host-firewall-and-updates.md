@@ -64,7 +64,7 @@ Il lavoro che richiede root lo fa systemd, non l'agente host. Questo documento d
 ### 2.4 I pacchetti
 
 - **La lettura** è `apt-get -s upgrade`: una simulazione. I pacchetti si dividono in `security`, `distribution` e `other`.
-- **Aggiorna l'elenco dei pacchetti** è il lavoro `os_refresh` (`apt-get update`).
+- **Aggiorna l'elenco dei pacchetti** è il lavoro `os_refresh` (`apt-get update`). L'unità è un solo comando fisso, senza attesa né nuovi tentativi: se un'altra operazione sui pacchetti tiene il blocco di `apt` (l'aggiornamento giornaliero del sistema, un aggiornamento in corso), il lavoro finisce subito come non riuscito, senza lasciare niente a metà, e l'amministratore lo rilancia a mano qualche minuto dopo. L'opzione `DPkg::Lock::Timeout` non copre il blocco dell'elenco dei pacchetti, e un nuovo tentativo richiederebbe una shell o un programma di root in più, mentre l'agente non sceglie mai il comando dell'unità.
 - **Installa gli aggiornamenti di sicurezza** è il lavoro `os_upgrade` (`unattended-upgrade -v`). Installa solo quanto la configurazione di `unattended-upgrades` permette. Gli altri pacchetti e il riavvio del server si fanno da SSH: la pagina lo dice. Se `unattended-upgrade` manca, il pulsante non c'è (`canUpgrade: false`). `install.sh` ora installa il pacchetto.
 
 ### 2.5 Servizi e giornali
