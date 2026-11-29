@@ -205,8 +205,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
 
    **Reinstalla** (`stack.deploy`) recreates what differs from the plan; **Avvia** only starts components that exist.
-   At API start, a stack left busy without an active operation becomes `failed` (`delete_failed` when it was deleting,
-   `unknown` when it was stopping).
+   At API start, and, while the API runs, once a minute for a stack no request has changed for five minutes, a stack
+   left busy without an active operation becomes `failed` (`delete_failed` when it was deleting, `unknown` when it was
+   stopping).
 
 ## 3. Delete a stack, keep or destroy its data
 

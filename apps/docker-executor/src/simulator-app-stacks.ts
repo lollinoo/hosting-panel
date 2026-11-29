@@ -575,6 +575,8 @@ export class SimulatedAppStacks implements StackExecutorPort {
         networks: { internal: stack?.networks.has("app_internal") === true, edge: stack?.networks.has("app_edge") === true },
         volumes: [...(stack?.volumes.keys() ?? [])].sort(),
         routes: { published: routes.length > 0, hostnames: routes.flatMap((r) => r.hosts.map((h) => h.hostname)).sort() },
+        // A link pass here has no gap in which to be seen half done, so only a change holds the stack.
+        changing: this.busy.has(req.stackId),
       };
     });
   }

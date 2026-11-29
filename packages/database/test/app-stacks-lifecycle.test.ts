@@ -1470,6 +1470,56 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect(repaired).toContainEqual(["stopping", "unknown"]);
   });
 
+  describe("repair of an application left busy, with an age bound (issue #94)", () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    const touch = (stackId: string, at: Date) => db().update(appStacks).set({ updatedAt: at }).where(eq(appStacks.id, stackId));
+    /** A delete whose operation ended without its settle step: the application keeps `deleting`, nothing is in flight. */
+    async function orphanedDelete(updatedAt: Date) {
+      const deleting = await enqueue(await ready((await create()).stack.id), "stack.delete");
+      await db().update(operations).set({ status: "cancelled" }).where(eq(operations.id, deleting.operation!.id));
+      await touch(deleting.stack.id, updatedAt);
+      return deleting;
+    }
+
+    it("repairs only the applications whose last change is older than the bound", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const old = await orphanedDelete(minutesAgo(10));
+      const fresh = await orphanedDelete(minutesAgo(1));
+
+      expect(await repairOrphanedAppStackStatusesTransactional(db(), minutesAgo(5))).toBe(1);
+      expect((await stackOf(old.stack.id)).status).toBe("delete_failed");
+      expect((await stackOf(fresh.stack.id)).status).toBe("deleting");
+      expect((await getAppStackDeployment(db(), { organizationId: orgA, deploymentId: old.deployment!.id }))?.status).toBe("failed");
+
+      // A delete is accepted again on the repaired application, and still refused on the one left alone.
+      expect((await enqueue(await stackOf(old.stack.id), "stack.delete")).stack.status).toBe("deleting");
+      await expect(enqueue(await stackOf(fresh.stack.id), "stack.delete")).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    });
+
+    it("the boot, which gives no bound, repairs a fresh one too", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const fresh = await orphanedDelete(new Date());
+      expect(await repairOrphanedAppStackStatusesTransactional(db())).toBe(1);
+      expect((await stackOf(fresh.stack.id)).status).toBe("delete_failed");
+    });
+
+    it("never touches an application with an operation in flight, whatever its age", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const fresh = await orphanedDelete(minutesAgo(1));
+      const held: AppStackRow[] = [];
+      for (const status of ["queued", "processing", "accepted", "reconciling", "unknown"] as const) {
+        const deleting = await enqueue(await ready((await create()).stack.id), "stack.delete");
+        await db().update(operations).set({ status }).where(eq(operations.id, deleting.operation!.id));
+        await touch(deleting.stack.id, minutesAgo(600));
+        held.push(deleting.stack);
+      }
+
+      expect(await repairOrphanedAppStackStatusesTransactional(db(), minutesAgo(5))).toBe(0);
+      for (const stack of held) expect((await stackOf(stack.id)).status).toBe("deleting");
+      expect((await stackOf(fresh.stack.id)).status).toBe("deleting");
+    });
+  });
+
   it("pages stacks and deployments by keyset, newest first", async () => {
     await organization("org_sl_pages");
     for (let i = 0; i < 5; i += 1) await create("org_sl_pages", { draft: true });

@@ -107,6 +107,9 @@ export async function recoverAppStackOperation(
     return closed ? "unconfirmed" : "pending";
   }
   reads?.answered(op.id);
+  // The executor is still changing this stack, so what was read may be half done: it stays parked, an honest wait,
+  // and a later pass judges what the change left.
+  if (observed.changing === true) return "pending";
 
   const domains = await listAppStackDomains(db, scope);
   const now = new Date(deps.clock.now());
