@@ -2325,6 +2325,9 @@ describe("backups shared base and IPC", () => {
       if (req.action === "siteState") {
         return { filesVolume: false, container: false } as never;
       }
+      if (req.action === "siteIdle") {
+        return { busy: null } as never;
+      }
       if (req.action === "localInit") {
         return { outcome: "ok", problem: null } as never;
       }
