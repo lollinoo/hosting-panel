@@ -87,6 +87,8 @@ import { FakeStackExecutor } from "./support/fake-stack-executor.js";
 
 /** The next `failures` renewals of an operation's lease throw, as a lost database connection would. */
 const lease = vi.hoisted(() => ({ failures: 0 }));
+/** The next `failures` closes of an operation (one `settleOperation` transaction) throw, as a database that does not answer. */
+const close = vi.hoisted(() => ({ failures: 0 }));
 vi.mock("@hosting-panel/database", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hosting-panel/database")>();
   return {
@@ -97,6 +99,13 @@ vi.mock("@hosting-panel/database", async (importOriginal) => {
         throw new Error("connection terminated");
       }
       return actual.renewOperationLease(...args);
+    },
+    settleOperation: async (...args: Parameters<typeof actual.settleOperation>) => {
+      if (close.failures > 0) {
+        close.failures -= 1;
+        throw new Error("connection terminated");
+      }
+      return actual.settleOperation(...args);
     },
   };
 });
@@ -431,6 +440,7 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
     after = null;
     onSleep = null;
     lease.failures = 0;
+    close.failures = 0;
     // The fake's own backups belong to an empty simulator: these tests script the jobs.
     Object.assign(fake, {
       backups: async (req: BackupsIpcRequest) => {
@@ -885,6 +895,92 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect((await stackOf(stackId)).status).toBe("stopped");
     });
 
+    it("a restore the executor says wrote nothing leaves the data alone: the application starts again and the data are not recorded as half written", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") sim.failNext("wrong_key", { wroteNothing: true });
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+      expect(await stepsOf(op.id)).toEqual({ ...done("stack.restore"), restore: FAILED, settle: SKIPPED });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      await resume(op.id);
+      expect((await stackOf(stackId)).status).toBe("running");
+      before = null;
+      const { backup: next } = await request(stackId, "stack.restore", source.id);
+      expect(next.incompleteData).toBe(false);
+    });
+
+    it("a restore that failed after it began to write, or without the mark, still leaves the application stopped and the data half written", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        // The same failure class as a marked one: only the mark decides.
+        if (req.action === "stackRestore") sim.failNext("wrong_key");
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    it("an answer lost after a restore that wrote nothing: recovery reads the job's end and starts the application again", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      let restoresSent = 0;
+      before = (req) => {
+        if (req.action !== "stackRestore") return;
+        restoresSent += 1;
+        sim.failNext("wrong_key", { wroteNothing: true });
+      };
+      after = (req) => {
+        if (req.action === "stackRestore") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "answer lost");
+      };
+
+      expectParked(await apply(op));
+      expect(await resumeOf(op.id)).toBeNull();
+
+      after = null;
+      await transitionOperation(db(), op.id, "unknown");
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(trace()).toEqual([]);
+      expect(restoresSent).toBe(1);
+      expect(sim.appStackJobs().filter((j) => j.action === "stackRestore")).toHaveLength(1);
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+    });
+
+    it("an answer lost after a restore that failed without the mark: recovery leaves the application stopped", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") sim.failNext("wrong_key");
+      };
+      after = (req) => {
+        if (req.action === "stackRestore") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "answer lost");
+      };
+
+      expectParked(await apply(op));
+      after = null;
+      await transitionOperation(db(), op.id, "unknown");
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
     it("an answer lost after the restore was accepted: recovery reads the job, never sends it again, and starts the application", async () => {
       const { stackId, source } = await withBackup();
       const { operation: op } = await request(stackId, "stack.restore", source.id);
@@ -993,6 +1089,131 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
       expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
     });
+  });
+
+  describe("a failed action whose close fails too (#65)", () => {
+    /** The containers went down and the executor knows no route: what a read of the application finds. */
+    function stopContainers(stackId: string) {
+      const model = fake.stack(stackId);
+      for (const component of model.components.values()) component.state = "exited";
+      model.routes = [];
+    }
+
+    /** Throws when the lock is free: an action asked now is queued, as it is for a customer. */
+    async function expectUnlocked(stackId: string) {
+      n += 1;
+      const queued = await enqueueAppStackOperationTransactional(db(), {
+        organizationId: ORG,
+        stackId,
+        kind: "stack.start",
+        requestedByUserId: null,
+        idempotencyKey: `bk-${String(n)}`,
+        requestHash: hex(`lifecycle ${String(n)}`),
+        revision: null,
+        destroyData: false,
+      });
+      expect(queued.operation).toMatchObject({ kind: "stack.start", status: "queued" });
+    }
+
+    /** The stop is refused for certain, then the write that closes the action throws: the application was `stopping`. */
+    async function parked(kind: "stack.backup" | "stack.restore") {
+      const { stackId, source } = kind === "stack.backup" ? { ...(await running()), source: null } : await withBackup();
+      const { operation: op, backup } = await request(stackId, kind, source?.id ?? null);
+      fake.failNext("stopAppStack", "definite");
+      close.failures = 1;
+
+      expectParked(await apply(op));
+
+      expect(close.failures).toBe(0);
+      expect((await stackOf(stackId)).status).toBe("unknown");
+      expect((await opOf(op.id)).status).toBe("processing");
+      await expectLocked(stackId);
+      await transitionOperation(db(), op.id, "unknown");
+      return { stackId, op, backup, source };
+    }
+
+    it("a backup: the application leaves stopping, and recovery reads the containers and starts no job", async () => {
+      const { stackId, op, backup } = await parked("stack.backup");
+      expect((await backupOf(backup.id)).status).toBe("running");
+      stopContainers(stackId);
+      fake.calls.length = 0;
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(sim.appStackJobs()).toEqual([]);
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await stepsOf(op.id)).toEqual({ ...done("stack.backup"), stop: FAILED, copy: SKIPPED, settle: SKIPPED });
+      // Stopped for certain: the application is started again by an operation of its own, as for any failed backup.
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      expect((await stackOf(stackId)).status).toBe("starting");
+    });
+
+    it("a restore: the safety backup and the restore row are closed, and nothing is sent", async () => {
+      const { stackId, op, backup: safety, source } = await parked("stack.restore");
+      expect(await backupOf(source!.id)).toMatchObject({ restoreStatus: "running" });
+      stopContainers(stackId);
+      fake.calls.length = 0;
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      // Only the job that made the source backup: no copy and no restore of this action.
+      expect(sim.appStackJobs().map((j) => j.action)).toEqual(["stackStart"]);
+      expect(await backupOf(safety.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect(await backupOf(source!.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      expect((await stackOf(stackId)).status).toBe("starting");
+    });
+
+    it("a restore that failed while writing: recovery reads the job, sends no second restore, and the application stays stopped", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") sim.failNext("files_unreadable");
+      };
+      close.failures = 1;
+
+      expectParked(await apply(op));
+
+      // Stopped for certain before the write: parking leaves it as the stop step wrote it.
+      expect((await stackOf(stackId)).status).toBe("stopped");
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "running" });
+      await transitionOperation(db(), op.id, "unknown");
+      before = null;
+      fake.calls.length = 0;
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(trace()).toEqual([]);
+      expect(sim.appStackJobs().filter((j) => j.action === "stackRestore")).toHaveLength(1);
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "files_unreadable" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded" });
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    it.each(["stack.backup", "stack.restore"] as const)(
+      "%s: with no executor to read, recovery closes it as interrupted instead of holding the lock for ever",
+      async (kind) => {
+        const { stackId, op, backup, source } = await parked(kind);
+        fake.calls.length = 0;
+
+        expect(await runtime(fake, { ...config, runtimeBackend: "local-simulator" }).recover(await opOf(op.id))).toBe("settled");
+
+        expect(trace()).toEqual([]);
+        expect(sim.appStackJobs().filter((j) => j.action !== "stackStart")).toEqual([]);
+        expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+        if (source) expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
+        // Nothing was read, so nothing says what the containers do: to be checked, and no start is queued.
+        expect(await resumeOf(op.id)).toBeNull();
+        expect((await stackOf(stackId)).status).toBe("unknown");
+        await expectUnlocked(stackId);
+      },
+    );
   });
 
   describe("stack.prune", () => {
@@ -1178,6 +1399,96 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await apply(await prune(stackId))).toBeUndefined();
       expect(await listAppStackBackupsForRetention(db(), stackId)).toHaveLength(3);
       expect(sim.appStackSnapshots(stackId)).toHaveLength(3);
+    });
+
+    describe("a copy that lost its snapshot id (#90)", () => {
+      type Forget = Extract<BackupsIpcRequest, { action: "stackForget" }>;
+      const forgets: Forget[] = [];
+      const watching = () => {
+        forgets.length = 0;
+        before = (req) => {
+          if (req.action === "stackForget") forgets.push(req);
+        };
+      };
+
+      /**
+       * A backup whose copy ran to the end in the repository, then the executor restarted and forgot the job: the
+       * copy is closed as interrupted with no snapshot id. Aged past the retention period.
+       */
+      async function lostCopy(stackId: string): Promise<{ backupId: string; jobId: string }> {
+        const { operation, backup } = await request(stackId);
+        after = (req) => {
+          if (req.action !== "stackStart") return;
+          void sim.handle({ action: "status", jobId: req.jobId });
+          sim.simulateRestart();
+        };
+        expectFailed(await apply(operation), "INTERNAL_ERROR", "stack.backup");
+        after = null;
+        const [copy] = await copiesOf(backup.id);
+        expect(copy).toMatchObject({ status: "failed", problem: "interrupted", snapshotId: null });
+        await db()
+          .update(appStackBackups)
+          .set({ startedAt: new Date(START - 30 * DAY) })
+          .where(eq(appStackBackups.id, backup.id));
+        return { backupId: backup.id, jobId: copy!.jobId! };
+      }
+
+      it("the snapshot it left is found by its job's tag and forgotten, then the rows go", async () => {
+        const { stackId } = await stopped();
+        const { backupId, jobId } = await lostCopy(stackId);
+        expect(sim.appStackSnapshots(stackId)).toHaveLength(1);
+        watching();
+
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).toContain(stackId);
+        expect(await apply(await prune(stackId))).toBeUndefined();
+
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]).toMatchObject({ stackId, jobIds: [jobId] });
+        expect(forgets[0]?.snapshotIds).toBeUndefined();
+        expect(sim.appStackSnapshots(stackId)).toEqual([]);
+        expect(await copiesOf(backupId)).toEqual([]);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toEqual([]);
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).not.toContain(stackId);
+      });
+
+      it("a destination that fails keeps the rows: the next clean-up finds the snapshot again", async () => {
+        const { stackId } = await stopped();
+        const { backupId, jobId } = await lostCopy(stackId);
+        const op = await prune(stackId);
+        sim.failNext("unreachable");
+
+        expectFailed(await apply(op), "INTERNAL_ERROR", "stack.prune");
+
+        expect(sim.appStackSnapshots(stackId)).toHaveLength(1);
+        expect(await copiesOf(backupId)).toHaveLength(1);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toHaveLength(1);
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).toContain(stackId);
+
+        watching();
+        expect(await apply(await prune(stackId))).toBeUndefined();
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]).toMatchObject({ jobIds: [jobId] });
+        expect(sim.appStackSnapshots(stackId)).toEqual([]);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toEqual([]);
+      });
+
+      it("goes in the request of the snapshot ids of the same destination, and a copy with no job id is only a row", async () => {
+        const { stackId } = await stopped();
+        const four = await backups(stackId, 4);
+        const excess = (await copiesOf(four[0]!))[0]!.snapshotId!;
+        const { jobId } = await lostCopy(stackId);
+        const { backupId: unnamed } = await lostCopy(stackId);
+        await db().update(appStackBackupCopies).set({ jobId: null }).where(eq(appStackBackupCopies.backupId, unnamed));
+        watching();
+
+        expect(await apply(await prune(stackId))).toBeUndefined();
+
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]?.snapshotIds).toEqual([excess]);
+        expect(forgets[0]?.jobIds).toEqual([jobId]);
+        expect(await copiesOf(unnamed)).toEqual([]);
+        expect((await listAppStackBackupsForRetention(db(), stackId)).map((b) => b.id).sort()).toEqual(four.slice(1).sort());
+      });
     });
 
     it("a deleted application keeps its backups for the retention period, then every copy and row goes", async () => {

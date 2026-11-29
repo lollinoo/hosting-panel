@@ -178,8 +178,8 @@ MISSING_PACKAGES="$(missing_os_packages)"
 if [[ -n "${MISSING_PACKAGES}" ]]; then
   log_info "Installing missing OS packages: ${MISSING_PACKAGES}"
   # shellcheck disable=SC2086 # a list of package names
-  { DEBIAN_FRONTEND=noninteractive apt-get update -q &&
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ${MISSING_PACKAGES}; } ||
+  { DEBIAN_FRONTEND=noninteractive apt_get update -q &&
+    DEBIAN_FRONTEND=noninteractive apt_get install -y -q --no-install-recommends ${MISSING_PACKAGES}; } ||
     fail "Could not install the OS packages ${MISSING_PACKAGES}; nothing else was changed. Check the apt sources and the network, then run the update again."
 fi
 

@@ -344,8 +344,19 @@ export async function archiveBackupTarget(tx: DatabaseExecutor, id: string): Pro
 }
 
 /**
+ * An application copy (`c`, app_stack_backup_copies) of a backup (`b`, app_stack_backups) that ended, whose copy failed and
+ * never recorded a snapshot id. The delete guard below and the administrator's usage count both read it, so the page counts
+ * exactly the copies that keep a destination from being deleted: use it only in a query that joins `c` to `b` by that alias.
+ */
+export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NULL AND b.status <> 'running')`;
+
+/**
  * Deletes the row of a target nothing refers to (site, application and panel copies, policies, a restore/download in progress
  * or finished). The legacy target never goes. Repository data is not touched: the row only.
+ *
+ * An application copy that failed without a snapshot id, of a backup that has ended, does not count: it holds no copy the
+ * panel knows of, and a destination that no longer answers could never be cleaned of it (ADR-0038 K7). Those rows go in
+ * the same transaction as the target; whatever such a job may have written stays on the destination, outside the panel.
  */
 export async function deleteBackupTargetIfUnreferenced(
   tx: DatabaseExecutor,
@@ -361,11 +372,14 @@ export async function deleteBackupTargetIfUnreferenced(
   if (target.legacySettings) return "in_use";
   const referenced = await tx.execute(sql`SELECT 1 AS x WHERE
     EXISTS (SELECT 1 FROM site_backup_copies WHERE target_id = ${id})
-    OR EXISTS (SELECT 1 FROM app_stack_backup_copies WHERE target_id = ${id})
+    OR EXISTS (SELECT 1 FROM app_stack_backup_copies c JOIN app_stack_backups b ON b.id = c.backup_id
+      WHERE c.target_id = ${id} AND NOT ${NO_SNAPSHOT_COPY})
     OR EXISTS (SELECT 1 FROM panel_backup_copies WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM backup_policy_targets WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM site_backups WHERE restore_target_id = ${id} OR archive_target_id = ${id})`);
   if (referenced.rows.length > 0) return "in_use";
+  await tx.execute(sql`DELETE FROM app_stack_backup_copies c USING app_stack_backups b
+    WHERE b.id = c.backup_id AND c.target_id = ${id} AND ${NO_SNAPSHOT_COPY}`);
   await tx.delete(backupTargets).where(eq(backupTargets.id, id));
   return "deleted";
 }

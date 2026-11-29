@@ -736,6 +736,22 @@ async function main() {
     });
     const infraToken = infraAuth.body.data.accessToken;
 
+    // Sites and services made through the generic routes are the server administrator's, who must also be an owner of the
+    // organisation (platform.users.manage on top of the organisation permission). The throwaway database holds the
+    // seed only, so usr_infra is made an owner of org_acme here, with fixed text.
+    await execFile("docker", [
+      "exec",
+      pgContainerName,
+      "psql",
+      "-U",
+      "hcp",
+      "-d",
+      "hosting_panel",
+      "-tAc",
+      "INSERT INTO memberships (id, organization_id, user_id) VALUES ('mem_infra_acme', 'org_acme', 'usr_infra'); " +
+        "INSERT INTO membership_roles (id, membership_id, role_id) VALUES ('mrl_infra_acme_owner', 'mem_infra_acme', 'role_customer_owner');",
+    ]);
+
     const meRes = await apiJson(apiBaseUrl, "/v1/me", { token: elenaToken });
     const capabilities = meRes.body?.data?.platformCapabilities;
     if (
@@ -802,7 +818,7 @@ async function main() {
 
     const siteAlphaRes = await apiJson(apiBaseUrl, "/v1/organizations/org_acme/sites", {
       method: "POST",
-      token: elenaToken,
+      token: infraToken,
       body: {
         name: `Outage Alpha ${runShortId}`,
         slug: `outage-alpha-${runShortId}`,
@@ -818,7 +834,7 @@ async function main() {
 
     const siteBravoRes = await apiJson(apiBaseUrl, "/v1/organizations/org_acme/sites", {
       method: "POST",
-      token: elenaToken,
+      token: infraToken,
       body: {
         name: `Outage Bravo ${runShortId}`,
         slug: `outage-bravo-${runShortId}`,
@@ -837,7 +853,7 @@ async function main() {
       `/v1/organizations/org_acme/sites/${siteAlphaId}/services`,
       {
         method: "POST",
-        token: elenaToken,
+        token: infraToken,
         body: {
           serviceTemplateId: "tpl_nodejs_24",
           name: "alpha-web",
@@ -869,7 +885,7 @@ async function main() {
       `/v1/organizations/org_acme/sites/${siteAlphaId}/services`,
       {
         method: "POST",
-        token: elenaToken,
+        token: infraToken,
         body: {
           serviceTemplateId: "tpl_redis_7",
           name: "alpha-datastore",
@@ -900,7 +916,7 @@ async function main() {
       `/v1/organizations/org_acme/sites/${siteBravoId}/services`,
       {
         method: "POST",
-        token: elenaToken,
+        token: infraToken,
         body: {
           serviceTemplateId: "tpl_nodejs_24",
           name: "bravo-web",

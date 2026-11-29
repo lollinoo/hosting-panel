@@ -358,6 +358,20 @@ describe("syncAppStackLinks and the changes that run next to it", () => {
     await expect(h.engine.syncAppStackLinks(link([APP_A]))).resolves.toMatchObject({ container: true });
   });
 
+  it("a status read says the database is being changed while a link pass runs, which the task runner's question does not (issue #97)", async () => {
+    const h = await installed(APP_A);
+    const ref = { stackId: DB, organizationId: ORG };
+    await expect(h.engine.getAppStackStatus(ref)).resolves.toMatchObject({ changing: false });
+    const held = h.fake.hold(/\/connect$/);
+    const linking = h.engine.syncAppStackLinks(link([APP_A]));
+    await vi.waitFor(() => expect(h.fake.log).toContain(connectLine(APP_A)));
+    await expect(h.engine.getAppStackStatus(ref)).resolves.toMatchObject({ changing: true });
+    expect(h.engine.isChanging(DB)).toBe(false);
+    held.release();
+    await linking;
+    await expect(h.engine.getAppStackStatus(ref)).resolves.toMatchObject({ changing: false });
+  });
+
   it("never makes a change of the database wait or fail", async () => {
     const h = await installed(APP_A);
     const held = h.fake.hold(/\/connect$/);

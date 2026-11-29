@@ -1052,13 +1052,17 @@ describe("@hosting-panel/database — application backups", () => {
       expect(left).not.toContain(old.backup.id);
     });
 
-    it("a destination that holds a copy of an application cannot be deleted", async () => {
-      const id = `bkt_${"3".repeat(32)}`;
-      await db().execute(sql`INSERT INTO backup_targets (id, kind, name, config_json, s3_location_key, s3_secret_ciphertext_base64,
+    const insertS3Target = (id: string) =>
+      db().execute(sql`INSERT INTO backup_targets (id, kind, name, config_json, s3_location_key, s3_secret_ciphertext_base64,
           s3_secret_iv_base64, s3_secret_auth_tag_base64, s3_secret_key_version)
         SELECT ${id}, 's3', 'Old', c.cfg, hp_s3_location_key(c.cfg->>'endpoint', c.cfg->>'bucket', c.cfg->>'prefix'), 'c', 'i', 't', 'v1'
-        FROM (SELECT jsonb_build_object('endpoint', 'https://s3.old.example', 'region', 'r', 'bucket', 'b', 'prefix', 'p',
+        FROM (SELECT jsonb_build_object('endpoint', ${`https://s3.${id.slice(-8)}.example`}::text, 'region', 'r', 'bucket', 'b', 'prefix', 'p',
           'accessKeyId', 'A') AS cfg) c`);
+    const copiesAt = (targetId: string) => db().select().from(appStackBackupCopies).where(eq(appStackBackupCopies.targetId, targetId));
+
+    it("a destination that holds a copy of an application cannot be deleted", async () => {
+      const id = `bkt_${"3".repeat(32)}`;
+      await insertS3Target(id);
       await setPolicyTargets(db(), policyId, [id]);
       const written = await goodBackup(await installed());
       await setPolicyTargets(db(), policyId, [LOCAL]);
@@ -1069,6 +1073,91 @@ describe("@hosting-panel/database — application backups", () => {
       await expect(db().delete(backupTargets).where(eq(backupTargets.id, id))).rejects.toThrow();
       await deleteAppStackBackupCopies(db(), (await copiesOf(written.backup.id)).map((c) => c.id));
       expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("deleted");
+    });
+
+    // A destination that stopped answering (revoked keys) leaves failed copies that never wrote a snapshot: they must not
+    // keep it from being deleted for ever (ADR-0038 K7).
+    it("a destination is deleted with the failed copies that never had a snapshot; the backup keeps its other copies", async () => {
+      const id = `bkt_${"4".repeat(32)}`;
+      await insertS3Target(id);
+      await setPolicyTargets(db(), policyId, [id, LOCAL]);
+      const written = await request(await installed());
+      const [revoked, local] = await copiesOf(written.backup.id);
+      await settleAppStackBackupCopy(db(), revoked!.id, { status: "failed", problem: "unreachable" });
+      await settleAppStackBackupCopy(db(), local!.id, { status: "succeeded", snapshotId: snapshot("kept-4"), sizeBytes: 5 });
+      expect(await settleAppStackBackupAggregate(db(), written.backup.id)).toBe("partial");
+      await setPolicyTargets(db(), policyId, [LOCAL]);
+
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("deleted");
+      expect(await db().select().from(backupTargets).where(eq(backupTargets.id, id))).toEqual([]);
+      expect(await copiesAt(id)).toEqual([]);
+      expect((await copiesOf(written.backup.id)).map((c) => c.id)).toEqual([local!.id]);
+      expect((await backupOf(written.backup.id)).status).toBe("partial");
+    });
+
+    it("a destination where every copy failed is deleted too: the backup stays, with no copy", async () => {
+      const id = `bkt_${"5".repeat(32)}`;
+      await insertS3Target(id);
+      await setPolicyTargets(db(), policyId, [id]);
+      const written = await request(await installed());
+      await finish(written, "failed");
+      await setPolicyTargets(db(), policyId, [LOCAL]);
+
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("deleted");
+      expect(await copiesAt(id)).toEqual([]);
+      expect(await copiesOf(written.backup.id)).toEqual([]);
+      expect((await backupOf(written.backup.id)).status).toBe("failed");
+    });
+
+    it("a destination that holds a good copy still cannot be deleted, and none of its failed rows go before that", async () => {
+      const id = `bkt_${"6".repeat(32)}`;
+      await insertS3Target(id);
+      await setPolicyTargets(db(), policyId, [id]);
+      const good = await request(await installed());
+      const [goodCopy] = await copiesOf(good.backup.id);
+      await settleAppStackBackupCopy(db(), goodCopy!.id, { status: "succeeded", snapshotId: snapshot("good-6"), sizeBytes: 5 });
+      await settleAppStackBackupAggregate(db(), good.backup.id);
+      const failed = await request(await installed());
+      await finish(failed, "failed");
+      await setPolicyTargets(db(), policyId, [LOCAL]);
+
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("in_use");
+      expect((await copiesAt(id)).map((c) => c.status).sort()).toEqual(["failed", "succeeded"]);
+
+      await deleteAppStackBackupCopies(db(), [goodCopy!.id]);
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("deleted");
+      expect(await copiesAt(id)).toEqual([]);
+    });
+
+    it("a failed copy of a backup that is still running keeps the destination: its status is not settled yet", async () => {
+      const id = `bkt_${"7".repeat(32)}`;
+      await insertS3Target(id);
+      await setPolicyTargets(db(), policyId, [id, LOCAL]);
+      const written = await request(await installed());
+      const [revoked, local] = await copiesOf(written.backup.id);
+      await settleAppStackBackupCopy(db(), revoked!.id, { status: "failed", problem: "unreachable" });
+      await setPolicyTargets(db(), policyId, [LOCAL]);
+
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("in_use");
+      expect(await copiesAt(id)).toHaveLength(1);
+
+      // Once the backup is settled the same copy no longer holds anything.
+      await settleAppStackBackupCopy(db(), local!.id, { status: "succeeded", snapshotId: snapshot("kept-7"), sizeBytes: 5 });
+      expect(await settleAppStackBackupAggregate(db(), written.backup.id)).toBe("partial");
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("deleted");
+    });
+
+    it("a failed copy that has a snapshot id is never dropped with the destination", async () => {
+      const id = `bkt_${"8".repeat(32)}`;
+      await insertS3Target(id);
+      await setPolicyTargets(db(), policyId, [id]);
+      const written = await request(await installed());
+      await finish(written, "failed");
+      await db().update(appStackBackupCopies).set({ snapshotId: snapshot("odd-8") }).where(eq(appStackBackupCopies.targetId, id));
+      await setPolicyTargets(db(), policyId, [LOCAL]);
+
+      expect(await deleteBackupTargetIfUnreferenced(db(), id)).toBe("in_use");
+      expect(await copiesAt(id)).toHaveLength(1);
     });
 
     it("the copies of a backup go with it", async () => {

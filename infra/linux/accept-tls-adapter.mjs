@@ -11,11 +11,17 @@
  *  - phase 1 (proxy 1): ensureIngressProxy creates network and proxy; first publish on the empty acme.json that
  *    ensureStaticConfig leaves; hot publish, probe, inventory, stale/unknown, replay, capture refusal, rotation under
  *    load, executor restart (a fresh adapter's ensureIngressProxy recovers the state and does NOT recreate), gc.
- *  - phase 2 (proxy 2): the proxy is created with the 680febb payload (the builders are asserted byte-identical to
- *    `git show 680febb:...`), over a fixture acme.json written before it starts; the new adapter's ensureIngressProxy
- *    keeps its container id and StartedAt (upgrade, no recreate). TLS-05 cold path: an identical-name ACME entry is
- *    refused hot with acme_eviction_required (nothing touched), evictAcme:true evicts with a byte-equal 0600 backup,
- *    restarts the proxy and serves the manual fingerprint; a failed post-start probe restores the backup.
+ *  - phase 2 (proxy 2): the proxy is created as the 680febb release created it: the payload builder is asserted
+ *    byte-identical to `git show 680febb:...`, the static text builder identical but for the entry points' read limit
+ *    (#117), and the static file is written WITHOUT that limit, with the digest the label carried then, over a fixture
+ *    acme.json written before it starts. The new adapter's ensureIngressProxy recreates that proxy exactly once (the
+ *    read limit changed the static text, so the label no longer matches): new container id, the label of the current
+ *    text, acme.json byte-identical, the same bind mounts, a certificate of the dynamic directory (host f, a file of
+ *    this script's own) served again with the same fingerprint, RestartCount 0; a second ensure keeps the new
+ *    container and its StartedAt. Proxy 2 runs with no panel, so its static text has no ACME resolver and Traefik never
+ *    opens acme.json: the ACME store is checked as a file, and the served certificate is host f's. TLS-05 cold path: an identical-name ACME entry is refused hot with
+ *    acme_eviction_required (nothing touched), evictAcme:true evicts with a byte-equal 0600 backup, restarts the
+ *    proxy and serves the manual fingerprint; a failed post-start probe restores the backup.
  *
  * Machine safety: the adapter talks to a gate socket (in the temp dir) that forwards to /var/run/docker.sock. The gate
  * forwards only requests whose URL and body name nothing but this run's hp_swarmtest_adp_<hex> prefix (and owned
@@ -31,12 +37,12 @@
  * setup-proxy-through-ensure, put-version-idempotent-and-validated, publish-on-fresh-empty-acme-store,
  * publish-hot-serves-fingerprint, probe-and-inventory-no-secrets, stale-generation-refused, publish-replay,
  * capture-refused-keeps-serving, rotation-under-load, executor-restart-recovers, gc, setup-legacy-payload-proxy,
- * upgrade-no-recreate, cold-path-refused-hot, cold-path-evicts-with-backup, cold-path-failed-probe-restores,
+ * upgrade-recreates-once, cold-path-refused-hot, cold-path-evicts-with-backup, cold-path-failed-probe-restores,
  * gate-clean, nothing-left.
  */
 import { execFile } from "node:child_process";
-import { X509Certificate, randomBytes } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { X509Certificate, createHash, randomBytes } from "node:crypto";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +71,7 @@ const net1 = `${runPrefix}_net`;
 const proxy2 = `${runPrefix}_proxy2`;
 const net2 = `${runPrefix}_net2`;
 const DOCKER_SOCK = "/var/run/docker.sock";
+const PROXY_DYNAMIC_DIR = "/etc/traefik/dynamic"; // where the proxy sees the dynamic directory
 const keepTmp = process.env.HP_TLS_KEEP === "1";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -106,18 +113,25 @@ async function until(what, ms, fn, every = 300) {
   }
 }
 
-/** One handshake with SNI; sha256 of the served leaf. */
-function servedFp(servername, port = PORT.https) {
+/**
+ * One handshake with SNI: the sha256 of the served leaf, and whether it is the proxy's own default certificate (Traefik
+ * generates one per process, named <hex>.<hex>.traefik.default, for a name it holds no certificate for).
+ */
+function servedCert(servername, port = PORT.https) {
   return new Promise((resolve, reject) => {
     const s = tls.connect({ host: HOST, port, servername, rejectUnauthorized: false }, () => {
-      const fp = String(s.getPeerCertificate().fingerprint256).replaceAll(":", "").toLowerCase();
+      const leaf = s.getPeerCertificate();
+      const fp = String(leaf.fingerprint256).replaceAll(":", "").toLowerCase();
+      const proxyDefault = /\.traefik\.default\b/.test(`${JSON.stringify(leaf.subject ?? {})} ${String(leaf.subjectaltname ?? "")}`);
       s.destroy();
-      resolve(fp);
+      resolve({ fp, proxyDefault });
     });
     s.setTimeout(10_000, () => s.destroy(new Error("tls timeout")));
     s.on("error", reject);
   });
 }
+/** One handshake with SNI; sha256 of the served leaf. */
+const servedFp = async (servername, port = PORT.https) => (await servedCert(servername, port)).fp;
 
 /** The adapter's error, whatever its shape: ManualTlsStoreError.reason, else code, else message. */
 const reasonOf = (err) => String(err?.reason ?? err?.code ?? err?.message ?? err);
@@ -268,6 +282,38 @@ function functionSource(source, name) {
   const end = source.indexOf("\n}\n", start);
   return end < 0 ? null : source.slice(start, end + 3);
 }
+
+// The lines #117 added to buildTraefikStaticYaml: the readLimit block and its two uses, one per entry point.
+const READ_LIMIT_DECLARATION = [
+  "  const readLimit = [",
+  '    "    transport:",',
+  '    "      respondingTimeouts:",',
+  "    `        readTimeout: ${String(INGRESS_READ_TIMEOUT_SECONDS)}s`,",
+  "  ];",
+];
+const READ_LIMIT_USE = "    ...readLimit,";
+/** The builder's source without the read limit: exactly the declaration (5 lines) and its two uses, nothing looser. */
+function withoutReadLimit(source) {
+  const lines = source.split("\n");
+  const at = lines.findIndex((_, i) => READ_LIMIT_DECLARATION.every((line, k) => lines[i + k] === line));
+  if (at < 0) return { text: null, removed: 0 };
+  lines.splice(at, READ_LIMIT_DECLARATION.length);
+  const kept = lines.filter((line) => line !== READ_LIMIT_USE);
+  return { text: kept.join("\n"), removed: READ_LIMIT_DECLARATION.length + (lines.length - kept.length) };
+}
+/** The static file the 680febb release wrote: today's text without the three read-limit lines of each entry point. */
+function withoutReadLimitFromYaml(text) {
+  const lines = text.split("\n");
+  const kept = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i] === "    transport:" && lines[i + 1] === "      respondingTimeouts:" && /^ {8}readTimeout: [0-9]+s$/.test(lines[i + 2] ?? "")) {
+      i += 2;
+      continue;
+    }
+    kept.push(lines[i]);
+  }
+  return { text: kept.join("\n"), removed: lines.length - kept.length };
+}
 function git(args) {
   return new Promise((resolve, reject) => {
     execFile("git", ["-C", repoRoot, ...args], { timeout: 30_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
@@ -315,6 +361,7 @@ async function main() {
   const hostC = h("c"); // routed, ACME-style (no manual certificate): what a capturing wildcard would take over
   const hostD = h("d"); // phase 2: has an ACME entry in acme.json, gets a manual certificate (cold path)
   const hostE = h("e"); // phase 2: same, but its post-start probe fails
+  const hostF = h("f"); // phase 2: served from a certificate file of this script's own in the dynamic directory (the upgrade must keep it)
   const certA1 = makeCert({ sans: [hostA] });
   const certA2 = makeCert({ sans: [hostA] });
   const certB = makeCert({ sans: [hostB] });
@@ -583,6 +630,7 @@ async function main() {
     const acmeE = makeCert({ sans: [hostE] });
     const manD = makeCert({ sans: [hostD] }); // same names as the ACME entry: identical SNI key
     const manE = makeCert({ sans: [hostE] });
+    const certF = makeCert({ sans: [hostF] });
     const idD = versionId();
     const idE = versionId();
     const acmeFixture = JSON.stringify({
@@ -595,6 +643,8 @@ async function main() {
     let adapter2 = null;
     let proxy2Id = null;
     let startedAt2 = null;
+    let staticFile2 = null; // the static file of proxy 2
+    let staticNowSha2 = null; // sha256 of the CURRENT static text (what the new executor's label must carry)
 
     await step("setup-legacy-payload-proxy", async () => {
       const sources = {};
@@ -607,17 +657,47 @@ async function main() {
         skip("legacy-payload-equals-680febb", `git show ${LEGACY_COMMIT} unavailable (${String(err.message).slice(0, 80)})`);
       }
       if (legacyOk) {
-        for (const name of ["buildIngressProxyContainerPayload", "buildTraefikStaticYaml"]) {
-          const a = functionSource(sources.old, name);
-          const b = functionSource(sources.now, name);
-          assert(a !== null && a === b, `${name} is byte-identical to ${LEGACY_COMMIT} (the payload of that release is the current one)`, a === null ? "not found" : "differs");
-        }
+        const payloadOld = functionSource(sources.old, "buildIngressProxyContainerPayload");
+        const payloadNow = functionSource(sources.now, "buildIngressProxyContainerPayload");
+        assert(payloadOld !== null && payloadOld === payloadNow, `buildIngressProxyContainerPayload is byte-identical to ${LEGACY_COMMIT} (the payload of that release is the current one)`, payloadOld === null ? "not found" : "differs");
+        // The static text changed on purpose (#117): each entry point reads a request for up to 300 s. Take that out
+        // (the readLimit block and its two uses, 7 lines) and nothing else may differ.
+        const staticOld = functionSource(sources.old, "buildTraefikStaticYaml");
+        const staticNow = functionSource(sources.now, "buildTraefikStaticYaml");
+        const stripped = staticNow === null ? { text: null, removed: 0 } : withoutReadLimit(staticNow);
+        assert(stripped.removed === READ_LIMIT_DECLARATION.length + 2, "the current buildTraefikStaticYaml holds the read limit once and uses it twice", `${String(stripped.removed)} line(s) found`);
+        assert(staticOld !== null && stripped.text === staticOld, `buildTraefikStaticYaml differs from ${LEGACY_COMMIT} only by the entry points' read limit`, staticOld === null || staticNow === null ? "not found" : "differs in more than the read limit");
       }
       const fm2 = new TraefikIngressFileManager(ingressRoot2, null);
       const ensured = await fm2.ensureStaticConfig(null);
+      // The manager wrote today's text. A proxy in service was started by the older release with the text of that
+      // release: today's text without the read limit, and the label of ITS digest (sha256 of the text, as the manager
+      // computes it: createHash("sha256").update(text).digest("hex")).
+      staticFile2 = fm2.staticConfigPath;
+      const nowText = await readFile(staticFile2, "utf8");
+      staticNowSha2 = createHash("sha256").update(nowText).digest("hex");
+      assert(staticNowSha2 === ensured.staticSha256, "the digest computed here is the one the manager returns for the current text", `${short(staticNowSha2)} vs ${short(ensured.staticSha256)}`);
+      assert((nowText.match(/^ {8}readTimeout: 300s$/gm) ?? []).length === 2, "today's static text holds readTimeout: 300s twice", "other");
+      const legacyText = withoutReadLimitFromYaml(nowText);
+      assert(legacyText.removed === 6 && !/transport/.test(legacyText.text), "the legacy text is today's minus exactly six lines, no transport left", `${String(legacyText.removed)} line(s) removed`);
+      await writeFile(staticFile2, legacyText.text, { mode: 0o644 });
+      await chmod(staticFile2, 0o644);
+      const legacySha = createHash("sha256").update(legacyText.text).digest("hex");
+      assert(legacySha !== staticNowSha2, "the legacy digest differs from the current one", short(legacySha));
       await writeFile(acmeFile2, acmeFixture, { mode: 0o600 }); // BEFORE any proxy runs on this root
       await route(fm2, "site_adp2", "d", hostD);
       await route(fm2, "site_adp2", "e", hostE);
+      await route(fm2, "site_adp2", "f", hostF);
+      // Host f's certificate: a dynamic file of the file provider (every .yml of the directory is read, the .pem and
+      // .key beside it are not) that the manager and the manual store never list: its name carries this run's prefix.
+      const nameF = `${runPrefix}_f`;
+      await writeFile(path.join(fm2.dynamicDirPath, `${nameF}.pem`), certF.certPem, { mode: 0o644 });
+      await writeFile(path.join(fm2.dynamicDirPath, `${nameF}.key`), certF.keyPem, { mode: 0o400 });
+      await writeFile(
+        path.join(fm2.dynamicDirPath, `${nameF}.yml`),
+        ["tls:", "  certificates:", `    - certFile: "${PROXY_DYNAMIC_DIR}/${nameF}.pem"`, `      keyFile: "${PROXY_DYNAMIC_DIR}/${nameF}.key"`, ""].join("\n"),
+        { mode: 0o644 },
+      );
       await docker(["network", "create", "--label", "io.hostingpanel.managed=true", "--label", "io.hostingpanel.network_role=ingress_public", net2]);
       const built = buildIngressProxyContainerPayload({
         traefikImage: TRAEFIK_IMAGE,
@@ -626,7 +706,7 @@ async function main() {
         staticConfigHostPath: fm2.staticConfigPath,
         dynamicDirHostPath: fm2.dynamicDirPath,
         acmeDirHostPath: fm2.acmeDirPath,
-        staticSha256: ensured.staticSha256,
+        staticSha256: legacySha,
         user: `${String(process.getuid())}:${String(process.getgid())}`,
       });
       // The only difference from the release: the test seam's network name.
@@ -637,22 +717,60 @@ async function main() {
       const started = await viaGate(gateSocket, "POST", `/containers/${proxy2Id}/start`);
       assert(started.status === 204, "legacy proxy started", String(started.status));
       await until("legacy Traefik answers TLS", 40_000, () => servedFp(hostD, PORT2.https));
+      const servedF = await until("legacy Traefik serves the certificate of host f's dynamic file", 20_000, async () => {
+        const x = await servedCert(hostF, PORT2.https);
+        return x.fp === certF.fp ? x : null;
+      });
+      assert(servedF.fp === certF.fp && !servedF.proxyDefault, "host f is served the certificate of its dynamic file, not the proxy's default one", short(servedF.fp));
       const c = await inspectOf(proxy2);
       startedAt2 = c.State.StartedAt;
       assert(c.Id === proxy2Id, "ids agree", c.Id);
-      info(`${proxy2} up with the ${LEGACY_COMMIT} payload (StartedAt ${startedAt2}) over a fixture acme.json with ${hostD} and ${hostE}`);
+      info(`${proxy2} up with the ${LEGACY_COMMIT} payload and static text, no read limit (StartedAt ${startedAt2}) over a fixture acme.json with ${hostD} and ${hostE}; host f served from its own dynamic file`);
     }, { needs: "p1", setup: "p2" });
 
-    await step("upgrade-no-recreate", async () => {
+    await step("upgrade-recreates-once", async () => {
+      // The read limit is in the static text now, so the label of the proxy in service no longer matches: the first
+      // ensure of the new executor recreates it, once. Proxy 2 has no ACME resolver (no panel), so Traefik never opens
+      // acme.json: that store is checked as a file and by the bind mounts, and the served certificate is host f's.
       adapter2 = newAdapter2();
-      const before = await readFile(acmeFile2);
+      const mountsOf = (inspected) => inspected.Mounts.map((m) => `${String(m.Source)} -> ${String(m.Destination)}`).sort();
+      const legacy = await inspectOf(proxy2);
+      const legacyId = proxy2Id;
+      const mountsBefore = mountsOf(legacy);
+      assert(legacy.Id === legacyId && mountsBefore.length >= 3, "the legacy proxy is the one in service and has its bind mounts", `${String(mountsBefore.length)} mount(s)`);
+      const acmeBefore = await readFile(acmeFile2);
+      const servedBefore = await servedCert(hostF, PORT2.https);
+      assert(servedBefore.fp === certF.fp && !servedBefore.proxyDefault, "before the upgrade host f is served its own certificate", short(servedBefore.fp));
+      const t0 = Date.now();
       const r = await adapter2.ensureIngressProxy();
+      assert(r.status === "running", "ensureIngressProxy answers running", JSON.stringify(r));
+      // Traefik may answer a handshake with its default certificate for a moment after the start, before the file
+      // provider has loaded host f's file: wait for the first answer (any certificate), then give the certificate 20 s.
+      const first = await until("the recreated proxy answers TLS for host f", 40_000, () => servedCert(hostF, PORT2.https));
+      const downMs = Date.now() - t0;
+      info(`upgrade: ${String(downMs)} ms from the ensureIngressProxy call to the first TLS answer of the recreated proxy (host f)`);
+      let seenF = first;
+      const servedF2 = await until("the recreated proxy serves host f its dynamic certificate", 20_000, async () => {
+        seenF = await servedCert(hostF, PORT2.https);
+        return seenF.fp === certF.fp ? seenF : null;
+      }).catch(() => null); // until throws at its bound and returns nothing: the assertion below reports the last answer
+      info(`upgrade: ${String(Date.now() - t0)} ms from the ensureIngressProxy call to host f served its own certificate again`);
       const c = await inspectOf(proxy2);
-      assert(r.status === "running" && c.Id === proxy2Id && c.State.StartedAt === startedAt2 && c.State.Running === true, "the new adapter keeps the legacy proxy: same container id, same StartedAt", `${c.Id === proxy2Id} ${startedAt2} -> ${c.State.StartedAt}`);
-      assert(c.RestartCount === 0, "RestartCount 0", String(c.RestartCount));
-      assert(Buffer.compare(before, await readFile(acmeFile2)) === 0, "ensure left acme.json byte-identical", "changed");
+      assert(c.Id !== legacyId, "the proxy was recreated: its container id is not the legacy one", c.Id);
+      assert(c.Config.Labels["io.hostingpanel.static_sha256"] === staticNowSha2, "the new container's static label is the sha256 of the current static text", `${String(c.Config.Labels["io.hostingpanel.static_sha256"]).slice(0, 12)} vs ${staticNowSha2.slice(0, 12)}`);
+      const onDisk = await readFile(staticFile2, "utf8");
+      assert(createHash("sha256").update(onDisk).digest("hex") === staticNowSha2 && (onDisk.match(/^ {8}readTimeout: 300s$/gm) ?? []).length === 2, "the static file on disk is the current text: readTimeout: 300s on both entry points", "other");
+      assert(Buffer.compare(acmeBefore, await readFile(acmeFile2)) === 0, "the upgrade left acme.json byte-identical", "changed");
+      assert(JSON.stringify(mountsOf(c)) === JSON.stringify(mountsBefore), "the new container has the same bind mounts (source and destination) as the legacy one", `${mountsBefore.join(" | ")} => ${mountsOf(c).join(" | ")}`);
+      assert(servedF2 !== null && servedF2.fp === servedBefore.fp, "within 20 s of its first answer the recreated proxy serves host f the same certificate fingerprint as before the upgrade", `${short(servedBefore.fp)} -> last seen ${short(seenF.fp)}${seenF.proxyDefault ? " (the proxy's default certificate)" : ""}`);
+      await until("host d answers TLS again (no claim about which certificate: it has none here)", 20_000, () => servedCert(hostD, PORT2.https));
+      assert(c.State.Running === true && c.RestartCount === 0, "the new proxy runs, RestartCount 0", `${String(c.State.Status)} ${String(c.RestartCount)}`);
       const again = await adapter2.ensureIngressProxy();
-      assert(again.status === "running" && (await inspectOf(proxy2)).Id === proxy2Id, "and again", "recreated");
+      const c2 = await inspectOf(proxy2);
+      assert(again.status === "running" && c2.Id === c.Id && c2.State.StartedAt === c.State.StartedAt, "a second ensureIngressProxy keeps the new container and its StartedAt (once, not at every start)", `${c.Id === c2.Id} ${c.State.StartedAt} -> ${c2.State.StartedAt}`);
+      // The later steps compare with the container in service: it is this one now.
+      proxy2Id = c2.Id;
+      startedAt2 = c2.State.StartedAt;
     }, { needs: "p2" });
 
     await step("cold-path-refused-hot", async () => {

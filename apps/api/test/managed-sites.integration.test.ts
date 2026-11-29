@@ -27,6 +27,7 @@ import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { siteDatabaseIdentifier } from "../src/runtime/site-provisioner.js";
+import { APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { startUnreadableExecutor } from "./fixtures/unreadable-answer.js";
@@ -731,6 +732,26 @@ describe("managed WordPress sites API", () => {
     expect(res.body.error.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
     expect(res.body.error.message).toBe("The logs are not available right now. Try again in a few minutes.");
     expect(res.raw).not.toContain("docker-executor");
+  });
+
+  it("a stop whose answer is lost shows the site's member one fixed sentence, and keeps the executor's words in the audit row", async () => {
+    const { siteId } = await createAndRun();
+    const said = "Timed out waiting for docker-executor IPC response after mutating command dispatch";
+    vi.spyOn(sim, "stopService").mockRejectedValueOnce(new ExecutorIpcClientError(said, "OPERATION_AMBIGUOUS", 502, true));
+    const stop = await call("POST", siteUrl(siteId, "/actions"), { action: "stop" }, key());
+    expect(stop.status).toBe(202);
+    await run();
+
+    const res = await call("GET", org(`/operations/${stop.body.data.operationId}`));
+    expect(res.status).toBe(200);
+    expect(res.raw).not.toContain("docker-executor");
+    expect(res.body.data).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS", errorMessage: APP_STACK_UNCERTAIN_TEXT });
+    const unknownSteps = (res.body.data.steps as Json[]).filter((s) => s.status === "unknown");
+    expect(unknownSteps.length).toBeGreaterThan(0);
+    expect(unknownSteps.map((s) => s.message)).toEqual(unknownSteps.map(() => APP_STACK_UNCERTAIN_TEXT));
+
+    const rows = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.targetId, stop.body.data.operationId as string));
+    expect(rows.find((r) => r.action === "operation.ambiguous")?.details).toMatchObject({ reason: said });
   });
 
   it("customer cannot act on a site of another organization", async () => {

@@ -192,8 +192,10 @@ describe("pullAppStackImage (5.8)", () => {
     h.fake.pullable.add(IMAGE);
     await expect(h.engine.pullAppStackImage({ plan, image: IMAGE })).resolves.toEqual({ image: IMAGE, pulled: true });
     expect(h.fake.log).toEqual([inspect, pull, inspect]);
+    // The idle limit alone never ends a pull that keeps sending progress: the total limit does (issue #97).
     expect(h.request).toHaveBeenCalledWith("POST", `/images/create?fromImage=${enc(IMAGE)}`, undefined, {
       timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+      totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
     });
     expect(APP_STACK_PULL_ENGINE_TIMEOUT_MS).toBe(240_000);
   });
@@ -1762,6 +1764,46 @@ describe("busy lock", () => {
     held.release();
     await first;
     await expect(h.engine.prepareAppStack({ plan })).resolves.toBeDefined();
+  });
+
+  it("a status read says the stack is being changed while a change holds it, and not before or after (issue #97)", async () => {
+    const h = await setup();
+    await deployed(h);
+    const plan = appStackTestPlan();
+    await expect(h.engine.getAppStackStatus(REF)).resolves.toMatchObject({ changing: false });
+    const held = h.fake.hold(/^GET \/networks\/hp_appnet_/);
+    const change = h.engine.prepareAppStack({ plan });
+    const during = await h.engine.getAppStackStatus(REF);
+    expect(during.changing).toBe(true);
+    expect(AppStackStatusIpcResultSchema.parse(during)).toEqual(during);
+    // The read took no lock and changed nothing it reports, and the Engine's own ids stay out of the answer.
+    expect(h.engine.isChanging(ID)).toBe(true);
+    for (const container of h.fake.containers.values()) expect(JSON.stringify(during)).not.toContain(container.Id);
+    held.release();
+    await change;
+    const after = await h.engine.getAppStackStatus(REF);
+    expect(after.changing).toBe(false);
+    expect(h.engine.isChanging(ID)).toBe(false);
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toBeDefined();
+  });
+
+  it("a status read that began during a change still says so when the change ends while it reads (issue #97)", async () => {
+    const h = await setup();
+    await deployed(h);
+    const plan = appStackTestPlan();
+    const change = h.fake.hold(/^GET \/networks\/hp_appnet_/);
+    const changing = h.engine.prepareAppStack({ plan });
+    // The read lists containers and networks, then waits on the volumes while the change finishes: its listing is
+    // from before the end of the change, so it must not report a stack that is no longer held.
+    const reading = h.fake.hold(/^GET \/volumes\?filters=/);
+    const status = h.engine.getAppStackStatus(REF);
+    await vi.waitFor(() => expect(h.fake.log.some((line) => line.startsWith("GET /volumes?filters="))).toBe(true));
+    change.release();
+    await changing;
+    expect(h.engine.isChanging(ID)).toBe(false);
+    reading.release();
+    expect((await status).changing).toBe(true);
+    expect((await h.engine.getAppStackStatus(REF)).changing).toBe(false);
   });
 
   it("is released after a failure", async () => {

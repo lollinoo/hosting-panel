@@ -38,7 +38,11 @@ interface SimBackupJob {
   // Service instance whose files volume this restore creates, if any.
   readonly createsVolumeFor: string | null;
   readonly snapshotIdsToForget: readonly string[];
+  /** Jobs whose snapshots a forget removes: the real repository finds them by the tag each copy was written with. */
+  readonly jobIdsToForget: readonly string[];
   readonly plannedFailure: BackupFailureClass | null;
+  /** The planned failure of a write-back happens before any volume is touched (the real job's mark). */
+  readonly plannedWroteNothing: boolean;
   state: "running" | "succeeded" | "failed";
   failure: BackupFailureClass | null;
   snapshot: SimJobSnapshot | null;
@@ -56,6 +60,7 @@ function cloneJobStatus(job: SimBackupJob): BackupJobStatus {
   if (job.archive) {
     status.archive = { ...job.archive };
   }
+  if (job.state === "failed" && job.plannedWroteNothing) status.wroteNothing = true;
   return status;
 }
 
@@ -163,9 +168,11 @@ export class SimulatedBackups {
 
   private readonly jobs = new Map<string, SimBackupJob>();
   private readonly snapshotsByRepo = new Map<string, string[]>();
+  /** The job each snapshot was written by (its tag), kept like the snapshot itself across a restart. */
+  private readonly jobBySnapshot = new Map<string, string>();
   private readonly readyArchives = new Map<string, string>();
   private readonly archiveBySite = new Map<string, string>();
-  private readonly pendingFailures: BackupFailureClass[] = [];
+  private readonly pendingFailures: Array<{ readonly problem: BackupFailureClass; readonly wroteNothing: boolean }> = [];
   private readonly siteStates = new Map<string, BackupSiteState>();
   private readonly panelJobs: string[] = [];
   /** Lanes of applications the simulated stack engine holds (see holdAppStackLane). */
@@ -196,10 +203,10 @@ export class SimulatedBackups {
           if ("kind" in req.target) {
             return localTestResult(
               req.target.targetId,
-              () => this.pendingFailures.shift() ?? null,
+              () => this.pendingFailures.shift()?.problem ?? null,
             ) as BackupsResultByAction[R["action"]];
           }
-          const problem = this.pendingFailures.shift() ?? null;
+          const problem = this.pendingFailures.shift()?.problem ?? null;
           return (
             problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
           ) as BackupsResultByAction[R["action"]];
@@ -253,7 +260,8 @@ export class SimulatedBackups {
 
       case "stackForget":
         return this.enqueueJob("forget", req.jobId, stackLane(req.stackId), {
-          snapshotIdsToForget: req.snapshotIds,
+          snapshotIdsToForget: req.snapshotIds ?? [],
+          jobIdsToForget: req.jobIds ?? [],
           target: req.target,
         }) as BackupsResultByAction[R["action"]];
 
@@ -311,9 +319,12 @@ export class SimulatedBackups {
     }
   }
 
-  /** Queues a failure problem for the next test or newly started job. */
-  public failNext(problem: BackupFailureClass): void {
-    this.pendingFailures.push(problem);
+  /**
+   * Queues a failure problem for the next test or newly started job. With `wroteNothing` a write-back of an
+   * application fails the way a real one does before its first volume: the status carries the mark.
+   */
+  public failNext(problem: BackupFailureClass, options: { readonly wroteNothing?: true } = {}): void {
+    this.pendingFailures.push({ problem, wroteNothing: options.wroteNothing === true });
   }
 
   /** Keeps started jobs running across status polls while hold is true. */
@@ -466,6 +477,7 @@ export class SimulatedBackups {
     siteId: string,
     options: {
       snapshotIdsToForget?: readonly string[];
+      jobIdsToForget?: readonly string[];
       requiredSnapshotId?: string;
       failure?: BackupFailureClass | undefined;
       createsVolumeFor?: string | null;
@@ -484,7 +496,8 @@ export class SimulatedBackups {
     const targetKey = targetKeyOf(options.target);
     // A dead (unmounted) local target fails every job on it before restic would run; failNext stays queued.
     const dead = "kind" in options.target && options.target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
-    const queuedFailure = dead ? "local_target_unmounted" : (options.failure ?? this.pendingFailures.shift() ?? null);
+    const pending = dead || options.failure !== undefined ? undefined : this.pendingFailures.shift();
+    const queuedFailure = dead ? "local_target_unmounted" : (options.failure ?? pending?.problem ?? null);
     const missingSnapshot =
       options.requiredSnapshotId !== undefined &&
       !this.hasSnapshot(targetKey, siteId, options.requiredSnapshotId);
@@ -495,7 +508,10 @@ export class SimulatedBackups {
       targetKey,
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
+      jobIdsToForget: options.jobIdsToForget ? [...options.jobIdsToForget] : [],
       plannedFailure: queuedFailure ?? (missingSnapshot ? "other" : null),
+      // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
+      plannedWroteNothing: action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true),
       state: "running",
       failure: null,
       snapshot: null,
@@ -604,6 +620,7 @@ export class SimulatedBackups {
       const siteSnapshots = this.snapshotsByRepo.get(key) ?? [];
       siteSnapshots.push(snapshot.snapshotId);
       this.snapshotsByRepo.set(key, siteSnapshots);
+      this.jobBySnapshot.set(snapshot.snapshotId, job.jobId);
       job.state = "succeeded";
       job.failure = null;
       job.snapshot = snapshot;
@@ -615,7 +632,10 @@ export class SimulatedBackups {
       const existing = this.snapshotsByRepo.get(key);
       if (existing) {
         const toRemove = new Set(job.snapshotIdsToForget);
-        const remaining = existing.filter((id) => !toRemove.has(id));
+        const tagged = new Set(job.jobIdsToForget);
+        const isRemoved = (id: string): boolean => toRemove.has(id) || tagged.has(this.jobBySnapshot.get(id) ?? "");
+        const remaining = existing.filter((id) => !isRemoved(id));
+        for (const id of existing) if (isRemoved(id)) this.jobBySnapshot.delete(id);
         if (remaining.length > 0) {
           this.snapshotsByRepo.set(key, remaining);
         } else {

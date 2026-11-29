@@ -1088,9 +1088,19 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
       stackId: BackupStackIdSchema,
       target: BackupDispatchTargetSchema,
-      snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100),
+      snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100).optional(),
+      // Copies that never recorded a snapshot id: the executor finds their snapshots by the tag of the job that made them.
+      jobIds: z
+        .array(BackupCopyJobIdSchema)
+        .min(1)
+        .max(100)
+        .refine((ids) => new Set(ids).size === ids.length, { message: "Each job once." })
+        .optional(),
     })
-    .strict(),
+    .strict()
+    .refine((r) => r.snapshotIds !== undefined || r.jobIds !== undefined, {
+      message: "A forget names a snapshot or a job.",
+    }),
 ]);
 
 const BackupCountSchema = z.number().int().nonnegative();
@@ -1132,6 +1142,8 @@ export const BackupJobStatusSchema = z
       .strict()
       .nullable()
       .optional(),
+    // A failed write-back of an application that provably left every volume as it found it (ADR-0038 K5). Absent says nothing.
+    wroteNothing: z.literal(true).optional(),
   })
   .strict();
 

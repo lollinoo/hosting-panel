@@ -7572,7 +7572,7 @@ paths:
     get:
       tags: [Admin Backups]
       operationId: adminListBackupSites
-      summary: List per-site latest backup attempt, success, and active operation status across all live sites (server administrator only)
+      summary: List per-site latest backup attempt, success, and active operation status across all live sites of a type that can be backed up; a site with no known type is not listed (server administrator only)
       responses:
         "200":
           description: Per-site backup overview
@@ -7629,7 +7629,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
-          description: Site not found, or the `targetId` destination is unknown or not usable (`NOT_FOUND`)
+          description: Site not found or of no known type, or the `targetId` destination is unknown or not usable (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: Site deploying/maintenance (`RESOURCE_LOCKED`, message `not_ready`), locked by another operation (`RESOURCE_LOCKED`), or reused `Idempotency-Key` (`IDEMPOTENCY_CONFLICT`)
@@ -9216,7 +9216,7 @@ paths:
           description: Missing `site.backups.manage` permission or suspended organization (`PERMISSION_DENIED` / `ORGANIZATION_SUSPENDED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
-          description: Site not found or belongs to another organization, or the `targetId` destination may not be used by this customer (`NOT_FOUND`)
+          description: Site not found, belongs to another organization or has no known type, or the `targetId` destination may not be used by this customer (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-

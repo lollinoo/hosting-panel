@@ -54,7 +54,10 @@ import {
   repairOrphanedAppStackStatusesTransactional,
   resourceQuotas,
   setAppStackSecretTransactional,
+  settleAppStackLinks,
   setAppStackVolumeStatusTransactional,
+  sql,
+  takeBackAppStacksOfPanelRestoreTransactional,
   transitionAppStackTransactional,
   updateAppStackDeploymentTransactional,
   updateAppTemplate,
@@ -822,21 +825,109 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(4);
   });
 
-  it("deleting an application takes its own links with it and leaves the links of the others (ADR-0039)", async () => {
+  it("a database whose application is being deleted keeps its one part on one port until the server has detached it (ADR-0039)", async () => {
+    const one = { components: ["db"], ingress: [] };
+    const database = await ready((await create(orgA, { ...one, expose: [3306] })).stack.id);
+    const app = await ready((await create()).stack.id);
+    await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    await enqueue(app, "stack.delete");
+    const rows = async () => (await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.state);
+    expect(await rows()).toEqual(["removing"]);
+    // The row waits for the links pass: a version the executor cannot detach from would leave it `removing` for good.
+    for (const plan of [{ components: ["db", "admin"], ingress: [] }, { ...one, expose: [3306, 33060] }, { ...one, expose: [] }]) {
+      await expect(enqueue(await ready(database.id), "stack.upgrade", { plan })).rejects.toMatchObject({ code: "DATABASE_IN_USE" });
+    }
+    expect((await stackOf(database.id)).status).toBe("running");
+    // A version that keeps the one part on one port is still taken.
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { ...one, expose: [5432] } })).revision?.revisionNumber).toBe(2);
+    // The links pass has confirmed the detach: the row is gone and any version is taken.
+    const [removing] = await listAppStackLinksOfProvider(db(), database.id);
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect(await rows()).toEqual([]);
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(3);
+  });
+
+  it("the removing link of an application whose delete has settled still counts for a version with several parts (ADR-0039)", async () => {
+    const one = { components: ["db"], ingress: [] };
+    const database = await ready((await create(orgA, { ...one, expose: [3306] })).stack.id);
+    const app = await ready((await create()).stack.id);
+    await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    await enqueue(app, "stack.delete");
+    // The delete settles before the links pass has detached the database: the row is `removing` and its application is gone.
+    await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, app.id));
+    const [removing] = await listAppStackLinksOfProvider(db(), database.id);
+    expect(removing?.state).toBe("removing");
+    await expect(enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).rejects.toMatchObject({
+      code: "DATABASE_IN_USE",
+    });
+    // The links pass is the only thing that deletes the row, and with several parts it could not.
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(2);
+  });
+
+  it("deleting an application marks its own links removing and leaves the links of the others (ADR-0039)", async () => {
     const database = await ready((await create()).stack.id);
     const [leaving, staying] = [await ready((await create()).stack.id), await ready((await create()).stack.id)];
     for (const app of [leaving, staying]) {
       await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
     }
+    const states = async () => (await listAppStackLinksOfProvider(db(), database.id)).map((row) => [row.consumerStackId, row.state]).sort();
     // A change that is not a delete touches no link.
     await enqueue(leaving, "stack.stop");
-    expect(await listAppStackLinksOfProvider(db(), database.id)).toHaveLength(2);
+    expect(await states()).toEqual([[leaving.id, "pending"], [staying.id, "pending"]].sort());
     const result = await enqueue(await ready(leaving.id, "stopped"), "stack.delete");
     expect(result.stack.status).toBe("deleting");
-    expect((await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.consumerStackId)).toEqual([staying.id]);
-    // The database can go once the last application has.
+    // The row stays until the server confirms the database is detached (the next links pass settles it).
+    expect(await states()).toEqual([[leaving.id, "removing"], [staying.id, "pending"]].sort());
+    // The database can go once the last application's delete is queued: its row no longer holds the database back.
     await enqueue(await ready(staying.id), "stack.delete");
     expect((await enqueue(database, "stack.delete")).stack.status).toBe("deleting");
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
+  });
+
+  it("a link of an application being deleted counts towards the limit of its database until the server has detached it (ADR-0039)", async () => {
+    const database = await ready((await create()).stack.id);
+    const apps: AppStackRow[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const app = await ready((await create()).stack.id);
+      apps.push(app);
+      await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    }
+    await enqueue(apps[0]!, "stack.delete");
+    const ninth = await ready((await create()).stack.id);
+    const link = () =>
+      createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: ninth.id, providerStackId: database.id, createdBy: null });
+    await expect(link()).rejects.toMatchObject({ code: "LINK_LIMIT_DATABASE" });
+    // The delete fails half way: the retry marks the same row again and nothing is lost.
+    await enqueue(await ready(apps[0]!.id, "delete_failed"), "stack.delete");
+    expect((await listAppStackLinksOfProvider(db(), database.id)).filter((row) => row.state === "removing")).toHaveLength(1);
+    await expect(link()).rejects.toMatchObject({ code: "LINK_LIMIT_DATABASE" });
+    // The server confirmed the detach: the row goes and the place is free.
+    const [removing] = (await listAppStackLinksOfProvider(db(), database.id)).filter((row) => row.state === "removing");
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect((await link()).consumerStackId).toBe(ninth.id);
+  });
+
+  it("a database can be deleted while the delete of its only application is queued or failed, but not while a customer is disconnecting a live one (ADR-0039)", async () => {
+    const database = await ready((await create()).stack.id);
+    const [deleting, failed, live] = [await ready((await create()).stack.id), await ready((await create()).stack.id), await ready((await create()).stack.id)];
+    for (const app of [deleting, failed, live]) {
+      await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    }
+    await enqueue(deleting, "stack.delete");
+    await enqueue(failed, "stack.delete");
+    await db().update(appStacks).set({ status: "delete_failed" }).where(eq(appStacks.id, failed.id));
+    // The live application still counts, in the state it is in, `removing` included.
+    for (const state of ["pending", "active", "removing"] as const) {
+      await db().update(appStackLinks).set({ state }).where(eq(appStackLinks.consumerStackId, live.id));
+      await expect(enqueue(database, "stack.delete"), state).rejects.toMatchObject({ code: "DATABASE_IN_USE" });
+    }
+    await db().delete(appStackLinks).where(eq(appStackLinks.consumerStackId, live.id));
+    expect((await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.state)).toEqual(["removing", "removing"]);
+    expect((await enqueue(database, "stack.delete")).stack.status).toBe("deleting");
+    // The rows of the database go with it, as before.
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
   });
 
   it("a link of an application that is already deleted does not hold its database back, and goes with it (ADR-0039)", async () => {
@@ -1164,6 +1255,192 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     ]);
   });
 
+  /**
+   * What infra/linux/hp-restore-panel.sql leaves of a request in flight: its operation and its deployment closed, the stack
+   * failed, and the target as the request wrote it. A request that changed the target is marked PANEL_RESTORED.
+   */
+  async function panelRestored(write: AppStackWriteResult): Promise<void> {
+    await db().update(operations).set({ status: "failed" }).where(eq(operations.id, write.operation!.id));
+    await db()
+      .update(appStackDeployments)
+      .set({ status: "failed", problem: "PANEL_RESTORED", endedAt: new Date() })
+      .where(eq(appStackDeployments.id, write.deployment!.id));
+    await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, write.stack.id));
+  }
+
+  it("takes back an upgrade or a rollback the panel restore marked, to what it replaced, and a second run changes nothing (issue #131)", async () => {
+    await organization("org_sl_panel", true);
+    const t = await template("sl-panel");
+    const created = await create("org_sl_panel", { templateVersionId: t.versionId, components: ["web", "cache"], volumes: ["data"] });
+    const scope = { organizationId: "org_sl_panel", stackId: created.stack.id };
+    const rev1 = created.revision!;
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: created.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: null,
+      appliedRevisionId: rev1.id,
+    });
+    let stack = await ready(created.stack.id);
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const rows = async () => {
+      const row = await stackOf(stack.id);
+      return {
+        stack: { desired: row.desiredRevisionId, applied: row.appliedRevisionId, version: row.templateVersionId, status: row.status },
+        parameters: (await listAppStackParameters(db(), scope)).map((p) => [p.parameterKey, p.publicValue]),
+        components: (await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.appliedRevisionId]),
+        quota: await quotaOf("rq_org_sl_panel").then((q) => [q.usedServices, q.usedCpuMilli, q.usedMemoryBytes]),
+      };
+    };
+    const before = await rows();
+    expect(before.quota).toEqual([2, 500, String(2 * 134217728)]);
+
+    // An upgrade to a smaller plan with other parameters is in flight when the copy is made: the target is the new one.
+    const upgrade = await enqueue(stack, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web"], volumes: ["data", "logs"], parameters: [{ parameterKey: "title", value: "Second" }] },
+    });
+    await panelRestored(upgrade);
+    expect(await rows()).toMatchObject({ stack: { desired: upgrade.revision!.id, version: v2.version.id, status: "failed" } });
+    expect(await rows()).not.toEqual(before);
+
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    // The target, its version, the parameters, the components and the quota are those from before the request.
+    expect(await rows()).toEqual({ ...before, stack: { ...before.stack, status: "failed" } });
+    expect(await getAppStackDeployment(db(), { organizationId: scope.organizationId, deploymentId: upgrade.deployment!.id })).toMatchObject({
+      status: "failed",
+      problem: "OPERATION_INTERRUPTED",
+      revisionId: upgrade.revision!.id,
+    });
+    expect(await keysOf(stack.id)).toMatchObject({ components: ["cache", "web"], volumes: ["data", "logs"], revisions: 2 });
+    // A second run finds no mark and writes nothing.
+    const settled = await rows();
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 0, failed: [] });
+    expect(await rows()).toEqual(settled);
+
+    // A rollback from an applied second revision goes back to that revision.
+    stack = await ready(stack.id);
+    const second = await enqueue(stack, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web", "worker"], parameters: [{ parameterKey: "title", value: "Second" }] },
+    });
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: second.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: "running",
+      appliedRevisionId: second.revision!.id,
+    });
+    stack = await ready(stack.id);
+    const applied = await rows();
+    const rollback = await enqueue(stack, "stack.rollback", { plan: { templateVersionId: t.versionId, components: ["web", "cache"] } });
+    await panelRestored(rollback);
+    expect(await rows()).not.toEqual({ ...applied, stack: { ...applied.stack, status: "failed" } });
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    expect(await rows()).toEqual({ ...applied, stack: { ...applied.stack, status: "failed" } });
+    expect((await stackOf(stack.id)).desiredRevisionId).toBe(second.revision!.id);
+  });
+
+  it("leaves the target alone when a web address needs a part only the new revision has, and still rewrites the mark (issue #131)", async () => {
+    const t = await template("sl-panel-address");
+    const created = await create(orgA, { templateVersionId: t.versionId });
+    const scope = { organizationId: orgA, stackId: created.stack.id };
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: created.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: null,
+      appliedRevisionId: created.revision!.id,
+    });
+    const live = await ready(created.stack.id);
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel address v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel address v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const adding = await enqueue(live, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web", "cache", "api"], ingress: [{ componentKey: "api", port: 9000 }] },
+    });
+    await domain(live, "api.panel.example", "api", 9000);
+    await panelRestored(adding);
+
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 1, failed: [] });
+    expect(await stackOf(live.id)).toMatchObject({ status: "failed", desiredRevisionId: adding.revision!.id, templateVersionId: v2.version.id });
+    expect((await listAppStackComponents(db(), scope)).map((c) => c.componentKey)).toEqual(["api", "cache", "web"]);
+    expect(await getAppStackDeployment(db(), { organizationId: orgA, deploymentId: adding.deployment!.id })).toMatchObject({
+      status: "failed",
+      problem: "OPERATION_INTERRUPTED",
+    });
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 0, failed: [] });
+  });
+
+  it("an application that cannot be taken back is reported by id and code, keeps its mark for the next start, and stops no other (issue #131)", async () => {
+    const t = await template("sl-panel-failing");
+    const installed: { id: string; before: string; deployment: string }[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const created = await create(orgA, { templateVersionId: t.versionId });
+      await updateAppStackDeploymentTransactional(db(), {
+        organizationId: orgA,
+        stackId: created.stack.id,
+        deploymentId: created.deployment!.id,
+        deploymentStatus: "succeeded",
+        problem: null,
+        stackStatus: null,
+        appliedRevisionId: created.revision!.id,
+      });
+      installed.push({ id: (await ready(created.stack.id)).id, before: created.revision!.id, deployment: "" });
+    }
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel failing v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel failing v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const upgraded: { id: string; before: string; after: string; deployment: string }[] = [];
+    for (const app of installed) {
+      const write = await enqueue(await ready(app.id), "stack.upgrade", { plan: { templateVersionId: v2.version.id, components: ["web"] } });
+      await panelRestored(write);
+      upgraded.push({ ...app, after: write.revision!.id, deployment: write.deployment!.id });
+    }
+    // Applications are taken in the order of their ids, so the one that fails is the one that sorts first.
+    const [one, two] = upgraded.sort((a, b) => a.id.localeCompare(b.id));
+    await db().execute(
+      sql.raw(`CREATE FUNCTION sl_panel_blocked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$`),
+    );
+    await db().execute(
+      sql.raw(
+        `CREATE TRIGGER sl_panel_blocked BEFORE DELETE ON app_stack_parameters FOR EACH ROW WHEN (OLD.stack_id = '${one!.id}') EXECUTE FUNCTION sl_panel_blocked()`,
+      ),
+    );
+    try {
+      const result = await takeBackAppStacksOfPanelRestoreTransactional(db());
+      expect(result).toMatchObject({ takenBack: 1, kept: 0 });
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]).toEqual({ stackId: one!.id, code: expect.stringMatching(/^[A-Z0-9_]{1,64}$/) });
+      // The next application was taken back; the failing one is as it was, mark included, so the next start tries again.
+      expect(await stackOf(two!.id)).toMatchObject({ desiredRevisionId: two!.before, templateVersionId: t.versionId });
+      expect(await stackOf(one!.id)).toMatchObject({ desiredRevisionId: one!.after, templateVersionId: v2.version.id });
+      expect((await db().select().from(appStackDeployments).where(eq(appStackDeployments.id, one!.deployment)))[0]).toMatchObject({
+        problem: "PANEL_RESTORED",
+      });
+      expect((await db().select().from(appStackDeployments).where(eq(appStackDeployments.id, two!.deployment)))[0]).toMatchObject({
+        problem: "OPERATION_INTERRUPTED",
+      });
+    } finally {
+      await db().execute(sql.raw("DROP TRIGGER sl_panel_blocked ON app_stack_parameters"));
+      await db().execute(sql.raw("DROP FUNCTION sl_panel_blocked()"));
+    }
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    expect(await stackOf(one!.id)).toMatchObject({ desiredRevisionId: one!.before, templateVersionId: t.versionId });
+  });
+
   it("boot repair: busy stacks without an active operation fail, their deployments are interrupted, locked ones are untouched", async () => {
     await repairOrphanedAppStackStatusesTransactional(db());
     const orphan = await create();
@@ -1191,6 +1468,56 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     const repaired = await Promise.all(orphans.map(async ([from, id]) => [from, (await stackOf(id)).status] as const));
     expect(repaired.filter(([from, to]) => !canTransitionAppStack(from, to))).toEqual([]);
     expect(repaired).toContainEqual(["stopping", "unknown"]);
+  });
+
+  describe("repair of an application left busy, with an age bound (issue #94)", () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    const touch = (stackId: string, at: Date) => db().update(appStacks).set({ updatedAt: at }).where(eq(appStacks.id, stackId));
+    /** A delete whose operation ended without its settle step: the application keeps `deleting`, nothing is in flight. */
+    async function orphanedDelete(updatedAt: Date) {
+      const deleting = await enqueue(await ready((await create()).stack.id), "stack.delete");
+      await db().update(operations).set({ status: "cancelled" }).where(eq(operations.id, deleting.operation!.id));
+      await touch(deleting.stack.id, updatedAt);
+      return deleting;
+    }
+
+    it("repairs only the applications whose last change is older than the bound", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const old = await orphanedDelete(minutesAgo(10));
+      const fresh = await orphanedDelete(minutesAgo(1));
+
+      expect(await repairOrphanedAppStackStatusesTransactional(db(), minutesAgo(5))).toBe(1);
+      expect((await stackOf(old.stack.id)).status).toBe("delete_failed");
+      expect((await stackOf(fresh.stack.id)).status).toBe("deleting");
+      expect((await getAppStackDeployment(db(), { organizationId: orgA, deploymentId: old.deployment!.id }))?.status).toBe("failed");
+
+      // A delete is accepted again on the repaired application, and still refused on the one left alone.
+      expect((await enqueue(await stackOf(old.stack.id), "stack.delete")).stack.status).toBe("deleting");
+      await expect(enqueue(await stackOf(fresh.stack.id), "stack.delete")).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    });
+
+    it("the boot, which gives no bound, repairs a fresh one too", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const fresh = await orphanedDelete(new Date());
+      expect(await repairOrphanedAppStackStatusesTransactional(db())).toBe(1);
+      expect((await stackOf(fresh.stack.id)).status).toBe("delete_failed");
+    });
+
+    it("never touches an application with an operation in flight, whatever its age", async () => {
+      await repairOrphanedAppStackStatusesTransactional(db());
+      const fresh = await orphanedDelete(minutesAgo(1));
+      const held: AppStackRow[] = [];
+      for (const status of ["queued", "processing", "accepted", "reconciling", "unknown"] as const) {
+        const deleting = await enqueue(await ready((await create()).stack.id), "stack.delete");
+        await db().update(operations).set({ status }).where(eq(operations.id, deleting.operation!.id));
+        await touch(deleting.stack.id, minutesAgo(600));
+        held.push(deleting.stack);
+      }
+
+      expect(await repairOrphanedAppStackStatusesTransactional(db(), minutesAgo(5))).toBe(0);
+      for (const stack of held) expect((await stackOf(stack.id)).status).toBe("deleting");
+      expect((await stackOf(fresh.stack.id)).status).toBe("deleting");
+    });
   });
 
   it("pages stacks and deployments by keyset, newest first", async () => {
