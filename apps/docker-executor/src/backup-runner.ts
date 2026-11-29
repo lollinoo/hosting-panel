@@ -61,12 +61,14 @@ import {
   RESTORE_EXIT_INVALID_OBJECT_NAME,
   RESTORE_JOB_ID_PATTERN,
   RestoreEarlierUnsettledError,
+  isGateOffNote,
   buildArchiveContainerPayload,
   buildRestoreFetchContainerPayload,
   buildRestoreFetchFilesContainerPayload,
   buildRestoreGateContainerPayload,
   buildRestoreFilesContainerPayload,
   buildRestoreFilesFinishContainerPayload,
+  buildRestoreCleanupContainerPayload,
   buildRestoreFinishContainerPayload,
   buildRestoreOwnContainerPayload,
   buildRestorePrepareContainerPayload,
@@ -1378,12 +1380,20 @@ export class BackupRunner {
     }
   }
 
-  /** The step that removes the restore dir: the database finish, or the files finish of a type without a database. */
-  private restoreFinishSpec(t: ExecutorSiteType, ids: RestoreIds, dbSecret: SecretMounts | null): BackupContainerSpec {
+  /**
+   * The step that removes the restore dir: the database finish, or the files finish of a type without a database.
+   * `cleanup` is the finish without its gate step; a type without a gate has none to leave out.
+   */
+  private restoreFinishSpec(
+    t: ExecutorSiteType,
+    ids: RestoreIds,
+    dbSecret: SecretMounts | null,
+    step: "finish" | "cleanup" = "finish",
+  ): BackupContainerSpec {
     const base = { jobId: ids.jobId, siteId: ids.siteId, serviceInstanceId: ids.serviceInstanceId, siteType: t };
     if (t.def.database === null) return buildRestoreFilesFinishContainerPayload(base);
     if (dbSecret === null) throw new ExecutorCodedError("Database secret missing", "INTERNAL_ERROR");
-    return buildRestoreFinishContainerPayload({
+    return (step === "cleanup" ? buildRestoreCleanupContainerPayload : buildRestoreFinishContainerPayload)({
       ...base,
       sharedDbNetworkName: this.deps.sharedDbNetworkName,
       secretBinds: dbSecret.secretBinds,
@@ -2095,7 +2105,7 @@ export class BackupRunner {
       note.stage === "prepare" ? "interrupted" : "undo_incomplete";
     let t: ExecutorSiteType | null = null;
     // R79 (issue #243): `state: "succeeded"` on a `switched` note says the gate came off and only the clean-up is left.
-    const gateOff = note.stage === "switched" && note.state === "succeeded";
+    const gateOff = isGateOffNote(note);
     // A retry that does not succeed: with the gate off the restore stays succeeded, whatever the retry ended with, and
     // the note stays to be tried again at the next start (exit 96 included: the files and the database are switched,
     // only the site's maintenance file could not be removed); otherwise the gate may still be on and the restore is
@@ -2179,8 +2189,9 @@ export class BackupRunner {
         if (!dbReady || (!noDb && !dbSecret)) {
           retryCannotRun();
         } else {
+          // With the gate off the site's maintenance file is no longer this job's (a later restore may hold it, #260).
           const finishOutcome = await this.tryRunContainer(
-            this.restoreFinishSpec(t, note, dbSecret),
+            this.restoreFinishSpec(t, note, dbSecret, gateOff ? "cleanup" : "finish"),
             createdRefs,
             BACKUP_RESTORE_FINISH_TIMEOUT_MS,
           );
@@ -2201,7 +2212,8 @@ export class BackupRunner {
               }
               finalState = "succeeded";
               finalFailure = null;
-              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
+              // A later restore's leftovers are theirs to clean up, and a retry runs long after the restore ended.
+              if (!gateOff) await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
             }
           }
         }

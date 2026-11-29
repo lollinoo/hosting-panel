@@ -154,6 +154,15 @@ describe("restore: the site volume and the staging volume never meet (C2)", () =
     }
   }
 
+  it("the clean-up retry of a restore whose gate is off holds the site volume only", async () => {
+    const h = await harness({ siteVolumeExists: true });
+    const id = jobId(4);
+    await writeRestoreNote(h.restoresDir, { v: 1, jobId: id, siteId: SITE, serviceInstanceId: SVC, stage: "switched", state: "succeeded" });
+    await h.runner.settleRestores();
+    expect(h.created.map((x) => x.name)).toEqual([`hp_bk_${id}_rs_finish`]);
+    expectApart(h.created);
+  });
+
   for (const stage of ["prepare", "switch", "switched"] as const) {
     it(`the settle of a note at stage ${stage}`, async () => {
       const h = await harness({ siteVolumeExists: true });

@@ -212,6 +212,13 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   if (database === null || gate === null) {
     throw new ExecutorCodedError("Site type has no database", "VALIDATION_ERROR");
   }
+  // What a finished restore leaves behind: its temporary schemas and its restore dir, with exit 97 when one stays.
+  const cleanupBody = [
+    "  wait_db",
+    `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED}`,
+    '  rm -rf "$R" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED),
+    '  sync "$W" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED) + " ;;",
+  ];
   return [
   "set -eu",
   `W=${t.def.files.mountPath}; R=$W/.hp_rs_$HP_H; S=/var/tmp/c; D=$S/databases; U=hp_ru_$HP_H`,
@@ -485,10 +492,10 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   "  drop_temp_schemas ;;",
   "finish)",
   "  gate_off",
-  "  wait_db",
-  `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED}`,
-  '  rm -rf "$R" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED),
-  '  sync "$W" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED) + " ;;",
+  ...cleanupBody,
+  // The clean-up alone, for a note whose gate is already off: the gate now belongs to whoever holds it, never to this job.
+  "cleanup)",
+  ...cleanupBody,
   "*) exit 1 ;;",
   "esac",
   ].join("\n");
@@ -618,6 +625,11 @@ export const RestoreNoteSchema = z
 
 export type RestoreNote = z.infer<typeof RestoreNoteSchema>;
 
+/** A `switched` note with state `succeeded`: the gate is already off and only the clean-up is left (R79, #243). */
+export function isGateOffNote(note: Pick<RestoreNote, "stage" | "state">): boolean {
+  return note.stage === "switched" && note.state === "succeeded";
+}
+
 /**
  * RESOURCE_LOCKED for a restore that was not started because another job's restore of the same site is left at its
  * switch with no end (issue #199). `reason` is the executor-internal condition that travels in `details[0].reason`, so
@@ -689,7 +701,7 @@ function assertExecutorUser(executorUser: string): string {
 }
 
 function buildRestoreDbStepPayload(input: {
-  readonly step: "prepare" | "switch" | "undo" | "finish";
+  readonly step: "prepare" | "switch" | "undo" | "finish" | "cleanup";
   readonly suffix: string;
   readonly jobId: string;
   readonly siteId: string;
@@ -704,7 +716,7 @@ function buildRestoreDbStepPayload(input: {
   const siteId = assertSafeIdentifier(input.siteId, "siteId");
   assertDbOnlySecrets(input.secretBinds, input.secretFileEnv);
 
-  // C2: the staging volume, or the site volume (finish), never both.
+  // C2: the staging volume, or the site volume (finish, cleanup), never both.
   const volume =
     "stagingVolumeName" in input
       ? `${assertSafeIdentifier(input.stagingVolumeName, "stagingVolumeName")}:/var/tmp`
@@ -714,7 +726,7 @@ function buildRestoreDbStepPayload(input: {
   const env = [
     `HP_STEP=${input.step}`,
     `HP_H=${hexId}`,
-    ...(input.step !== "finish" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
+    ...(input.step !== "finish" && input.step !== "cleanup" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
     `HP_LOCK_S=${String(BACKUP_RESTORE_LOCK_WAIT_S)}`,
     ...input.secretFileEnv,
   ];
@@ -912,6 +924,26 @@ export function buildRestoreFinishContainerPayload(input: {
 }): BackupContainerSpec {
   return buildRestoreDbStepPayload({
     step: "finish",
+    suffix: "rs_finish",
+    ...input,
+  });
+}
+
+/**
+ * Builds the MariaDB container that cleans up after a restore whose gate is already off: the finish without its gate
+ * step. It keeps the `_rs_finish` name (a job runs only one of the two) and mounts the site volume only.
+ */
+export function buildRestoreCleanupContainerPayload(input: {
+  readonly jobId: string;
+  readonly siteId: string;
+  readonly siteType: ExecutorSiteType;
+  readonly serviceInstanceId: string;
+  readonly sharedDbNetworkName: string;
+  readonly secretBinds: readonly string[];
+  readonly secretFileEnv: readonly string[];
+}): BackupContainerSpec {
+  return buildRestoreDbStepPayload({
+    step: "cleanup",
     suffix: "rs_finish",
     ...input,
   });

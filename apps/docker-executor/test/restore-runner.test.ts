@@ -570,6 +570,21 @@ async function waitForNoteGone(restoresDir: string, jobId: string): Promise<void
   throw new Error(`The note of ${jobId} was not removed in time`);
 }
 
+// One `case "$HP_STEP"` arm of a restore script, from its label to the `;;` that ends it.
+function stepArm(script: string, step: string): string {
+  const arm = new RegExp(`\\n${step}\\)\\n[\\s\\S]*?;;`).exec(script);
+  if (arm === null) throw new Error(`The script has no ${step} arm`);
+  return arm[0];
+}
+
+// The script and the step a created container runs.
+function stepOf(harness: { containerPayloads: Map<string, unknown> }, name: string): { script: string; step: string } {
+  const payload = harness.containerPayloads.get(name) as { Cmd: string[]; Env: string[] } | undefined;
+  if (payload === undefined) throw new Error(`No container ${name} was created`);
+  const step = payload.Env.find((e) => e.startsWith("HP_STEP="));
+  return { script: payload.Cmd[2]!, step: step!.slice("HP_STEP=".length) };
+}
+
 function restoreReq(jobId: string, siteId = "site1", serviceInstanceId = "svc_site1"): BackupsIpcRequest {
   return {
     action: "restore",
@@ -1319,6 +1334,75 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       state: "failed",
       failure: "undo_incomplete",
     });
+  });
+
+  it("retries the clean-up of a restore whose gate is off without the gate step and leaves a later restore's leftovers alone (#260)", async () => {
+    const gateOff = jobHex(370);
+    const leftover = jobHex(371);
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: gateOff,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    // A later restore of the site ended undo_incomplete: its schemas, folder and volume are its own to clean up.
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: leftover,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "ended",
+      state: "failed",
+      failure: "undo_incomplete",
+      endedAt: "2026-11-15T01:00:00.000Z",
+    });
+    ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+
+    await ctx.runner.settleRestores();
+    expect(await waitForSettled(ctx.runner, gateOff)).toEqual({ jobId: gateOff, state: "succeeded", failure: null, snapshot: null });
+
+    // Only the gate-off note's clean-up ran, under the name the finish has, and nothing touched the leftover.
+    expect(ctx.harness.createdSequence.filter((n) => n.includes("_rs_"))).toEqual([`hp_bk_${gateOff}_rs_finish`]);
+    expect(ctx.harness.createdSequence).not.toContain(`hp_bk_${leftover}_rs_finish`);
+    expect(await readRestoreNote(ctx.restoresDir, leftover)).toMatchObject({ stage: "ended", failure: "undo_incomplete" });
+    expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(true);
+    expect(ctx.harness.deletedVolumes).not.toContain(`hp_bk_${leftover}`);
+  });
+
+  it("never removes the maintenance page of the site when it retries the clean-up of a restore whose gate is off (#260)", async () => {
+    const jid = jobHex(372);
+    const first = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    await first.runner.run(restoreReq(jid));
+    expect(await waitForSettled(first.runner, jid)).toMatchObject({ state: "succeeded" });
+    expect(await readRestoreNote(first.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded" });
+    // The run itself is a finish: it removes the gate first, as the restore needs.
+    const own = stepOf(first.harness, `hp_bk_${jid}_rs_finish`);
+    expect(own.step).toBe("finish");
+    expect(stepArm(own.script, "finish")).toContain("gate_off");
+
+    // The executor restarts and retries the clean-up; a later restore may have its own gate on by then.
+    const second = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+    await second.runner.settleRestores();
+    expect(await waitForSettled(second.runner, jid)).toMatchObject({ state: "succeeded", failure: null });
+    const retry = stepOf(second.harness, `hp_bk_${jid}_rs_finish`);
+    expect(retry.step).toBe("cleanup");
+    const arm = stepArm(retry.script, "cleanup");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain(".maintenance");
+    expect(arm).toContain("drop_temp_schemas");
+    expect(arm).toContain('rm -rf "$R"');
+
+    // A note without a state may have been written with the gate on: its retry is still the finish, gate step included.
+    const unknown = jobHex(373);
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, { v: 1, jobId: unknown, siteId: "site1", serviceInstanceId: "svc_site1", stage: "switched" });
+    await ctx.runner.settleRestores();
+    expect(stepOf(ctx.harness, `hp_bk_${unknown}_rs_finish`).step).toBe("finish");
   });
 
   it("answers a succeeded restore before it cleans the site's leftovers and frees the site's lane after (#236)", async () => {
