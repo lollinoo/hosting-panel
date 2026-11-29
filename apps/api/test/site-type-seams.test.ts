@@ -322,7 +322,7 @@ describe("a site that is not WordPress is never handled as one (R205 2.1) and th
       const lists: Array<[string, string, string, "absent" | "as generic"]> = [
         ["customer sites", `/v1/organizations/${orgId}/sites`, ownerToken, "as generic"],
         ["admin sites", "/v1/admin/sites", adminToken, "absent"],
-        ["admin backups", "/v1/admin/backups/sites", adminToken, "as generic"],
+        ["admin backups", "/v1/admin/backups/sites", adminToken, "absent"],
         ["health", "/v1/admin/health", adminToken, "absent"],
         ["updates", "/v1/admin/updates", adminToken, "absent"],
       ];
@@ -341,8 +341,9 @@ describe("a site that is not WordPress is never handled as one (R205 2.1) and th
         walk(r.body);
         return found;
       };
-      // Control: as WordPress the row is in the admin sites list, so "absent" below is not a finder that never finds.
+      // Control: as WordPress the row is in the admin sites and backups lists, so "absent" below is not a finder that never finds.
       expect((await entries("/v1/admin/sites", adminToken, siteId)).length).toBeGreaterThan(0);
+      expect((await entries("/v1/admin/backups/sites", adminToken, siteId)).length).toBeGreaterThan(0);
       await setType(siteId, siteType);
       try {
         for (const [label, path, token, want] of lists) {

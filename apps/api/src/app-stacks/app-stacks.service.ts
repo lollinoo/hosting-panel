@@ -6,6 +6,7 @@ import {
   APP_STACK_REVISION_KINDS,
   APP_STACK_SECRET_ENV_LIMITS,
   StoredAppTemplateSpecSchema,
+  StoredStackPlanSchema,
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appStackAllowedActions,
@@ -818,8 +819,13 @@ export class AppStacksService {
     if (revision.id === stack.desiredRevisionId) throw refusal("revisionId", "already_current", "This is the current version.");
     const version = await this.#version(stack, revision.templateVersionId);
     validatedSpec(version.source, this.validation);
-    const old = ApprovedStackPlanSchema.safeParse(revision.plan);
+    // The stored reading tells a damaged revision from one that today's rule refuses (issue #135, ADR-0041): a way back
+    // runs the plan, so a revision that holds the mark of a platform feature is named as unusable, not reported as damaged.
+    const old = StoredStackPlanSchema.safeParse(revision.plan);
     if (!old.success || !verifyAppStackPlanHash(old.data)) throw damaged("The stored revision is damaged.");
+    if (!ApprovedStackPlanSchema.safeParse(revision.plan).success) {
+      throw refusal("revisionId", "revision_unusable", "That version holds a setting that is no longer allowed, so it cannot be restored.");
+    }
     if (appStackPlanImageProblems(old.data, this.validation.allowlist ?? APP_IMAGE_ALLOWLIST).length > 0) {
       throw refusal("revisionId", "STACK_IMAGE_NOT_ALLOWED", "A component of that revision uses software that is no longer allowed.");
     }
@@ -960,6 +966,12 @@ export class AppStacksService {
     return parsed.data;
   }
 
+  /**
+   * The plan of the current revision, read with the stored reading (issue #135, ADR-0041): it is shown (the page, the
+   * health) or compared with a new one (the preview, the check of a deploy for a new revision), never run, so an
+   * application whose stored plan holds the mark of a platform feature still opens and can be redeployed with a new
+   * value. A start, a restart and a way back read the plan with today's whole rule (the runtime, `#rollbackCandidate`).
+   */
   async #desired(stack: AppStackRow): Promise<{ revision: AppStackRevisionRow; plan: ApprovedStackPlan } | null> {
     if (stack.desiredRevisionId === null) return null;
     const revision = await getAppStackRevision(this.dbClient.db, {
@@ -967,7 +979,7 @@ export class AppStacksService {
       stackId: stack.id,
       revisionId: stack.desiredRevisionId,
     });
-    const plan = revision ? ApprovedStackPlanSchema.safeParse(revision.plan) : null;
+    const plan = revision ? StoredStackPlanSchema.safeParse(revision.plan) : null;
     if (!revision || !plan?.success) throw damaged("The stored revision is damaged.");
     return { revision, plan: plan.data };
   }
@@ -981,7 +993,7 @@ export class AppStacksService {
       stackId: stack.id,
       revisionId: stack.appliedRevisionId,
     });
-    const plan = revision ? ApprovedStackPlanSchema.safeParse(revision.plan) : null;
+    const plan = revision ? StoredStackPlanSchema.safeParse(revision.plan) : null;
     if (!plan?.success) throw damaged("The stored revision is damaged.");
     return plan.data;
   }

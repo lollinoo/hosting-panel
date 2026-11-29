@@ -22,11 +22,13 @@ import {
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { Logger } from "@nestjs/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { siteDatabaseIdentifier } from "../src/runtime/site-provisioner.js";
+import { APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { startUnreadableExecutor } from "./fixtures/unreadable-answer.js";
@@ -665,6 +667,126 @@ describe("managed WordPress sites API", () => {
     expect((await call("GET", siteUrl(siteId))).status).toBe(404);
   });
 
+  // Issue #221: the delete asks the executor first and is refused at the request while something holds the site, so
+  // the databases are never dropped from a site the executor then refuses to forget.
+  describe("delete asks the executor whether the site is idle", () => {
+    const WORDS = {
+      restore: "A restore of this site is still finishing. Try again in a few minutes.",
+      job: "A backup task of this site is running. Try again when it has finished.",
+    } as const;
+    let real: typeof sim.backups;
+    beforeEach(() => {
+      real = sim.backups.bind(sim);
+    });
+    const answering = (answer: () => unknown) =>
+      vi.spyOn(sim, "backups").mockImplementation(((req: { action: string }) => {
+        if (req.action !== "siteIdle") return real(req as never);
+        try {
+          return Promise.resolve(answer());
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      }) as typeof sim.backups);
+    const reasons = { restore: "restore_settling", job: "backup_running" } as const;
+    const written = async () => ({
+      operations: (await dbClient.db.select().from(operations)).length,
+      outbox: (await dbClient.db.select().from(outboxEvents)).length,
+    });
+
+    it.each(["restore", "job"] as const)("refuses with 409 and the reason when the executor says %s, and writes and drops nothing", async (busy) => {
+      const { siteId } = await createAndRun();
+      const ask = answering(() => ({ busy }));
+      const purge = vi.spyOn(sim, "purgeSite");
+      sim.jobs.length = 0;
+      const before = await written();
+
+      const deleteKey = randomUUID();
+      const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, { "Idempotency-Key": deleteKey });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("RESOURCE_LOCKED");
+      expect(res.body.error.details).toEqual([{ field: "siteId", message: WORDS[busy], reason: reasons[busy] }]);
+      expect(res.raw).not.toMatch(/docker|executor|restic/i);
+      expect(ask.mock.calls.filter(([r]) => r.action === "siteIdle").map(([r]) => r)).toEqual([{ action: "siteIdle", siteId }]);
+
+      await run();
+      expect(await written()).toEqual(before);
+      expect(sim.jobs).toEqual([]);
+      expect(purge).not.toHaveBeenCalled();
+      expect((await call("GET", siteUrl(siteId))).body.data.status).toBe("ready");
+      expect(await dbClient.db.select().from(siteDatabases).where(eq(siteDatabases.siteId, siteId))).toHaveLength(1);
+      expect(await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.siteId, siteId))).toHaveLength(1);
+
+      // Nothing was recorded under the key: once the site is idle the same request goes through.
+      answering(() => ({ busy: null }));
+      const again = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, { "Idempotency-Key": deleteKey });
+      expect(again.status).toBe(202);
+      await run();
+      expect((await getOp(again.body.data.operationId)).status).toBe("succeeded");
+      expect((await call("GET", siteUrl(siteId))).status).toBe(404);
+    });
+
+    // The third column is what the one warning line names: the error's code, its class, or that the answer was unusable.
+    const unanswered: ReadonlyArray<readonly [string, () => unknown, string]> = [
+      ["throws", () => { throw Object.assign(new Error("ECONNREFUSED 127.0.0.1:4100 docker-executor"), { code: "DOCKER_ENGINE_UNAVAILABLE" }); }, "DOCKER_ENGINE_UNAVAILABLE"],
+      ["is ambiguous", () => { throw new ExecutorIpcClientError("Timed out waiting for docker-executor IPC response", "OPERATION_AMBIGUOUS", 502, true); }, "OPERATION_AMBIGUOUS"],
+      ["throws an error without a code", () => { throw new TypeError("secret volume vol_site_9 at /var/lib/docker/volumes snap_123abc"); }, "TypeError"],
+      ["answers nothing", () => undefined, "unusable_answer"],
+      ["answers another shape", () => ({ idle: true }), "unusable_answer"],
+      ["answers an unknown busy", () => ({ busy: "later" }), "unusable_answer"],
+    ];
+    it.each(unanswered)("refuses as unavailable and queues nothing when the executor %s", async (_name, answer, named) => {
+      const { siteId } = await createAndRun();
+      answering(answer);
+      const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+      sim.jobs.length = 0;
+      const before = await written();
+
+      const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
+      expect(res.raw).not.toContain("docker-executor");
+      expect(res.raw).not.toContain("127.0.0.1");
+      // One warning line says why the delete was refused: the site and what kind of failure, never the executor's words.
+      const lines = warn.mock.calls.map(([line]) => String(line)).filter((line) => line.includes(siteId));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(named);
+      expect(lines[0]).not.toMatch(/ECONNREFUSED|127\.0\.0\.1|docker-executor|vol_site|\/var\/|snap_|Timed out/);
+      await run();
+      expect(await written()).toEqual(before);
+      expect(sim.jobs).toEqual([]);
+      expect((await call("GET", siteUrl(siteId))).body.data.status).toBe("ready");
+      expect(await dbClient.db.select().from(siteDatabases).where(eq(siteDatabases.siteId, siteId))).toHaveLength(1);
+    });
+
+    it("goes on as before when the executor says idle, and does not ask again for a key already accepted", async () => {
+      const { siteId } = await createAndRun();
+      const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+      const ask = answering(() => ({ busy: null }));
+      const deleteKey = { "Idempotency-Key": randomUUID() };
+      const first = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, deleteKey);
+      expect(first.status).toBe(202);
+      // The executor now says something else, as it would while the delete's own drop runs: a retry of the accepted
+      // request is still answered with that operation, not with a refusal.
+      answering(() => { throw new Error("down"); });
+      const replay = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, deleteKey);
+      expect(replay.status).toBe(202);
+      expect(replay.body.data.operationId).toBe(first.body.data.operationId);
+      expect(ask.mock.calls.filter(([r]) => r.action === "siteIdle")).toHaveLength(1);
+      expect(warn.mock.calls.filter(([line]) => String(line).includes(siteId))).toEqual([]);
+      await run();
+      expect((await getOp(first.body.data.operationId)).status).toBe("succeeded");
+    });
+
+    it("asks nothing when there is no executor runtime, and the delete is queued as it was", async () => {
+      const { siteId } = await createAndRun();
+      const ask = vi.spyOn(sim, "backups");
+      Object.defineProperty(sim, "isRuntimeAvailable", { value: false });
+      const res = await call("DELETE", siteUrl(siteId), { confirmName: SITE.name }, key());
+      expect(res.status).toBe(202);
+      expect(ask).not.toHaveBeenCalled();
+    });
+  });
+
   it("logs return demuxed lines and clamp tail", async () => {
     const { siteId } = await createAndRun();
     const svc = await webService(siteId);
@@ -731,6 +853,26 @@ describe("managed WordPress sites API", () => {
     expect(res.body.error.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
     expect(res.body.error.message).toBe("The logs are not available right now. Try again in a few minutes.");
     expect(res.raw).not.toContain("docker-executor");
+  });
+
+  it("a stop whose answer is lost shows the site's member one fixed sentence, and keeps the executor's words in the audit row", async () => {
+    const { siteId } = await createAndRun();
+    const said = "Timed out waiting for docker-executor IPC response after mutating command dispatch";
+    vi.spyOn(sim, "stopService").mockRejectedValueOnce(new ExecutorIpcClientError(said, "OPERATION_AMBIGUOUS", 502, true));
+    const stop = await call("POST", siteUrl(siteId, "/actions"), { action: "stop" }, key());
+    expect(stop.status).toBe(202);
+    await run();
+
+    const res = await call("GET", org(`/operations/${stop.body.data.operationId}`));
+    expect(res.status).toBe(200);
+    expect(res.raw).not.toContain("docker-executor");
+    expect(res.body.data).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS", errorMessage: APP_STACK_UNCERTAIN_TEXT });
+    const unknownSteps = (res.body.data.steps as Json[]).filter((s) => s.status === "unknown");
+    expect(unknownSteps.length).toBeGreaterThan(0);
+    expect(unknownSteps.map((s) => s.message)).toEqual(unknownSteps.map(() => APP_STACK_UNCERTAIN_TEXT));
+
+    const rows = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.targetId, stop.body.data.operationId as string));
+    expect(rows.find((r) => r.action === "operation.ambiguous")?.details).toMatchObject({ reason: said });
   });
 
   it("customer cannot act on a site of another organization", async () => {

@@ -188,6 +188,7 @@ const INSTANCES: [string, z.ZodType, unknown][] = [
   ["components remove result", AppStackComponentsRemoveIpcResultSchema, componentsRemoveResult],
   ["remove result", AppStackRemoveIpcResultSchema, removeResult],
   ["status result", AppStackStatusIpcResultSchema, statusResult],
+  ["status result of a stack being changed", AppStackStatusIpcResultSchema, { ...statusResult, changing: true }],
   ["logs result", AppStackLogsIpcResultSchema, logsResult],
 ];
 
@@ -215,7 +216,8 @@ const WIRE_KEY_NAMES = (
   "internalPort hosts hostname tls httpsRedirect redirectTo challenge source routes pulled networks role created volumes " +
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
-  "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order"
+  "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
+  "changing"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
@@ -227,6 +229,16 @@ describe("application stack IPC wire", () => {
   it("one valid instance of every request and result schema round-trips", () => {
     for (const [name, schema, value] of INSTANCES) expect(schema.parse(value), name).toEqual(value);
     expect(appTemplates.AppStackStatusIpcResultSchema).toBe(AppStackStatusIpcResultSchema);
+  });
+
+  it("a status result says whether the stack is being changed, and one without that answer still parses", () => {
+    expect(AppStackStatusIpcResultSchema.parse(statusResult)).not.toHaveProperty("changing");
+    for (const changing of [true, false]) {
+      expect(AppStackStatusIpcResultSchema.parse({ ...statusResult, changing }).changing).toBe(changing);
+    }
+    for (const changing of ["true", 1, null]) {
+      expect(AppStackStatusIpcResultSchema.safeParse({ ...statusResult, changing }).success, String(changing)).toBe(false);
+    }
   });
 
   it("an extra key is refused at every object", () => {

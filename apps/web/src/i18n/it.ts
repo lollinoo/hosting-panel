@@ -423,6 +423,10 @@ export const it = {
       cancel: "Annulla",
       confirm: "Elimina l'applicazione",
       deleting: "Eliminazione...",
+      restoreSettling: "Un ripristino di questo sito si sta ancora concludendo. Riprova tra qualche minuto.",
+      backupRunning: "Un'attività di backup di questo sito è in corso. Riprova quando sarà terminata.",
+      unavailable:
+        "Al momento il pannello non può verificare se un'attività di backup di questo sito è in corso, quindi il sito non è stato eliminato. Riprova tra qualche minuto.",
     },
     logs: {
       visits: "Visite",
@@ -3181,6 +3185,7 @@ x-hp-ingress:
       "Il tuo account non è ancora pronto. Contatta il tuo amministratore per completare la configurazione.",
     PASSWORD_CHANGE_REQUIRED: "Per continuare scegli una nuova password: ricarica la pagina.",
     PERMISSION_DENIED: "Non hai i permessi per questa operazione. Chiedi al tuo amministratore.",
+    csrfStale: "Questa pagina non è più aggiornata dopo un nuovo accesso. Ricaricala per continuare.",
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
@@ -3292,6 +3297,8 @@ x-hp-ingress:
       createUnknown:
         "Il pannello non ha avuto una risposta chiara e non sa ancora se l'applicazione è stata creata. Riprovare da questa pagina è sicuro: vengono inviati di nuovo gli stessi dati e l'applicazione non viene mai creata due volte. Prima di installarla di nuovo da un'altra pagina, guarda tra le tue applicazioni: potrebbe esserci già.",
       createSignedOut: "La sessione è scaduta. Accedi di nuovo, poi apri «Le tue applicazioni», perché l'applicazione potrebbe esserci già.",
+      createStaleUnknown:
+        "Questa pagina non è più aggiornata dopo un nuovo accesso, e il pannello non sa ancora se l'applicazione è stata creata. Ricarica la pagina, poi guarda tra «Le tue applicazioni» prima di installarla di nuovo: potrebbe esserci già.",
       appsLink: "Le tue applicazioni",
       openApp: "Apri l'applicazione",
       domainInvalid: "Scrivi solo il nome dell'indirizzo, per esempio shop.example.com, senza http:// né percorsi.",
@@ -3725,6 +3732,7 @@ x-hp-ingress:
       noAddress: "—",
       state: { pending: "In attesa", active: "Attivo", removing: "Scollegamento in corso" },
       pendingHint: "Un collegamento in attesa diventa attivo da solo quando il database e l'applicazione sono entrambi installati. Ricarica la pagina per vedere lo stato aggiornato.",
+      stillApplying: "Il cambiamento potrebbe essere ancora in corso. L'elenco mostra ciò che è salvato adesso.",
       disconnect: "Scollega",
       disconnectTitle: "Scollegare il database?",
       disconnectBody: "{application} non raggiungerà più {database}. I dati del database restano.",
@@ -3763,6 +3771,7 @@ x-hp-ingress:
       not_newer: "Questa versione non è più recente di quella installata.",
       unknown_revision: "Questo rilascio non è disponibile.",
       already_current: "È già il rilascio in uso.",
+      revision_unusable: "Questo rilascio contiene un'impostazione non più consentita, quindi non si può ripristinare. Cambia invece quell'impostazione.",
       unknown_ingress: "Questo indirizzo non può puntare a quel componente.",
       redirect_target: "Scegli come destinazione un altro indirizzo di questa applicazione.",
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
@@ -3778,7 +3787,7 @@ x-hp-ingress:
       not_a_database: "Questa applicazione non è un database.",
       database_not_linkable: "Questo database non può essere collegato alle applicazioni.",
       link_exists: "L'applicazione è già collegata a questo database.",
-      database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima.",
+      database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",
       draftUnpublished: "Questa versione non si può più installare. Elimina questa bozza e installa di nuovo l'applicazione: una bozza non ha dati, quindi non perdi nulla.",
       versionAddressRemoving: "Un indirizzo web che punta a un componente che questa versione toglie è ancora in rimozione: riprova tra qualche minuto. Se non è ancora possibile, premi Riavvia (o Arresta, se l'applicazione non si avvia), poi riprova.",

@@ -35,6 +35,7 @@ import {
   BackupRegionSchema,
   BackupSettingsDtoSchema,
   BackupSettingsInputSchema,
+  BackupSiteIdleSchema,
   BackupSiteStateSchema,
   BackupTargetSchema,
   BackupTestResultDtoSchema,
@@ -489,6 +490,16 @@ describe("backups IPC schemas and constants", () => {
       BACKUPS_RESULT_SCHEMAS.discardArchive.safeParse({ discarded: false, extra: 1 }).success,
     ).toBe(false);
   });
+
+  it("carries the mark of a write-back that wrote nothing, only as true (ADR-0038 K5)", () => {
+    const failed = { jobId: `${VALID_JOB_ID}-apply`, state: "failed", failure: "wrong_key", snapshot: null };
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: true }).success).toBe(true);
+    expect(BACKUPS_RESULT_SCHEMAS.status.safeParse({ ...failed, wroteNothing: true }).success).toBe(true);
+    expect(BackupJobStatusSchema.safeParse(failed).success).toBe(true);
+    // The mark says "nothing was written" or it says nothing: a false is never a statement.
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: false }).success).toBe(false);
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: "true" }).success).toBe(false);
+  });
 });
 
 describe("backups public contracts (R55, R56)", () => {
@@ -880,6 +891,21 @@ describe("M3c panel copy and admin restore contracts", () => {
     expect(
       BackupSiteStateSchema.safeParse({ filesVolume: true, container: false, id: "x" }).success,
     ).toBe(false);
+  });
+
+  it("siteIdle asks about one site and answers only whether something holds it", () => {
+    const req = { action: "siteIdle", siteId: "site_a" };
+    expect(ok(req)).toBe(true);
+    expect(ok({ ...req, extra: true })).toBe(false);
+    expect(ok({ ...req, serviceInstanceId: "svc_a" })).toBe(false);
+    expect(ok({ action: "siteIdle" })).toBe(false);
+    expect(ok({ action: "siteIdle", siteId: "../x" })).toBe(false);
+    expect(BACKUPS_RESULT_SCHEMAS.siteIdle).toBe(BackupSiteIdleSchema);
+    const answer = (body: unknown) => BackupSiteIdleSchema.safeParse(body).success;
+    for (const busy of [null, "job", "restore"]) expect(answer({ busy })).toBe(true);
+    for (const busy of ["", "idle", "backup", true, 1, undefined]) expect(answer({ busy })).toBe(false);
+    expect(answer({})).toBe(false);
+    expect(answer({ busy: null, siteId: "site_a" })).toBe(false);
   });
 
   it("restore accepts createVolume true and refuses false", () => {

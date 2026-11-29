@@ -1,5 +1,6 @@
 import {
   APP_STACK_BACKUP_OPERATION_KINDS,
+  BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_PROBLEMS,
   isBackupAvailable,
   type AppStackBackupOperationKind,
@@ -186,7 +187,13 @@ export class AppStackBackupRuntime {
         throw ambiguous();
       }
       const failure = err instanceof BackupStepFailure ? err : new BackupStepFailure(refusalProblem(err));
-      await this.#fail(ctx, st, failure);
+      try {
+        await this.#fail(ctx, st, failure);
+      } catch {
+        // Whether the close was written is not known: recovery reads the jobs and the containers and settles it.
+        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        throw ambiguous();
+      }
       throw new ControlPlaneError(failure.code, APP_STACK_BACKUP_FAILED_TEXT[ctx.kind]);
     }
   }
@@ -219,6 +226,8 @@ export class AppStackBackupRuntime {
         .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "restore")));
       sent = step !== undefined && step.status !== "pending" && step.status !== "skipped";
     }
+    // A job that ended and says it touched no volume: the data are as they were before the restore.
+    const wroteNothing = () => applied?.state === "failed" && applied.wroteNothing === true;
     const settleRestore = async (tx: HostingPanelDatabase) => {
       if (kind !== "stack.restore") return;
       const restored = applied?.state === "succeeded";
@@ -226,7 +235,7 @@ export class AppStackBackupRuntime {
         operationId: op.id,
         status: restored ? "succeeded" : "failed",
         problem: restored ? null : applied?.state === "failed" ? normalizeBackupProblem(applied.failure) : "interrupted",
-        mayHaveWritten: sent,
+        mayHaveWritten: sent && !wroteNothing(),
       });
     };
     /** A read that failed: pending, unless reads that keep failing have used up the bound. */
@@ -281,9 +290,19 @@ export class AppStackBackupRuntime {
     if (stack && (stack.status === "stopping" || stack.status === "unknown")) {
       const port = this.#port();
       if (!port) {
-        // No read was made (this server runs no application backups): nothing to count.
-        await parkAppStackOperationUnknown(db, op, null);
-        return "pending";
+        // This server runs no application backups, so the containers cannot be read, now or on a later pass: closed as
+        // interrupted rather than holding the lock for ever. Nothing starts the application; it stays to be checked.
+        await this.#settle(ctx, {
+          ...interrupted,
+          resume: false,
+          write: async (tx) => {
+            if (backup) await settleAppStackBackupAggregate(tx, backup.id);
+            await settleRestore(tx);
+            const current = await getAppStack(tx, scope);
+            if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
+          },
+        });
+        return "settled";
       }
       try {
         const read = await port.getAppStackStatus(scope);
@@ -305,7 +324,7 @@ export class AppStackBackupRuntime {
     await this.#settle(ctx, {
       ...((kind === "stack.backup" ? saved : restored) ? ({ outcome: "succeeded" } as const) : interrupted),
       // Data that a restore may have half written stays as it is, with the application stopped.
-      resume: backup !== null && backup.resumeAfter && (kind === "stack.backup" || !sent || restored),
+      resume: backup !== null && backup.resumeAfter && (kind === "stack.backup" || !sent || restored || wroteNothing()),
       write: async (tx) => {
         await settleRestore(tx);
         if (stoppedState) {
@@ -508,23 +527,31 @@ export class AppStackBackupRuntime {
 
   /**
    * Writes the chosen backup back: the first good copy, by priority, whose destination is still configured, and only
-   * the volumes that both the backup and the application have (ADR-0038 K5).
+   * the volumes that both the backup and the application have. The second good copy, on another destination, rides
+   * in the same request: the executor reads it only when the first one could not be opened, so the job still writes
+   * once (ADR-0038 K5).
    */
   async #restore(ctx: Ctx, st: Progress, safety: AppStackBackupRow, source: AppStackBackupRow): Promise<void> {
     const { db, executor, config } = this.#deps;
     const { op } = ctx;
     ctx.current = "restore";
-    let from: { snapshotId: string; target: DispatchTarget } | null = null;
+    // At most two sources, in priority order. The database holds one copy of a backup per destination (UNIQUE
+    // (backup_id, target_id)), so two copies are always on two destinations and the second one is never the first again.
+    const sources: { snapshotId: string; target: DispatchTarget }[] = [];
     for (const copy of (await listAppStackBackupCopies(db, [source.id])).get(source.id) ?? []) {
+      if (sources.length === 2) break;
       if (copy.status !== "succeeded" || copy.snapshotId === null) continue;
-      const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
-      if (target !== null) {
-        from = { snapshotId: copy.snapshotId, target };
-        break;
-      }
+      // A second copy is only a help: one whose secret cannot be read (a damaged row, a changed key) is left out, so a
+      // restore the first copy can serve still goes ahead. The first copy fails the restore, as it always did.
+      const target =
+        sources.length === 0
+          ? await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId)
+          : await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId).catch(() => null);
+      if (target !== null) sources.push({ snapshotId: copy.snapshotId, target });
     }
+    const [from, fallback] = sources;
     const volumeKeys = source.volumeKeys.filter((key) => safety.volumeKeys.includes(key));
-    if (from === null || volumeKeys.length === 0) throw new BackupStepFailure("backup_copy_missing");
+    if (from === undefined || volumeKeys.length === 0) throw new BackupStepFailure("backup_copy_missing");
 
     // Marked as started before the request leaves: recovery reads this to know whether the data may have changed.
     await this.#renew(ctx);
@@ -540,12 +567,16 @@ export class AppStackBackupRuntime {
         volumeKeys,
         snapshotId: from.snapshotId,
         target: from.target,
+        // With one copy the request has no such key at all: it is the request of before.
+        ...(fallback === undefined ? {} : { fallback }),
       });
     } catch (err) {
       throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
     }
     st.applying = true;
     const ended = await this.#poll(ctx, jobId, started);
+    // The job itself says no volume was touched: the data are as the safety backup holds them.
+    if (ended.state === "failed" && ended.wroteNothing === true) st.applying = false;
     if (ended.state !== "succeeded") {
       throw new BackupStepFailure(ended.state === "failed" ? normalizeBackupProblem(ended.failure) : "interrupted");
     }
@@ -594,13 +625,16 @@ export class AppStackBackupRuntime {
     const expired = expiredAppStackBackups(backups, copies, new Date(clock.now()), retentionDays, live !== undefined, incomplete);
     if (expired.length === 0) return true;
 
-    const withoutSnapshot: string[] = [];
-    const byTarget = new Map<string, { id: string; snapshotId: string }[]>();
+    // A copy with no snapshot id may still have left one (a lost answer, an interrupted job): its job's tag finds it.
+    // A row with neither has nothing to look for and is only a row.
+    const unnamed: string[] = [];
+    const byTarget = new Map<string, { id: string; snapshotId: string | null; jobId: string | null }[]>();
     for (const copy of expired.flatMap((id) => copies.get(id) ?? [])) {
-      if (copy.snapshotId === null) withoutSnapshot.push(copy.id);
-      else byTarget.set(copy.targetId, [...(byTarget.get(copy.targetId) ?? []), { id: copy.id, snapshotId: copy.snapshotId }]);
+      const jobId = copy.jobId !== null && BACKUP_COPY_JOB_ID_PATTERN.test(copy.jobId) ? copy.jobId : null;
+      if (copy.snapshotId === null && jobId === null) unnamed.push(copy.id);
+      else byTarget.set(copy.targetId, [...(byTarget.get(copy.targetId) ?? []), { id: copy.id, snapshotId: copy.snapshotId, jobId }]);
     }
-    await deleteAppStackBackupCopies(db, withoutSnapshot);
+    await deleteAppStackBackupCopies(db, unnamed);
 
     let clean = true;
     let jobs = 0;
@@ -622,13 +656,16 @@ export class AppStackBackupRuntime {
       const batch = held.slice(0, FORGET_BATCH);
       if (batch.length < held.length) clean = false;
       const jobId = jobs === 1 ? `${ctx.op.id}-forget` : `${ctx.op.id}-forget-t${String(jobs)}`;
+      const snapshotIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null ? [] : [c.snapshotId])))];
+      const jobIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null && c.jobId !== null ? [c.jobId] : [])))];
       try {
         const started = await executor.backups({
           action: "stackForget",
           jobId,
           stackId,
           target,
-          snapshotIds: [...new Set(batch.map((c) => c.snapshotId))],
+          ...(snapshotIds.length > 0 ? { snapshotIds } : {}),
+          ...(jobIds.length > 0 ? { jobIds } : {}),
         });
         const ended = await this.#poll(ctx, jobId, started);
         if (ended.state === "succeeded") {

@@ -774,11 +774,16 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(triggerAsync).toHaveBeenCalledTimes(1);
     });
 
+    /** The fingerprint a successful publication of these routes leaves with the routes hash (issue #113: unknown means refresh). */
+    const fingerprintOf = async (stackId: string, appliedRoutesHash: string | null) =>
+      appStackAddressesHash(await db().select().from(appStackDomains).where(eq(appStackDomains.stackId, stackId)), appliedRoutesHash);
+
     it("queues nothing while the published routes match the addresses", async () => {
       const stack = await seedStack({ status: "degraded", domains: [{ hostname: "same.example.com" }] });
       const rows = await db().select().from(appStackDomains).where(eq(appStackDomains.stackId, stack.id));
       const { entries } = appStackRoutePlan({ plan: stack.plan, domains: rows, include: new Set(["app"]), now: NOW, acmeEnabled: true });
-      await db().update(appStacks).set({ appliedRoutesHash: appStackRoutesHash(entries) }).where(eq(appStacks.id, stack.id));
+      const appliedRoutesHash = appStackRoutesHash(entries);
+      await db().update(appStacks).set({ appliedRoutesHash, appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
 
       await observer().reconcileOnce(NOW);
 
@@ -847,6 +852,9 @@ describe("AppStackObserverService (PGlite)", () => {
 
     it("backs off for 10 minutes after a failed operation", async () => {
       const stack = await seedStack({ status: "running", domains: [{ hostname: "retry.example.com" }] });
+      // The last publication had no healthy target: it recorded its addresses and no routes (issue #113: with neither
+      // recorded, the first pass would not wait).
+      await db().update(appStacks).set({ appliedAddressesHash: await fingerprintOf(stack.id, null) }).where(eq(appStacks.id, stack.id));
       await insertOperation(stack.id, "failed", at(-5));
 
       await observer().reconcileOnce(NOW);
@@ -858,6 +866,7 @@ describe("AppStackObserverService (PGlite)", () => {
 
     it("a change of the routing options does not wait out those 10 minutes; a pass of the loop still does", async () => {
       const stack = await seedStack({ status: "running", domains: [{ hostname: "options.example.com" }] });
+      await db().update(appStacks).set({ appliedAddressesHash: await fingerprintOf(stack.id, null) }).where(eq(appStacks.id, stack.id));
       await insertOperation(stack.id, "failed", at(-5));
       const obs = observer();
 
@@ -1075,6 +1084,55 @@ describe("AppStackObserverService (PGlite)", () => {
       await observer().reconcileOnce(NOW);
       expect(await deploys(other.id)).toEqual([]);
       expect(mutatingCalls()).toEqual([]);
+    });
+
+    // Issue #113: the release before the fingerprint left applications with a routes hash and no fingerprint (or neither).
+    it("routes published before the fingerprint existed are refreshed once, even when they match the addresses; the refresh stores it and the loop ends", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "older.example.com" }] });
+      const appliedRoutesHash = await routesOf(stack.id, ["older.example.com"]);
+      await db().update(appStacks).set({ appliedRoutesHash }).where(eq(appStacks.id, stack.id));
+
+      await observer().reconcileOnce(NOW);
+
+      const [op, ...more] = await deploys(stack.id);
+      expect(more).toEqual([]);
+      expect(op).toMatchObject({ requestedByUserId: null, lockKey: `stack:${stack.id}` });
+      expect(op!.idempotencyKey).toMatch(/^sys_routes_[0-9a-f]{32}$/);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      // While it is queued no other is: the stack holds one action at a time.
+      await observer().reconcileOnce(at(1));
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      // What the routes-only deploy leaves behind: the same routes, and the fingerprint of the addresses they were made from.
+      const rows = await db().select().from(appStackDomains).where(eq(appStackDomains.stackId, stack.id));
+      await db().update(operations).set({ status: "succeeded", completedAt: at(2) }).where(eq(operations.resourceId, stack.id));
+      await db().update(appStacks).set({ status: "running", appliedAddressesHash: appStackAddressesHash(rows, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      for (const minute of [3, 9, 30]) await observer().reconcileOnce(at(minute));
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("an application with an address and neither routes nor a fingerprint recorded does not wait out the pause after a failed action", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "unrecorded.example.com" }] });
+      await insertOperation(stack.id, "failed", at(-5));
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await deploys(stack.id)).toHaveLength(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("a stopped application, one never installed and one with no address queue nothing when neither routes nor a fingerprint are recorded", async () => {
+      const stopped = await seedStack({ status: "stopped", domains: [{ hostname: "stopped-unrecorded.example.com" }] });
+      const draft = await seedStack({ status: "draft", applied: false, domains: [{ hostname: "draft-unrecorded.example.com" }] });
+      await insertOperation(draft.id, "failed", at(-5));
+      const bare = await seedStack({ status: "running" });
+
+      for (const now of [NOW, at(11)]) await observer().reconcileOnce(now);
+
+      for (const stack of [stopped, draft, bare]) expect(await deploys(stack.id)).toEqual([]);
+      expect(triggerAsync).not.toHaveBeenCalled();
     });
   });
 });

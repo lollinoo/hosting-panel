@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { BackupsIpcRequest, BackupTarget } from "@hosting-panel/contracts";
@@ -11,6 +11,7 @@ import {
   type BackupRunnerDeps,
   type DockerRequest,
 } from "../src/index.js";
+import { writeRestoreNote } from "../src/restore-jobs.js";
 import { createAppStackFakeEngine } from "./support/app-stack-fake-engine.js";
 import { TEST_ALLOWLIST, appStackTestPlan } from "./support/app-stack-plans.js";
 
@@ -156,6 +157,10 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     jobListStatus: 200,
     /** What the kill and the forced delete of a job container answer. */
     jobRemovalStatus: 204,
+    /** What the creation of the job container of that name answers. */
+    createStatus: (_name: string): number => 201,
+    /** The next forced deletes of a job container: an error is a request that fails, a number is the answer. */
+    removalFaults: [] as Array<Error | number>,
     volumes: new Map<string, unknown>([
       [volumeName("data"), volumeView("data")],
       [volumeName("db"), volumeView("db")],
@@ -206,6 +211,8 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     }
     if (method === "POST" && p === "/containers/create") {
       const name = url.searchParams.get("name") ?? "";
+      const refused = docker.createStatus(name);
+      if (refused !== 201) return json(refused, { message: "no such image" });
       behaviors.set(name, opts?.steps?.(name) ?? {});
       const secrets: Record<string, string> = {};
       const m = /job_bk_[^/]+/.exec(JSON.stringify(body));
@@ -231,7 +238,11 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
       }
       return empty(docker.jobRemovalStatus);
     }
-    if (method === "DELETE" && p.startsWith("/containers/")) return empty(docker.jobRemovalStatus);
+    if (method === "DELETE" && p.startsWith("/containers/")) {
+      const fault = docker.removalFaults.shift();
+      if (fault instanceof Error) throw fault;
+      return empty(fault ?? docker.jobRemovalStatus);
+    }
     const vol = /^\/volumes\/([^/]+)$/.exec(p);
     if (vol && method === "GET") {
       const view = docker.volumes.get(decodeURIComponent(vol[1]!));
@@ -272,6 +283,7 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     root,
     secretsRootDir,
     backupKeyFile,
+    deps,
     docker,
     created,
     requests,
@@ -761,6 +773,381 @@ describe("the restore of an application's volumes (ADR-0038 K5)", () => {
   });
 });
 
+describe("the mark of a restore that wrote nothing (ADR-0038 K5)", () => {
+  const apply = OP(2, "-apply");
+
+  async function ended(env: Env, extra: Partial<RestoreRequest> = {}) {
+    await env.runner.run(restoreReq(apply, extra));
+    return settled(env.runner, apply);
+  }
+
+  it("is set when the repository could not be opened, before any container", async () => {
+    const noKey = await setup({ steps: upStep });
+    await copied(noKey, 2);
+    await unlink(noKey.backupKeyFile);
+    await expect(ended(noKey)).resolves.toEqual({ jobId: apply, state: "failed", failure: "key_file_missing", snapshot: null, wroteNothing: true });
+    expect(noKey.created).toEqual([]);
+
+    // The safety copy went to the other destination: this one holds no repository of the application.
+    const noRepo = await setup({ steps: upStep });
+    await copied(noRepo, 2, { target: S3_TARGET });
+    await expect(ended(noRepo)).resolves.toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null, wroteNothing: true });
+    expect(noRepo.created).toEqual([]);
+
+    const silent = await setup({ steps: upStep });
+    await copied(silent, 2, { target: S3_TARGET });
+    silent.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await expect(ended(silent, { target: S3_TARGET })).resolves.toMatchObject({ state: "failed", wroteNothing: true });
+    expect(silent.created).toEqual([]);
+  });
+
+  it.each([
+    [12, "wrong_key"],
+    [10, "other"],
+  ])("is set when restic exits %i on the first volume: it could not open the repository", async (exitCode, failure) => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode } : upStep(name)) });
+    await copied(env, 2);
+    await expect(ended(env)).resolves.toEqual({ jobId: apply, state: "failed", failure, snapshot: null, wroteNothing: true });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+  });
+
+  it("is set when the engine has no such image for the first volume's container", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 404;
+    await expect(ended(env)).resolves.toEqual({ jobId: apply, state: "failed", failure: "tool_unavailable", snapshot: null, wroteNothing: true });
+  });
+
+  it.each<[string, StepBehavior]>([
+    ["exits 1", { exitCode: 1, stderr: "Fatal: boom" }],
+    ["exits 3", { exitCode: 3 }],
+    ["exits 11", { exitCode: 11 }],
+    ["runs out of time", { exitCode: 124 }],
+  ])("is not set when the first volume %s: restic may have written", async (_label, behavior) => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? behavior : upStep(name)) });
+    await copied(env, 2);
+    const status = await ended(env);
+    expect(status).toMatchObject({ state: "failed" });
+    expect(status).not.toHaveProperty("wroteNothing");
+  });
+
+  it("is not set when a later volume fails, whatever the code: the first one is already written", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_db") ? { exitCode: 12 } : upStep(name)) });
+    await copied(env, 2);
+    const status = await ended(env);
+    expect(status).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(status).not.toHaveProperty("wroteNothing");
+
+    const second = await setup({ steps: upStep });
+    await copied(second, 2);
+    second.docker.createStatus = (name) => (name.endsWith("_rs_db") ? 404 : 201);
+    const refused = await ended(second);
+    expect(refused).toMatchObject({ state: "failed", failure: "tool_unavailable" });
+    expect(refused).not.toHaveProperty("wroteNothing");
+  });
+
+  it("is not set when the engine fails to create the first container: whether it ran is not known", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 500;
+    const status = await ended(env);
+    expect(status).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+  });
+
+  it("is never set for a restore that succeeded, a copy or a removal", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await expect(ended(env)).resolves.not.toHaveProperty("wroteNothing");
+    const dead = { kind: "local", targetId: `bkt_${"cd".repeat(16)}` } as const;
+    await env.runner.run(copyReq(OP(3), { target: dead }));
+    await expect(settled(env.runner, OP(3))).resolves.toMatchObject({ state: "failed", failure: "local_target_unmounted" });
+    await expect(settled(env.runner, OP(3))).resolves.not.toHaveProperty("wroteNothing");
+    await env.runner.run(forgetReq(OP(4, "-forget"), { target: dead }));
+    await expect(settled(env.runner, OP(4, "-forget"))).resolves.not.toHaveProperty("wroteNothing");
+  });
+
+  it("is kept in the note, so a restart does not lose it, and a note of a later failure has none", async () => {
+    const notes = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores", `${apply}.json`);
+    const marked = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode: 12 } : upStep(name)) });
+    await copied(marked, 2);
+    await ended(marked);
+    expect(JSON.parse(await readFile(notes(marked), "utf8"))).toMatchObject({ state: "failed", wroteNothing: true });
+    await expect(marked.newRunner().run({ action: "status", jobId: apply })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+
+    const later = await setup({ steps: (name) => (name.endsWith("_rs_db") ? { exitCode: 12 } : upStep(name)) });
+    await copied(later, 2);
+    await ended(later);
+    expect(JSON.parse(await readFile(notes(later), "utf8"))).not.toHaveProperty("wroteNothing");
+    await expect(later.newRunner().run({ action: "status", jobId: apply })).resolves.not.toHaveProperty("wroteNothing");
+  });
+});
+
+describe("a restore that tries the second copy of the backup (ADR-0038 K5)", () => {
+  const apply = OP(2, "-apply");
+  const SECOND_SNAPSHOT = "e5f6a7b8".repeat(8);
+  const second = { snapshotId: SECOND_SNAPSHOT, target: S3_TARGET } as const;
+  /** The successive containers whose name ends with a key, each with its own behaviour; any other is a good copy step. */
+  const scripted =
+    (script: Record<string, StepBehavior[]>) =>
+    (name: string): StepBehavior => {
+      const key = Object.keys(script).find((k) => name.endsWith(k));
+      return key === undefined ? upStep(name) : (script[key]?.shift() ?? {});
+    };
+  const refused = (exitCode: number): StepBehavior => ({ exitCode });
+  const snapshotOf = (c: Created | undefined): string | undefined => c?.payload.Cmd?.find((a) => a.endsWith(":/data"))?.split(":")[0];
+  const notesDir = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores");
+
+  async function ended(env: Env, extra: Partial<RestoreRequest> = {}) {
+    await env.runner.run(restoreReq(apply, extra));
+    return settled(env.runner, apply);
+  }
+
+  it("restores from the second copy when restic refuses the key of the first, and the first source's containers are gone before it starts", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toEqual({ jobId: apply, state: "succeeded", failure: null, snapshot: null });
+
+    const rs = (key: string): string => `hp_bk_${apply}_rs_${key}`;
+    expect(env.createdNames()).toEqual([rs("data"), rs("data"), rs("db")]);
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    // The first source reads the local repository; the second only the repository of the second destination.
+    expect(env.created[0]?.payload.HostConfig.Mounts).toEqual([
+      { Type: "bind", Source: repoDir(env), Target: `/backup/repository/stacks/${STACK}`, ReadOnly: true },
+    ]);
+    expect(env.created[0]?.payload.HostConfig.NetworkMode).toBe("none");
+    for (const c of env.created.slice(1)) {
+      expect(c.payload.HostConfig.NetworkMode).toBe("hp_backup_net");
+      expect(c.payload.HostConfig.Mounts).toBeUndefined();
+      expect(c.payload.Env?.join(" ")).toContain(`/panel-backups/prod/stacks/${STACK}`);
+      expect(Object.keys(c.secrets).sort()).toEqual(["AWS_SHARED_CREDENTIALS", "RESTIC_PASSWORD"]);
+    }
+    expect(Object.keys(env.created[0]?.secrets ?? {})).toEqual(["RESTIC_PASSWORD"]);
+    // Same name for the same volume: Docker would refuse the second create while the first container still exists.
+    const steps = env.requests
+      .map((r) => /^\/containers\/create\?name=([^&]+)$/.exec(r.path)?.[1] ?? (r.method === "DELETE" ? `delete ${r.path.split("?")[0]?.replace("/containers/id_", "")}` : null))
+      .filter((x): x is string => x !== null);
+    expect(steps).toEqual([rs("data"), `delete ${rs("data")}`, rs("data"), rs("db"), `delete ${rs("data")}`, `delete ${rs("db")}`]);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the first destination holds no repository of the application", async () => {
+    const env = await setup({ steps: upStep });
+    // The safety copy and the second copy are on S3: the local destination has no folder of the application.
+    await copied(env, 2, { target: S3_TARGET });
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.created.every((c) => c.payload.HostConfig.NetworkMode === "hp_backup_net")).toBe(true);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the first destination does not answer the executor's own check", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await expect(ended(env, { target: S3_TARGET, fallback: { snapshotId: SECOND_SNAPSHOT, target: LOCAL_TARGET } })).resolves.toEqual({
+      jobId: apply,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.created[0]?.payload.HostConfig.Mounts).toEqual([
+      { Type: "bind", Source: repoDir(env), Target: `/backup/repository/stacks/${STACK}`, ReadOnly: true },
+    ]);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the network of the first destination cannot be set up", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.networkSpy.mockRejectedValueOnce(new Error("the engine refused the network"));
+    await expect(ended(env, { target: S3_TARGET, fallback: { snapshotId: SECOND_SNAPSHOT, target: LOCAL_TARGET } })).resolves.toEqual({
+      jobId: apply,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    // The first source never got as far as a container: only the second one ran.
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.networkSpy).toHaveBeenCalledTimes(1);
+    await expectClean(env);
+  });
+
+  it("never touches the second copy when the first restores", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SNAPSHOT_ID]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    expect(env.networkSpy).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, StepBehavior]>([
+    ["exits 1", { exitCode: 1, stderr: "Fatal: boom" }],
+    ["exits 3", { exitCode: 3 }],
+    ["exits 11", { exitCode: 11 }],
+    ["runs out of time", { exitCode: 124 }],
+  ])("does not try the second copy when restic %s on the first volume: it may have written", async (_label, behavior) => {
+    const env = await setup({ steps: scripted({ _rs_data: [behavior] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toMatchObject({ state: "failed" });
+    expect(status).not.toHaveProperty("wroteNothing");
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    await expectClean(env);
+  });
+
+  it("does not try the second copy when a later volume of the first fails, whatever the code", async () => {
+    const env = await setup({ steps: scripted({ _rs_db: [refused(12)] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(status).not.toHaveProperty("wroteNothing");
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    const refusedCreate = await setup({ steps: upStep });
+    await copied(refusedCreate, 2);
+    refusedCreate.docker.createStatus = (name) => (name.endsWith("_rs_db") ? 404 : 201);
+    const notCreated = await ended(refusedCreate, { fallback: second });
+    expect(notCreated).toMatchObject({ state: "failed", failure: "tool_unavailable" });
+    expect(notCreated).not.toHaveProperty("wroteNothing");
+    expect(refusedCreate.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+  });
+
+  it("does not try the second copy when the engine fails to create the first container: whether it ran is not known", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 500;
+    await expect(ended(env, { fallback: second })).resolves.toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("fails with the mark, and the class of the last source, when both could not be opened", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12), refused(10)] }) });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "other",
+      snapshot: null,
+      wroteNothing: true,
+    });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT]);
+    await expectClean(env);
+
+    // The second destination is not there at all: the guard refuses it before any container, and that carries the mark too.
+    const absent = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(absent, 2);
+    const elsewhere = { kind: "local", targetId: `bkt_${"cd".repeat(16)}` } as const;
+    await expect(ended(absent, { fallback: { snapshotId: SECOND_SNAPSHOT, target: elsewhere } })).resolves.toMatchObject({
+      state: "failed",
+      failure: "local_target_unmounted",
+      wroteNothing: true,
+    });
+    expect(absent.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    await expect(stat(path.join(absent.root, elsewhere.targetId))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("fails without the mark when the second copy fails where restic may have written", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12), refused(11)] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toEqual({ jobId: apply, state: "failed", failure: "repository_locked", snapshot: null });
+    expect(status).not.toHaveProperty("wroteNothing");
+
+    const later = await setup({ steps: scripted({ _rs_data: [refused(12)], _rs_db: [refused(12)] }) });
+    await copied(later, 2);
+    const afterFirstVolume = await ended(later, { fallback: second });
+    expect(afterFirstVolume).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(afterFirstVolume).not.toHaveProperty("wroteNothing");
+    expect(later.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    const unknown = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(unknown, 2);
+    // The engine fails to create the second source's first container: whether it ran is not known.
+    unknown.docker.createStatus = (name) => (unknown.created.length >= 1 && name.endsWith("_rs_data") ? 500 : 201);
+    const notKnown = await ended(unknown, { fallback: second });
+    expect(notKnown).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+  });
+
+  it.each<[string, Error | number]>([
+    ["the request to the engine fails", new Error("engine socket closed")],
+    ["the engine answers 500", 500],
+  ])("does not try the second copy when the clean-up between the two sources left the first container: %s", async (_label, fault) => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(fault);
+    // The container keeps its name, so the second source's container of that name would be refused by the engine.
+    await expect(ended(env, { fallback: second })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    // The end of the job removes it again.
+    const container = `/containers/id_hp_bk_${apply}_rs_data`;
+    expect(env.requests.filter((r) => r.method === "DELETE").map((r) => r.path.split("?")[0])).toEqual([container, container]);
+    await expectClean(env);
+  });
+
+  it("goes on to the second copy when the container of the first is already gone", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(404);
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    await expectClean(env);
+  });
+
+  it("keeps one note and one status for the job, with the mark only when every source tried carries it", async () => {
+    const noteOf = async (env: Env): Promise<Record<string, unknown>> => {
+      expect(await readdir(notesDir(env))).toEqual([`${apply}.json`]);
+      return JSON.parse(await readFile(path.join(notesDir(env), `${apply}.json`), "utf8")) as Record<string, unknown>;
+    };
+    const good = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(good, 2);
+    await ended(good, { fallback: second });
+    expect(await noteOf(good)).toMatchObject({ jobId: apply, state: "succeeded", failure: null });
+    expect(await noteOf(good)).not.toHaveProperty("wroteNothing");
+    await expect(good.newRunner().run({ action: "status", jobId: apply })).resolves.toEqual({ jobId: apply, state: "succeeded", failure: null, snapshot: null });
+
+    const both = await setup({ steps: scripted({ _rs_data: [refused(12), refused(12)] }) });
+    await copied(both, 2);
+    await ended(both, { fallback: second });
+    expect(await noteOf(both)).toMatchObject({ state: "failed", failure: "wrong_key", wroteNothing: true });
+
+    const last = await setup({ steps: scripted({ _rs_data: [refused(12), { exitCode: 1, stderr: "Fatal: boom" }] }) });
+    await copied(last, 2);
+    await ended(last, { fallback: second });
+    expect(await noteOf(last)).toMatchObject({ state: "failed" });
+    expect(await noteOf(last)).not.toHaveProperty("wroteNothing");
+  });
+
+  it("holds the lane and the safety copy rule for both sources: a request sent twice answers the job it started", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    await env.runner.run(restoreReq(apply, { fallback: second }));
+    await env.runner.run(restoreReq(apply, { fallback: second }));
+    await expect(settled(env.runner, apply)).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    // No safety copy, no restore, whatever the second source.
+    const none = await setup({ steps: upStep });
+    await expect(none.runner.run(restoreReq(OP(8, "-apply"), { fallback: second }))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(none.created).toEqual([]);
+  });
+});
+
 describe("the safety copy a write-back needs (HARNESS.md, ADR-0038 K5)", () => {
   async function expectNoWriteBack(runner: BackupRunner, env: Env, req: RestoreRequest): Promise<void> {
     await expect(runner.run(req)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
@@ -827,6 +1214,147 @@ describe("the safety copy a write-back needs (HARNESS.md, ADR-0038 K5)", () => {
   });
 });
 
+describe("the end of a restore job survives a restart of the executor (ADR-0038 K6)", () => {
+  const notesDir = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores");
+  const noteFiles = async (env: Env): Promise<string[]> => (await readdir(notesDir(env)).catch(() => [])).sort();
+  const HOUR = 3_600_000;
+  /** An executor started a day and an hour later than the one that ran the jobs. */
+  const nextDay = (env: Env): BackupRunner => new BackupRunner({ ...env.deps, now: () => Date.now() + 25 * HOUR });
+
+  async function restored(env: Env, n = 2): Promise<void> {
+    await copied(env, n);
+    await env.runner.run(restoreReq(OP(n, "-apply")));
+    await settled(env.runner, OP(n, "-apply"));
+  }
+  const noteOf = async (env: Env, n = 2): Promise<Record<string, unknown>> =>
+    JSON.parse(await readFile(path.join(notesDir(env), `${OP(n, "-apply")}.json`), "utf8")) as Record<string, unknown>;
+  const status = (runner: BackupRunner, n = 2) => runner.run({ action: "status", jobId: OP(n, "-apply") });
+
+  it("answers a restore that ended well after the executor is built again", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "succeeded", failure: null, snapshot: null });
+  });
+
+  it("answers the failure class of a restore that failed", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode: 12 } : upStep(name)) });
+    await restored(env);
+    // Exit 12 on the first volume: restic could not open the repository, so nothing was written (the mark).
+    await expect(status(env.newRunner())).resolves.toEqual({
+      jobId: OP(2, "-apply"),
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+  });
+
+  it("keeps the job, the application and the end of it, and nothing of the data or the destination", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    expect(await noteOf(env)).toEqual({
+      v: 1,
+      jobId: OP(2, "-apply"),
+      stackId: STACK,
+      state: "succeeded",
+      failure: null,
+      endedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+    });
+    const text = await readFile(path.join(notesDir(env), `${OP(2, "-apply")}.json`), "utf8");
+    for (const secret of [SNAPSHOT_ID, TARGET_ID, "hp_appvol_", BACKUP_KEY]) expect(text).not.toContain(secret);
+  });
+
+  it("keeps no note for a copy, a removal or a restore that is still running", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await env.runner.run(forgetReq(OP(4, "-forget")));
+    await settled(env.runner, OP(4, "-forget"));
+    expect(await noteFiles(env)).toEqual([]);
+
+    const writing = env.gate(/_rs_data\/start/);
+    await env.runner.run(restoreReq(OP(2, "-apply")));
+    await writing.reached;
+    expect(await noteFiles(env)).toEqual([]);
+    // A job that was cut off in the middle is not known after a restart: the panel then leaves the application stopped.
+    await expect(status(env.newRunner())).resolves.toMatchObject({ state: "unknown" });
+    writing.release();
+    await settled(env.runner, OP(2, "-apply"));
+    expect(await noteFiles(env)).toEqual([`${OP(2, "-apply")}.json`]);
+  });
+
+  it("still refuses a write-back after a restart when a note says the restore ended well", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    env.created.length = 0;
+    const rebuilt = env.newRunner();
+    await expect(rebuilt.run(restoreReq(OP(2, "-apply")))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(env.created).toEqual([]);
+    // The note answers for the job it records; it never counted as the safety copy.
+    await expect(status(rebuilt)).resolves.toMatchObject({ state: "succeeded" });
+  });
+
+  it.each<[string, (note: Record<string, unknown>, file: string) => Promise<void>]>([
+    ["is not JSON", (_note, file) => writeFile(file, "{ not json")],
+    ["names another job", (note, file) => writeFile(file, JSON.stringify({ ...note, jobId: OP(3, "-apply") }))],
+    ["says succeeded with a failure class", (note, file) => writeFile(file, JSON.stringify({ ...note, failure: "other" }))],
+    ["says succeeded with the mark of a write-back that wrote nothing", (note, file) => writeFile(file, JSON.stringify({ ...note, wroteNothing: true }))],
+    ["holds a field that is not its own", (note, file) => writeFile(file, JSON.stringify({ ...note, snapshotId: SNAPSHOT_ID }))],
+    [
+      "is a link to a good note",
+      async (_note, file) => {
+        await rename(file, `${file}.real`);
+        await symlink(`${file}.real`, file);
+      },
+    ],
+  ])("answers unknown, never succeeded, when a note %s", async (_label, damage) => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    const file = path.join(notesDir(env), `${OP(2, "-apply")}.json`);
+    await damage(await noteOf(env), file);
+    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "unknown", failure: null, snapshot: null });
+  });
+
+  it("answers unknown for a note older than a status is kept", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    await expect(status(nextDay(env))).resolves.toMatchObject({ state: "unknown" });
+  });
+
+  it("removes at startup the notes that are old and touches nothing else, the notes of sites included", async () => {
+    const env = await setup({ steps: upStep });
+    await restored(env);
+    const recent = OP(7, "-apply");
+    const ended = new Date(Date.now() + 24 * HOUR).toISOString();
+    await writeFile(
+      path.join(notesDir(env), `${recent}.json`),
+      JSON.stringify({ v: 1, jobId: recent, stackId: STACK, state: "failed", failure: "other", endedAt: ended }),
+    );
+    await writeFile(path.join(notesDir(env), "readme.txt"), "not a note");
+    await writeFile(path.join(notesDir(env), `${OP(8)}.json`), "a name of a site note");
+    const siteNotes = path.join(env.tmp, "backup-work", "restores");
+    await writeRestoreNote(siteNotes, {
+      v: 1,
+      jobId: OP(9),
+      siteId: "site_1",
+      serviceInstanceId: "svc_1",
+      stage: "ended",
+      state: "succeeded",
+      failure: null,
+      endedAt: ended,
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await nextDay(env).settleRestores();
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+
+    expect(await noteFiles(env)).toEqual([`${recent}.json`, "readme.txt", `${OP(8)}.json`].sort());
+    expect(await readdir(siteNotes)).toEqual([`${OP(9)}.json`]);
+  });
+});
+
 describe("the removal of an application's snapshots", () => {
   it("unlocks the repository without creating it, then forgets and prunes the listed snapshots", async () => {
     const env = await setup({ steps: upStep });
@@ -881,6 +1409,165 @@ describe("the removal of an application's snapshots", () => {
     await expect(settled(env.runner, OP(3, "-forget"))).resolves.toMatchObject({ state: "succeeded" });
     expect(env.lists()).toBe(0);
     expect(env.requests.filter((r) => r.path.startsWith("/volumes/"))).toEqual([]);
+  });
+});
+
+describe("the removal of the snapshots of copies that lost their snapshot id (ADR-0038 K7)", () => {
+  const listed = (id: string, tag: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    short_id: id.slice(0, 8),
+    time: "2026-01-01T00:00:00Z",
+    paths: ["/data/data"],
+    hostname: "hp-backup",
+    tags: [tag],
+    ...extra,
+  });
+  const forgetJobs = (jobId: string, jobIds: string[], extra: Record<string, unknown> = {}): ForgetRequest =>
+    ({ action: "stackForget", jobId, stackId: STACK, target: LOCAL_TARGET, jobIds, ...extra }) as ForgetRequest;
+  /** What `restic snapshots --tag <job> --json` prints for each job: one line, nothing else. */
+  const listing =
+    (byTag: Record<string, readonly unknown[]>, exitCode = 0) =>
+    (name: string): StepBehavior => {
+      const at = /_ls_(\d+)$/.exec(name);
+      if (at === null) return {};
+      const tag = Object.keys(byTag)[Number(at[1])] ?? "";
+      return { exitCode, stdout: JSON.stringify(byTag[tag] ?? []) };
+    };
+  const second = "0f".repeat(32);
+  const FORGET = OP(9, "-forget");
+
+  it("finds the snapshots of each job by its tag, one tag a call, and forgets those and only those", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [listed(SNAPSHOT_ID, OP(1))], [OP(2, "-t2")]: [listed(second, OP(2, "-t2"))] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1), OP(2, "-t2")]));
+    await expect(settled(env.runner, FORGET)).resolves.toEqual({ jobId: FORGET, state: "succeeded", failure: null, snapshot: null });
+
+    expect(env.createdNames()).toEqual([
+      `hp_bk_${FORGET}_repo`,
+      `hp_bk_${FORGET}_ls_0`,
+      `hp_bk_${FORGET}_ls_1`,
+      `hp_bk_${FORGET}_forget`,
+    ]);
+    const [repo, ls0, ls1, forget] = env.created;
+    expect(repo?.payload.Env).toContain("HP_INIT=0");
+    expect(ls0?.payload.Cmd).toEqual(["snapshots", "-q", "--tag", OP(1), "--json"]);
+    expect(ls1?.payload.Cmd).toEqual(["snapshots", "-q", "--tag", OP(2, "-t2"), "--json"]);
+    expect(forget?.payload.Cmd).toEqual(["forget", "--prune", SNAPSHOT_ID, second]);
+    for (const c of env.created) {
+      expect(c.payload.HostConfig.CapAdd).toBeUndefined();
+      expect(c.payload.HostConfig.Binds?.filter((b) => b.startsWith("hp_appvol_"))).toEqual([]);
+    }
+    await expectClean(env);
+  });
+
+  it("reads a listing longer than one log line, and adds the snapshot ids it was given", async () => {
+    const wide = listed(SNAPSHOT_ID, OP(1), { paths: Array.from({ length: 60 }, (_, i) => `/data/${"v".repeat(40)}${String(i)}`) });
+    const env = await setup({ steps: listing({ [OP(1)]: [wide] }) });
+    expect(JSON.stringify([wide]).length).toBeGreaterThan(2_000);
+    await env.runner.run(forgetJobs(FORGET, [OP(1)], { snapshotIds: [second, SNAPSHOT_ID] }));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    // Each id once, the ones asked by id first.
+    expect(env.created.at(-1)?.payload.Cmd).toEqual(["forget", "--prune", second, SNAPSHOT_ID]);
+    await expectClean(env);
+  });
+
+  it("has nothing to forget when no snapshot carries the tag: the job succeeds and no forget runs", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.createdNames()).toEqual([`hp_bk_${FORGET}_repo`, `hp_bk_${FORGET}_ls_0`]);
+    await expectClean(env);
+  });
+
+  it("still forgets the snapshot ids it was given when a job's tag finds nothing", async () => {
+    const env = await setup({ steps: listing({ [OP(1)]: [] }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)], { snapshotIds: [SNAPSHOT_ID] }));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.at(-1)?.payload.Cmd).toEqual(["forget", "--prune", SNAPSHOT_ID]);
+  });
+
+  it("has nothing to list when the repository does not exist", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_repo") ? { exitCode: 10 } : {}) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.createdNames()).toEqual([`hp_bk_${FORGET}_repo`]);
+  });
+
+  it("forgets nothing it cannot prove carries the tag: a snapshot of another tag, a bad id or a stranger in the answer fails the job", async () => {
+    const answers: unknown[][] = [
+      [listed(SNAPSHOT_ID, OP(7))],
+      [listed(SNAPSHOT_ID, OP(1)), listed(second, OP(1, "-t2"))],
+      [listed(SNAPSHOT_ID, OP(1), { tags: [] })],
+      [listed(SNAPSHOT_ID, OP(1), { tags: undefined })],
+      [listed("latest", OP(1))],
+      [listed(SNAPSHOT_ID.toUpperCase(), OP(1))],
+      [{ short_id: "a1b2c3d4", tags: [OP(1)] }],
+      [null],
+      [listed(`${SNAPSHOT_ID}:/etc`, OP(1))],
+    ];
+    for (const answer of answers) {
+      const env = await setup({ steps: listing({ [OP(1)]: answer }) });
+      await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+      await expect(settled(env.runner, FORGET), JSON.stringify(answer)).resolves.toMatchObject({ state: "failed", failure: "other" });
+      expect(env.createdNames().some((n) => n.endsWith("_forget")), JSON.stringify(answer)).toBe(false);
+      await expectClean(env);
+    }
+  });
+
+  it("fails the job, and forgets nothing, when a listing cannot be read", async () => {
+    const wrong = { exitCode: 12, stdout: "", stderr: "Fatal: wrong password" };
+    const cases: Array<[string, StepBehavior, string]> = [
+      ["not json", { stdout: "Fatal: something" }, "other"],
+      ["not an array", { stdout: JSON.stringify({ id: SNAPSHOT_ID }) }, "other"],
+      ["groups, not snapshots", { stdout: JSON.stringify([{ group_key: {}, snapshots: [listed(SNAPSHOT_ID, OP(1))] }]) }, "other"],
+      ["no answer at all", { stdout: "" }, "other"],
+      ["a locked repository", { exitCode: 11, stdout: "", stderr: "Fatal: repository is already locked" }, "repository_locked"],
+      ["a wrong key", wrong, "wrong_key"],
+      ["a timeout", { exitCode: 124, stdout: "" }, "timeout"],
+      ["an answer past the ceiling", { stdout: JSON.stringify([listed(SNAPSHOT_ID, OP(1), { paths: ["/".padEnd(400_000, "x")] })]) }, "other"],
+    ];
+    for (const [label, behavior, failure] of cases) {
+      const env = await setup({ steps: (name) => (name.endsWith("_ls_0") ? behavior : {}) });
+      await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+      await expect(settled(env.runner, FORGET), label).resolves.toMatchObject({ state: "failed", failure });
+      expect(env.createdNames().some((n) => n.endsWith("_forget")), label).toBe(false);
+      await expectClean(env);
+    }
+  });
+
+  it("does not forget part of the list when one of its listings fails", async () => {
+    const env = await setup({
+      steps: (name) =>
+        name.endsWith("_ls_0")
+          ? { stdout: JSON.stringify([listed(SNAPSHOT_ID, OP(1))]) }
+          : name.endsWith("_ls_1")
+            ? { exitCode: 1, stdout: "", stderr: "Fatal: boom" }
+            : {},
+    });
+    await env.runner.run(forgetJobs(FORGET, [OP(1), OP(2)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "failed" });
+    expect(env.createdNames().some((n) => n.endsWith("_forget"))).toBe(false);
+  });
+
+  it("fails, rather than forget a part, when the listings find more than one removal can take", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => listed(i.toString(16).padStart(64, "0"), OP(1)));
+    const env = await setup({ steps: listing({ [OP(1)]: many }) });
+    await env.runner.run(forgetJobs(FORGET, [OP(1)]));
+    await expect(settled(env.runner, FORGET)).resolves.toMatchObject({ state: "failed", failure: "other" });
+    expect(env.createdNames().some((n) => n.endsWith("_forget"))).toBe(false);
+  });
+
+  it("refuses, before any container, a request that names neither a snapshot nor a job, or a name that is not a copy's job id", async () => {
+    for (const req of [
+      forgetJobs(FORGET, [], { snapshotIds: undefined }),
+      forgetJobs(FORGET, [`${OP(1)}-apply`]),
+      forgetJobs(FORGET, [`${OP(1)}; rm -rf /`]),
+      forgetJobs(FORGET, Array.from({ length: 101 }, (_, i) => OP(i + 1))),
+    ]) {
+      const env = await setup();
+      await expect(env.runner.run(req)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(env.created).toEqual([]);
+      await expect(env.runner.run({ action: "status", jobId: FORGET })).resolves.toMatchObject({ state: "unknown" });
+    }
   });
 });
 

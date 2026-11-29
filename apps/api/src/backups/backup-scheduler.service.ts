@@ -55,6 +55,8 @@ export class BackupSchedulerService {
   #stopped = false;
   #running: Promise<void> | null = null;
   #inFlightTicks = 0;
+  /** The UTC day on which this scheduler listed the applications with no usable destination; later ticks of the day skip it. */
+  #applicationsListedOn: string | null = null;
 
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
@@ -121,11 +123,15 @@ export class BackupSchedulerService {
 
     this.#inFlightTicks += 1;
     let shouldTriggerOutbox: boolean;
+    let applicationsListed = false;
     try {
       shouldTriggerOutbox = await this.dbClient.db.transaction(async (tx) => {
-        // No enabled, non-archived target (S3 or local) → nothing to schedule: no run state, no rows, no audit.
+        // No enabled, non-archived target (S3 or local) → no run for the sites: no run state, no rows, no audit.
+        // The applications still get their clean-up, which needs no destination to close the rows left open.
         if (!(await anyUsableTarget(tx))) {
-          return false;
+          const cleanUp = await this.#cleanUpApplicationsOnly(tx, now, today, hourUtc);
+          applicationsListed = cleanUp.listed;
+          return cleanUp.queued;
         }
         // Lock the default_site policy row (it carries the run state) for the full tick so concurrent ticks never interleave.
         const locked = await lockNightlyRunState(tx);
@@ -220,18 +226,9 @@ export class BackupSchedulerService {
           }
         }
 
-        // Applications: backups past the retention rule go, and rows an interrupted action left open are closed
-        // (ADR-0038 K7). A busy application is asked again the next night.
-        let applicationsQueued = 0;
-        const applications = await listAppStackPruneCandidates(tx, now);
-        if (applications.length > 0) {
-          await ensurePlatformOpsOrg(tx);
-          for (const stackId of applications) {
-            if (await enqueueAppStackPrune(tx, stackId)) {
-              applicationsQueued += 1;
-            }
-          }
-        }
+        // A busy application is asked again the next night. The key is the run's own day, like the audit row's and the
+        // panel copy's, so a run that ends after midnight does not take the key of the night that follows.
+        const applicationsQueued = await enqueueAppStackPrunes(tx, now, runState.lastNightlyRunOn ?? today);
 
         const counts = await countNightlyRunResults(tx, runStartedAt);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
@@ -256,10 +253,37 @@ export class BackupSchedulerService {
     } finally {
       this.#inFlightTicks -= 1;
     }
+    // After the commit: a transaction that rolls back leaves the day unlisted, so the next tick lists again.
+    if (applicationsListed) {
+      this.#applicationsListedOn = today;
+    }
 
     if (shouldTriggerOutbox) {
       this.outboxWorker.triggerAsync();
     }
+  }
+
+  /**
+   * The night's work on a server with no usable destination: the applications' clean-up from the schedule hour on, and
+   * no run state of the sites. The applications are listed once a UTC day (`listed`; the caller keeps the day once the
+   * transaction has committed), so the tick every few seconds costs one query for the rest of the day.
+   */
+  async #cleanUpApplicationsOnly(
+    tx: DatabaseExecutor,
+    now: Date,
+    today: string,
+    hourUtc: number,
+  ): Promise<{ listed: boolean; queued: boolean }> {
+    if (this.#applicationsListedOn === today) {
+      return { listed: false, queued: false };
+    }
+    // The lock of the nightly run, so concurrent ticks never interleave; it is not written.
+    const locked = await lockNightlyRunState(tx);
+    if (!locked || hourUtc < locked.scheduleHourUtc) {
+      return { listed: false, queued: false };
+    }
+    // A busy application is asked again the next night.
+    return { listed: true, queued: (await enqueueAppStackPrunes(tx, now, today)) > 0 };
   }
 
   /** Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never fails the run. */
@@ -299,6 +323,25 @@ export class BackupSchedulerService {
       throw err;
     }
   }
+}
+
+/**
+ * Applications: backups past the retention rule go, and rows an interrupted action left open are closed (ADR-0038 K7).
+ * One request per application and UTC day, whichever path of the tick asks, so a destination gained or lost during
+ * the night never gives an application two. Returns how many were queued.
+ */
+async function enqueueAppStackPrunes(tx: DatabaseExecutor, now: Date, today: string): Promise<number> {
+  let queued = 0;
+  const applications = await listAppStackPruneCandidates(tx, now);
+  if (applications.length > 0) {
+    await ensurePlatformOpsOrg(tx);
+    for (const stackId of applications) {
+      if (await enqueueAppStackPrune(tx, stackId, `app-prune:${stackId}:${today}`)) {
+        queued += 1;
+      }
+    }
+  }
+  return queued;
 }
 
 /** Creates the platform operations organization once an installation exists. */

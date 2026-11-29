@@ -27,6 +27,7 @@ import {
 import { appStackInternalNetworkName, type InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
+import { LINK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-links.service.js";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
@@ -59,6 +60,50 @@ const LINK_KEYS = [
 /** Two ports: a database nothing can be connected to. */
 const TWO_PORTS = (source: string, port: number, second: number) =>
   source.replace(`    expose:\n      - ${String(port)}\n`, `    expose:\n      - ${String(port)}\n      - ${String(second)}\n`);
+
+/**
+ * The wait of a link request, on a clock the test drives: only a timer of exactly LINK_ANSWER_WAIT_MS is taken over (the
+ * HTTP client and the database pool keep the real ones), it never fires by itself, and `elapse()` fires it.
+ */
+function driveAnswerWait() {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const timers: { run: () => void; cleared: boolean; unref: boolean; handle: object }[] = [];
+  const set = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== LINK_ANSWER_WAIT_MS) return realSet(fn, ms, ...args);
+    const timer = {
+      run: fn,
+      cleared: false,
+      unref: false,
+      handle: {
+        unref() {
+          timer.unref = true;
+          return this;
+        },
+        ref() {
+          return this;
+        },
+        hasRef: () => !timer.unref,
+      },
+    };
+    timers.push(timer);
+    return timer.handle;
+  }) as never);
+  const clear = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: Parameters<typeof realClear>[0]) => {
+    const timer = timers.find((t) => t.handle === handle);
+    if (timer) timer.cleared = true;
+    else realClear(handle);
+  }) as never);
+  return {
+    timers,
+    /** Five seconds pass: every wait that is still running ends. */
+    elapse: () => timers.filter((t) => !t.cleared).forEach((t) => t.run()),
+    restore: () => {
+      set.mockRestore();
+      clear.mockRestore();
+    },
+  };
+}
 
 function expectRefusal(res: Reply, status: number, code: string, detail?: Json): void {
   expect(res.status, res.raw).toBe(status);
@@ -325,6 +370,131 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect((await opsOf(app.stackId)).map((o) => o.kind)).toEqual(["stack.deploy"]);
   }, 60_000);
 
+  /** The server's links call is held until `release` (or `fail`) is called; the call itself is the simulator's. */
+  function holdLinksCall() {
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    gate.catch(() => undefined);
+    const answer = sim.syncAppStackLinks.bind(sim);
+    const spy = vi.spyOn(sim, "syncAppStackLinks").mockImplementation(async (req) => {
+      await gate;
+      return answer(req);
+    });
+    return { release, fail, restore: () => spy.mockRestore() };
+  }
+  const stateOf = async (applicationId: string) => ((await read(applicationId)).body.data.links as Json[]).map((l) => l.state);
+  const settled = (applicationId: string, states: string[]) =>
+    vi.waitFor(async () => expect(await stateOf(applicationId)).toEqual(states), { timeout: 5000, interval: 25 });
+
+  it("the wait ends before the web tier gives up", () => {
+    // The fake clock follows the imported value, so only this line holds it under the web tier's default budget
+    // (`timeoutMs ?? 8000` in apps/web/src/lib/upstream.ts).
+    expect(LINK_ANSWER_WAIT_MS).toBeLessThan(8_000);
+  });
+
+  it("a connect whose pass takes longer than the wait answers with the link pending, and the pass makes it active", async () => {
+    const database = await valkey(true);
+    const app = await application(true);
+    const wait = driveAnswerWait();
+    const held = holdLinksCall();
+    try {
+      const request = connect(app.stackId, database.stackId);
+      await vi.waitFor(() => expect(wait.timers, "the request arms no wait: it follows the held call").toHaveLength(1));
+      wait.elapse();
+      const answered = await request;
+      expect(answered.status, answered.raw).toBe(201);
+      expect(AppStackLinksDtoSchema.safeParse(answered.body.data).success).toBe(true);
+      expect(answered.body.data.links).toEqual([expect.objectContaining({ databaseStackId: database.stackId, state: "pending" })]);
+      expect(linked(database.stackId)).toEqual([]);
+      expect(await stateOf(app.stackId)).toEqual(["pending"]);
+
+      held.release();
+      await settled(app.stackId, ["active"]);
+      expect(linked(database.stackId)).toEqual([app.stackId]);
+    } finally {
+      held.release();
+      held.restore();
+      wait.restore();
+    }
+  }, 60_000);
+
+  it("a disconnect whose pass takes longer than the wait answers with the link removing, and the pass removes it", async () => {
+    const { database, app, linkId } = await pair();
+    const wait = driveAnswerWait();
+    const held = holdLinksCall();
+    try {
+      const request = disconnect(app.stackId, linkId);
+      await vi.waitFor(() => expect(wait.timers, "the request arms no wait: it follows the held call").toHaveLength(1));
+      wait.elapse();
+      const answered = await request;
+      expect(answered.status, answered.raw).toBe(200);
+      expect(answered.body.data.links).toEqual([expect.objectContaining({ id: linkId, state: "removing" })]);
+      expect(linked(database.stackId)).toEqual([app.stackId]);
+
+      held.release();
+      await settled(app.stackId, []);
+      expect(linked(database.stackId)).toEqual([]);
+    } finally {
+      held.release();
+      held.restore();
+      wait.restore();
+    }
+  }, 60_000);
+
+  it("a pass that fails after the answer leaves the rows as the applier writes them and raises nothing", async () => {
+    const { database, app: first } = await pair();
+    const second = await application(true);
+    const raised: unknown[] = [];
+    const onRaised = (reason: unknown) => raised.push(reason);
+    process.on("unhandledRejection", onRaised);
+    const wait = driveAnswerWait();
+    const held = holdLinksCall();
+    try {
+      const request = connect(second.stackId, database.stackId);
+      await vi.waitFor(() => expect(wait.timers, "the request arms no wait: it follows the held call").toHaveLength(1));
+      wait.elapse();
+      expect((await request).status).toBe(201);
+
+      // The server gives no answer: nothing is known about it, so the applier takes the database's links back to pending.
+      held.fail(new Error("no answer"));
+      await settled(second.stackId, ["pending"]);
+      expect(await stateOf(first.stackId)).toEqual(["pending"]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(raised).toEqual([]);
+    } finally {
+      held.release();
+      held.restore();
+      wait.restore();
+      process.off("unhandledRejection", onRaised);
+    }
+    await observer.reconcileOnce();
+    expect(await stateOf(first.stackId)).toEqual(["active"]);
+    expect(await stateOf(second.stackId)).toEqual(["active"]);
+  }, 60_000);
+
+  it("the wait leaves no timer behind when the pass answers first", async () => {
+    const database = await valkey(true);
+    const app = await application(true);
+    const wait = driveAnswerWait();
+    try {
+      const made = await connect(app.stackId, database.stackId);
+      expect(made.body.data.links).toEqual([expect.objectContaining({ state: "active" })]);
+      const gone = await disconnect(app.stackId, made.body.data.links[0].id as string);
+      expect(gone.body.data.links).toEqual([]);
+      expect(wait.timers, "each request arms one wait").toHaveLength(2);
+      for (const timer of wait.timers) {
+        expect(timer.cleared).toBe(true);
+        expect(timer.unref).toBe(true);
+      }
+    } finally {
+      wait.restore();
+    }
+  }, 60_000);
+
   it("refuses what is not a link between an application and a database of the same customer, and writes nothing", async () => {
     const database = await valkey(false);
     const other = await valkey(false);
@@ -397,11 +567,16 @@ describe("private links between a database and an application (ADR-0039)", () =>
       .select()
       .from(auditEvents)
       .where(and(eq(auditEvents.actorId, collaborator.userId), eq(auditEvents.targetType, "app_stack")));
-    expect(denied.map((row) => [row.action, row.targetId, (row.details as Json).outcome])).toEqual([
-      ["app.read", app.stackId, "denied"],
-      ["app.update", app.stackId, "denied"],
-      ["app.update", database.stackId, "denied"],
-    ]);
+    // A select with no ORDER BY: which row comes first depends on the plan, which depends on how many rows the table has.
+    const outcomes = denied.map((row) => [row.action, row.targetId, (row.details as Json).outcome]);
+    expect(outcomes).toHaveLength(3);
+    expect(outcomes).toEqual(
+      expect.arrayContaining([
+        ["app.read", app.stackId, "denied"],
+        ["app.update", app.stackId, "denied"],
+        ["app.update", database.stackId, "denied"],
+      ]),
+    );
     expect(await linkRows()).toEqual(rows);
   });
 
@@ -540,7 +715,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(linked(database.stackId)).toEqual([app.stackId]);
   }, 60_000);
 
-  it("a database in use is not deleted; deleting the application takes its links with it", async () => {
+  it("a database in use is not deleted; deleting the application takes its links with it once the server has detached them", async () => {
     const { database, app } = await pair();
     const staying = await application(true);
     expect((await connect(staying.stackId, database.stackId)).status).toBe(201);
@@ -553,10 +728,17 @@ describe("private links between a database and an application (ADR-0039)", () =>
 
     const deleted = await del(app.stackId, app.name);
     expect(deleted.status, deleted.raw).toBe(202);
-    // The row goes with the request; the server detaches the database before it removes the private network.
-    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: staying.stackId })]);
+    // The row stays as `removing` with the request; the server detaches the database before it removes the private network.
+    expect((await read(database.stackId)).body.data.links).toEqual([
+      expect.objectContaining({ applicationStackId: app.stackId, state: "removing" }),
+      expect.objectContaining({ applicationStackId: staying.stackId, state: "active" }),
+    ]);
     await drain(app.stackId);
     expect(linked(database.stackId)).toEqual([staying.stackId]);
+    // Once the application is gone its row is not shown; the next pass takes it away.
+    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: staying.stackId })]);
+    await observer.reconcileOnce();
+    expect((await linkRows()).filter((row) => row.providerStackId === database.stackId).map((row) => row.consumerStackId)).toEqual([staying.stackId]);
     const changes = networkChanges(app.stackId);
     expect(changes.lastIndexOf("network_disconnect")).toBeLessThan(changes.lastIndexOf("network_remove"));
     expect(changes).toContain("network_disconnect");
@@ -572,6 +754,27 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(sim.appStacks.getAppStackSnapshot(database.stackId)).toBeNull();
     expect(((await read(staying.stackId)).body.data.candidates as Json[]).map((c) => c.stackId)).not.toContain(database.stackId);
   }, 90_000);
+
+  it("a delete that fails before the detach leaves its link disconnecting, and the next links pass detaches the database", async () => {
+    const { database, app } = await pair();
+    sim.appStacks.failNextAppStackStep("stop", "engine_unavailable");
+    expect((await del(app.stackId, app.name)).status).toBe(202);
+    await drain(app.stackId);
+    expect((await stackRow(app.stackId)).status).toBe("delete_failed");
+    // Nothing was detached: the database is still on the application's network, and the panel still shows the link.
+    expect(linked(database.stackId)).toEqual([app.stackId]);
+    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: app.stackId, state: "removing" })]);
+
+    const mutationsBefore = sim.appStacks.appStackMutations.length;
+    await observer.reconcileOnce();
+    expect(linked(database.stackId)).toEqual([]);
+    expect((await linkRows()).filter((row) => row.providerStackId === database.stackId)).toEqual([]);
+    expect((await read(database.stackId)).body.data.links).toEqual([]);
+    // Only the attachment changed: no container of either application was created, started or restarted.
+    expect(sim.appStacks.appStackMutations.slice(mutationsBefore).map((m) => m.kind)).toEqual(["network_disconnect"]);
+    expect((await stackRow(app.stackId)).status).toBe("delete_failed");
+    expect((await stackRow(database.stackId)).status).toBe("running");
+  }, 60_000);
 
   it("a database in use is not moved to a version with more than one port", async () => {
     const { templateId, versionId } = await h.publish(VALKEY.source);

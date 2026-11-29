@@ -80,6 +80,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    envelope) counts as lost too. The operation and the stack become `unknown` (a delete in doubt stays `deleting`).
    The operation keeps its lock, so every new action on that stack is refused until it settles. A client error
    (`4xx`) the panel could not read is not a lost answer: the operation fails as after any other refusal.
+   While the operation is `unknown`, its running steps and its error message hold one fixed sentence ("The result of
+   this action is being checked."), the same for an application, a site and a service; the executor's own text is in
+   the `operation.ambiguous` audit row and in the `last_error` of the operation's outbox event.
 2. **What the panel does.** On every outbox poll and at every API start, recovery reads the stack's state from the
    executor once (a `GET`) and settles the operation from what it sees. It never continues or repeats the action
    (`HARNESS.md`, `TH-08`):
@@ -202,8 +205,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
 
    **Reinstalla** (`stack.deploy`) recreates what differs from the plan; **Avvia** only starts components that exist.
-   At API start, a stack left busy without an active operation becomes `failed` (`delete_failed` when it was deleting,
-   `unknown` when it was stopping).
+   At API start, and, while the API runs, once a minute for a stack no request has changed for five minutes, a stack
+   left busy without an active operation becomes `failed` (`delete_failed` when it was deleting, `unknown` when it was
+   stopping).
 
 ## 3. Delete a stack, keep or destroy its data
 
@@ -391,7 +395,9 @@ names only the key of a task, and the command is read from the template version 
    (`OPERATION_INTERRUPTED`), components `missing`, volumes `missing`, domains back to `pending` without a certificate,
    stacks `failed` (`delete_failed` if they were deleting). Addresses being removed (issue #112) are deleted, which
    frees their names: no route file serves them on the new server. Drafts stay `draft`; revisions, parameters and
-   secrets are kept.
+   secrets are kept. An upgrade or rollback that was in flight is taken back by the API when it starts, to the revision
+   it replaced (the same code as for a request that failed before `create`), unless an address or path rule now needs a
+   part only the new revision has: then it stays `failed` on the new revision and **Reinstalla** installs that one.
 2. Point each stack domain's DNS to the new server; the panel checks the domains again by itself.
 3. The customer presses **Reinstalla** on each stack: images are pulled again by digest (the server needs the
    registries), new **empty** volumes are created, the secret files are written from the stored values. The routes
@@ -663,7 +669,17 @@ administrator's console has no such action, and nobody writes proxy configuratio
    refresh in its own request, so a path to a part that has no address of its own, a new address, or the first
    address of an application queues it like any other change. A stop, a recovery or an older release that writes the
    routes hash alone leaves the fingerprint unknown, which reads as pending while routes are published; with nothing
-   published (stopped, never installed) nothing is pending.
+   published (stopped, never installed) nothing is pending. On a running or degraded application the observer ends the
+   unknown fingerprint with one routes-only refresh, which stores the fingerprint of the addresses it read. For routes
+   an older release published, the file already holds them, so the refresh writes no file; after a recovery it writes
+   them again. The observer also counts addresses with neither a
+   routes hash nor a fingerprint recorded (not pending) as a change: the request that adds the first address queues
+   the refresh, and the first pass after the API starts does not wait out the pause after a failed action. A refresh
+   that fails is tried again after that ten-minute pause, like any other (issue #113). After an update from a release
+   that did not store the fingerprint, the first pass queues one such refresh for every application it published.
+   They run one at a time, on the queue the deploys share. Each holds its application `updating` until it settles,
+   and meanwhile a customer's action on that application is refused as busy. It happens once: the stored fingerprint
+   ends it.
 2. **See the options of a stack** (read-only; the query leaves the verifier column out on purpose):
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, hostname, redirect_to_domain_id, compression, access_username, path_routes from app_stack_domains where stack_id = '<stackId>' order by hostname"
@@ -746,7 +762,14 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored.
+   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
+   destination did not answer the executor's own check, or restic refused its key or found no repository on the first
+   volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
+   the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
+   disabled or archived, so what lets the other copy be used is that the first one fails to open. When the first
+   destination is down and the other copy is not enough, restore again once the first destination answers again: a new
+   restore reads the first copy again, since a failed restore does not change the status of a copy.
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest
@@ -776,7 +799,9 @@ approval.
    three for some hours. It is an operation of the platform, not of the customer: the customer cannot open it, and
    while it runs the application page says that its expired backups are being removed and every action on it answers
    `409 RESOURCE_LOCKED`. A destination that fails keeps the rows, and the next night finishes the work.
-   On a server with no usable destination the nightly run does nothing, and no backup of an application is removed.
+   On a server with no usable destination the sites' nightly run does nothing, but the applications' clean-up still runs
+   once a night, from the schedule hour: it closes the rows an interrupted action left open, and it still tries the
+   removal on a destination that is disabled or archived. At most one clean-up is queued for an application each UTC day.
    The executor runs two backup jobs at a time: the sites' nightly backups and the panel's own nightly copy, queued in
    the same run, may find both taken by a clean-up, an application's backup or restore, or another job (the copy
    before a WordPress update). A refused one is asked again every minute under its own operation, but the night has
@@ -793,8 +818,10 @@ approval.
    the sites' ones and with their key: on a local destination the folder `stacks/<stackId>` under that destination's
    folder (`/var/lib/hosting-panel/local-repos/<targetId>` unless `HP_BACKUP_LOCAL_ROOT` says otherwise), on S3 the
    same path under the destination's location. Never write, move or delete there by hand. The page
-   **Amministrazione › Backup** counts these copies with the others of a destination, and a destination that holds one
-   cannot be deleted.
+   **Amministrazione › Backup** counts these copies with the others of a destination, except the failed ones without a
+   snapshot; a destination that holds any other copy cannot be deleted. Deleting a destination drops the failed copies
+   that never had a snapshot (an unreachable destination could never clear them); what such a job may have written stays
+   on the destination, outside the panel.
 9. **The backup or the restore reads «Da verificare».** Procedure 2 applies: the panel reads the state of the
    application and of the job from the executor and settles the action; it never sends a copy or a restore twice. A
    job the executor no longer knows (it restarted) is closed as interrupted. The action also reads so when the panel
@@ -828,7 +855,10 @@ approval.
    every version of that template, publishes another major version as a template of its own and, where the image
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
-   presses **Collega**; the page of either side has **Scollega**. Both need `app.update`. A link joins two
+   presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
+   the link, and the list offers only the databases the person may read and update (the ones they may read, for a
+   person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
+   refused with its reason), at most 50 of the first 500 of the customer's databases by name. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
@@ -861,8 +891,12 @@ approval.
    (`sudo journalctl -u hp-docker-executor`).
 6. **Deleting.** A database that an application still uses cannot be deleted, and cannot move to a template version
    that is not linkable (more than one component, or no single port): the panel answers `database_in_use`. Disconnect
-   it from every application first. Deleting an application removes its links; the executor detaches the databases
-   from its private network before it removes that network, and the databases keep running.
+   it from every application first. Deleting an application marks its links `removing`: the rows stay, and still
+   count towards the database's limit, until the next pass confirms the detach (about a minute; a delete that failed
+   before the detach leaves them for that pass). A `removing` link of an application being deleted does not hold its
+   database back from a delete, but it does from a move to a version that is not linkable (every row counts there, even
+   that of an application already deleted): try again after the pass. The executor also detaches the databases from the
+   private network before it removes that network, and the databases keep running.
 7. **Never run `docker network connect` or `docker network disconnect` on a stack's container by hand.** The panel
    does not notice: its state stays as it was until the next pass for that database (a link created or removed, a
    start of the database or of one of its applications), which puts the server back to what the rows say.
@@ -977,10 +1011,16 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     action that creates the component's container (install, **Reinstalla**, upgrade, rollback) fails with a generic
     reason, and the executor logs one line with `"event":"app_stack_env_mark_refused"`, the application and the
     component, never a value (`journalctl -u hp-docker-executor`); the customer replaces one of the two private
-    values, then presses **Reinstalla**. A revision or a private value saved before this rule that holds such text is
-    refused after the update: the application's page answers an error and a start is refused. Applications were first
-    switched on in release 0.10.0, so none is expected. If one exists, correct the value (the customer replaces a
-    private value from the application's page), or stop the application or delete it (procedure 3).
+    values, then presses **Reinstalla**. A setting saved before this rule that holds such text leaves a stored plan that
+    holds it in an environment value. That application still opens: its page and its health show, and so does the
+    preview of a deploy (the page prints no environment value, only the setting as the customer typed it, so the
+    customer sees which value to replace). What runs it stays shut: **Avvia** and **Riavvia** fail with
+    `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
+    setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
+    it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
+    start works again once it is the current one. A private value saved before this rule that holds such text is
+    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2
 

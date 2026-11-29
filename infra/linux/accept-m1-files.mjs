@@ -396,6 +396,8 @@ async function main() {
         const ingressRootDir = path.join(tmpBase, "ingress");
         const secretsRootDir = path.join(tmpBase, "secrets");
         const siteMailDir = path.join(tmpBase, "site-mail");
+        // Its own backup folder: the default one belongs to an installed panel, and purge reads its restore notes.
+        const backupWorkDir = path.join(tmpBase, "backup");
 
         await ensureSiteFilesProgram(siteFilesDir);
         adapter = new DockerEngineSocketAdapter({
@@ -403,6 +405,7 @@ async function main() {
           ingressRootDir,
           secretsRootDir,
           siteMailDir,
+          backupWorkDir,
           filesHelperIdleMs: 3000,
           pullMissingImages: false,
         });

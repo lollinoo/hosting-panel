@@ -365,6 +365,30 @@ describe("HCP-SPEC-004 rollback compatibility: the previous release moves, delet
     await pg.exec("DELETE FROM backup_targets WHERE id = 'bkt_left'");
   });
 
+  it("a succeeded panel copy on the legacy target is left as it was when the previous release moves the path (no cascade marks or removes it)", async () => {
+    // Written by the new release before the downgrade: the previous release has no panel_backup_copies and never reads them.
+    await pg.exec(`INSERT INTO operations (id, organization_id, kind, status, resource_type, resource_id)
+      VALUES ('op_panel_bkp','o','panel.backups.create','succeeded','host','panel')`);
+    await pg.exec(`INSERT INTO panel_backup_copies (id, operation_id, target_id, status, snapshot_id, size_bytes, started_at, finished_at)
+      VALUES ('pbc_legacy','op_panel_bkp','${LEGACY_TARGET}','succeeded','${SNAP_NEW}',40,'2026-11-12T03:00:00Z','2026-11-12T03:04:00Z')`);
+    const copy = () => rows(pg, "SELECT * FROM panel_backup_copies ORDER BY id");
+    const before = await copy();
+    expect(before).toHaveLength(1);
+
+    // The previous release saves another path with an UPDATE of the settings; the trigger moves the legacy key with it.
+    await pg.exec(settingsRow("https://s3.moved.example", "moved", "m"));
+    expect((await legacy())?.s3_location_key).toBe("https://s3.moved.example/moved/m");
+    expect(await copy()).toEqual(before);
+    expect(await rows(pg, "SELECT status, snapshot_id FROM panel_backup_copies WHERE id = 'pbc_legacy'")).toEqual([
+      { status: "succeeded", snapshot_id: SNAP_NEW },
+    ]);
+
+    // Back to the location the later tests expect; the copy row is still the one the new release wrote.
+    await pg.exec(settingsRow("https://s3.reborn.example", "reborn", "r"));
+    expect((await legacy())?.s3_location_key).toBe("https://s3.reborn.example/reborn/r");
+    expect(await copy()).toEqual(before);
+  });
+
   it("the copy backfill gives the live legacy target a backup written at the new location", async () => {
     await pg.exec(`INSERT INTO site_backups (id, site_id, kind, status, operation_id, snapshot_id, size_bytes, started_at, finished_at)
       VALUES ('bkp_reborn','s1','manual','succeeded','op_reborn','${SNAP_NEW}',20,'2026-11-12T02:00:00Z','2026-11-12T02:05:00Z')`);

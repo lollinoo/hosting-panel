@@ -11,6 +11,7 @@ import {
   SITE_FILE_CHUNK_BYTES,
   type BackupFailureClass,
   type BackupJobStatus,
+  type BackupSiteIdle,
   type BackupSiteState,
   type BackupsIpcRequest,
   type BackupsResultByAction,
@@ -82,10 +83,16 @@ import {
   type RestoreNote,
 } from "./restore-jobs.js";
 import {
+  appStackRestoreNoteStatus,
+  sweepAppStackRestoreNotes,
+  writeAppStackRestoreNote,
+} from "./app-stack-restore-notes.js";
+import {
   APP_STACK_REST_STATES,
   appStackBackupJobAwake,
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
+  buildAppStackJobSnapshotsContainerPayload,
   buildAppStackPartialSnapshotDropContainerPayload,
   buildAppStackRepoContainerPayload,
   buildAppStackRestoreContainerPayload,
@@ -108,7 +115,7 @@ import {
   buildPanelRepoContainerPayload,
   buildPanelUploadContainerPayload,
 } from "./panel-jobs.js";
-import { demuxDockerLogStream } from "./docker-logs.js";
+import { demuxDockerLogStream, readJobStdout } from "./docker-logs.js";
 import {
   guardLocalTarget,
   initLocalTarget,
@@ -193,8 +200,11 @@ interface AppStackJobOutcome {
   readonly state: "succeeded" | "failed";
   readonly failure: BackupJobStatus["failure"];
   readonly snapshot: BackupJobStatus["snapshot"];
+  /** A write-back that failed with no volume touched (ADR-0038 K5). */
+  readonly wroteNothing?: true;
 }
 const appStackJobFailed = (failure: BackupFailureClass): AppStackJobOutcome => ({ state: "failed", failure, snapshot: null });
+const appStackRestoreUntouched = (failure: BackupFailureClass): AppStackJobOutcome => ({ ...appStackJobFailed(failure), wroteNothing: true });
 const APP_STACK_JOB_DONE: AppStackJobOutcome = { state: "succeeded", failure: null, snapshot: null };
 
 interface AppStackJobContext {
@@ -282,6 +292,35 @@ interface RestoreIds {
 const noteSiteType = (key: string | undefined): { readonly siteType?: string } =>
   key === undefined || key === LEGACY_SITE_TYPE ? {} : { siteType: key };
 
+/** What one `restic snapshots --json` of a single tag may print: it holds one snapshot, a few hundred bytes. */
+const APP_STACK_SNAPSHOT_LISTING_MAX_BYTES = 256 * 1024;
+const APP_STACK_FORGET_MAX_SNAPSHOTS = 100;
+const LISTED_SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * The ids `restic snapshots --tag <tag> --json` printed, or null when the answer cannot be trusted: anything that is not
+ * a plain list of snapshots, each with a full id and the tag asked for, is refused whole, so an id the tag did not select
+ * is never forgotten.
+ */
+function parseTaggedSnapshotIds(stdout: string, tag: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const found: string[] = [];
+  for (const entry of parsed as unknown[]) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { id, tags } = entry as { id?: unknown; tags?: unknown };
+    if (typeof id !== "string" || !LISTED_SNAPSHOT_ID_PATTERN.test(id)) return null;
+    if (!Array.isArray(tags) || !tags.includes(tag)) return null;
+    found.push(id);
+  }
+  return found;
+}
+
 const cloneJobStatus = (status: BackupJobStatus): BackupJobStatus => {
   const cloned: BackupJobStatus = {
     jobId: status.jobId,
@@ -292,6 +331,7 @@ const cloneJobStatus = (status: BackupJobStatus): BackupJobStatus => {
   if (status.archive) {
     cloned.archive = { ...status.archive };
   }
+  if (status.wroteNothing) cloned.wroteNothing = true;
   return cloned;
 };
 
@@ -308,6 +348,7 @@ export class BackupRunner {
   private readonly resolveSiteType: (key: SiteTypeKey) => ExecutorSiteType;
   private readonly backupWorkDir: string;
   private readonly restoresDir: string;
+  private readonly appRestoresDir: string;
   private readonly archivesDir: string;
   private readonly sharedDbDataDir: string;
   private readonly panelDumpDir: string;
@@ -328,6 +369,7 @@ export class BackupRunner {
     this.resolveSiteType = deps.resolveSiteType ?? resolveExecutorSiteType;
     this.backupWorkDir = path.resolve(deps.backupWorkDir ?? DEFAULT_BACKUP_WORK_DIR);
     this.restoresDir = path.join(this.backupWorkDir, "restores");
+    this.appRestoresDir = path.join(this.backupWorkDir, "app-restores");
     this.archivesDir = path.join(this.backupWorkDir, "archives");
     this.sharedDbDataDir = path.resolve(deps.sharedDbDataDir ?? DEFAULT_SHARED_DB_DATA_DIR);
     this.panelDumpDir = path.resolve(deps.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR);
@@ -391,6 +433,7 @@ export class BackupRunner {
   private async ensureBackupWorkDirs(): Promise<void> {
     await this.ensureDir0700(this.backupWorkDir);
     await this.ensureDir0700(this.restoresDir);
+    await this.ensureDir0700(this.appRestoresDir);
     await this.ensureDir0700(this.archivesDir);
   }
 
@@ -595,12 +638,24 @@ export class BackupRunner {
       .join("\n");
   }
 
+  /** Every byte a finished container wrote to stdout, unlike the tail above; "" when it is unreadable or past `ceiling`. */
+  private async readWholeStdout(containerRef: string, ceiling: number): Promise<string> {
+    const res = await this.callDocker(
+      "GET",
+      `/containers/${encodeURIComponent(containerRef)}/logs?stdout=1&stderr=0`,
+    );
+    if (res.statusCode !== 200) return "";
+    return readJobStdout(res.body, ceiling) ?? "";
+  }
+
   private async runContainer(
     spec: BackupContainerSpec,
     createdRefs: string[],
     timeoutMs: number,
     options?: {
       readonly captureStdout?: boolean;
+      /** Reads the whole stdout, never a tail of it: "" when it is longer than this many bytes. */
+      readonly wholeStdoutUpTo?: number;
       readonly captureStderr?: boolean;
       readonly signal?: AbortSignal;
     },
@@ -686,9 +741,12 @@ export class BackupRunner {
         throw new ExecutorCodedError("Invalid backup container exit code", "DOCKER_ENGINE_UNAVAILABLE");
       }
 
-      const stdout = options?.captureStdout
-        ? await this.readContainerLogStream(containerRef, "stdout", 20)
-        : "";
+      const stdout =
+        options?.wholeStdoutUpTo !== undefined
+          ? await this.readWholeStdout(containerRef, options.wholeStdoutUpTo)
+          : options?.captureStdout
+            ? await this.readContainerLogStream(containerRef, "stdout", 20)
+            : "";
       const stderr =
         options?.captureStderr && exitCode !== 0
           ? await this.readContainerLogStream(containerRef, "stderr", 50)
@@ -712,15 +770,21 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * Best effort: nothing it meets stops it. It returns what it could not remove (a request that failed, or an answer
+   * other than "removed" or "already gone"), for a caller that goes on working and cleans up again later.
+   */
   private async cleanupContainersAndSecrets(
     createdRefs: readonly string[],
     stagingVolumeName: string | null,
     secretInstanceIds: string | readonly string[] | null,
-  ): Promise<void> {
+  ): Promise<{ readonly containers: string[]; readonly secretIds: string[] }> {
+    const left: { containers: string[]; secretIds: string[] } = { containers: [], secretIds: [] };
     for (const ref of createdRefs) {
-      await this.deps
+      const answer = await this.deps
         .request("DELETE", `/containers/${encodeURIComponent(ref)}?force=true&v=true`)
-        .catch(() => undefined);
+        .catch(() => null);
+      if (answer === null || (answer.statusCode >= 300 && answer.statusCode !== 404)) left.containers.push(ref);
     }
     if (stagingVolumeName !== null) {
       await this.deps
@@ -734,8 +798,13 @@ export class BackupRunner {
           ? [secretInstanceIds]
           : secretInstanceIds;
     for (const secretId of ids) {
-      await purgeServiceSecrets(this.deps.secretsRootDir, secretId).catch(() => undefined);
+      const purged = await purgeServiceSecrets(this.deps.secretsRootDir, secretId).then(
+        () => true,
+        () => false,
+      );
+      if (!purged) left.secretIds.push(secretId);
     }
+    return left;
   }
 
   /** `test` (any target) and `localInit` (creates the local target first, then tests it like `test`). */
@@ -2610,6 +2679,7 @@ export class BackupRunner {
     stackId: string,
     entry: JobRecord,
     body: (ctx: AppStackJobContext) => Promise<AppStackJobOutcome>,
+    onEnd?: (outcome: AppStackJobOutcome) => Promise<void>,
   ): Promise<void> {
     const ctx: AppStackJobContext = { createdRefs: [], secretIds: [] };
     let outcome = appStackJobFailed("other");
@@ -2619,10 +2689,17 @@ export class BackupRunner {
       outcome = appStackJobFailed("other");
     } finally {
       await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      // Written before the status settles, so a poll that sees the end of the job finds its note.
+      await onEnd?.(outcome).catch((err: unknown) => {
+        this.logRunnerError("app_restore_note_write_failed", {
+          code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+        });
+      });
       this.activeSiteIds.delete(appStackBackupLane(stackId));
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
       // Settle only after cleanup and locks are released so status polls never observe pre-release state.
       this.settleEntry(entry, outcome.state, outcome.failure, outcome.snapshot);
+      if (outcome.wroteNothing) entry.status.wroteNothing = true;
     }
   }
 
@@ -2676,14 +2753,27 @@ export class BackupRunner {
 
   /**
    * Writes the asked volumes back from one snapshot, one container per volume, in the order asked. It stops at the
-   * first volume that fails: the caller leaves the application stopped, since some volumes are already changed.
+   * first volume that fails: the caller leaves the application stopped, since some volumes are already changed. The
+   * failure carries the mark "wrote nothing" only where no volume can have been touched: while the repository is
+   * opened, and for the first volume when the container never existed or restic could not open the repository.
+   *
+   * A request may carry a second source, the same backup on another destination. It runs in this same job, once,
+   * only after the first source failed with the mark, and its end is the end of the job: the mark then stays only
+   * when the second source carries it too (ADR-0038 K5).
    */
   private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
-    return this.runAppStackJob(req.stackId, entry, async (ctx) => {
-      const opened = await this.openAppStackRepository(req, "restore", ctx);
-      if (!opened.ok) return appStackJobFailed(opened.failure);
+    const restoreFrom = async (
+      ctx: AppStackJobContext,
+      source: { readonly snapshotId: string; readonly target: BackupRepositoryTarget },
+    ): Promise<AppStackJobOutcome> => {
+      // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
+      const opened = await this.openAppStackRepository({ jobId: req.jobId, stackId: req.stackId, target: source.target }, "restore", ctx).catch(
+        () => null,
+      );
+      if (opened === null) return appStackRestoreUntouched("other");
+      if (!opened.ok) return appStackRestoreUntouched(opened.failure);
       const { repo } = opened;
-      for (const volumeKey of req.volumeKeys) {
+      for (const [index, volumeKey] of req.volumeKeys.entries()) {
         const outcome = await this.runContainer(
           buildAppStackRestoreContainerPayload({
             jobId: req.jobId,
@@ -2691,19 +2781,50 @@ export class BackupRunner {
             repo,
             ...opened.secrets,
             volumeKey,
-            snapshotId: req.snapshotId,
+            snapshotId: source.snapshotId,
           }),
           ctx.createdRefs,
           BACKUP_RESTORE_FETCH_TIMEOUT_MS,
           { captureStderr: true },
         );
-        if (outcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        if (outcome.kind === "not_found") {
+          // The engine did not create the container: nothing ran on the first volume.
+          return index === 0 ? appStackRestoreUntouched("tool_unavailable") : appStackJobFailed("tool_unavailable");
+        }
         if (outcome.exitCode !== 0) {
-          return appStackJobFailed(classifyResticExitCode(outcome.exitCode, outcome.stderr, repo.kind) ?? "other");
+          const failure = classifyResticExitCode(outcome.exitCode, outcome.stderr, repo.kind) ?? "other";
+          // Restic exits 12 (wrong password) and 10 (no repository) only while it opens the repository, before it restores.
+          const notOpened = index === 0 && (outcome.exitCode === 12 || outcome.exitCode === 10);
+          return notOpened ? appStackRestoreUntouched(failure) : appStackJobFailed(failure);
         }
       }
       return APP_STACK_JOB_DONE;
-    });
+    };
+    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
+      const first = await restoreFrom(ctx, req);
+      if (first.state === "succeeded" || first.wroteNothing !== true || req.fallback === undefined) return first;
+      // The containers and secret files of the first source go before the second source reuses their names. What
+      // could not be removed stays on the lists: the clean-up at the end of the job removes it again.
+      const left = await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      ctx.createdRefs.splice(0, ctx.createdRefs.length, ...left.containers);
+      ctx.secretIds.splice(0, ctx.secretIds.length, ...left.secretIds);
+      // A container still there keeps its name: the second source's container of that name would be refused, and the
+      // job would end without the mark although nothing was written. The first source's end stands, mark included.
+      if (left.containers.length > 0) return first;
+      return restoreFrom(ctx, req.fallback);
+    };
+    // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
+    return this.runAppStackJob(req.stackId, entry, body, (outcome) =>
+      writeAppStackRestoreNote(this.appRestoresDir, {
+        v: 1,
+        jobId: req.jobId,
+        stackId: req.stackId,
+        state: outcome.state,
+        failure: outcome.failure,
+        ...(outcome.wroteNothing ? { wroteNothing: true as const } : {}),
+        endedAt: new Date(this.nowMs()).toISOString(),
+      }),
+    );
   }
 
   /** Removes the listed snapshots from the repository of an application. */
@@ -2726,8 +2847,29 @@ export class BackupRunner {
       const repoProblem = classifyResticExitCode(repoOutcome.exitCode, repoOutcome.stderr, repo.kind);
       if (repoProblem !== null) return appStackJobFailed(repoProblem);
 
+      // A copy that never recorded its snapshot id is found by the tag of its job; nothing else selects a snapshot.
+      const snapshotIds = [...new Set(req.snapshotIds ?? [])];
+      for (const [index, copyJobId] of (req.jobIds ?? []).entries()) {
+        const listing = await this.runContainer(
+          buildAppStackJobSnapshotsContainerPayload({ ...base, copyJobId, index }),
+          ctx.createdRefs,
+          BACKUP_REPO_STEP_TIMEOUT_MS,
+          { captureStderr: true, wholeStdoutUpTo: APP_STACK_SNAPSHOT_LISTING_MAX_BYTES },
+        );
+        if (listing.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        const listingProblem = classifyResticExitCode(listing.exitCode, listing.stderr, repo.kind);
+        if (listingProblem !== null) return appStackJobFailed(listingProblem);
+        const found = parseTaggedSnapshotIds(listing.stdout, copyJobId);
+        if (found === null) return appStackJobFailed("other");
+        for (const id of found) if (!snapshotIds.includes(id)) snapshotIds.push(id);
+      }
+      // No job made a snapshot: the copies were never written, and there is nothing to remove.
+      if (snapshotIds.length === 0) return APP_STACK_JOB_DONE;
+      // A removal takes a bounded list; a longer one fails whole, so the rows stay and no copy is reported removed.
+      if (snapshotIds.length > APP_STACK_FORGET_MAX_SNAPSHOTS) return appStackJobFailed("other");
+
       const forget = await this.runContainer(
-        buildAppStackForgetContainerPayload({ ...base, snapshotIds: req.snapshotIds }),
+        buildAppStackForgetContainerPayload({ ...base, snapshotIds }),
         ctx.createdRefs,
         BACKUP_FORGET_TIMEOUT_MS,
         { captureStderr: true },
@@ -2820,6 +2962,10 @@ export class BackupRunner {
           request,
           this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE),
         )) as BackupsResultByAction[R["action"]];
+      case "siteIdle": {
+        const { busy } = await this.readSiteHold(request.siteId);
+        return { busy } as BackupsResultByAction[R["action"]];
+      }
       case "restore": {
         const t = this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE);
         this.evictJobs();
@@ -2853,7 +2999,9 @@ export class BackupRunner {
         if (found) {
           return cloneJobStatus(found.status) as BackupsResultByAction[R["action"]];
         }
-        const fromNote = await this.readStatusFromNote(request.jobId);
+        const fromNote =
+          (await this.readStatusFromNote(request.jobId)) ??
+          (await appStackRestoreNoteStatus(this.appRestoresDir, request.jobId, this.nowMs(), BACKUP_STATUS_TTL_MS));
         return (fromNote ?? {
           jobId: request.jobId,
           state: "unknown",
@@ -3241,6 +3389,11 @@ export class BackupRunner {
   /** Settles leftover restore crash notes at startup within the bounded startup wait window. */
   public async settleRestores(): Promise<void> {
     await this.ensureBackupWorkDirs();
+    const pruneFailed = (err: unknown): void =>
+      this.logRunnerError("app_restore_note_prune_failed", {
+        code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+      });
+    await sweepAppStackRestoreNotes(this.appRestoresDir, this.nowMs(), BACKUP_STATUS_TTL_MS, pruneFailed).catch(pruneFailed);
     const notes = await this.listRestoreNotesSafe({ logErrors: true });
     const now = this.nowMs();
     const unsettled: RestoreNote[] = [];
@@ -3363,19 +3516,31 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * What holds a site, read from the two places `forgetSite` refuses by: a job on the site's lane first, then a restore
+   * note of the site that has not ended. Both `forgetSite` and the `siteIdle` question read it here, so the question the
+   * API asks before it queues a delete (#221) cannot disagree with the refusal that delete would meet. It takes no lock,
+   * writes nothing and starts nothing. `notes` are the site's own, read only when no job holds the lane.
+   */
+  private async readSiteHold(
+    siteId: string,
+  ): Promise<{ readonly busy: BackupSiteIdle["busy"]; readonly notes: readonly RestoreNote[] }> {
+    assertSafeIdentifier(siteId, "siteId");
+    if (this.activeSiteIds.has(siteId)) return { busy: "job", notes: [] };
+    const notes = (await this.listRestoreNotesSafe({ logErrors: false })).filter((note) => note.siteId === siteId);
+    return { busy: notes.some((note) => note.stage !== "ended") ? "restore" : null, notes };
+  }
+
   /** Clears a purged site's archive and ended restore notes/staging volumes, refusing unsettled restores. */
   public async forgetSite(siteId: string): Promise<void> {
-    assertSafeIdentifier(siteId, "siteId");
-    if (this.activeSiteIds.has(siteId)) {
+    const { busy, notes: siteNotes } = await this.readSiteHold(siteId);
+    if (busy === "job") {
       throw new ExecutorCodedError(
         "A backup or restore job is already running for this site",
         "RESOURCE_LOCKED",
       );
     }
-
-    const notes = await this.listRestoreNotesSafe({ logErrors: false });
-    const siteNotes = notes.filter((note) => note.siteId === siteId);
-    if (siteNotes.some((note) => note.stage !== "ended")) {
+    if (busy === "restore") {
       throw new ExecutorCodedError(
         "Site has an unsettled restore operation",
         "RESOURCE_LOCKED",

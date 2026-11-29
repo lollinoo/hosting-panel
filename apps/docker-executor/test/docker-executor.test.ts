@@ -45,6 +45,7 @@ import {
 } from "../src/index.js";
 import { writeRestoreNote } from "../src/restore-jobs.js";
 import {
+  DockerSocketHttpClient,
   REMOVAL_IN_PROGRESS_POLL_MS,
   REMOVAL_IN_PROGRESS_WAIT_MS,
 } from "../src/docker-engine-adapter.js";
@@ -2325,6 +2326,9 @@ describe("backups shared base and IPC", () => {
       if (req.action === "siteState") {
         return { filesVolume: false, container: false } as never;
       }
+      if (req.action === "siteIdle") {
+        return { busy: null } as never;
+      }
       if (req.action === "localInit") {
         return { outcome: "ok", problem: null } as never;
       }
@@ -2651,5 +2655,121 @@ describe("backups shared base and IPC", () => {
     expect(
       errSpy.mock.calls.some((call) => String(call[0]).includes('"event":"restore_settle_failed"')),
     ).toBe(true);
+  });
+});
+
+describe("a Docker Engine request with a total time limit (issue #97)", () => {
+  const cleanupTasks: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (cleanupTasks.length > 0) await cleanupTasks.pop()?.();
+  });
+
+  /** A fake Engine on a Unix socket. `/slow` sends a progress line every 25 ms and never ends; `/short` ends after two. */
+  async function fakeEngine(): Promise<{ readonly socketPath: string; readonly closedByClient: Promise<void> }> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "hp-total-limit-"));
+    const socketPath = path.join(dir, "docker.sock");
+    let markClosed: () => void = () => undefined;
+    const closedByClient = new Promise<void>((resolve) => {
+      markClosed = resolve;
+    });
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const slow = (req.url ?? "").includes("/slow");
+      let lines = 0;
+      const timer = setInterval(() => {
+        lines += 1;
+        res.write('{"status":"Downloading"}\n');
+        if (!slow && lines === 2) res.end();
+      }, 25);
+      res.on("close", () => {
+        clearInterval(timer);
+        markClosed();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    cleanupTasks.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    });
+    return { socketPath, closedByClient };
+  }
+
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it("ends an answer that keeps sending data when the total limit passes, though the idle limit never does", async () => {
+    const engine = await fakeEngine();
+    const client = new DockerSocketHttpClient({ socketPath: engine.socketPath, apiPrefix: "" });
+    const started = Date.now();
+    const outcome = await Promise.race([
+      client
+        .request("POST", "/images/create/slow", undefined, { timeoutMs: 1_000, totalTimeoutMs: 200 })
+        .then(() => "answered" as const, (err: unknown) => err),
+      pause(900).then(() => "still streaming" as const),
+    ]);
+    // The same error as an idle timeout, so every caller handles it as it did.
+    expect(outcome).toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE", message: "Docker Engine socket request timed out" });
+    expect(Date.now() - started).toBeLessThan(900);
+    // The request was destroyed: the Engine's side of the connection ended.
+    await engine.closedByClient;
+  });
+
+  it("answers normally when the answer ends before the total limit", async () => {
+    const engine = await fakeEngine();
+    const client = new DockerSocketHttpClient({ socketPath: engine.socketPath, apiPrefix: "" });
+    const res = await client.request("POST", "/images/create/short", undefined, { timeoutMs: 1_000, totalTimeoutMs: 2_000 });
+    expect(res.statusCode).toBe(200);
+    expect(res.body.toString("utf8")).toBe('{"status":"Downloading"}\n{"status":"Downloading"}\n');
+  });
+
+  it("gives the pull of an image the Engine does not have its 240 s as a total limit as well as an idle one", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "hp-pull-limit-"));
+    cleanupTasks.push(() => rm(tmp, { recursive: true, force: true }));
+    const daemon = await startMockDockerDaemon({ pullBody: '{"status":"Pulling"}\n' });
+    cleanupTasks.push(() => daemon.close());
+    const adapter = new DockerEngineSocketAdapter({
+      dockerSocketPath: daemon.socketPath,
+      secretsRootDir: path.join(tmp, "secrets"),
+      ingressRootDir: path.join(tmp, "ingress"),
+      backupWorkDir: path.join(tmp, "backups"),
+    });
+    const request = vi.spyOn(DockerSocketHttpClient.prototype, "request");
+    await adapter.prewarmSiteImages();
+    const pulls = request.mock.calls.filter(([, endpointPath]) => endpointPath.includes("/images/create"));
+    expect(pulls.length).toBeGreaterThan(0);
+    for (const [, , , options] of pulls) expect(options).toEqual({ timeoutMs: 240_000, totalTimeoutMs: 240_000 });
+  });
+
+  it("clears its timer at every end: an answer, a failed connection and an idle timeout", async () => {
+    const engine = await fakeEngine();
+    const client = new DockerSocketHttpClient({ socketPath: engine.socketPath, apiPrefix: "" });
+    const limit = 59_999;
+    const armed: unknown[] = [];
+    const cleared: unknown[] = [];
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      const handle = realSet(fn, ms, ...rest);
+      if (ms === limit) armed.push(handle);
+      return handle;
+    }) as typeof setTimeout);
+    vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: Parameters<typeof clearTimeout>[0]) => {
+      cleared.push(handle);
+      return realClear(handle);
+    }) as typeof clearTimeout);
+
+    await client.request("POST", "/images/create/short", undefined, { timeoutMs: 1_000, totalTimeoutMs: limit });
+    const gone = new DockerSocketHttpClient({ socketPath: `${engine.socketPath}.missing`, apiPrefix: "" });
+    await expect(gone.request("POST", "/images/create/short", undefined, { totalTimeoutMs: limit })).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+    });
+    await expect(
+      client.request("POST", "/images/create/slow", undefined, { timeoutMs: 1, totalTimeoutMs: limit }),
+    ).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+
+    expect(armed).toHaveLength(3);
+    for (const handle of armed) expect(cleared).toContain(handle);
   });
 });

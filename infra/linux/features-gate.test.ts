@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain ESM script without type declarations
 import { RELEASE_FEATURES } from "../release/build-release.mjs";
 
@@ -87,10 +88,15 @@ describe("panel_features_in_use", () => {
     expect(run({ inUse: [] }).out).toBe("");
   });
 
-  it("asks the predicates the lead pinned: manual domains, live non-legacy targets, sites off the built-in template version", () => {
+  it("asks the predicates the lead pinned: manual domains, live non-legacy targets and archived ones that still hold a copy, sites off the built-in template version", () => {
     const { calls } = run({});
     expect(calls).toContain("domains where cert_mode = 'manual'");
-    expect(calls).toContain("backup_targets where not legacy_settings and archived_at is null");
+    // A live destination counts; an archived one counts only while a site or panel copy on it can still be restored (#223).
+    expect(calls).toContain(
+      "from public.backup_targets t where not t.legacy_settings and (t.archived_at is null" +
+        " or exists (select 1 from public.site_backup_copies c where c.target_id = t.id and c.status = 'succeeded')" +
+        " or exists (select 1 from public.panel_backup_copies c where c.target_id = t.id and c.status = 'succeeded')",
+    );
     expect(calls).toContain("sites where template_version_id is not null and template_version_id <> 'stv_wordpress_1'");
     expect(calls).toContain("app_stacks where deleted_at is null");
     // ADR-0037: a redirect, a password or a path counts; compression alone does not.
@@ -106,6 +112,14 @@ describe("panel_features_in_use", () => {
     expect(calls).toContain(
       "app_template_versions where jsonb_typeof(compiled_schema -> 'tasks') = 'array' and jsonb_array_length(compiled_schema -> 'tasks') > 0",
     );
+  });
+
+  it("counts the copies of applications on an archived destination only once their table is recorded (0027)", () => {
+    const appCopies = "public.app_stack_backup_copies c where c.target_id = t.id and c.status = 'succeeded'";
+    expect(run({ applied: [M21, M22, M24, M25, M26] }).calls).not.toContain("app_stack_backup_copies");
+    expect(run({ applied: [M22] }).calls).not.toContain("app_stack_backup_copies");
+    expect(run({ applied: [M22, M27] }).calls).toContain(appCopies);
+    expect(run({}).calls).toContain(appCopies);
   });
 
   it("asks the extended application format of the stacks that are not deleted: their template version, then their revisions", () => {
@@ -187,6 +201,115 @@ describe("panel_features_in_use", () => {
     const bad = run({ url: `postgresql://hosting_panel:${PW}@db.example.com:5432/hosting_panel` });
     expect(bad.code).not.toBe(0);
     expect(bad.calls).toBe("");
+  });
+});
+
+// The query that panel_features_in_use sends for 'backup-targets', run on the real schema: the PATH stub above only
+// answers by feature name, so it cannot tell which rows make the destination count. PGlite belongs to
+// packages/database, which is the only place that resolves it.
+describe("the backup-targets predicate on the real schema (#223)", () => {
+  interface Pg {
+    exec(sql: string): Promise<unknown>;
+    query(sql: string): Promise<{ rows: object[] }>;
+    close(): Promise<void>;
+  }
+  const databaseDir = resolve(__dirname, "../../packages/database");
+  let pg: Pg;
+  let sent: string;
+  let sentBeforeApps: string;
+
+  /** The text of the -c argument of the one call that asks for 'backup-targets'. */
+  const backupTargetsQuery = (applied: string[]) => {
+    const line = run({ applied }).calls.split("\n").find((l) => l.includes("'backup-targets'"));
+    if (line === undefined) throw new Error("panel_features_in_use no longer asks for backup-targets");
+    return line.slice(line.indexOf(" -c ") + " -c ".length);
+  };
+  const holds = async (query = sent) => (await pg.query(query)).rows.length > 0;
+
+  beforeAll(async () => {
+    sent = backupTargetsQuery([M22, M27]);
+    sentBeforeApps = backupTargetsQuery([M22]);
+    const { PGlite } = createRequire(join(databaseDir, "package.json"))("@electric-sql/pglite") as { PGlite: new () => Pg };
+    pg = new PGlite();
+    const migrations = join(databaseDir, "migrations");
+    for (const file of readdirSync(migrations).filter((f) => f.endsWith(".sql")).sort()) {
+      await pg.exec(readFileSync(join(migrations, file), "utf8"));
+    }
+    // Only the destination and the copy rows matter here: the sites, operations and applications they hang on are not seeded.
+    await pg.exec("SET session_replication_role = replica");
+  }, 120_000);
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  const LOCAL = (id: string, state: "live" | "archived") =>
+    `INSERT INTO backup_targets (id, kind, name, local_root, enabled, archived_at)
+       VALUES ('${id}', 'local', '${id}', '/var/lib/hosting-panel/local-repos/${id}', ${state === "live"}, ${state === "live" ? "NULL" : "now()"})`;
+  const LEGACY = (id: string) =>
+    `INSERT INTO backup_targets (id, kind, name, legacy_settings, s3_location_key) VALUES ('${id}', 's3', '${id}', TRUE, 'https://legacy.example/${id}')`;
+  const COPY: Record<"site" | "panel" | "app", (target: string, status: string) => string> = {
+    site: (target, status) => `INSERT INTO site_backup_copies (id, backup_id, target_id, status, snapshot_id)
+       VALUES ('sc_${target}_${status}', 'sb_${target}_${status}', '${target}', '${status}', ${status === "succeeded" ? "'snap'" : "NULL"})`,
+    panel: (target, status) => `INSERT INTO panel_backup_copies (id, operation_id, target_id, status, snapshot_id)
+       VALUES ('pc_${target}_${status}', 'op_${target}_${status}', '${target}', '${status}', ${status === "succeeded" ? "'snap'" : "NULL"})`,
+    app: (target, status) => `INSERT INTO app_stack_backup_copies (id, backup_id, target_id, status, snapshot_id)
+       VALUES ('ac_${target}_${status}', 'ab_${target}_${status}', '${target}', '${status}', ${status === "succeeded" ? "'snap'" : "NULL"})`,
+  };
+  const reset = async () => {
+    for (const table of ["site_backup_copies", "panel_backup_copies", "app_stack_backup_copies", "backup_targets"]) {
+      await pg.exec(`DELETE FROM ${table}`);
+    }
+  };
+  afterEach(reset);
+
+  it("asks nothing of a panel that has no destination but the legacy one", async () => {
+    expect(await holds()).toBe(false);
+    await pg.exec(LEGACY("t_legacy"));
+    await pg.exec(COPY.site("t_legacy", "succeeded"));
+    await pg.exec(COPY.panel("t_legacy", "succeeded"));
+    expect(await holds()).toBe(false);
+  });
+
+  it("counts a live destination, with or without copies (as before)", async () => {
+    await pg.exec(LOCAL("t_live", "live"));
+    expect(await holds()).toBe(true);
+    await pg.exec(COPY.site("t_live", "succeeded"));
+    expect(await holds()).toBe(true);
+  });
+
+  it("counts an archived destination that holds a copy which can still be restored, whoever made it", async () => {
+    for (const kind of ["site", "panel", "app"] as const) {
+      await pg.exec(LOCAL("t_arch", "archived"));
+      expect(await holds(), `${kind}: no copy yet`).toBe(false);
+      await pg.exec(COPY[kind]("t_arch", "succeeded"));
+      expect(await holds(), kind).toBe(true);
+      await reset();
+    }
+  });
+
+  it("does not count an archived destination whose copies are all gone, failed or not finished", async () => {
+    await pg.exec(LOCAL("t_arch", "archived"));
+    for (const status of ["missing", "failed", "running", "unknown"]) await pg.exec(COPY.site("t_arch", status));
+    for (const status of ["missing", "failed", "running", "unknown"]) await pg.exec(COPY.panel("t_arch", status));
+    for (const status of ["failed", "running"]) await pg.exec(COPY.app("t_arch", status));
+    expect(await holds()).toBe(false);
+  });
+
+  it("counts the destination that holds the copy, not the others", async () => {
+    await pg.exec(LOCAL("t_empty", "archived"));
+    await pg.exec(LOCAL("t_full", "archived"));
+    await pg.exec(COPY.site("t_empty", "failed"));
+    expect(await holds()).toBe(false);
+    await pg.exec(COPY.site("t_full", "succeeded"));
+    expect(await holds()).toBe(true);
+  });
+
+  it("leaves the table of applications unnamed before 0027: the site and panel copies decide alone", async () => {
+    await pg.exec(LOCAL("t_arch", "archived"));
+    await pg.exec(COPY.app("t_arch", "succeeded"));
+    expect(await holds(sentBeforeApps)).toBe(false);
+    await pg.exec(COPY.panel("t_arch", "succeeded"));
+    expect(await holds(sentBeforeApps)).toBe(true);
   });
 });
 

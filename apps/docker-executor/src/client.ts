@@ -207,7 +207,7 @@ export const TERMINAL_READ_TIMEOUT_MS = 35_000;
 export const TERMINAL_CLOSE_TIMEOUT_MS = 20_000;
 export const TERMINAL_LIST_TIMEOUT_MS = 10_000;
 export const PANEL_RESTART_TIMEOUT_MS = 35_000;
-export const PANEL_APPLY_TIMEOUT_MS = 900_000; // an image pull can take minutes
+export const PANEL_APPLY_TIMEOUT_MS = 900_000; // the pinned image's pull (840 s in all at most) + the recreate
 export const APP_STACK_PULL_TIMEOUT_MS = 270_000; // one image: engine pull budget 240 s + inspect
 export const APP_STACK_PREPARE_TIMEOUT_MS = 60_000;
 export const APP_STACK_CREATE_TIMEOUT_MS = 180_000; // <= 8 x (stop 10 s + remove + create)
@@ -295,6 +295,8 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // A lost answer parks the nightly panel copy; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
   panelStart: "change",
   siteState: "read",
+  // Asked before a site's delete is queued (#221): a failed read is an ordinary error and the API then queues nothing.
+  siteIdle: "read",
   // The backup jobs of an application (ADR-0038).
   stackStart: "change",
   stackRestore: "change",

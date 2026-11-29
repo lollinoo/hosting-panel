@@ -962,6 +962,14 @@ const BackupStackVolumeKeysSchema = z
   .max(APP_TEMPLATE_LIMITS.volumes)
   .refine((keys) => new Set(keys).size === keys.length, { message: "Each volume once." });
 
+/** A copy of an application the executor may restore from: a snapshot and the destination that holds it. */
+const AppStackRestoreSourceSchema = z
+  .object({
+    snapshotId: BackupSnapshotIdSchema,
+    target: BackupDispatchTargetSchema,
+  })
+  .strict();
+
 export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -1060,6 +1068,13 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       siteType: SiteTypeKeySchema.optional(),
     })
     .strict(),
+  // Read-only: does anything hold the site, so the API can refuse a delete before it drops the databases (#221).
+  z
+    .object({
+      action: z.literal("siteIdle"),
+      siteId: BackupPathIdSchema,
+    })
+    .strict(),
   // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
   z
     .object({
@@ -1080,6 +1095,9 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       volumeKeys: BackupStackVolumeKeysSchema,
       target: BackupDispatchTargetSchema,
       snapshotId: BackupSnapshotIdSchema,
+      // The next copy of the same backup, on another destination. The same job tries it, once, only when the first
+      // could not be opened and nothing was written (ADR-0038 K5).
+      fallback: AppStackRestoreSourceSchema.optional(),
     })
     .strict(),
   z
@@ -1088,9 +1106,19 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       jobId: z.string().regex(BACKUP_JOB_ID_PATTERN),
       stackId: BackupStackIdSchema,
       target: BackupDispatchTargetSchema,
-      snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100),
+      snapshotIds: z.array(BackupSnapshotIdSchema).min(1).max(100).optional(),
+      // Copies that never recorded a snapshot id: the executor finds their snapshots by the tag of the job that made them.
+      jobIds: z
+        .array(BackupCopyJobIdSchema)
+        .min(1)
+        .max(100)
+        .refine((ids) => new Set(ids).size === ids.length, { message: "Each job once." })
+        .optional(),
     })
-    .strict(),
+    .strict()
+    .refine((r) => r.snapshotIds !== undefined || r.jobIds !== undefined, {
+      message: "A forget names a snapshot or a job.",
+    }),
 ]);
 
 const BackupCountSchema = z.number().int().nonnegative();
@@ -1132,6 +1160,8 @@ export const BackupJobStatusSchema = z
       .strict()
       .nullable()
       .optional(),
+    // A failed write-back of an application that provably left every volume as it found it (ADR-0038 K5). Absent says nothing.
+    wroteNothing: z.literal(true).optional(),
   })
   .strict();
 
@@ -1152,6 +1182,12 @@ export const BackupSiteStateSchema = z
   .strict();
 export type BackupSiteState = z.infer<typeof BackupSiteStateSchema>;
 
+/** What holds a site, nothing else: a job on its lane ("job"), or a restore note that has not ended ("restore"). */
+export const BackupSiteIdleSchema = z
+  .object({ busy: z.enum(["job", "restore"]).nullable() })
+  .strict();
+export type BackupSiteIdle = z.infer<typeof BackupSiteIdleSchema>;
+
 export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
@@ -1168,6 +1204,7 @@ export const BACKUPS_RESULT_SCHEMAS = {
   settle: BackupJobStatusSchema,
   panelStart: BackupJobStatusSchema,
   siteState: BackupSiteStateSchema,
+  siteIdle: BackupSiteIdleSchema,
   stackStart: BackupJobStatusSchema,
   stackRestore: BackupJobStatusSchema,
   stackForget: BackupJobStatusSchema,

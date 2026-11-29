@@ -24,6 +24,7 @@ import {
 } from "@hosting-panel/database";
 import type { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskSchedulerService } from "../src/app-stacks/app-stack-task-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
@@ -674,6 +675,30 @@ describe("tasks of an application (ADR-0042)", () => {
     // The application is free again.
     expect((await run(stackId, "count")).status).toBe(202);
     await worker.processPendingOnce();
+  });
+
+  it("a run whose outcome is unknown shows its member one fixed sentence, and keeps the executor's own words for the administrator", async () => {
+    const stackId = await running();
+    // The simulated executor's lost answer names its process, as the real client's does.
+    sim.appStackTasks.failNextAppStackTaskStep("run", "ambiguous_before");
+    const lost = await ran(stackId, "save");
+
+    const shown = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/operations/${lost.operationId}`);
+    expect(shown.status, shown.raw).toBe(200);
+    expect(shown.raw).not.toContain("docker-executor");
+    expect(shown.body.data).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS", errorMessage: APP_STACK_UNCERTAIN_TEXT });
+    const unknownSteps = (shown.body.data.steps as Json[]).filter((s) => s.status === "unknown");
+    expect(unknownSteps.length).toBeGreaterThan(0);
+    expect(unknownSteps.map((s) => s.message)).toEqual(unknownSteps.map(() => APP_STACK_UNCERTAIN_TEXT));
+
+    // The administrator's rows keep the cleaned text of the error.
+    const [audit] = await audits("operation.ambiguous", lost.operationId);
+    expect(audit!.details).toMatchObject({ errorCode: "OPERATION_AMBIGUOUS", reason: expect.stringContaining("docker-executor") as string });
+    const [event] = await h.dbClient.db.select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${lost.operationId}`);
+    expect(event!.lastError).toContain("docker-executor");
+
+    await worker.recoverUnknownOperations();
+    expect((await opRow(lost.operationId)).status).toBe("failed");
   });
 
   it("an executor that cannot be reached leaves the run not started, and it can be asked again", async () => {
