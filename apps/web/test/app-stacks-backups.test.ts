@@ -123,8 +123,17 @@ const props = (over: Partial<Parameters<typeof AppStackBackups>[0]> = {}): Param
 const decode = (s: string) => s.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 const html = (node: ReactNode, m: Messages = en) =>
   decode(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node })));
+/** What the server (and the browser's first render) shows for a time: UTC, with the zone's name (#108). */
 const dateOf = (m: Messages, iso: string) =>
-  new Intl.DateTimeFormat(m === en ? "en" : "it", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+  new Intl.DateTimeFormat(m === en ? "en" : "it", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+    timeZone: "UTC",
+  }).format(new Date(iso));
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
 /** Calls the component once with stand-in hooks; `state` presets useState slots by index: 0 creating, 1 restoring, 2 typed, 3 busy, 4 error. */
@@ -139,6 +148,7 @@ function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, state: Rec
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
     useRef: (v: unknown) => ({ current: v }),
+    useEffect: () => undefined,
     useContext: () => ctx,
   };
   try {
@@ -658,5 +668,53 @@ describe("backups of an application: restoring one", () => {
     const names = keyedSend.mock.calls.map(([, , name]) => name);
     expect(names).toEqual(["create", `restore:${GOOD.id}`, `restore:${PARTIAL.id}`]);
     expect(new Set(names).size).toBe(3);
+  });
+});
+
+describe("backups of a database (issue #192)", () => {
+  const word = (m: Messages) => (m === en ? /web addresses/i : /indirizzi web/i);
+  const connected = (m: Messages) => (m === en ? /applications connected to it/i : /applicazioni collegate/i);
+
+  it.each(locales)("%s: the section note and the two dialogs say the connected applications cannot reach it, and no web address", (_n, m) => {
+    const t = m.apps.backups;
+    const note = run({ database: true }, m).markup;
+    expect(note).toContain(t.stopNoteDatabase);
+    expect(note).not.toContain(t.stopNote);
+    expect(t.stopNoteDatabase).toMatch(connected(m));
+    expect(t.stopNoteDatabase).not.toMatch(word(m));
+
+    const create = run({ database: true }, m, { 0: true }).markup;
+    expect(create).toContain(t.createBodyDatabase);
+    expect(create).not.toContain(t.createBody);
+    expect(t.createBodyDatabase).toMatch(connected(m));
+    expect(t.createBodyDatabase).not.toMatch(word(m));
+
+    const restore = run({ database: true, backups: list(GOOD, PARTIAL) }, m, { 1: PARTIAL.id }).markup;
+    expect(restore).toContain(format(t.restoreBodyDatabase, { date: dateOf(m, PARTIAL.startedAt) }));
+    expect(restore).not.toContain(format(t.restoreBody, { date: dateOf(m, PARTIAL.startedAt) }));
+    expect(t.restoreBodyDatabase).toMatch(connected(m));
+    expect(t.restoreBodyDatabase).not.toMatch(word(m));
+    // What the generic text says of a restore stays true for a database.
+    expect(t.restoreBodyDatabase).toContain("{date}");
+    expect(restore).toContain(t.restoreFailNote);
+  });
+
+  it.each(locales)("%s: an ordinary application, with the prop false or missing, shows the three generic texts", (_n, m) => {
+    const t = m.apps.backups;
+    for (const over of [{}, { database: false }]) {
+      const note = run(over, m).markup;
+      expect(note).toContain(t.stopNote);
+      expect(note).not.toContain(t.stopNoteDatabase);
+      const create = run(over, m, { 0: true }).markup;
+      expect(create).toContain(t.createBody);
+      expect(create).not.toContain(t.createBodyDatabase);
+      const restore = run({ ...over, backups: list(GOOD, PARTIAL) }, m, { 1: PARTIAL.id }).markup;
+      expect(restore).toContain(format(t.restoreBody, { date: dateOf(m, PARTIAL.startedAt) }));
+      expect(restore).not.toContain(t.restoreBodyDatabase.slice(0, 40));
+    }
+    // The generic texts are the ones that shipped, byte for byte.
+    expect(en.apps.backups.stopNote).toBe("During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.");
+    expect(en.apps.backups.createBody).toContain("its web addresses do not answer");
+    expect(itMsgs.apps.backups.stopNote).toBe("Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.");
   });
 });

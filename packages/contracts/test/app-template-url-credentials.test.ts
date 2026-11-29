@@ -368,19 +368,22 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     const api = (name: string): string => codeOf(new URL(`../../../apps/api/src/${name}`, import.meta.url));
     expect([...api("app-stacks/app-stacks.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
     expect(api("app-stacks/app-stacks.service.ts")).toMatch(/#displaySpec\([^)]*\)[^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
-    // `#displaySpec` is used four times, and each use only shows or only sizes up a display (nothing decides through it):
+    // `#displaySpec` is used five times, and each use only shows or only sizes up a display (nothing decides through it):
     //   1. detail(): `declared`, the keys the installed version declares; it only decides whether the display of the offered
     //      version is read (`upgradeSpec`, which itself reads the offered source with today's whole rule);
     //   2. detail(): `spec`, the page of the application;
     //   3. plan(): the private keys of the candidate and of the version being left, hidden from the diff (what is planned
     //      was already checked with today's rule by the candidate's own door);
-    //   4. health(): the probes of a draft, which has no plan.
-    // A fifth use, or one of these moved to code that decides, must be read against ADR-0036 section 8.4 first.
+    //   4. plan(): the labels of those two versions, which only name the rows of the diff (issue #108): a parameter that
+    //      neither declares is shown by its key, and a label never decides which row is shown, hidden or what it says changed;
+    //   5. health(): the probes of a draft, which has no plan.
+    // A sixth use, or one of these moved to code that decides, must be read against ADR-0036 section 8.4 first.
     const stacksService = api("app-stacks/app-stacks.service.ts");
-    expect([...stacksService.matchAll(/this\.#displaySpec\(/g)]).toHaveLength(4);
+    expect([...stacksService.matchAll(/this\.#displaySpec\(/g)]).toHaveLength(5);
     expect(stacksService).toMatch(/const declared = new Set\(this\.#displaySpec\(version\)\.parameters\.map\(/);
     expect(stacksService).toMatch(/\bspec: this\.#displaySpec\(version\),/);
     expect(stacksService).toMatch(/appTemplateHiddenSecretKeys\(this\.#displaySpec\(version\)\.parameters\)/);
+    expect(stacksService).toMatch(/const labels = \(version: AppTemplateVersionRow\) => new Map\(this\.#displaySpec\(version\)\.parameters\.map\(\(p\) => \[p\.key, p\.label\]\)\);/);
     expect(stacksService).toMatch(/: this\.#displaySpec\(await this\.#version\(stack\)\)\.services;/);
     // The stored reading of a plan (issue #135, ADR-0041) shows a plan or compares it, and is used by the applications
     // service alone, in three methods: `#desired` (the page, the health, the preview, the check of a deploy), `#appliedPlan`

@@ -2,9 +2,11 @@
 
 import { useRef, useState } from "react";
 import type { AppStackComponentLogsDto } from "@hosting-panel/contracts";
+import { zoneName } from "@/components/shared/local-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 
 export const APP_STACK_LOG_TAIL = 200;
@@ -33,6 +35,8 @@ export function AppStackLogs({
   const selected = useRef(key);
   const newest = useRef(0);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });
+  // The lines carry no zone of their own: the list says once which zone they are in.
+  const firstTime = lines?.find((l) => l.at)?.at ?? null;
 
   async function load() {
     const read = ++newest.current;
@@ -94,15 +98,18 @@ export function AppStackLogs({
         (lines.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t.empty}</p>
         ) : (
-          <ol className="max-h-96 space-y-0.5 overflow-auto rounded-md border p-3 font-mono text-xs">
-            {lines.map((l, i) => (
-              <li key={i} className="flex gap-2 whitespace-pre-wrap break-all">
-                <span>{t.stream[l.stream]}</span>
-                {l.at && <time dateTime={l.at}>{date.format(new Date(l.at))}</time>}
-                {l.text}
-              </li>
-            ))}
-          </ol>
+          <>
+            {firstTime && <p className="text-xs text-muted-foreground">{format(t.zone, { zone: zoneName(firstTime, locale) })}</p>}
+            <ol className="max-h-96 space-y-0.5 overflow-auto rounded-md border p-3 font-mono text-xs">
+              {lines.map((l, i) => (
+                <li key={i} className="flex gap-2 whitespace-pre-wrap break-all">
+                  <span>{t.stream[l.stream]}</span>
+                  {l.at && <time dateTime={l.at}>{date.format(new Date(l.at))}</time>}
+                  {l.text}
+                </li>
+              ))}
+            </ol>
+          </>
         ))}
     </div>
   );

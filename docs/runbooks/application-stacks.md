@@ -693,7 +693,8 @@ administrator's console has no such action, and nobody writes proxy configuratio
 3. **The password.** The panel keeps only a verifier of it (it starts with `$apr1$`), in the database row and in the
    route file; nobody can read the password back. A forgotten password is replaced from **Opzioni** with a new one of
    at least 12 characters. Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
-   verifier can be attacked offline. The application never receives the user name or the password.
+   verifier can be attacked offline. The application never receives the user name or the password. The protection also
+   refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, stops.
 4. **The password travels in clear over HTTP** until the address has a usable certificate, and always on a server
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
@@ -909,6 +910,13 @@ approval.
 7. **Never run `docker network connect` or `docker network disconnect` on a stack's container by hand.** The panel
    does not notice: its state stays as it was until the next pass for that database (a link created or removed, a
    start of the database or of one of its applications), which puts the server back to what the rows say.
+8. **Replacing the password of a database that exists does not change it.** The images read their `*_PASSWORD_FILE`
+   files only when they initialise an empty data directory (the images' own documentation; not proven on real Docker
+   in this repository), and a reinstall keeps the data volume. So a new value in **Valori riservati** of a database
+   changes nothing in the database that is installed: it keeps the password it was created with, and the page says so
+   (message after a replacement and a note under the field). The new value is used only by a database created again
+   from empty. Changing the password of an existing database is not a feature of the panel, and the page does not
+   promise it.
 
 ## 13. Administrator: the page and the logs of a customer's application
 

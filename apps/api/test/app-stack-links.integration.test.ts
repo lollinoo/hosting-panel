@@ -244,6 +244,21 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(own.raw).not.toMatch(/hp_app|hp_appnet|sha256/);
   });
 
+  it("the detail of an application says whether it is a database, the same answer as the role of its links (#108)", async () => {
+    const database = await mariadb(false);
+    const cache = await valkey(false);
+    const app = await application(false);
+    const detail = async (stackId: string) => {
+      const res = await h.call(h.a.token, "GET", path(stackId));
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data as Json;
+    };
+    for (const [stack, isDatabase] of [[database, true], [cache, true], [app, false]] as const) {
+      const links = await read(stack.stackId);
+      expect([(await detail(stack.stackId)).isDatabase, links.body.data.role]).toEqual([isDatabase, isDatabase ? "database" : "application"]);
+    }
+  });
+
   it("a link to a database not installed yet waits, and is applied before the database starts", async () => {
     const database = await mariadb(false);
     const app = await application(true);

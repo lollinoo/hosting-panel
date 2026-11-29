@@ -148,7 +148,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false,
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -188,7 +188,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
       planHash: HASH, fromRevisionId: "astr_1", fromVersionNumber: 1, toTemplateVersionId: "atv_demo_2", toVersionNumber: 2, newRevision: true,
       components: [{ key: "app", change: "updated", restart: true }],
       volumes: [{ key: "data", change: "unchanged" }],
-      parameters: [{ key: "app_secret", change: "updated" }],
+      parameters: [{ key: "app_secret", label: "Application secret", change: "updated" }],
       newSecrets: [{ key: "app_secret", label: "Application secret" }],
       ingress: [{ componentKey: "app", port: 8080, change: "unchanged" }],
       downtime: true, dataRisk: false,
@@ -204,7 +204,7 @@ defaultVersionNumber installations componentCount hasIngress hasVolumes updatedA
 versionId created templateId source stacks organizationId organizationName status truncated cpuMilli memoryBytes volumeCount templates
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
-templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown revisionNumber health healthObservedAt dependsOn label
+templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown isDatabase revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
 change restart downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
@@ -214,6 +214,33 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     const parsed = schema.parse(sample);
     expect(findForbiddenPublicDtoKeys(parsed)).toEqual([]);
     expect(findPlaintextSecretKeys(parsed)).toEqual([]);
+  });
+
+  it("a parameter row of a plan diff names the parameter in words: a row with no label does not parse (#108)", () => {
+    const diff = SAMPLES.find(([name]) => name === "plan diff")![2] as { parameters: Record<string, unknown>[] };
+    expect(AppStackPlanDiffDtoSchema.safeParse(diff).success).toBe(true);
+    const bare = { ...diff, parameters: diff.parameters.map(({ label: _label, ...row }) => row) };
+    expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+  });
+
+  it("a detail says whether the application is a database, a boolean: one that does not say, or says it otherwise, does not parse (#108)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ isDatabase: false });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, isDatabase: true })).toMatchObject({ isDatabase: true });
+    const { isDatabase: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    expect(AppStackDetailDtoSchema.safeParse({ ...detail, isDatabase: "yes" }).success).toBe(false);
+  });
+
+  it("a detail says what the caller may change, two booleans: one that does not say, or says it otherwise, does not parse (#217)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ can: { update: true, control: false } });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, can: { update: false, control: true } })).toMatchObject({ can: { update: false, control: true } });
+    const { can: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    for (const can of [{ update: true }, { control: true }, { update: "yes", control: true }, { update: true, control: 1 }, null, true]) {
+      expect(AppStackDetailDtoSchema.safeParse({ ...detail, can }).success, JSON.stringify(can)).toBe(false);
+    }
   });
 
   it("the §5.3 key list has no forbidden key", () => {

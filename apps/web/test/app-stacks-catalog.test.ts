@@ -273,8 +273,8 @@ describe("/apps — my applications", () => {
     expect(h).toContain("Notes, version 2");
     expect(h).toContain("notes.example.test");
     expect(h).toContain(en.apps.list.noAddress);
-    expect(h.match(/components need attention/g)).toEqual(["components need attention"]);
-    expect(h).toContain("1 components need attention");
+    expect(h.match(/needs? attention/g)).toEqual(["needs attention"]);
+    expect(h).toContain("1 component needs attention");
     expect(h).toContain(`<time dateTime="${NOW}">`);
     expect(h).not.toContain(en.apps.list.empty);
   });
@@ -331,6 +331,16 @@ describe("/apps/new — the catalog", () => {
 
   it("the catalog alone still says when it is empty", () => {
     expect(html(callHooks(AppCatalog, { entries: [], categories: [] }).tree)).toContain(en.apps.catalog.empty);
+  });
+
+  it.each([
+    ["en", en, /\b1 components\b/, "<li>1 component</li>"],
+    ["it", itMsgs, /\b1 componenti\b/, "<li>1 componente</li>"],
+  ] as const)("%s: a template of one component says so in the singular (#108)", (_n, m, plural, singular) => {
+    const h = html(createElement(AppCatalog, { entries: [WORKER], categories: ["odd-kind"] }), m);
+    expect(h).toContain(singular);
+    expect(h).not.toMatch(plural);
+    expect(html(createElement(AppCatalog, { entries: [NOTES], categories: ["content"] }), m)).toContain(`<li>${m.apps.catalog.components.replace("{n}", "2")}</li>`);
   });
 
   it("filterCatalog keeps one category, or all of them on null", () => {

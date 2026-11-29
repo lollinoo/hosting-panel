@@ -170,13 +170,18 @@ export type AppStackPlatformWork = (typeof APP_STACK_PLATFORM_WORK)[number];
 export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   templateVersionId: AppEntityIdSchema,
   createdAt: IsoDateTimeSchema,
-  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only
+  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only: it holds the application, or is a task run waiting for its turn without holding it (ADR-0042)
   platformWork: z.enum(APP_STACK_PLATFORM_WORK).nullable(), // the application is busy with work of the platform
   // what the stored status, the lock and this caller's permissions allow now (appStackAllowedActions); a request can
   // still be refused for a reason of its own; upgrade and rollback also need their target below; [] while an operation
   // holds the application
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
+  isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
+  // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
+  // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
+  // (`app.control`). The page offers no button its caller is refused; the routes stay the authority.
+  can: z.object({ update: z.boolean(), control: z.boolean() }),
   revisionNumber: z.number().int().positive().nullable(), // desired revision; null for a draft
   // desired plan order; a draft: spec services by key
   components: z.array(
@@ -261,7 +266,9 @@ export const AppStackPlanDiffDtoSchema = z.object({
   newRevision: z.boolean(), // false: deploy would redeploy the desired revision as is
   components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean() })),
   volumes: z.array(z.object({ key: AppStackKeySchema, change: Change })), // "removed" = no longer mounted, data kept
-  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, change: Change })), // names only, secrets included (not the ones the customer never sees)
+  // names only, secrets included (not the ones the customer never sees). `label` is the parameter's own label from the
+  // version being moved to (from the version the application has, for a removed one), the key when none names it.
+  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string(), change: Change })),
   // upgrade: the required private values the customer types that the new version brings and the application has none
   // of; the upgrade must carry them. Empty for a deploy and a rollback.
   newSecrets: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string() })),

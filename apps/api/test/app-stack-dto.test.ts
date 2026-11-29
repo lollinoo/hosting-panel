@@ -150,6 +150,8 @@ const detailInput = (change: Partial<Parameters<typeof appStackDetailDto>[0]> = 
   platformWork: null,
   upgrade: null,
   rollback: null,
+  isDatabase: false,
+  can: { update: true, control: true },
   now: NOW,
   ...change,
 });
@@ -237,6 +239,19 @@ describe("appStackSummaryDto", () => {
 });
 
 describe("appStackDetailDto", () => {
+  it("says what the caller may change, as the service decided it, and the answer still parses (issue #217)", () => {
+    for (const can of [
+      { update: true, control: true },
+      { update: false, control: true },
+      { update: true, control: false },
+      { update: false, control: false },
+    ]) {
+      const dto = appStackDetailDto(detailInput({ can }));
+      expect(dto.can).toEqual(can);
+      expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+    }
+  });
+
   it("a draft shows the spec services by key, no revision and the spec totals", () => {
     const dto = appStackDetailDto(detailInput());
     expect(dto).toMatchObject({
@@ -487,6 +502,16 @@ describe("appStackDetailDto", () => {
       rollback: { revisionId: "srev_2", revisionNumber: 2, templateVersionNumber: 1 },
     });
     expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+  });
+});
+
+describe("issue #108: the detail says whether the application is a database", () => {
+  it("carries what the caller decided, as a boolean the contract requires", () => {
+    for (const isDatabase of [true, false]) {
+      const dto = appStackDetailDto(detailInput({ isDatabase }));
+      expect(dto.isDatabase).toBe(isDatabase);
+      expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+    }
   });
 });
 

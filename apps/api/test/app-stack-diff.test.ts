@@ -57,8 +57,8 @@ describe("diffAppStackPlans", () => {
       ],
       volumes: [{ key: "data", change: "unchanged" }],
       parameters: [
-        { key: "db_password", change: "unchanged" },
-        { key: "site_title", change: "unchanged" },
+        { key: "db_password", label: "db_password", change: "unchanged" },
+        { key: "site_title", label: "site_title", change: "unchanged" },
       ],
       ingress: [{ componentKey: "web", port: 8080, change: "unchanged" }],
       downtime: false,
@@ -91,8 +91,8 @@ describe("diffAppStackPlans", () => {
     const to = plan({ components: [db, { ...web, environment: [{ name: "SITE_TITLE", value: "World" }] }] });
     const result = diff(plan(), to, [{ key: "site_title", value: "World" }]);
     expect(result.parameters).toEqual([
-      { key: "db_password", change: "unchanged" },
-      { key: "site_title", change: "updated" },
+      { key: "db_password", label: "db_password", change: "unchanged" },
+      { key: "site_title", label: "site_title", change: "updated" },
     ]);
     expect(JSON.stringify(result)).not.toMatch(/Hello|World/);
   });
@@ -101,8 +101,8 @@ describe("diffAppStackPlans", () => {
     const bumped = { ...db, secretFiles: [{ envName: "DB_PASSWORD_FILE", parameterKey: "db_password", version: 2 }] };
     const result = diff(plan(), plan({ components: [bumped, web] }));
     expect(result.parameters).toEqual([
-      { key: "db_password", change: "updated" },
-      { key: "site_title", change: "unchanged" },
+      { key: "db_password", label: "db_password", change: "updated" },
+      { key: "site_title", label: "site_title", change: "unchanged" },
     ]);
     expect(result.components[0]).toEqual({ key: "db", change: "updated", restart: true });
     expect(JSON.stringify(result.parameters)).not.toMatch(/version|value|DB_PASSWORD_FILE/);
@@ -111,10 +111,46 @@ describe("diffAppStackPlans", () => {
   it("names a parameter that was removed or added", () => {
     const result = diff(plan(), plan(), [{ key: "admin_email", value: "a@example.test" }]);
     expect(result.parameters).toEqual([
-      { key: "admin_email", change: "added" },
-      { key: "db_password", change: "unchanged" },
-      { key: "site_title", change: "removed" },
+      { key: "admin_email", label: "admin_email", change: "added" },
+      { key: "db_password", label: "db_password", change: "unchanged" },
+      { key: "site_title", label: "site_title", change: "removed" },
     ]);
+  });
+
+  describe("the label of a parameter row (#108)", () => {
+    const labelled = (toLabels: [string, string][], fromLabels: [string, string][] = [], toParameters = PARAMS, fromParameters = PARAMS) =>
+      diffAppStackPlans({
+        from: plan(),
+        to: plan(),
+        fromParameters,
+        toParameters,
+        toLabels: new Map(toLabels),
+        fromLabels: new Map(fromLabels),
+      }).parameters;
+
+    it("is the one the version being moved to gives, the key staying the name of the row", () => {
+      expect(labelled([["site_title", "Site title"], ["db_password", "Database password"]], [["site_title", "Old title"]])).toEqual([
+        { key: "db_password", label: "Database password", change: "unchanged" },
+        { key: "site_title", label: "Site title", change: "unchanged" },
+      ]);
+    });
+
+    it("of a row the new version drops comes from the version the application has", () => {
+      const rows = labelled([["db_password", "Database password"]], [["site_title", "Site title"]], [], PARAMS);
+      expect(rows).toContainEqual({ key: "site_title", label: "Site title", change: "removed" });
+      // a label the new version has for a dropped key is not looked at: that key is not in it
+      expect(labelled([["site_title", "New words"]], [["site_title", "Site title"]], [], PARAMS)).toContainEqual({
+        key: "site_title",
+        label: "Site title",
+        change: "removed",
+      });
+    });
+
+    it("is the key when no version names it, and only a parameter's own words ever reach the row", () => {
+      const rows = labelled([["db_password", "Database password"]], [], [{ key: "admin_email", value: "owner@example.test" }]);
+      expect(rows).toContainEqual({ key: "admin_email", label: "admin_email", change: "added" });
+      expect(JSON.stringify(rows)).not.toContain("owner@example.test");
+    });
   });
 
   it("a component added and one removed", () => {

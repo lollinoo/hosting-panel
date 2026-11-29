@@ -137,9 +137,12 @@ const DIFF: AppStackPlanDiffDto = {
     { key: "notes", change: "unchanged" },
     { key: "uploads", change: "removed" },
   ],
-  parameters: [{ key: "title", change: "updated" }],
+  parameters: [{ key: "title", label: "Site title", change: "updated" }],
   newSecrets: [],
-  ingress: [{ componentKey: "web", port: 8080, change: "unchanged" }],
+  ingress: [
+    { componentKey: "web", port: 8080, change: "unchanged" },
+    { componentKey: "web", port: 9000, change: "unchanged" },
+  ],
   downtime: true,
   dataRisk: true,
 };
@@ -419,7 +422,6 @@ describe("upgrade and rollback plan dialog", () => {
     expect(markup).toContain(t.title);
     for (const w of [t.componentsTitle, t.dataTitle, t.settingsTitle, t.addressesTitle, t.change.updated, t.change.added, t.change.removed, t.change.unchanged, t.restarts])
       expect(markup).toContain(w);
-    expect(markup).toContain("web:8080");
     expect(markup).toContain(t.downtime);
     expect(markup).toContain(t.dataRemoved);
     expect(markup).toContain(t.dataWarning);
@@ -427,6 +429,48 @@ describe("upgrade and rollback plan dialog", () => {
     expect(markup).toContain(`for="app-plan-ack"`);
     expect(markup).toContain(m.apps.rollback.ack);
     expect(markup).not.toContain(m.apps.rollback.body);
+  });
+
+  // The rows of one section of the dialog: the <li> texts between its title and the end of its list.
+  const rows = (markup: string, title: string) =>
+    [...(markup.split(`<h3 class="text-sm font-medium">${title}</h3>`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li[^>]*><span class="font-mono">([^<]*)<\/span><div[^>]*>([^<]*)<\/div>/g)].map(
+      (r) => [r[1], r[2]],
+    );
+
+  it.each(locales)("the settings are named by their label, not by the key the template uses for them (#108, %s)", (_l, m) => {
+    const t = m.apps.upgrade;
+    const markup = html(run(openDialog("upgrade", m).d, m, { 0: DIFF }).out);
+    expect(rows(markup, t.settingsTitle)).toEqual([["Site title", t.change.updated]]);
+    expect(markup).not.toMatch(/>title</);
+    // a parameter the key names and no label does: the key is what the diff carries, and what is shown
+    const bare = { ...DIFF, parameters: [{ key: "worker_interval_seconds", label: "worker_interval_seconds", change: "added" as const }] };
+    expect(rows(html(run(openDialog("upgrade", m).d, m, { 0: bare }).out), t.settingsTitle)).toEqual([["worker_interval_seconds", t.change.added]]);
+  });
+
+  it.each(locales)("an address is the component, once, with no port number (#108, %s)", (_l, m) => {
+    const t = m.apps.upgrade;
+    const markup = html(run(openDialog("upgrade", m).d, m, { 0: DIFF }).out);
+    expect(rows(markup, t.addressesTitle)).toEqual([["web", t.change.unchanged]]);
+    expect(markup).not.toMatch(/web:\d/);
+    expect(markup).not.toContain("8080");
+    expect(markup).not.toContain("9000");
+  });
+
+  it.each(locales)("a component whose ports change differently is one address, updated; two components are two addresses, in order (#108, %s)", (_l, m) => {
+    const t = m.apps.upgrade;
+    const mixed = {
+      ...DIFF,
+      ingress: [
+        { componentKey: "admin", port: 8081, change: "added" as const },
+        { componentKey: "admin", port: 8082, change: "added" as const },
+        { componentKey: "web", port: 8080, change: "unchanged" as const },
+        { componentKey: "web", port: 9000, change: "removed" as const },
+      ],
+    };
+    expect(rows(html(run(openDialog("upgrade", m).d, m, { 0: mixed }).out), t.addressesTitle)).toEqual([
+      ["admin", t.change.added],
+      ["web", t.change.updated],
+    ]);
   });
 
   it.each(locales)("a quiet plan: no downtime, nothing removed, no acknowledgement, the data warning stays (%s)", (_l, m) => {

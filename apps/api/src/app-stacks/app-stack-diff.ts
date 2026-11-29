@@ -23,6 +23,10 @@ function componentHashes(plan: ApprovedStackPlan | null): Map<string, string> {
   return new Map(plan === null ? [] : plan.components.map((c) => [c.key, computeAppStackComponentHash(plan, c.key)]));
 }
 
+/** The label of a row: the new version's, the old version's for a row the new one drops, the key when none names it. */
+const labelOf = (key: string, change: Change, from: ReadonlyMap<string, string> | undefined, to: ReadonlyMap<string, string> | undefined): string =>
+  (change === "removed" ? from?.get(key) : to?.get(key)) ?? key;
+
 /** Public values and secret versions as opaque tokens: compared, never returned. */
 function parameterTokens(plan: ApprovedStackPlan | null, entries: readonly AppTemplateParameterEntry[]): Map<string, string> {
   const tokens = new Map(entries.map((e) => [e.key, `value:${JSON.stringify(e.value)}`]));
@@ -44,6 +48,9 @@ export function diffAppStackPlans(input: {
   readonly toParameters: readonly AppTemplateParameterEntry[];
   /** Parameter keys left out of `parameters`: the secrets the customer never sees (ADR-0036). */
   readonly hidden?: ReadonlySet<string>;
+  /** Parameter key to its label in the version being moved from and to: the words a row is shown with. */
+  readonly fromLabels?: ReadonlyMap<string, string>;
+  readonly toLabels?: ReadonlyMap<string, string>;
 }): Pick<AppStackPlanDiffDto, "components" | "volumes" | "parameters" | "ingress" | "downtime" | "dataRisk"> {
   const { from, to } = input;
   const replaced = from === null ? [] : appStackReplacedComponents(from, to);
@@ -64,9 +71,9 @@ export function diffAppStackPlans(input: {
   return {
     components,
     volumes: keyed(volumeKeys(from), volumeKeys(to)),
-    parameters: keyed(parameterTokens(from, input.fromParameters), parameterTokens(to, input.toParameters)).filter(
-      ({ key }) => input.hidden?.has(key) !== true,
-    ),
+    parameters: keyed(parameterTokens(from, input.fromParameters), parameterTokens(to, input.toParameters))
+      .filter(({ key }) => input.hidden?.has(key) !== true)
+      .map(({ key, change }) => ({ key, label: labelOf(key, change, input.fromLabels, input.toLabels), change })),
     ingress,
     downtime: fromRoutes.some((r) => {
       const c = byKey.get(r.componentKey);

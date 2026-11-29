@@ -1,3 +1,4 @@
+import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
@@ -66,6 +67,11 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
   const shown = s.installed ?? { templateVersionNumber: s.templateVersionNumber, revisionNumber: s.revisionNumber };
   // `unknown` only because the components could not be read lately: the stored status is another (issue #106).
   const stale = s.status === "unknown" && !s.outcomeUnknown;
+  // A change is going on: the status says so, or an operation of it is in doubt (it parks the status in `unknown`).
+  const changing = s.outcomeUnknown || (APP_STACK_BUSY_STATUSES as readonly string[]).includes(s.status);
+  // An operation of the application itself is still open (the customer's own, never the platform's): the one rule for
+  // the progress panel and for the text of an unconfirmed outcome. `changing` asks another thing: whether a version is moving.
+  const openOperation = s.activeOperationId;
 
   return (
     <div className="space-y-8">
@@ -78,14 +84,17 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         </div>
         <p className="text-sm text-muted-foreground">{format(d.versionLine, { name: s.templateName, n: shown.templateVersionNumber })}</p>
         {shown.revisionNumber !== null && <p className="text-sm text-muted-foreground">{format(d.releaseLine, { n: shown.revisionNumber })}</p>}
-        {s.installed && s.activeOperationId === null && s.revisionNumber !== null && (
+        {/* Hidden while a change runs (a busy status, or `unknown` with its outcome in doubt), not while a task, a backup or a
+            restore holds an operation: those change no version (issue #205). */}
+        {s.installed && !changing && s.revisionNumber !== null && (
           <p className="text-sm">{format(d.notInstalledLine, { version: s.templateVersionNumber, release: s.revisionNumber })}</p>
         )}
         {/* «To be verified» is an operation in doubt only when the stored status says so; otherwise a reading went stale. */}
         {s.outcomeUnknown ? (
           <Alert variant="warning" role="status">
             <AlertTitle>{m.apps.status.unknown}</AlertTitle>
-            <AlertDescription>{d.unknownBody}</AlertDescription>
+            {/* While an operation is open the panel still checks; once none is, it gave up and the customer is told what to do. */}
+            <AlertDescription>{openOperation !== null ? d.unknownBody : d.unconfirmedBody}</AlertDescription>
           </Alert>
         ) : (
           stale && (
@@ -107,7 +116,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         )}
         <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
       </section>
-      {s.activeOperationId !== null && <AppStackProgress orgId={orgId} operationId={s.activeOperationId} />}
+      {openOperation !== null && <AppStackProgress orgId={orgId} operationId={openOperation} />}
       <Section id="components" title={d.section.components}>
         <AppStackComponents components={s.components} m={m} locale={locale} />
       </Section>
@@ -116,18 +125,20 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       </Section>
       {tasks !== null && tasks.tasks.length > 0 && (
         <Section id="tasks" title={d.section.tasks}>
-          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} />
+          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} canControl={s.can.control} />
         </Section>
       )}
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
-        <AppStackSecrets {...ids} secrets={s.secretParameters} />
+        {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
+            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
+        <AppStackSecrets {...ids} secrets={s.secretParameters} canUpdate={s.can.update} database={s.isDatabase && s.status !== "draft"} />
       </Section>
-      <Section id="links" title={links?.role === "database" ? d.section.connection : d.section.links}>
-        <AppStackLinks {...ids} initial={links} />
+      <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
+        <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
       </Section>
       <Section id="domains" title={d.section.domains}>
-        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} />
+        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} canUpdate={s.can.update} />
       </Section>
       <Section id="data" title={d.section.data}>
         <AppStackData volumes={s.volumes} m={m} />
@@ -141,6 +152,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           actions={s.allowedActions}
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
+          database={s.isDatabase}
         />
       </Section>
       <Section id="resources" title={d.section.resources}>

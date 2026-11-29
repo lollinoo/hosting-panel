@@ -172,7 +172,7 @@ export function AppStackDomainOptions({
                   <Label htmlFor="app-domain-protect">{t.protect}</Label>
                 </div>
                 <p id="app-domain-protect-note" className="text-sm text-muted-foreground">
-                  {t.protectHint}
+                  {t.protectHint} {t.protectSelfCalls}
                 </p>
                 {protect && (
                   <div className="grid gap-3 sm:grid-cols-2">

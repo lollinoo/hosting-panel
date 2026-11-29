@@ -101,7 +101,18 @@ describe("the list of both kinds", () => {
     expect(r[0]![3]).toBe("blog.example.test");
     expect(r[1]![3]).toBe("notes.example.test");
     expect(r[2]![3]).toBe(DASH);
-    expect(r[0]![4]).toBe(`<time dateTime="${NOW}">${new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(NOW))}</time>`);
+    // The server cannot know the reader's zone: it prints UTC and says so, and the browser replaces it after mount.
+    expect(r[0]![4]).toBe(`<time dateTime="${NOW}">Nov 22, 2026, 10:00 AM UTC</time>`);
+  });
+
+  it.each([
+    ["en", en, /\b1 components\b/, "1 component needs attention"],
+    ["it", itMsgs, /\b1 componenti\b/, "1 componente da controllare"],
+  ] as const)("%s: one unhealthy component is counted in the singular, several in the plural (#108)", (_n, m, plural, singular) => {
+    const one = list({ stacks: [stack("stk_u", "Notes board", { unhealthyCount: 1 })] }, m);
+    expect(one).toContain(singular);
+    expect(one).not.toMatch(plural);
+    expect(list({ stacks: [stack("stk_u", "Notes board", { unhealthyCount: 2 })] }, m)).toContain(m.apps.list.unhealthy.replace("{n}", "2"));
   });
 
   it("a stack whose last change was not installed shows the version that runs", () => {
