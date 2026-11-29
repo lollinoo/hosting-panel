@@ -302,6 +302,8 @@ export const AppStackStatusIpcResultSchema = z
     routes: z
       .object({ published: z.boolean(), hostnames: z.array(z.string().min(1).max(253)).max(MAX_APP_STACK_DOMAINS) })
       .strict(),
+    /** A call of the executor is changing this stack now, so what is seen may be half done. Absent from an older answer. */
+    changing: z.boolean().optional(),
   })
   .strict();
 export type AppStackStatusIpcResult = z.infer<typeof AppStackStatusIpcResultSchema>;
