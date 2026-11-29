@@ -1,6 +1,7 @@
 export * from "./limits.js";
 export * from "./issues.js";
 export * from "./text.js";
+export * from "./display-text.js";
 export * from "./url-credentials.js";
 export * from "./images.js";
 export * from "./canonical.js";
