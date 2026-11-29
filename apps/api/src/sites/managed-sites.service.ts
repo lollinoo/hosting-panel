@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
   BackupSiteIdleSchema,
   BUILT_IN_VERSION_BY_MODULE,
@@ -213,6 +213,7 @@ function slugify(name: string): string {
 
 @Injectable()
 export class ManagedSitesService {
+  readonly #logger = new Logger(ManagedSitesService.name);
   readonly #logReads: LogReadGate;
 
   public constructor(
@@ -1062,11 +1063,15 @@ export class ManagedSitesService {
       if (previous) return;
     }
     let answer: unknown;
+    let failure = "unusable_answer";
     try {
       answer = await this.executor.backups({ action: "siteIdle", siteId });
-    } catch {
-      // What the executor said never reaches the caller (ADR 0026 2.3).
+    } catch (err) {
+      // What the executor said never reaches the caller (ADR 0026 2.3), nor the log: only the code or the class of the
+      // failure, so an operator can tell why the delete was refused.
       answer = undefined;
+      const code = (err as { code?: unknown } | null)?.code;
+      failure = typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : (err?.constructor?.name ?? typeof err);
     }
     const idle = BackupSiteIdleSchema.safeParse(answer);
     if (idle.success) {
@@ -1076,6 +1081,7 @@ export class ManagedSitesService {
       }
       throw lockedDelete("A backup task of this site is running. Try again when it has finished.", "backup_running");
     }
+    this.#logger.warn(`Delete of site ${siteId} refused: the idle check failed (${failure})`);
     throw new ControlPlaneError(
       "DOCKER_ENGINE_UNAVAILABLE",
       "The site cannot be deleted right now. Try again in a few minutes.",
