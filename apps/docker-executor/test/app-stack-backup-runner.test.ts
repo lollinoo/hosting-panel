@@ -159,6 +159,8 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     jobRemovalStatus: 204,
     /** What the creation of the job container of that name answers. */
     createStatus: (_name: string): number => 201,
+    /** The next forced deletes of a job container: an error is a request that fails, a number is the answer. */
+    removalFaults: [] as Array<Error | number>,
     volumes: new Map<string, unknown>([
       [volumeName("data"), volumeView("data")],
       [volumeName("db"), volumeView("db")],
@@ -236,7 +238,11 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
       }
       return empty(docker.jobRemovalStatus);
     }
-    if (method === "DELETE" && p.startsWith("/containers/")) return empty(docker.jobRemovalStatus);
+    if (method === "DELETE" && p.startsWith("/containers/")) {
+      const fault = docker.removalFaults.shift();
+      if (fault instanceof Error) throw fault;
+      return empty(fault ?? docker.jobRemovalStatus);
+    }
     const vol = /^\/volumes\/([^/]+)$/.exec(p);
     if (vol && method === "GET") {
       const view = docker.volumes.get(decodeURIComponent(vol[1]!));
@@ -879,6 +885,266 @@ describe("the mark of a restore that wrote nothing (ADR-0038 K5)", () => {
     await ended(later);
     expect(JSON.parse(await readFile(notes(later), "utf8"))).not.toHaveProperty("wroteNothing");
     await expect(later.newRunner().run({ action: "status", jobId: apply })).resolves.not.toHaveProperty("wroteNothing");
+  });
+});
+
+describe("a restore that tries the second copy of the backup (ADR-0038 K5)", () => {
+  const apply = OP(2, "-apply");
+  const SECOND_SNAPSHOT = "e5f6a7b8".repeat(8);
+  const second = { snapshotId: SECOND_SNAPSHOT, target: S3_TARGET } as const;
+  /** The successive containers whose name ends with a key, each with its own behaviour; any other is a good copy step. */
+  const scripted =
+    (script: Record<string, StepBehavior[]>) =>
+    (name: string): StepBehavior => {
+      const key = Object.keys(script).find((k) => name.endsWith(k));
+      return key === undefined ? upStep(name) : (script[key]?.shift() ?? {});
+    };
+  const refused = (exitCode: number): StepBehavior => ({ exitCode });
+  const snapshotOf = (c: Created | undefined): string | undefined => c?.payload.Cmd?.find((a) => a.endsWith(":/data"))?.split(":")[0];
+  const notesDir = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores");
+
+  async function ended(env: Env, extra: Partial<RestoreRequest> = {}) {
+    await env.runner.run(restoreReq(apply, extra));
+    return settled(env.runner, apply);
+  }
+
+  it("restores from the second copy when restic refuses the key of the first, and the first source's containers are gone before it starts", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toEqual({ jobId: apply, state: "succeeded", failure: null, snapshot: null });
+
+    const rs = (key: string): string => `hp_bk_${apply}_rs_${key}`;
+    expect(env.createdNames()).toEqual([rs("data"), rs("data"), rs("db")]);
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    // The first source reads the local repository; the second only the repository of the second destination.
+    expect(env.created[0]?.payload.HostConfig.Mounts).toEqual([
+      { Type: "bind", Source: repoDir(env), Target: `/backup/repository/stacks/${STACK}`, ReadOnly: true },
+    ]);
+    expect(env.created[0]?.payload.HostConfig.NetworkMode).toBe("none");
+    for (const c of env.created.slice(1)) {
+      expect(c.payload.HostConfig.NetworkMode).toBe("hp_backup_net");
+      expect(c.payload.HostConfig.Mounts).toBeUndefined();
+      expect(c.payload.Env?.join(" ")).toContain(`/panel-backups/prod/stacks/${STACK}`);
+      expect(Object.keys(c.secrets).sort()).toEqual(["AWS_SHARED_CREDENTIALS", "RESTIC_PASSWORD"]);
+    }
+    expect(Object.keys(env.created[0]?.secrets ?? {})).toEqual(["RESTIC_PASSWORD"]);
+    // Same name for the same volume: Docker would refuse the second create while the first container still exists.
+    const steps = env.requests
+      .map((r) => /^\/containers\/create\?name=([^&]+)$/.exec(r.path)?.[1] ?? (r.method === "DELETE" ? `delete ${r.path.split("?")[0]?.replace("/containers/id_", "")}` : null))
+      .filter((x): x is string => x !== null);
+    expect(steps).toEqual([rs("data"), `delete ${rs("data")}`, rs("data"), rs("db"), `delete ${rs("data")}`, `delete ${rs("db")}`]);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the first destination holds no repository of the application", async () => {
+    const env = await setup({ steps: upStep });
+    // The safety copy and the second copy are on S3: the local destination has no folder of the application.
+    await copied(env, 2, { target: S3_TARGET });
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded", failure: null });
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.created.every((c) => c.payload.HostConfig.NetworkMode === "hp_backup_net")).toBe(true);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the first destination does not answer the executor's own check", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await expect(ended(env, { target: S3_TARGET, fallback: { snapshotId: SECOND_SNAPSHOT, target: LOCAL_TARGET } })).resolves.toEqual({
+      jobId: apply,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.created[0]?.payload.HostConfig.Mounts).toEqual([
+      { Type: "bind", Source: repoDir(env), Target: `/backup/repository/stacks/${STACK}`, ReadOnly: true },
+    ]);
+    await expectClean(env);
+  });
+
+  it("restores from the second copy when the network of the first destination cannot be set up", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.networkSpy.mockRejectedValueOnce(new Error("the engine refused the network"));
+    await expect(ended(env, { target: S3_TARGET, fallback: { snapshotId: SECOND_SNAPSHOT, target: LOCAL_TARGET } })).resolves.toEqual({
+      jobId: apply,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    // The first source never got as far as a container: only the second one ran.
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.networkSpy).toHaveBeenCalledTimes(1);
+    await expectClean(env);
+  });
+
+  it("never touches the second copy when the first restores", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SNAPSHOT_ID]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    expect(env.networkSpy).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, StepBehavior]>([
+    ["exits 1", { exitCode: 1, stderr: "Fatal: boom" }],
+    ["exits 3", { exitCode: 3 }],
+    ["exits 11", { exitCode: 11 }],
+    ["runs out of time", { exitCode: 124 }],
+  ])("does not try the second copy when restic %s on the first volume: it may have written", async (_label, behavior) => {
+    const env = await setup({ steps: scripted({ _rs_data: [behavior] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toMatchObject({ state: "failed" });
+    expect(status).not.toHaveProperty("wroteNothing");
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    await expectClean(env);
+  });
+
+  it("does not try the second copy when a later volume of the first fails, whatever the code", async () => {
+    const env = await setup({ steps: scripted({ _rs_db: [refused(12)] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(status).not.toHaveProperty("wroteNothing");
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    const refusedCreate = await setup({ steps: upStep });
+    await copied(refusedCreate, 2);
+    refusedCreate.docker.createStatus = (name) => (name.endsWith("_rs_db") ? 404 : 201);
+    const notCreated = await ended(refusedCreate, { fallback: second });
+    expect(notCreated).toMatchObject({ state: "failed", failure: "tool_unavailable" });
+    expect(notCreated).not.toHaveProperty("wroteNothing");
+    expect(refusedCreate.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+  });
+
+  it("does not try the second copy when the engine fails to create the first container: whether it ran is not known", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 500;
+    await expect(ended(env, { fallback: second })).resolves.toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("fails with the mark, and the class of the last source, when both could not be opened", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12), refused(10)] }) });
+    await copied(env, 2);
+    await expect(ended(env, { fallback: second })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "other",
+      snapshot: null,
+      wroteNothing: true,
+    });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT]);
+    await expectClean(env);
+
+    // The second destination is not there at all: the guard refuses it before any container, and that carries the mark too.
+    const absent = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(absent, 2);
+    const elsewhere = { kind: "local", targetId: `bkt_${"cd".repeat(16)}` } as const;
+    await expect(ended(absent, { fallback: { snapshotId: SECOND_SNAPSHOT, target: elsewhere } })).resolves.toMatchObject({
+      state: "failed",
+      failure: "local_target_unmounted",
+      wroteNothing: true,
+    });
+    expect(absent.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    await expect(stat(path.join(absent.root, elsewhere.targetId))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("fails without the mark when the second copy fails where restic may have written", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12), refused(11)] }) });
+    await copied(env, 2);
+    const status = await ended(env, { fallback: second });
+    expect(status).toEqual({ jobId: apply, state: "failed", failure: "repository_locked", snapshot: null });
+    expect(status).not.toHaveProperty("wroteNothing");
+
+    const later = await setup({ steps: scripted({ _rs_data: [refused(12)], _rs_db: [refused(12)] }) });
+    await copied(later, 2);
+    const afterFirstVolume = await ended(later, { fallback: second });
+    expect(afterFirstVolume).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(afterFirstVolume).not.toHaveProperty("wroteNothing");
+    expect(later.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    const unknown = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(unknown, 2);
+    // The engine fails to create the second source's first container: whether it ran is not known.
+    unknown.docker.createStatus = (name) => (unknown.created.length >= 1 && name.endsWith("_rs_data") ? 500 : 201);
+    const notKnown = await ended(unknown, { fallback: second });
+    expect(notKnown).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+  });
+
+  it.each<[string, Error | number]>([
+    ["the request to the engine fails", new Error("engine socket closed")],
+    ["the engine answers 500", 500],
+  ])("does not try the second copy when the clean-up between the two sources left the first container: %s", async (_label, fault) => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(fault);
+    // The container keeps its name, so the second source's container of that name would be refused by the engine.
+    await expect(ended(env, { fallback: second })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    // The end of the job removes it again.
+    const container = `/containers/id_hp_bk_${apply}_rs_data`;
+    expect(env.requests.filter((r) => r.method === "DELETE").map((r) => r.path.split("?")[0])).toEqual([container, container]);
+    await expectClean(env);
+  });
+
+  it("goes on to the second copy when the container of the first is already gone", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(404);
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    await expectClean(env);
+  });
+
+  it("keeps one note and one status for the job, with the mark only when every source tried carries it", async () => {
+    const noteOf = async (env: Env): Promise<Record<string, unknown>> => {
+      expect(await readdir(notesDir(env))).toEqual([`${apply}.json`]);
+      return JSON.parse(await readFile(path.join(notesDir(env), `${apply}.json`), "utf8")) as Record<string, unknown>;
+    };
+    const good = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(good, 2);
+    await ended(good, { fallback: second });
+    expect(await noteOf(good)).toMatchObject({ jobId: apply, state: "succeeded", failure: null });
+    expect(await noteOf(good)).not.toHaveProperty("wroteNothing");
+    await expect(good.newRunner().run({ action: "status", jobId: apply })).resolves.toEqual({ jobId: apply, state: "succeeded", failure: null, snapshot: null });
+
+    const both = await setup({ steps: scripted({ _rs_data: [refused(12), refused(12)] }) });
+    await copied(both, 2);
+    await ended(both, { fallback: second });
+    expect(await noteOf(both)).toMatchObject({ state: "failed", failure: "wrong_key", wroteNothing: true });
+
+    const last = await setup({ steps: scripted({ _rs_data: [refused(12), { exitCode: 1, stderr: "Fatal: boom" }] }) });
+    await copied(last, 2);
+    await ended(last, { fallback: second });
+    expect(await noteOf(last)).toMatchObject({ state: "failed" });
+    expect(await noteOf(last)).not.toHaveProperty("wroteNothing");
+  });
+
+  it("holds the lane and the safety copy rule for both sources: a request sent twice answers the job it started", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    await env.runner.run(restoreReq(apply, { fallback: second }));
+    await env.runner.run(restoreReq(apply, { fallback: second }));
+    await expect(settled(env.runner, apply)).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_data`, `hp_bk_${apply}_rs_db`]);
+
+    // No safety copy, no restore, whatever the second source.
+    const none = await setup({ steps: upStep });
+    await expect(none.runner.run(restoreReq(OP(8, "-apply"), { fallback: second }))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(none.created).toEqual([]);
   });
 });
 

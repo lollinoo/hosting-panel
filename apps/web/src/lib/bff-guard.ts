@@ -1,5 +1,6 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { bffErrorResponse } from "./bff-response";
+import { CSRF_STALE_REASON } from "./csrf-stale";
 import type { SessionData } from "./session";
 import type { NextResponse } from "next/server";
 
@@ -64,8 +65,12 @@ export function validateOrigin(
     const forwardedHost = req.headers.get("x-forwarded-host");
     const host = req.headers.get("host");
     // An Origin that is no URL ("null" from a sandboxed frame) gives undefined, which matches no header.
-    const originHost = URL.parse(origin)?.host;
-    if (originHost !== host && originHost !== forwardedHost) {
+    const originUrl = URL.parse(origin);
+    // The scheme is the request's own (Next reads it from X-Forwarded-Proto): a page served over plain http is not the panel's.
+    if (
+      originUrl?.protocol !== new URL(req.url).protocol ||
+      (originUrl.host !== host && originUrl.host !== forwardedHost)
+    ) {
       return bffErrorResponse(
         "PERMISSION_DENIED",
         "Origine della richiesta non consentita",
@@ -103,11 +108,12 @@ export function validateCsrfAndOrigin(
   }
 
   if (!timingSafeCompare(csrfHeader, session.csrfToken)) {
-    return bffErrorResponse(
-      "PERMISSION_DENIED",
-      "Token CSRF non valido o non corrispondente",
-      403
-    );
+    // A page keeps the token it was rendered with: after a new sign-in it is the session's no more. Only a
+    // caller that has passed the session and the origin checks gets to know the token is the stale one.
+    const message = "Token CSRF non valido o non corrispondente";
+    return bffErrorResponse("PERMISSION_DENIED", message, 403, [
+      { field: "X-CSRF-Token", message, reason: CSRF_STALE_REASON },
+    ]);
   }
 
   return null;

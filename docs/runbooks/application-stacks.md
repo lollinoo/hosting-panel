@@ -762,7 +762,14 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored.
+   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
+   destination did not answer the executor's own check, or restic refused its key or found no repository on the first
+   volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
+   the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
+   disabled or archived, so what lets the other copy be used is that the first one fails to open. When the first
+   destination is down and the other copy is not enough, restore again once the first destination answers again: a new
+   restore reads the first copy again, since a failed restore does not change the status of a copy.
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest
@@ -848,7 +855,10 @@ approval.
    every version of that template, publishes another major version as a template of its own and, where the image
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
-   presses **Collega**; the page of either side has **Scollega**. Both need `app.update`. A link joins two
+   presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
+   the link, and the list offers only the databases the person may read and update (the ones they may read, for a
+   person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
+   refused with its reason), at most 50 of the first 500 of the customer's databases by name. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
@@ -1001,10 +1011,16 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     action that creates the component's container (install, **Reinstalla**, upgrade, rollback) fails with a generic
     reason, and the executor logs one line with `"event":"app_stack_env_mark_refused"`, the application and the
     component, never a value (`journalctl -u hp-docker-executor`); the customer replaces one of the two private
-    values, then presses **Reinstalla**. A revision or a private value saved before this rule that holds such text is
-    refused after the update: the application's page answers an error and a start is refused. Applications were first
-    switched on in release 0.10.0, so none is expected. If one exists, correct the value (the customer replaces a
-    private value from the application's page), or stop the application or delete it (procedure 3).
+    values, then presses **Reinstalla**. A setting saved before this rule that holds such text leaves a stored plan that
+    holds it in an environment value. That application still opens: its page and its health show, and so does the
+    preview of a deploy (the page prints no environment value, only the setting as the customer typed it, so the
+    customer sees which value to replace). What runs it stays shut: **Avvia** and **Riavvia** fail with
+    `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
+    setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
+    it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
+    start works again once it is the current one. A private value saved before this rule that holds such text is
+    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2
 

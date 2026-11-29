@@ -17,6 +17,7 @@ import { GET as getLogs } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId
 import { SITE_TABS } from "@/components/customer/site-tabs";
 import { DeleteSiteForm } from "@/components/customer/delete-site-dialog";
 import { Dialog } from "@/components/ui/dialog";
+import { deleteErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter, showSetupProgress } from "@/lib/site-setup";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -101,10 +102,43 @@ describe("site management UI", () => {
     }
   });
 
+  it("a delete that something still holds says what it waits for, in both languages (#221)", () => {
+    expect(deleteErrorMessage(en, "RESOURCE_LOCKED", "restore_settling")).toBe(
+      "A restore of this site is still finishing. Try again in a few minutes.",
+    );
+    expect(deleteErrorMessage(en, "RESOURCE_LOCKED", "backup_running")).toBe(
+      "A backup task of this site is running. Try again when it has finished.",
+    );
+    expect(deleteErrorMessage(itMsgs, "RESOURCE_LOCKED", "restore_settling")).toBe(itMsgs.site.delete.restoreSettling);
+    expect(deleteErrorMessage(itMsgs, "RESOURCE_LOCKED", "backup_running")).toBe(itMsgs.site.delete.backupRunning);
+    expect(itMsgs.site.delete.restoreSettling).not.toBe(en.site.delete.restoreSettling);
+    expect(itMsgs.site.delete.backupRunning).not.toBe(en.site.delete.backupRunning);
+  });
+
+  it("a delete the panel could not check says nothing was deleted, not the generic error (#221)", () => {
+    expect(deleteErrorMessage(en, "DOCKER_ENGINE_UNAVAILABLE")).toBe(en.site.delete.unavailable);
+    expect(deleteErrorMessage(itMsgs, "DOCKER_ENGINE_UNAVAILABLE")).toBe(itMsgs.site.delete.unavailable);
+    expect(en.site.delete.unavailable).toBe(
+      "The panel cannot check right now whether a backup task of this site is running, so the site was not deleted. Try again in a few minutes.",
+    );
+    expect(itMsgs.site.delete.unavailable).not.toBe(en.site.delete.unavailable);
+    for (const m of [en, itMsgs]) expect(deleteErrorMessage(m, "DOCKER_ENGINE_UNAVAILABLE")).not.toBe(m.errors.generic);
+  });
+
+  it("a delete refusal without one of those reasons keeps the text of its code", () => {
+    for (const m of [en, itMsgs]) {
+      expect(deleteErrorMessage(m, "RESOURCE_LOCKED")).toBe(m.errors.RESOURCE_LOCKED);
+      expect(deleteErrorMessage(m, "RESOURCE_LOCKED", "something_else")).toBe(m.errors.RESOURCE_LOCKED);
+      // The reasons belong to a 409 only: any other code keeps its own text.
+      expect(deleteErrorMessage(m, "VALIDATION_ERROR", "restore_settling")).toBe(m.errors.VALIDATION_ERROR);
+      expect(deleteErrorMessage(m, "NOT_A_CODE")).toBe(m.errors.generic);
+    }
+  });
+
   it("new copy has no infrastructure vocabulary", () => {
     const banned = /\b(container|image|docker|volume|network|revision|service|template|mariadb|job|organization|organizzazione|servizio)\b/i;
     for (const m of [en, itMsgs]) {
-      expect(JSON.stringify([m.site.manage, m.site.logs, m.site.tabs])).not.toMatch(banned);
+      expect(JSON.stringify([m.site.manage, m.site.logs, m.site.tabs, m.site.delete])).not.toMatch(banned);
     }
   });
 });

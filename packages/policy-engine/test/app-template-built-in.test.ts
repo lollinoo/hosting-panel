@@ -23,7 +23,7 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppTemplateSpecHash, verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { compileAppStackPlan } from "../src/app-template-compile.js";
+import { compileAppStackPlan, previewAppTemplateSource } from "../src/app-template-compile.js";
 import { validateAppTemplateSource } from "../src/app-template-validation.js";
 
 const seed = (slug: string): AppBuiltInTemplate => {
@@ -81,6 +81,15 @@ describe("the built-in application templates", () => {
   it.each(EVERY_VERSION)("%s holds no credentials in an address, so the rule of an address cannot lock it", (_version, source) => {
     expect(appStackUrlCredentials(source)).toBeNull();
     expect(validateAppTemplateSource(source).ok).toBe(true);
+  });
+
+  // Issue #168: publishing a version (turning a template on, or making a version its default) compiles it with every
+  // default and holds the plan to the size cap of a plan, as validate does. A seed version it refuses could not be
+  // offered again after it was switched off.
+  it.each(EVERY_VERSION)("%s passes the check a publish makes: the plan with every default is within the cap", (_version, source) => {
+    const checked = previewAppTemplateSource(source);
+    expect(checked.ok ? [] : checked.errors).toEqual([]);
+    expect(checked.ok).toBe(true);
   });
 
   it.each(FIRST_FORMAT.map((t) => [t.slug, t] as const))("%s validates with the default allowlist only", (_slug, t) => {

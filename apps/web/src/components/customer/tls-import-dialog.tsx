@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { CSRF_STALE_CODE } from "@/lib/csrf-stale";
 import { keyedSend } from "@/lib/keyed-send";
 import { expiryText, tlsErrorText } from "@/lib/tls-view";
 
@@ -52,6 +53,12 @@ export interface ImportStepModel {
   /** Zero the pasted texts: after success, and after a refusal (a transient failure keeps them for the replay). */
   clearPem: boolean;
   error: { code: string; reason?: string } | null;
+}
+
+/** What the person reads for a refusal of the import, review and delete calls. */
+export function importErrorText(m: Messages, code: string, reason?: string): string {
+  if (code === CSRF_STALE_CODE) return m.errors.csrfStale;
+  return tlsErrorText(m, code, reason ? [{ reason }] : []) ?? m.errors.generic;
 }
 
 /** Where the wizard goes after the import call. `keyKept`: keyedSend kept the Idempotency-Key (5xx or lost reply). */
@@ -444,7 +451,7 @@ export function TlsImportDialog({
   }
 
   function fail(code: string, reason?: string) {
-    setError(tlsErrorText(m, code, reason ? [{ reason }] : []) ?? m.errors.generic);
+    setError(importErrorText(m, code, reason));
   }
 
   function edit(change: () => void) {

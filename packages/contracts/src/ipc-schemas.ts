@@ -962,6 +962,14 @@ const BackupStackVolumeKeysSchema = z
   .max(APP_TEMPLATE_LIMITS.volumes)
   .refine((keys) => new Set(keys).size === keys.length, { message: "Each volume once." });
 
+/** A copy of an application the executor may restore from: a snapshot and the destination that holds it. */
+const AppStackRestoreSourceSchema = z
+  .object({
+    snapshotId: BackupSnapshotIdSchema,
+    target: BackupDispatchTargetSchema,
+  })
+  .strict();
+
 export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -1060,6 +1068,13 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       siteType: SiteTypeKeySchema.optional(),
     })
     .strict(),
+  // Read-only: does anything hold the site, so the API can refuse a delete before it drops the databases (#221).
+  z
+    .object({
+      action: z.literal("siteIdle"),
+      siteId: BackupPathIdSchema,
+    })
+    .strict(),
   // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
   z
     .object({
@@ -1080,6 +1095,9 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       volumeKeys: BackupStackVolumeKeysSchema,
       target: BackupDispatchTargetSchema,
       snapshotId: BackupSnapshotIdSchema,
+      // The next copy of the same backup, on another destination. The same job tries it, once, only when the first
+      // could not be opened and nothing was written (ADR-0038 K5).
+      fallback: AppStackRestoreSourceSchema.optional(),
     })
     .strict(),
   z
@@ -1164,6 +1182,12 @@ export const BackupSiteStateSchema = z
   .strict();
 export type BackupSiteState = z.infer<typeof BackupSiteStateSchema>;
 
+/** What holds a site, nothing else: a job on its lane ("job"), or a restore note that has not ended ("restore"). */
+export const BackupSiteIdleSchema = z
+  .object({ busy: z.enum(["job", "restore"]).nullable() })
+  .strict();
+export type BackupSiteIdle = z.infer<typeof BackupSiteIdleSchema>;
+
 export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
@@ -1180,6 +1204,7 @@ export const BACKUPS_RESULT_SCHEMAS = {
   settle: BackupJobStatusSchema,
   panelStart: BackupJobStatusSchema,
   siteState: BackupSiteStateSchema,
+  siteIdle: BackupSiteIdleSchema,
   stackStart: BackupJobStatusSchema,
   stackRestore: BackupJobStatusSchema,
   stackForget: BackupJobStatusSchema,

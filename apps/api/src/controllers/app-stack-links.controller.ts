@@ -3,13 +3,14 @@ import { AppStackActionInputSchema, CreateAppStackLinkInputSchema, type AppStack
 import type { AppStackRow } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
 import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
-import { AppStackLinksService } from "../app-stacks/app-stack-links.service.js";
+import { AppStackLinksService, type MayOnApplication } from "../app-stacks/app-stack-links.service.js";
 import { AppStacksService, type AppStackRequestContext } from "../app-stacks/app-stacks.service.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 
 /**
  * Private links between a database and an application of the same customer (ADR-0039). Synchronous like the web
- * addresses: no Idempotency-Key, no operation. A link is created from the application; either side can remove it.
+ * addresses: no Idempotency-Key, no operation. A link is created from the application; either side can remove it, and
+ * the caller needs `app.update` on both.
  * Order: authentication → organisation permission → capability gate → stack lookup (foreign or missing: 404) → body.
  */
 @Controller("v1/organizations/:orgId/app-stacks/:stackId/links")
@@ -27,8 +28,8 @@ export class AppStackLinksController {
     @Param("orgId") orgId: string,
     @Param("stackId") stackId: string,
   ): Promise<{ data: AppStackLinksDto }> {
-    const { stack } = await this.#require(req, orgId, stackId, "app.read");
-    return { data: await this.links.list(stack) };
+    const { auth, stack } = await this.#require(req, orgId, stackId, "app.read");
+    return { data: await this.links.list(stack, this.#may(auth, orgId)) };
   }
 
   @Post()
@@ -53,7 +54,7 @@ export class AppStackLinksController {
         resource: { id: database.id, organizationId: orgId },
       });
     }
-    return { data: await this.links.create(this.#context(auth, req, orgId), stack, input) };
+    return { data: await this.links.create(this.#context(auth, req, orgId), stack, input, this.#may(auth, orgId)) };
   }
 
   @Delete(":linkId")
@@ -66,7 +67,24 @@ export class AppStackLinksController {
   ): Promise<{ data: AppStackLinksDto }> {
     const { auth, stack } = await this.#require(req, orgId, stackId, "app.update");
     AppStackActionInputSchema.parse(raw ?? {});
-    return { data: await this.links.remove(this.#context(auth, req, orgId), stack, linkId) };
+    // The link joins two applications and the other one decides too, as the database does for a create; it is asked before
+    // anything is marked. No such link, one already being removed or one whose other application is deleted is not asked.
+    return {
+      data: await this.links.remove(this.#context(auth, req, orgId), stack, linkId, this.#may(auth, orgId), async (other) => {
+        await this.authz.requireOrgPermission(auth, req, {
+          organizationId: orgId,
+          permission: "app.update",
+          targetType: "app_stack",
+          targetId: other,
+          resource: { id: other, organizationId: orgId },
+        });
+      }),
+    };
+  }
+
+  #may(auth: AuthenticatedRequestContext, orgId: string): MayOnApplication {
+    // A grant or a denial given on the application counts, as it does on the routes that name it.
+    return (permission, stackId) => this.authz.allowsOrgPermission(auth, orgId, permission, { id: stackId, organizationId: orgId });
   }
 
   async #require(

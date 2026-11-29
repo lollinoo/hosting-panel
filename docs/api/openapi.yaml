@@ -2305,6 +2305,14 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            Something still holds the site (`RESOURCE_LOCKED`). `details[0].reason: restore_settling` is a restore of
+            the site that has not ended; `details[0].reason: backup_running` is a backup or restore job running on it.
+            Nothing is queued or dropped; try again later. Another operation active on the site is a `RESOURCE_LOCKED`
+            without a reason.
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The executor did not answer whether the site is held (`DOCKER_ENGINE_UNAVAILABLE`); nothing is queued
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/managed-sites/{siteId}/actions:
@@ -4607,6 +4615,14 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            Something still holds the site (`RESOURCE_LOCKED`). `details[0].reason: restore_settling` is a restore of
+            the site that has not ended; `details[0].reason: backup_running` is a backup or restore job running on it.
+            Nothing is queued or dropped; try again later. Another operation active on the site is a `RESOURCE_LOCKED`
+            without a reason.
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The executor did not answer whether the site is held (`DOCKER_ENGINE_UNAVAILABLE`); nothing is queued
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}/owner:
@@ -6009,7 +6025,11 @@ paths:
       description: >-
         A new revision is built only when the settings or the plan changed (a rotated secret changes the plan);
         otherwise the current revision is deployed again. A required secret that is not set is refused
-        (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). Returns 422 NOT_SUPPORTED (reason
+        (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). A stored setting that holds the mark of a
+        platform feature (`HP_TERMINAL_SESSION=` or `HP_TASK_RUN=`, stored before the rule that refuses it) does not
+        stop the application from opening; a deploy that keeps it is refused (`details[0].field: parameters.<key>`,
+        `details[0].reason: STACK_PARAMETER_INVALID`) and a deploy that gives that setting a new value replaces it.
+        Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -6261,7 +6281,9 @@ paths:
       description: >-
         Send the `planHash` of the preview (`POST .../plan` with the same `revisionId`); a plan that changed since is
         refused (`details[0].reason: plan_changed`). Other refusals on `revisionId` are `unknown_revision`,
-        `already_current`, `STACK_IMAGE_NOT_ALLOWED` (software no longer allowed) and `STACK_TEMPLATE_INVALID` (its
+        `already_current`, `STACK_IMAGE_NOT_ALLOWED` (software no longer allowed), `revision_unusable` (the revision
+        holds the mark of a platform feature in a value, which a setting stored before that rule may do: it can still be
+        shown, and a deploy with a new value replaces it, but it cannot be restored) and `STACK_TEMPLATE_INVALID` (its
         template version no longer passes today's checks); a web address whose entry point that revision lacks is
         refused with `domain_target_removed`, and a path of a web address whose entry point it lacks with
         `path_target_removed`; when every such address is one being removed, with 409 `RESOURCE_LOCKED`,
@@ -6908,9 +6930,12 @@ paths:
       description: >-
         For a database (an application whose template has category `database`): where a connected application
         reaches it, and the applications connected to it. For any other application: the databases it is connected
-        to, and the customer's databases it can still be connected to. Nothing here is reserved: the address works
-        only from a connected application, and no password is ever part of a link. Returns 422 NOT_SUPPORTED (reason
-        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        to, and the customer's databases it can still be connected to that the caller may read and update (those the
+        caller may read, when the caller may not update the application itself, as for a suspended customer: a connect
+        is then refused with its own reason). At most 50 are offered, from the first 500 of the customer's databases
+        by name. Nothing here is reserved: the address works only from a connected application, and no password is
+        ever part of a link. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -6986,11 +7011,14 @@ paths:
     delete:
       tags: [App Stacks]
       operationId: removeAppStackLink
-      summary: Disconnect an application from a database (app.update; audited as app.stack.link.remove)
+      summary: Disconnect an application from a database (app.update on both; audited as app.stack.link.remove)
       description: >-
-        `stackId` is either side of the link. The link is listed as `removing` until the database is detached from the
-        private network of the application, then it is gone; nothing is restarted. No Idempotency-Key. Returns 422
-        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        `stackId` is either side of the link, and the caller needs `app.update` on both applications: a denial on
+        the other one is a 403 and nothing is marked, except for a link that is already `removing` and a link whose
+        other application is deleted, which are not asked about and answer 200 as before. The link is listed as
+        `removing` until the database is detached from the private network of the application, then it is gone;
+        nothing is restarted. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
+        the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"
