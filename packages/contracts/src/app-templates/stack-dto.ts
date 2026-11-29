@@ -261,7 +261,9 @@ export const AppStackPlanDiffDtoSchema = z.object({
   newRevision: z.boolean(), // false: deploy would redeploy the desired revision as is
   components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean() })),
   volumes: z.array(z.object({ key: AppStackKeySchema, change: Change })), // "removed" = no longer mounted, data kept
-  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, change: Change })), // names only, secrets included (not the ones the customer never sees)
+  // names only, secrets included (not the ones the customer never sees). `label` is the parameter's own label from the
+  // version being moved to (from the version the application has, for a removed one), the key when none names it.
+  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string(), change: Change })),
   // upgrade: the required private values the customer types that the new version brings and the application has none
   // of; the upgrade must carry them. Empty for a deploy and a rollback.
   newSecrets: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string() })),

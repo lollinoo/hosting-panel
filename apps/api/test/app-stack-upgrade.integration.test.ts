@@ -134,7 +134,7 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
         { key: "worker", change: "updated", restart: true },
       ],
       volumes: [{ key: "data", change: "unchanged" }],
-      parameters: [{ key: "worker_interval_seconds", change: "updated" }],
+      parameters: [{ key: "worker_interval_seconds", label: "Intervallo del lavoro (secondi)", change: "updated" }],
       ingress: [],
       downtime: false,
       dataRisk: true,
@@ -176,7 +176,7 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
         { key: "storage", change: "unchanged", restart: false },
         { key: "worker", change: "updated", restart: true },
       ],
-      parameters: [{ key: "worker_interval_seconds", change: "updated" }],
+      parameters: [{ key: "worker_interval_seconds", label: "Intervallo del lavoro (secondi)", change: "updated" }],
       dataRisk: true,
     });
     const rolled = await queue(stackId, "rollback", { revisionId: rev1!.id, planHash: back.body.data.planHash });
@@ -199,6 +199,26 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
     expect(await h.dbClient.db.select().from(appStackVolumes).where(eq(appStackVolumes.stackId, stackId))).toEqual(
       volumeRows.map((row) => ({ ...row, updatedAt: expect.any(Date) as Date })),
     );
+  });
+
+  it("plan words each parameter row with the label of the version moved to, of the version it has for a parameter that goes (#108)", async () => {
+    const OLD = "Intervallo del lavoro (secondi)";
+    const { templateId, versionId: v1 } = await h.publish(STORAGE_SOURCE);
+    const stackId = await create({ templateVersionId: v1, name: "labels", deploy: true, parameters: [{ key: "worker_interval_seconds", value: 15 }] });
+    await runUntilRunning(stackId);
+    // v2 words the parameter differently; v3 no longer has it (the interval is fixed in its command).
+    const relabelled = STORAGE_SOURCE.replace(OLD, "Worker interval (seconds)");
+    const dropped = STORAGE_SOURCE.replace(/x-hp-parameters:\n(?: {2}- key: worker_interval_seconds\n| {4}[^\n]*\n)+/, "").replace("${worker_interval_seconds}", "30");
+    expect(dropped).not.toContain("worker_interval_seconds");
+    // Only the default version can be moved to: publish and review one, then the other.
+    const v2 = await addVersion(templateId, relabelled, true);
+    const toV2 = await plan(stackId, { templateVersionId: v2, parameters: [{ key: "worker_interval_seconds", value: 20 }] });
+    expect(toV2.status, toV2.raw).toBe(200);
+    expect(toV2.body.data.parameters).toEqual([{ key: "worker_interval_seconds", label: "Worker interval (seconds)", change: "updated" }]);
+    const v3 = await addVersion(templateId, dropped, true);
+    const toV3 = await plan(stackId, { templateVersionId: v3, parameters: [] });
+    expect(toV3.status, toV3.raw).toBe(200);
+    expect(toV3.body.data.parameters).toEqual([{ key: "worker_interval_seconds", label: OLD, change: "removed" }]);
   });
 
   it("plan names a secret without its value, refuses a missing required one and changes nothing; a foreign stack is 404", async () => {
@@ -228,7 +248,7 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
         { key: "cache", change: "added", restart: false },
       ],
       volumes: [{ key: "data", change: "added" }],
-      parameters: [{ key: "app_secret", change: "added" }],
+      parameters: [{ key: "app_secret", label: "Application secret", change: "added" }],
       ingress: [{ componentKey: "app", port: 8080, change: "added" }],
       downtime: false,
       dataRisk: false,

@@ -513,6 +513,7 @@ export class AppStacksService {
         ...appTemplateHiddenSecretKeys(this.#displaySpec(version).parameters),
       ]),
     );
+    const labels = (version: AppTemplateVersionRow) => new Map(this.#displaySpec(version).parameters.map((p) => [p.key, p.label]));
     return {
       planHash: candidate.plan.planHash,
       fromRevisionId: desired?.revision.id ?? null,
@@ -526,6 +527,8 @@ export class AppStacksService {
         fromParameters: desired?.revision.parameters ?? [],
         toParameters: candidate.entries,
         hidden,
+        fromLabels: fromVersion ? labels(fromVersion) : undefined,
+        toLabels: labels(candidate.version),
       }),
       newSecrets: (candidate.ask ?? []).map(({ key, label }) => ({ key, label })),
     };

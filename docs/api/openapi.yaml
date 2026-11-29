@@ -15518,13 +15518,18 @@ components:
                 $ref: "#/components/schemas/AppStackDiffChange"
         parameters:
           type: array
-          description: Names only, secrets included; never a value
+          description: >-
+            Names only, secrets included; never a value, a default or a generated one. `label` is the
+            parameter's label in the version the application moves to (in the version it has now, for a
+            parameter the new version drops), the key when no version names it
           items:
             type: object
-            required: [key, change]
+            required: [key, label, change]
             properties:
               key:
                 $ref: "#/components/schemas/AppTemplateParameterKey"
+              label:
+                type: string
               change:
                 $ref: "#/components/schemas/AppStackDiffChange"
         newSecrets:

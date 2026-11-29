@@ -377,7 +377,7 @@ const DIFF: AppStackPlanDiffDto = {
     { key: "cache", change: "added", restart: false },
   ],
   volumes: [{ key: "notes", change: "removed" }],
-  parameters: [{ key: "SITE_TITLE", change: "unchanged" }],
+  parameters: [{ key: "SITE_TITLE", label: "Site title", change: "unchanged" }],
   newSecrets: [],
   ingress: [{ componentKey: "web", port: 8080, change: "unchanged" }],
   downtime: true,

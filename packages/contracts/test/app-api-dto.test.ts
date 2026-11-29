@@ -188,7 +188,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
       planHash: HASH, fromRevisionId: "astr_1", fromVersionNumber: 1, toTemplateVersionId: "atv_demo_2", toVersionNumber: 2, newRevision: true,
       components: [{ key: "app", change: "updated", restart: true }],
       volumes: [{ key: "data", change: "unchanged" }],
-      parameters: [{ key: "app_secret", change: "updated" }],
+      parameters: [{ key: "app_secret", label: "Application secret", change: "updated" }],
       newSecrets: [{ key: "app_secret", label: "Application secret" }],
       ingress: [{ componentKey: "app", port: 8080, change: "unchanged" }],
       downtime: true, dataRisk: false,
@@ -214,6 +214,13 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     const parsed = schema.parse(sample);
     expect(findForbiddenPublicDtoKeys(parsed)).toEqual([]);
     expect(findPlaintextSecretKeys(parsed)).toEqual([]);
+  });
+
+  it("a parameter row of a plan diff names the parameter in words: a row with no label does not parse (#108)", () => {
+    const diff = SAMPLES.find(([name]) => name === "plan diff")![2] as { parameters: Record<string, unknown>[] };
+    expect(AppStackPlanDiffDtoSchema.safeParse(diff).success).toBe(true);
+    const bare = { ...diff, parameters: diff.parameters.map(({ label: _label, ...row }) => row) };
+    expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
   });
 
   it("the §5.3 key list has no forbidden key", () => {
