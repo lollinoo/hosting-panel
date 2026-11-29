@@ -285,13 +285,20 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
 3. **Downgrade chosen by the operator** (`hp-update --version <older> --allow-downgrade`): `hp-update` refuses with **exit
    code 8** when the target release does not list the feature in its `RELEASE.json` (`features`: `manual-tls`,
    `backup-targets`, `site-templates`) and the database already uses it: a domain with `cert_mode = 'manual'`, a backup
-   destination that is not the legacy S3 one and not archived, or a site whose `template_version_id` is neither empty nor the
+   destination that is not the legacy S3 one and is not archived, or is archived but still holds a copy that can be restored
+   (a site, panel or application backup copy with status `succeeded`; copies that are `missing`, `failed`, `running` or
+   `unknown` do not count), or a site whose `template_version_id` is neither empty nor the
    built-in WordPress version `stv_wordpress_1` (ADR 0033: a site on a custom template or on a newer version of the built-in
    one; sites created before migration 0024 and sites on built-in version 1 do not count). A `psql` error also counts as a
    refusal (fail closed). To go back without forcing: return the domains to Let's Encrypt, archive the non-legacy
-   destinations (archived destinations keep their copies on disk) and delete those sites or re-create them on built-in
-   WordPress version 1 (a site can only move to a newer version of its own template, never to another template or back);
-   or keep the current release. To go ahead knowingly:
+   destinations and delete those sites or re-create them on built-in WordPress version 1 (a site can only move to a newer
+   version of its own template, never to another template or back); or keep the current release. Archiving is enough only
+   for a destination that holds no copy that can be restored. An archived destination that still holds one keeps blocking,
+   because the older release cannot reach that copy and the panel has no action that removes the backups of an archived
+   destination: they leave with the nightly clean-up when their retention period is over (a site that still exists keeps
+   its newest good copies whatever their age), and the destination itself can be deleted only once no copy of any status is left. So either wait
+   for that, keep the current release, or go ahead knowingly, accepting that the copies on that destination stay
+   unreachable for the older release until you upgrade again:
    ```bash
    sudo hp-update --version <older> --allow-downgrade --allow-feature-loss
    ```
