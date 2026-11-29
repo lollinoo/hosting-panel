@@ -235,8 +235,8 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         const code = r.data?.error?.code;
         // A 4xx here is about the session, the access or the pace, not the create: its own sentence when the panel has one.
         const own = code && !UNKNOWN_CODES.has(code) && renewKeyAfter(r.status) ? appStackRefusalText(m, code, r.data?.error?.details?.[0]?.reason) : null;
-        // A stale token says to reload, and the warning goes with it: the attempt before may have created the application.
-        const shown = code === CSRF_STALE_CODE && own ? `${own} ${t.createUnknown}` : own;
+        // A stale token says to reload, which drops the kept key: «trying again from this page is safe» no longer holds, the list is where to look.
+        const shown = code === CSRF_STALE_CODE && own ? t.createStaleUnknown : own;
         // Signed out, every Retry here is refused: the list, after signing in again, is where to look.
         setError(r.status === 401 ? t.createSignedOut : shown && shown !== m.errors.generic ? shown : t.createUnknown);
         setBusy(false);

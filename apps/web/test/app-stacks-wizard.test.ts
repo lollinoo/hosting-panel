@@ -898,8 +898,8 @@ describe("AppWizard when the create's outcome is unknown", () => {
   it.each<[string, Answer, string]>([
     ["a role taken away (403)", refusal(403, "PERMISSION_DENIED"), en.errors.PERMISSION_DENIED],
     // A new sign-in in another tab leaves this page with a token of no use: the guard says so, and the page says to reload.
-    // The reload sentence first, then the unknown one: the earlier attempt may have created the application, and the warning stays.
-    ["a token left over from an earlier sign-in (403)", staleToken, `${RELOAD.en} ${t.createUnknown}`],
+    // Reloading drops the kept key, so «trying again from this page is safe» no longer holds: its own sentence says to reload and look at the list.
+    ["a token left over from an earlier sign-in (403)", staleToken, t.createStaleUnknown],
     // Signed out, every Retry here is refused: the sentence says to sign in again and look at the list.
     ["the session ended (401)", refusal(401, "UNAUTHENTICATED"), t.createSignedOut],
     ["a 401 whose body is not JSON", notJson(401), t.createSignedOut],
@@ -950,9 +950,9 @@ describe("AppWizard when the create's outcome is unknown", () => {
   });
 
   it.each([
-    ["en", en],
-    ["it", itMsgs],
-  ] as const)("a Retry of an unknown create that meets a token left over from an earlier sign-in says to reload, then that the panel does not know whether the application exists (issue #180, %s)", async (l, m) => {
+    ["en", en, "Trying again from this page is safe"],
+    ["it", itMsgs, "Riprovare da questa pagina è sicuro"],
+  ] as const)("a Retry of an unknown create that meets a token left over from an earlier sign-in says to reload and look at the list, not that trying again here is safe (issue #180, %s)", async (_l, m, safe) => {
     const keys = { current: {} as Record<string, string> };
     answer({ [BASE]: ["network", staleToken] });
     const first = wizard(ready, { 0: secretsRef({ admin_password: PLANTED }), 1: keys }, ENTRY, m);
@@ -961,8 +961,9 @@ describe("AppWizard when the create's outcome is unknown", () => {
     const again = wizard({ ...ready, 0: "install", 6: m.apps.wizard.createUnknown, 10: kept }, { 1: keys }, ENTRY, m);
     await click(again.tree, m.apps.wizard.retry);
     const shown = again.sets.filter(([k, v]) => k === 6 && v !== null).at(-1)![1] as string;
-    expect(shown).toBe(`${RELOAD[l]} ${m.apps.wizard.createUnknown}`);
-    expect(shown.indexOf(RELOAD[l])).toBe(0);
+    expect(shown).toBe(m.apps.wizard.createStaleUnknown);
+    expect(shown).toContain(`«${m.apps.wizard.appsLink}»`);
+    expect(shown).not.toContain(safe);
     expect(again.sets.filter(([k]) => k === 10)).toEqual([[10, kept]]);
     expect(keys.current.create).toBe(keyOf(0));
   });
