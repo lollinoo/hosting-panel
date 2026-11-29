@@ -5837,8 +5837,11 @@ paths:
       operationId: listAppStacks
       summary: List the organization's applications, newest first (app.read)
       description: >-
-        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
-        `applicationStacksAvailable` is false. An unknown query parameter is refused (`VALIDATION_ERROR`).
+        The route asks `app.read` for the whole organization. An application the caller is denied `app.read` on (a
+        denial given on that application) is left out of `data`, of `meta.total` and of the paging, and a cursor naming
+        it gives an empty page (issue #215); the customer's application limit still counts it. Returns 422 NOT_SUPPORTED
+        (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false. An unknown
+        query parameter is refused (`VALIDATION_ERROR`).
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
