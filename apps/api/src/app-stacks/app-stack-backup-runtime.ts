@@ -225,6 +225,8 @@ export class AppStackBackupRuntime {
         .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "restore")));
       sent = step !== undefined && step.status !== "pending" && step.status !== "skipped";
     }
+    // A job that ended and says it touched no volume: the data are as they were before the restore.
+    const wroteNothing = () => applied?.state === "failed" && applied.wroteNothing === true;
     const settleRestore = async (tx: HostingPanelDatabase) => {
       if (kind !== "stack.restore") return;
       const restored = applied?.state === "succeeded";
@@ -232,7 +234,7 @@ export class AppStackBackupRuntime {
         operationId: op.id,
         status: restored ? "succeeded" : "failed",
         problem: restored ? null : applied?.state === "failed" ? normalizeBackupProblem(applied.failure) : "interrupted",
-        mayHaveWritten: sent,
+        mayHaveWritten: sent && !wroteNothing(),
       });
     };
     /** A read that failed: pending, unless reads that keep failing have used up the bound. */
@@ -321,7 +323,7 @@ export class AppStackBackupRuntime {
     await this.#settle(ctx, {
       ...((kind === "stack.backup" ? saved : restored) ? ({ outcome: "succeeded" } as const) : interrupted),
       // Data that a restore may have half written stays as it is, with the application stopped.
-      resume: backup !== null && backup.resumeAfter && (kind === "stack.backup" || !sent || restored),
+      resume: backup !== null && backup.resumeAfter && (kind === "stack.backup" || !sent || restored || wroteNothing()),
       write: async (tx) => {
         await settleRestore(tx);
         if (stoppedState) {
@@ -562,6 +564,8 @@ export class AppStackBackupRuntime {
     }
     st.applying = true;
     const ended = await this.#poll(ctx, jobId, started);
+    // The job itself says no volume was touched: the data are as the safety backup holds them.
+    if (ended.state === "failed" && ended.wroteNothing === true) st.applying = false;
     if (ended.state !== "succeeded") {
       throw new BackupStepFailure(ended.state === "failed" ? normalizeBackupProblem(ended.failure) : "interrupted");
     }

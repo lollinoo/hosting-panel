@@ -895,6 +895,92 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect((await stackOf(stackId)).status).toBe("stopped");
     });
 
+    it("a restore the executor says wrote nothing leaves the data alone: the application starts again and the data are not recorded as half written", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") sim.failNext("wrong_key", { wroteNothing: true });
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+      expect(await stepsOf(op.id)).toEqual({ ...done("stack.restore"), restore: FAILED, settle: SKIPPED });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      await resume(op.id);
+      expect((await stackOf(stackId)).status).toBe("running");
+      before = null;
+      const { backup: next } = await request(stackId, "stack.restore", source.id);
+      expect(next.incompleteData).toBe(false);
+    });
+
+    it("a restore that failed after it began to write, or without the mark, still leaves the application stopped and the data half written", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        // The same failure class as a marked one: only the mark decides.
+        if (req.action === "stackRestore") sim.failNext("wrong_key");
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    it("an answer lost after a restore that wrote nothing: recovery reads the job's end and starts the application again", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      let restoresSent = 0;
+      before = (req) => {
+        if (req.action !== "stackRestore") return;
+        restoresSent += 1;
+        sim.failNext("wrong_key", { wroteNothing: true });
+      };
+      after = (req) => {
+        if (req.action === "stackRestore") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "answer lost");
+      };
+
+      expectParked(await apply(op));
+      expect(await resumeOf(op.id)).toBeNull();
+
+      after = null;
+      await transitionOperation(db(), op.id, "unknown");
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(trace()).toEqual([]);
+      expect(restoresSent).toBe(1);
+      expect(sim.appStackJobs().filter((j) => j.action === "stackRestore")).toHaveLength(1);
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+    });
+
+    it("an answer lost after a restore that failed without the mark: recovery leaves the application stopped", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      before = (req) => {
+        if (req.action === "stackRestore") sim.failNext("wrong_key");
+      };
+      after = (req) => {
+        if (req.action === "stackRestore") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "answer lost");
+      };
+
+      expectParked(await apply(op));
+      after = null;
+      await transitionOperation(db(), op.id, "unknown");
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "wrong_key" });
+      expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
     it("an answer lost after the restore was accepted: recovery reads the job, never sends it again, and starts the application", async () => {
       const { stackId, source } = await withBackup();
       const { operation: op } = await request(stackId, "stack.restore", source.id);
