@@ -824,7 +824,10 @@ approval.
    on the destination, outside the panel.
 9. **The backup or the restore reads «Da verificare».** Procedure 2 applies: the panel reads the state of the
    application and of the job from the executor and settles the action; it never sends a copy or a restore twice. A
-   job the executor no longer knows (it restarted) is closed as interrupted. The action also reads so when the panel
+   job the executor no longer knows (it restarted) is closed as interrupted. While the executor reports that it is
+   still changing the application (withdrawing its addresses or stopping its components), what it lists may be half
+   done: the panel decides nothing, leaves the action «Da verificare» with its lock and reads again at the next pass,
+   and that wait does not count towards the 30 minutes of procedure 2. The action also reads so when the panel
    lost track of a job the executor had accepted (no answer, an answer the panel could not read, or the database
    failed while the job ran): until the job's end is read, the application keeps its lock and nothing can start it,
    because the job may still be reading or writing its data.
