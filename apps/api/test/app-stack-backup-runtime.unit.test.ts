@@ -298,6 +298,34 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
   const resumeOf = async (operationId: string) =>
     (await db().select().from(operations).where(eq(operations.idempotencyKey, `resume:${operationId}`)))[0] ?? null;
 
+  /**
+   * The executor's status answer says it is changing the application while `state.changing` holds (what the model shows
+   * is then whatever the test left in it); a `state.fault` makes the read throw instead.
+   */
+  function statusReads(changing = true) {
+    const state: { changing: boolean; fault: unknown } = { changing, fault: null };
+    const read = fake.getAppStackStatus.bind(fake);
+    Object.assign(fake, {
+      getAppStackStatus: async (req: Parameters<typeof read>[0]) => {
+        if (state.fault !== null) throw state.fault;
+        return { ...(await read(req)), changing: state.changing };
+      },
+    });
+    return state;
+  }
+
+  /** What a pass that only waits leaves as it was: the application, the action with its steps, and every operation of the application. */
+  const snapshot = async (stackId: string, operationId: string) => ({
+    stack: await stackOf(stackId),
+    operation: await opOf(operationId),
+    steps: await stepsOf(operationId),
+    operations: await db()
+      .select({ id: operations.id, status: operations.status })
+      .from(operations)
+      .where(eq(operations.resourceId, stackId))
+      .orderBy(asc(operations.submittedAt), asc(operations.id)),
+  });
+
   /** Throws when the application's lock is free: an action asked now would be queued. */
   async function expectLocked(stackId: string) {
     n += 1;
@@ -666,6 +694,74 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await apply(resume!)).toBeUndefined();
       expect(trace()).toContain("publishAppStackRoutes");
       expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: routesHash });
+    });
+
+    it("a stop whose unpublish answer is lost, read while the executor still withdraws the routes: recovery waits and changes nothing, a later read settles as above", async () => {
+      const { stackId } = await running();
+      const routesHash = (await stackOf(stackId)).appliedRoutesHash;
+      expect(routesHash).not.toBeNull();
+      const published = fake.stack(stackId).routes;
+      const { operation: op, backup } = await request(stackId);
+      fake.failNext("unpublishAppStackRoutes", "ambiguous");
+      expectParked(await apply(op));
+      await transitionOperation(db(), op.id, "unknown");
+      // What the executor lists in the middle of its call: the routes still published and the component running.
+      fake.stack(stackId).routes = published;
+      const state = statusReads();
+      const parked = await snapshot(stackId, op.id);
+      expect(parked.stack.appliedRoutesHash).toBe(routesHash);
+
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("pending");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(await snapshot(stackId, op.id)).toEqual(parked);
+      expect((await opOf(op.id)).status).toBe("unknown");
+      expect((await backupOf(backup.id)).status).toBe("running");
+      expect(await resumeOf(op.id)).toBeNull();
+      await expectLocked(stackId);
+
+      // The change has ended and no route is left: the same read as in the case above.
+      fake.stack(stackId).routes = [];
+      state.changing = false;
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect((await stackOf(stackId)).appliedRoutesHash).toBeNull();
+      const restart = await resumeOf(op.id);
+      expect(restart).toMatchObject({ kind: "stack.restart", status: "queued" });
+
+      fake.calls.length = 0;
+      expect(await apply(restart!)).toBeUndefined();
+      expect(trace()).toContain("publishAppStackRoutes");
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: routesHash });
+    });
+
+    it("a stop in doubt, read while the executor still stops the components: recovery waits instead of marking the application degraded, a later read settles it", async () => {
+      const { stackId } = await running();
+      const { operation: op, backup } = await request(stackId);
+      fake.failNext("stopAppStack", "ambiguous");
+      expectParked(await apply(op));
+      await transitionOperation(db(), op.id, "unknown");
+      // One component has not been stopped yet.
+      fake.stack(stackId).components.get("web")!.state = "running";
+      const state = statusReads();
+      const parked = await snapshot(stackId, op.id);
+      expect(parked.stack.status).toBe("unknown");
+
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("pending");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(await snapshot(stackId, op.id)).toEqual(parked);
+      expect((await backupOf(backup.id)).status).toBe("running");
+      expect(await resumeOf(op.id)).toBeNull();
+      await expectLocked(stackId);
+
+      fake.stack(stackId).components.get("web")!.state = "exited";
+      state.changing = false;
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      expect(await stackOf(stackId)).toMatchObject({ status: "starting", appliedRoutesHash: null });
     });
 
     it("a copy the executor refuses because the application is busy is closed as busy", async () => {
@@ -1335,6 +1431,34 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await runtime().recover(await opOf(op.id))).toBe("settled");
 
       expect(sim.appStackJobs()).toHaveLength(1);
+      expect(await backupOf(safety.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+    });
+
+    it("a restore parked at the stop, read while the executor still stops the components: recovery waits and closes nothing, a later read settles it", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      fake.failNext("stopAppStack", "ambiguous");
+      expectParked(await apply(op));
+      await transitionOperation(db(), op.id, "unknown");
+      fake.stack(stackId).components.get("web")!.state = "running";
+      const state = statusReads();
+      const parked = await snapshot(stackId, op.id);
+
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(op.id))).toBe("pending");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(await snapshot(stackId, op.id)).toEqual(parked);
+      expect((await backupOf(safety.id)).status).toBe("running");
+      expect((await backupOf(source.id)).restoreStatus).toBe("running");
+      expect(await resumeOf(op.id)).toBeNull();
+      await expectLocked(stackId);
+
+      fake.stack(stackId).components.get("web")!.state = "exited";
+      state.changing = false;
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
       expect(await backupOf(safety.id)).toMatchObject({ status: "failed", problem: "interrupted" });
       expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "interrupted" });
       expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
@@ -2113,6 +2237,48 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(trace()).toEqual(["getAppStackStatus", "getAppStackStatus"]);
       expect(writes(seen)).toEqual([]);
       expect((await unconfirmed(op.id))[0]!.details).toMatchObject({ kind: "stack.backup", failure: "error_code" });
+    });
+
+    it("an application the executor keeps answering as being changed is waited for, however long: the answer ends the count of failed reads", async () => {
+      const { stackId } = await running();
+      const { operation: op, backup } = await request(stackId);
+      fake.failNext("stopAppStack", "ambiguous");
+      expectParked(await apply(op));
+      await transitionOperation(db(), op.id, "unknown");
+      fake.stack(stackId).components.get("web")!.state = "running";
+      const state = statusReads();
+      state.fault = coded("INTERNAL_ERROR");
+      const reads = bound();
+
+      // A read that failed 20 minutes ago counts towards the bound; an answer, whatever it says, ends that count.
+      expect(await runtime().recover(await opOf(op.id), reads)).toBe("pending");
+      expect(reads.size).toBe(1);
+      clock.advance(20 * MINUTE);
+      state.fault = null;
+      const parked = await snapshot(stackId, op.id);
+
+      for (let minute = 0; minute <= 31; minute += 1) {
+        expect(await runtime().recover(await opOf(op.id), reads), `minute ${String(minute)}`).toBe("pending");
+        clock.advance(MINUTE);
+      }
+
+      expect(reads.size).toBe(0);
+      expect(await snapshot(stackId, op.id)).toEqual(parked);
+      expect(await unconfirmed(op.id)).toHaveLength(0);
+      // The count started again: one failed read right after is not 30 minutes of failures.
+      state.fault = coded("INTERNAL_ERROR");
+      expect(await runtime().recover(await opOf(op.id), reads)).toBe("pending");
+      expect((await opOf(op.id)).status).toBe("unknown");
+      expect(await unconfirmed(op.id)).toHaveLength(0);
+
+      state.fault = null;
+      state.changing = false;
+      fake.stack(stackId).components.get("web")!.state = "exited";
+      expect(await runtime().recover(await opOf(op.id), reads)).toBe("settled");
+      expect(reads.size).toBe(0);
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect(await unconfirmed(op.id)).toHaveLength(0);
     });
 
     it("an operation unlocked by hand between the last failed read and the closing is left as the administrator left it", async () => {
