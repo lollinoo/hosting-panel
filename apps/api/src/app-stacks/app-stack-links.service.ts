@@ -47,6 +47,11 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
+/**
+ * How long a connect or a disconnect waits for its pass before it answers with the links as stored. It must stay below the
+ * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
+ */
+export const LINK_ANSWER_WAIT_MS = 5_000;
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED = new Set<string>(["deleting", "delete_failed"]);
 
@@ -145,7 +150,7 @@ export class AppStackLinksService {
         });
       }),
     );
-    await this.applier.apply(database.id);
+    await this.#applied(database.id);
     return this.list(stack);
   }
 
@@ -165,8 +170,26 @@ export class AppStackLinksService {
         return marked;
       }),
     );
-    await this.applier.apply(row.providerStackId);
+    await this.#applied(row.providerStackId);
     return this.list(stack);
+  }
+
+  /**
+   * Starts the pass of the database and waits for it at most LINK_ANSWER_WAIT_MS. The pass goes on after that and settles
+   * the rows by itself; it never rejects, and whatever it does, nothing here is left waiting: the timer is cleared as soon
+   * as the pass ends and never keeps the process alive.
+   */
+  #applied(providerStackId: string): Promise<void> {
+    const pass = this.applier.apply(providerStackId);
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, LINK_ANSWER_WAIT_MS);
+      timer.unref();
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      pass.then(done, done);
+    });
   }
 
   /** Live applications of the customer among `ids`, each with the name and the category of its template. */
