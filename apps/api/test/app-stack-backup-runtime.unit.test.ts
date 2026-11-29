@@ -56,10 +56,12 @@ import { z } from "zod";
 import { enqueueAppStackPrune, listAppStackPruneCandidates } from "../src/app-stacks/app-stack-backup-retention.js";
 import {
   APP_STACK_BACKUP_FAILED_TEXT,
+  APP_STACK_BACKUP_POLL_DEADLINE_MS,
   APP_STACK_BACKUP_POLL_GIVE_UP_MS,
   APP_STACK_BACKUP_POLL_MS,
   APP_STACK_BACKUP_STEP_DONE_TEXT,
   APP_STACK_BACKUP_STEP_NOT_NEEDED_TEXT,
+  appStackRestorePollDeadlineMs,
 } from "../src/app-stacks/app-stack-backup-runtime.js";
 import { AppStackBackupsService } from "../src/app-stacks/app-stack-backups.service.js";
 import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
@@ -164,7 +166,7 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
   const runtime = (executor: DockerExecutorPort = fake, cfg: ControlPlaneRuntimeConfig = config) =>
     new AppStackRuntime(dbClient, executor, cfg, clock);
 
-  function revision(stackId: string): NewAppStackRevision {
+  function revision(stackId: string, volumeKeys: readonly string[] = ["data"]): NewAppStackRevision {
     const revisionId = newAppEntityId("srev");
     const base = {
       schemaVersion: 1 as const,
@@ -173,8 +175,9 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       hostAllocationId: ALLOC,
       templateVersionId: versionId,
       revisionId,
-      components: [WEB],
-      volumes: [{ key: "data" }],
+      // Every volume of a plan is mounted by a component; for ["data"] this is WEB itself.
+      components: [{ ...WEB, volumes: volumeKeys.map((key) => ({ volumeKey: key, containerPath: `/app/${key}`, readOnly: false })) }],
+      volumes: volumeKeys.map((key) => ({ key })),
       ingress: INGRESS,
     };
     const plan: ApprovedStackPlan = { ...base, planHash: computeAppStackPlanHash(base) };
@@ -185,7 +188,7 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       plan,
       planHash: plan.planHash,
       componentKeys: ["web"],
-      volumeKeys: ["data"],
+      volumeKeys: [...volumeKeys],
       cpuMilli: 250,
       memoryBytes: 134217728,
       parameters: [],
@@ -246,10 +249,10 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
   }
 
   /** An application with one data volume and a web address, brought to running; the fake's trace cleared afterwards. */
-  async function running() {
+  async function running(volumeKeys: readonly string[] = ["data"]) {
     n += 1;
     const stackId = newAppEntityId("stk");
-    const rev = revision(stackId);
+    const rev = revision(stackId, volumeKeys);
     const write = await createAppStackTransactional(db(), {
       stackId,
       organizationId: ORG,
@@ -351,8 +354,8 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
   }
 
   /** A running application with one good backup, running again after it. */
-  async function withBackup() {
-    const { stackId } = await running();
+  async function withBackup(volumeKeys: readonly string[] = ["data"]) {
+    const { stackId } = await running(volumeKeys);
     const { operation, backup } = await request(stackId);
     expect(await apply(operation)).toBeUndefined();
     await resume(operation.id);
@@ -1025,6 +1028,83 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
       expect(await resumeOf(op.id)).toBeNull();
       expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    // Issue #253: the executor restores each volume in a container of its own, each under its own two hours, so a
+    // restore that is still running after six hours is not a lost one when the application has several volumes.
+    describe("how long a restore is followed (#253)", () => {
+      // A plan lists its volumes sorted by key.
+      const VOLUMES = ["cache", "data", "media"];
+      /** One status read an hour apart instead of one every five seconds: the clock leaps, the executor's job stays held. */
+      const leapAnHour = (onHour: (hours: number) => void) => {
+        let hours = 0;
+        onSleep = () => {
+          clock.advance(HOUR - APP_STACK_BACKUP_POLL_MS);
+          hours += 1;
+          onHour(hours);
+        };
+      };
+      /** Holds the write-back job only (the safety copy before it ends at once) and returns when it was sent. */
+      const holdRestore = () => {
+        const sent = { at: -1 };
+        before = (req) => {
+          if (req.action !== "stackRestore") return;
+          sim.holdJobs();
+          sent.at = clock.elapsed();
+        };
+        return sent;
+      };
+
+      it("a restore of three volumes that ends after six hours still settles as restored", async () => {
+        const { stackId, source } = await withBackup(VOLUMES);
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+        holdRestore();
+        leapAnHour((hours) => {
+          if (hours === 7) sim.finishHeld();
+        });
+
+        expect(await apply(op)).toBeUndefined();
+
+        expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded", restoreProblem: null });
+        expect((await opOf(op.id)).status).toBe("succeeded");
+      });
+
+      it("a restore of three volumes that has not ended after eight hours is parked, and its application stays locked", async () => {
+        const { stackId, source } = await withBackup(VOLUMES);
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+        const sent = holdRestore();
+        leapAnHour(() => undefined);
+
+        expectParked(await apply(op));
+
+        expect(clock.elapsed() - sent.at).toBe(8 * HOUR);
+        expect((await backupOf(source.id)).restoreStatus).toBe("running");
+        await expectLocked(stackId);
+      });
+
+      it("a second copy adds the executor's pull and one more fetch to the wait: a restore of three volumes with one is parked after ten hours", async () => {
+        await setPolicyTargets(db(), policyId, [LOCAL, remote]);
+        const { stackId, source } = await withBackup(VOLUMES);
+        expect((await copiesOf(source.id)).map((c) => c.status)).toEqual(["succeeded", "succeeded"]);
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+        const sent = holdRestore();
+        leapAnHour(() => undefined);
+
+        expectParked(await apply(op));
+
+        expect(clock.elapsed() - sent.at).toBe(10 * HOUR);
+      });
+
+      it("the wait is the executor's limits plus an hour, up to a whole hour, and never under the six hours of the other jobs", () => {
+        // 2 h to fetch each volume, 4 min to pull the tool of each source, one hour more, up to a whole hour.
+        expect(appStackRestorePollDeadlineMs(1, false)).toBe(6 * HOUR);
+        expect(appStackRestorePollDeadlineMs(3, false)).toBe(8 * HOUR);
+        expect(appStackRestorePollDeadlineMs(2, true)).toBe(8 * HOUR);
+        expect(appStackRestorePollDeadlineMs(3, true)).toBe(10 * HOUR);
+        expect(appStackRestorePollDeadlineMs(8, true)).toBe(20 * HOUR);
+        expect(appStackRestorePollDeadlineMs(1, true)).toBe(APP_STACK_BACKUP_POLL_DEADLINE_MS);
+        expect(APP_STACK_BACKUP_POLL_DEADLINE_MS).toBe(6 * HOUR);
+      });
     });
 
     describe("a second copy of the backup (ADR-0038 K5)", () => {
