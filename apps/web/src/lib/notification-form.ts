@@ -44,6 +44,17 @@ export function notificationChannelInput(
   return { ...common, chat: v.chat.trim(), ...(v.botToken.trim() ? { botToken: v.botToken.trim() } : {}) };
 }
 
+/** The schema of a save for one kind and audience: the pick the API makes. */
+export function notificationChannelSchema(kind: NotificationChannelKind, audience: NotificationAudience) {
+  return kind === "email"
+    ? audience === "server"
+      ? SaveServerEmailChannelSchema
+      : SaveCustomerEmailChannelSchema
+    : kind === "webhook"
+      ? SaveWebhookChannelSchema
+      : SaveTelegramChannelSchema;
+}
+
 /**
  * The form's own check before the call, with the rules the API applies. Each value is a key of the catalog's
  * `notifications.field`: the name of the field, or the API's word for a value that is missing. A webhook saved
@@ -56,14 +67,7 @@ export function notificationInputErrors(
   firstTime: boolean,
   input: Record<string, unknown>,
 ): { fields: NotificationFieldErrors; other: boolean } {
-  const shape =
-    kind === "email"
-      ? audience === "server"
-        ? SaveServerEmailChannelSchema
-        : SaveCustomerEmailChannelSchema
-      : kind === "webhook"
-        ? SaveWebhookChannelSchema
-        : SaveTelegramChannelSchema;
+  const shape = notificationChannelSchema(kind, audience);
   const fields: NotificationFieldErrors = {};
   let other = false;
   const parsed = shape.safeParse(input);

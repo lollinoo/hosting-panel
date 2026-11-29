@@ -1,3 +1,4 @@
+import { OpenTerminalInputSchema } from "@hosting-panel/contracts";
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
@@ -6,6 +7,9 @@ export async function POST(req: Request, context: { params: Promise<{ stackId: s
   const { stackId, componentKey } = await context.params;
   return (
     validatePathSegments({ stackId, componentKey }) ??
-    (await forwardToUpstream(req, `v1/admin/app-stacks/${stackId}/components/${componentKey}/terminal`, "POST", undefined, { timeoutMs: 40000 }))
+    (await forwardToUpstream(req, `v1/admin/app-stacks/${stackId}/components/${componentKey}/terminal`, "POST", undefined, {
+      timeoutMs: 40000,
+      body: (b) => OpenTerminalInputSchema.safeParse(b).success,
+    }))
   );
 }

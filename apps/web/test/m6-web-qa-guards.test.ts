@@ -173,6 +173,134 @@ describe("M6 web guards: the BFF route inventory", () => {
   });
 });
 
+// Defence in depth: the API validates every body, the web tier is a second check. A route of the whole BFF tree that
+// forwards a mutating call gives the helper a `body:` check, so a body that does not fit is a 400 before the API.
+const apiRoot = path.join(src, "app/api");
+const helperCall = /\b(forwardToUpstream|forwardIdempotent|forwardSiteCall)\(/g;
+
+/** The text between the bracket at `open` and its partner; a quoted string or template is skipped whole. */
+function bracketed(text: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const c = text[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; text[i] !== c; i += 1) if (text[i] === "\\") i += 1;
+    } else if ("([{".includes(c)) {
+      depth += 1;
+    } else if (")]}".includes(c)) {
+      depth -= 1;
+      if (depth === 0) return text.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced brackets");
+}
+
+/** "<route file under app/api> <METHOD>" for every mutating helper call, and whether the call carries a `body:` check. */
+function mutatingCalls(): { entry: string; checked: boolean }[] {
+  const calls: { entry: string; checked: boolean }[] = [];
+  for (const f of files(apiRoot).filter((p) => p.endsWith("/route.ts"))) {
+    const c = code(f);
+    const name = rel(f).slice("app/api/".length);
+    for (const m of c.matchAll(helperCall)) {
+      const args = bracketed(c, (m.index ?? 0) + m[0].length - 1);
+      const literal = /,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*(?:,|$)/.exec(args)?.[1];
+      if (literal === "GET") continue;
+      // A method passed on by a local function: every mutating verb the file names is meant.
+      const methods = literal ? [literal] : [...new Set([...c.matchAll(/"(POST|PUT|PATCH|DELETE)"/g)].map((x) => x[1]!))];
+      const checked = /\bbody\s*:\s*(?!undefined\b)/.test(args);
+      for (const method of methods) calls.push({ entry: `${name} ${method}`, checked });
+    }
+  }
+  return calls;
+}
+
+// The routes below forward a mutating call with no `body:` check, as they were when this guard was written. The list
+// may only shrink: give a route its check and delete its line; never add one.
+const BODY_UNCHECKED = [
+  "account/locale/route.ts PATCH",
+  "account/password/route.ts POST",
+  "account/totp/disable/route.ts POST",
+  "account/totp/enable/route.ts POST",
+  "account/totp/setup/route.ts POST",
+  "admin/administrators/route.ts POST",
+  "admin/backups/route.ts DELETE",
+  "admin/backups/route.ts PATCH",
+  "admin/backups/sites/[siteId]/restore/route.ts POST",
+  "admin/backups/sites/[siteId]/run/route.ts POST",
+  "admin/backups/test/route.ts POST",
+  "admin/customer-account/route.ts POST",
+  "admin/dns-provider/route.ts DELETE",
+  "admin/dns-provider/route.ts PATCH",
+  "admin/firewall/blocks/[blockId]/route.ts DELETE",
+  "admin/firewall/blocks/route.ts POST",
+  "admin/firewall/ports/[name]/close/route.ts POST",
+  "admin/firewall/ports/[name]/open/route.ts POST",
+  "admin/host-services/[service]/restart/route.ts POST",
+  "admin/mail-relay/route.ts DELETE",
+  "admin/mail-relay/route.ts PATCH",
+  "admin/mail-relay/test/route.ts POST",
+  "admin/notifications/channels/[channel]/route.ts DELETE",
+  "admin/os-packages/refresh/route.ts POST",
+  "admin/os-packages/upgrade/route.ts POST",
+  "admin/panel-containers/[component]/restart/route.ts POST",
+  "admin/sites/[siteId]/actions/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/check/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/primary/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/route.ts DELETE",
+  "admin/sites/[siteId]/domains/[domainId]/route.ts PATCH",
+  "admin/sites/[siteId]/domains/route.ts POST",
+  "admin/sites/[siteId]/image-update/route.ts POST",
+  "admin/sites/[siteId]/owner/route.ts POST",
+  "admin/sites/[siteId]/restart/route.ts POST",
+  "admin/sites/[siteId]/route.ts DELETE",
+  "admin/sites/[siteId]/support-access/route.ts POST",
+  "admin/sites/[siteId]/terminal/route.ts POST",
+  "admin/sites/[siteId]/tls-certificates/[certificateId]/route.ts DELETE",
+  "admin/sites/route.ts POST",
+  "admin/support-access/route.ts DELETE",
+  "admin/terminal/[sessionId]/close/route.ts POST",
+  "admin/terminal/[sessionId]/read/route.ts POST",
+  "admin/terminal/[sessionId]/write/route.ts POST",
+  "admin/tls-certificates/[certificateId]/route.ts DELETE",
+  "admin/updates/components/[component]/apply/route.ts POST",
+  "admin/updates/panel/apply/route.ts POST",
+  "admin/updates/panel/check/route.ts POST",
+  "admin/users/[userId]/reset-password/route.ts POST",
+  "admin/users/[userId]/reset-totp/route.ts POST",
+  "admin/users/[userId]/route.ts PATCH",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/grants/[database]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/grants/[database]/route.ts PUT",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/reset-password/route.ts POST",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/databases/[name]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/reset-password/route.ts POST",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/import/files/route.ts DELETE",
+  "bff/orgs/[orgId]/notifications/channels/[channel]/route.ts DELETE",
+];
+
+/** The entries of `a` that `b` does not hold. */
+const without = (a: readonly string[], b: readonly string[]): string[] => a.filter((x) => !b.includes(x));
+
+describe("M6 web guards: every BFF route that forwards a mutating call checks its body", () => {
+  const calls = mutatingCalls();
+  const unchecked = [...new Set(calls.filter((c) => !c.checked).map((c) => c.entry))];
+
+  it("the scan sees the routes of the whole tree, checked and unchecked (a moved directory would make it vacuous)", () => {
+    expect(calls.length).toBeGreaterThanOrEqual(100);
+    expect(calls.filter((c) => c.checked).length).toBeGreaterThanOrEqual(50);
+    expect(calls.map((c) => c.entry)).toEqual(
+      expect.arrayContaining(["bff/orgs/[orgId]/app-stacks/route.ts POST", "admin/app-templates/route.ts POST", "admin/users/[userId]/route.ts PATCH"]),
+    );
+  });
+
+  it("a route with a mutating call and no `body:` check is in the frozen list, and the list holds nothing else", () => {
+    expect(without(unchecked, BODY_UNCHECKED), "give these routes a `body:` check (a schema of @hosting-panel/contracts, or emptyBody)").toEqual([]);
+    expect(without(BODY_UNCHECKED, unchecked), "these routes check their body now: delete them from BODY_UNCHECKED").toEqual([]);
+  });
+});
+
 // Application backups shipped with ADR-0038: their two routes are in the inventory above.
 describe("M6 web guards: no UI for Wave P or Wave G", () => {
   const banned = /stackPublicPortsAvailable|gitBuildsAvailable|\/ports\b|\/git\b|publicPort|gitUrl|gitRef|buildContext/;

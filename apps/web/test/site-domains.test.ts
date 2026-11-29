@@ -89,13 +89,38 @@ describe("domains BFF", () => {
 
   it("add forwards the Idempotency-Key it carries (a certificate needs it), and an add without one goes as before", async () => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 201, data: { data: {} } });
-    const withCertificate = { hostname: "hotel.it", includeWww: false, tlsVersionId: "tv_1" };
+    const withCertificate = { hostname: "hotel.it", includeWww: false, tlsVersionId: `ctv_${"a".repeat(32)}` };
     expect((await addDomain(req("POST", { "Idempotency-Key": "k-add-1" }, withCertificate), sp)).status).toBe(201);
     expect(fetchUpstream).toHaveBeenLastCalledWith(base, expect.objectContaining({ method: "POST", idempotencyKey: "k-add-1", body: withCertificate }));
     expect((await addDomain(req("POST", {}, { hostname: "hotel.it", includeWww: true }), sp)).status).toBe(201);
     expect(fetchUpstream.mock.calls[1]![1]).not.toHaveProperty("idempotencyKey");
     await listDomains(req("GET", { "Idempotency-Key": "k-list" }), sp);
     expect(fetchUpstream.mock.calls[2]![1]).not.toHaveProperty("idempotencyKey");
+  });
+
+  it("add checks its body before the API: an address that is not one, or no body, is a 400 and nothing goes upstream", async () => {
+    for (const body of [{ x: 1 }, {}, { hostname: "not a host" }, { hostname: "hotel.it", tlsVersionId: "x" }, { hostname: 7 }]) {
+      const res = await addDomain(req("POST", {}, body), sp);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect((await res.json()).error.code).toBe("VALIDATION_ERROR");
+    }
+    expect((await addDomain(req("POST"), sp)).status).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("primary and check take no body: nothing or {} goes on, any key is a 400 and nothing goes upstream", async () => {
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: {} } });
+    for (const route of [setPrimary, checkNow]) {
+      expect((await route(req("POST"), dp)).status).toBe(200);
+      expect((await route(req("POST", {}, {}), dp)).status).toBe(200);
+    }
+    expect(fetchUpstream).toHaveBeenCalledTimes(4);
+    fetchUpstream.mockClear();
+    for (const route of [setPrimary, checkNow]) {
+      expect((await route(req("POST", {}, { primary: true }), dp)).status).toBe(400);
+      expect((await route(req("POST", {}, [1]), dp)).status).toBe(400);
+    }
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 });
 

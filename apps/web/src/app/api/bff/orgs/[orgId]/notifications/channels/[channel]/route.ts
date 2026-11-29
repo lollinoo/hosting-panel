@@ -1,4 +1,5 @@
 import { validatePathSegments } from "@/lib/bff-guard";
+import { notificationChannelBody } from "@/lib/bff-body";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
 type Context = { params: Promise<{ orgId: string; channel: string }> };
@@ -9,7 +10,10 @@ export async function PUT(req: Request, context: Context) {
   const { orgId, channel } = await context.params;
   return (
     validatePathSegments({ orgId, channel }) ??
-    forwardToUpstream(req, upstream(orgId, channel), "PUT", undefined, { timeoutMs: 20_000 })
+    forwardToUpstream(req, upstream(orgId, channel), "PUT", undefined, {
+      timeoutMs: 20_000,
+      body: notificationChannelBody(channel, "customer"),
+    })
   );
 }
 
