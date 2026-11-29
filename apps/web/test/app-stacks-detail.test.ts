@@ -1721,6 +1721,24 @@ describe("address options (ADR-0037)", () => {
     expect(html(callHooks(AppStackDomainOptions, dialogProps({ domain: SECOND })).out)).not.toContain("app-domain-password");
   });
 
+  it("the password option says what it also stops: the application's own calls to its address (#177)", () => {
+    // The checkbox is described by this note, so the sentence is read with it; it is there before the box is ticked.
+    const noteOf = (h: string) => h.match(/<p[^>]*id="app-domain-protect-note"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? "";
+    const sentence = "The application's own calls to this address are refused too: in WordPress, scheduled posts and update checks stop.";
+    for (const ticked of [false, true]) {
+      const h = html(callHooks(AppStackDomainOptions, dialogProps(), en, ticked ? { 2: true } : {}).out);
+      expect(noteOf(h), `ticked ${ticked}`).toContain(sentence);
+      expect(noteOf(h), `ticked ${ticked}`).toContain(o.protectHint);
+    }
+    expect(o.protectSelfCalls).toBe(sentence);
+    expect(itMsgs.apps.domains.options.protectSelfCalls).toBe(
+      "Anche le chiamate dell'applicazione a questo indirizzo sono rifiutate: in WordPress si fermano gli articoli programmati e il controllo degli aggiornamenti.",
+    );
+    // An address that redirects offers no password, so it says nothing about one.
+    const stored = { ...THIRD, compression: true };
+    expect(html(callHooks(AppStackDomainOptions, dialogProps({ domain: stored, rows: [DOMAIN, SECOND, stored] })).out)).not.toContain(sentence);
+  });
+
   it("paths stay under their advanced section: each has its own labelled fields, up to four", () => {
     const stored = { ...DOMAIN, pathRoutes: [{ pathPrefix: "/api", componentKey: "admin", port: 9000, stripPrefix: true }] };
     const { out, sets } = callHooks(AppStackDomainOptions, dialogProps({ domain: stored }));
