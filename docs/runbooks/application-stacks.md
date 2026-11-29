@@ -80,6 +80,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    envelope) counts as lost too. The operation and the stack become `unknown` (a delete in doubt stays `deleting`).
    The operation keeps its lock, so every new action on that stack is refused until it settles. A client error
    (`4xx`) the panel could not read is not a lost answer: the operation fails as after any other refusal.
+   While the operation is `unknown`, its running steps and its error message hold one fixed sentence ("The result of
+   this action is being checked."), the same for an application, a site and a service; the executor's own text is in
+   the `operation.ambiguous` audit row and in the `last_error` of the operation's outbox event.
 2. **What the panel does.** On every outbox poll and at every API start, recovery reads the stack's state from the
    executor once (a `GET`) and settles the operation from what it sees. It never continues or repeats the action
    (`HARNESS.md`, `TH-08`):
@@ -665,7 +668,17 @@ administrator's console has no such action, and nobody writes proxy configuratio
    refresh in its own request, so a path to a part that has no address of its own, a new address, or the first
    address of an application queues it like any other change. A stop, a recovery or an older release that writes the
    routes hash alone leaves the fingerprint unknown, which reads as pending while routes are published; with nothing
-   published (stopped, never installed) nothing is pending.
+   published (stopped, never installed) nothing is pending. On a running or degraded application the observer ends the
+   unknown fingerprint with one routes-only refresh, which stores the fingerprint of the addresses it read. For routes
+   an older release published, the file already holds them, so the refresh writes no file; after a recovery it writes
+   them again. The observer also counts addresses with neither a
+   routes hash nor a fingerprint recorded (not pending) as a change: the request that adds the first address queues
+   the refresh, and the first pass after the API starts does not wait out the pause after a failed action. A refresh
+   that fails is tried again after that ten-minute pause, like any other (issue #113). After an update from a release
+   that did not store the fingerprint, the first pass queues one such refresh for every application it published.
+   They run one at a time, on the queue the deploys share. Each holds its application `updating` until it settles,
+   and meanwhile a customer's action on that application is refused as busy. It happens once: the stored fingerprint
+   ends it.
 2. **See the options of a stack** (read-only; the query leaves the verifier column out on purpose):
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, hostname, redirect_to_domain_id, compression, access_username, path_routes from app_stack_domains where stack_id = '<stackId>' order by hostname"

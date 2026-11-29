@@ -1201,6 +1201,53 @@ describe("B3: application web addresses touch only the application's own route f
         expect(await pending(appId)).toBe(false);
       }
     });
+
+    // Issue #113: the release before the fingerprint (migration 0026, no backfill) stored a routes hash and no fingerprint.
+    it("an application published before the fingerprint existed reads pending after the update, is refreshed by one pass, and reads published", async () => {
+      const { appId } = await published("older-d.example.test", 730);
+      await dbClient.db.update(appStacks).set({ appliedAddressesHash: null }).where(eq(appStacks.id, appId));
+      expect((await appRow(appId)).appliedRoutesHash).not.toBeNull();
+      expect(await pending(appId)).toBe(true);
+      const before = await refreshesOf(appId);
+      const written = await fileOf(appId);
+
+      await pass(740);
+      expect(await refreshesOf(appId)).toBe(before + 1);
+      expect((await appRow(appId)).status).toBe("running");
+      expect((await appRow(appId)).appliedAddressesHash).not.toBeNull();
+      expect(await fileOf(appId)).toBe(written);
+      expect(await pending(appId)).toBe(false);
+
+      for (const minutes of [741, 760, 800]) await pass(minutes);
+      expect(await refreshesOf(appId)).toBe(before + 1);
+    });
+
+    it("the first address of an application with neither routes nor a fingerprint recorded is queued in the request, whatever failed before", async () => {
+      const appId = await running();
+      await dbClient.db.update(appStacks).set({ appliedRoutesHash: null, appliedAddressesHash: null }).where(eq(appStacks.id, appId));
+      await dbClient.db.insert(operations).values({
+        id: `op_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
+        organizationId: orgId,
+        kind: "stack.deploy",
+        status: "failed",
+        resourceType: "stack",
+        resourceId: appId,
+        lockKey: `stack:${appId}`,
+        submittedAt: new Date(),
+        completedAt: new Date(),
+      });
+      const hostname = "unrecorded-e.example.test";
+      lookup.set(hostname, []);
+      const before = await refreshesOf(appId);
+      await unreachable(async () => {
+        const added = await owner("POST", base(appId), { hostname, ...WEB });
+        expect(added.status, added.raw).toBe(201);
+        expect(await refreshesOf(appId)).toBe(before + 1);
+      });
+      await drain();
+      expect(await fileOf(appId)).toContain(hostname);
+      expect(await pending(appId)).toBe(false);
+    });
   });
 
   // ADR-0042: a run of a task holds the application while it executes, at most its time limit.
