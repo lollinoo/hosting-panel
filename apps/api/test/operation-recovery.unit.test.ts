@@ -227,6 +227,45 @@ describe("operation settling and recovery (D15, D16)", () => {
     expect(next.operation.status).toBe("queued");
   });
 
+  it("a host operation whose answer is lost keeps the cleaned error text: only the administrator reads it", async () => {
+    const said = "The host-agent answer was lost after the command was sent";
+    const hostAgent = {
+      isRuntimeAvailable: true,
+      executeMaintenance: async () => {
+        throw Object.assign(new Error(said), { code: "OPERATION_AMBIGUOUS", ambiguousOutcome: true });
+      },
+    } as unknown as HostAgentPort;
+    const hostWorker = new OutboxWorkerService(
+      dbClient,
+      sim,
+      hostAgent,
+      config,
+      {} as unknown as SiteProvisioner,
+      {} as unknown as SiteDomainsApplier,
+      {} as unknown as SiteFilesApplier,
+    );
+    const { operation } = await enqueueOperationTransactional(dbClient.db, {
+      organizationId: DEMO_IDS.organizations.acme,
+      kind: "host.maintenance",
+      resourceType: "host",
+      resourceId: DEMO_IDS.hosts.free,
+      lockKey: `host:${DEMO_IDS.hosts.free}`,
+      idempotencyKey: "recovery-host-lost-answer",
+      outboxPayload: { hostAction: "refresh_host_inventory" },
+      steps: [
+        { key: "validate_spec", label: "Validate host policy allowlist" },
+        { key: "dispatch_ipc", label: "Dispatch signed command to host-agent" },
+        { key: "reconcile_state", label: "Verify host posture" },
+      ],
+    });
+
+    await hostWorker.processPendingOnce();
+
+    expect(await opRow(operation.id)).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS", errorMessage: said });
+    const steps = await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, operation.id));
+    expect(steps.find((s) => s.key === "dispatch_ipc")).toMatchObject({ status: "unknown", message: said });
+  });
+
   // Issue #183: the read of the service's container keeps failing in a way waiting does not cure.
   const MINUTE = 60_000;
   const coded = (code: string) => Object.assign(new Error(`executor said ${code}`), { code });

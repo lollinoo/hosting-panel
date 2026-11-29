@@ -74,6 +74,7 @@ import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
 import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
+import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
 import { RECOVERY_UNCONFIRMED_TEXT, RecoveryReadBound, closeUnconfirmedOperation } from "./recovery-read-bound.js";
 
@@ -562,10 +563,13 @@ export class OutboxWorkerService {
         !isTerminalOperationStatus(latestOp.status) &&
         canTransitionOperation(latestOp.status, "unknown")
       ) {
-        await this.#markRunningStepsUnknown(op.id, sanitizedMessage);
+        // The executor's own sentence names its process: the members of the customer read steps and operation, the
+        // administrator reads the outbox row and the audit row below.
+        const shownMessage = siteOp ? APP_STACK_UNCERTAIN_TEXT : sanitizedMessage;
+        await this.#markRunningStepsUnknown(op.id, shownMessage);
         await transitionOperation(db, op.id, "unknown", {
           errorCode: "OPERATION_AMBIGUOUS",
-          errorMessage: sanitizedMessage,
+          errorMessage: shownMessage,
           leaseExpiresAt: null,
         });
         // Park outbox event without automatic mutating replay (TH-08 / AC-F2-07)
