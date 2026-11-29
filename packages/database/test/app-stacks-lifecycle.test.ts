@@ -823,6 +823,28 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(4);
   });
 
+  it("a database whose application is being deleted keeps its one part on one port until the server has detached it (ADR-0039)", async () => {
+    const one = { components: ["db"], ingress: [] };
+    const database = await ready((await create(orgA, { ...one, expose: [3306] })).stack.id);
+    const app = await ready((await create()).stack.id);
+    await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    await enqueue(app, "stack.delete");
+    const rows = async () => (await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.state);
+    expect(await rows()).toEqual(["removing"]);
+    // The row waits for the links pass: a version the executor cannot detach from would leave it `removing` for good.
+    for (const plan of [{ components: ["db", "admin"], ingress: [] }, { ...one, expose: [3306, 33060] }, { ...one, expose: [] }]) {
+      await expect(enqueue(await ready(database.id), "stack.upgrade", { plan })).rejects.toMatchObject({ code: "DATABASE_IN_USE" });
+    }
+    expect((await stackOf(database.id)).status).toBe("running");
+    // A version that keeps the one part on one port is still taken.
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { ...one, expose: [5432] } })).revision?.revisionNumber).toBe(2);
+    // The links pass has confirmed the detach: the row is gone and any version is taken.
+    const [removing] = await listAppStackLinksOfProvider(db(), database.id);
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect(await rows()).toEqual([]);
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(3);
+  });
+
   it("deleting an application marks its own links removing and leaves the links of the others (ADR-0039)", async () => {
     const database = await ready((await create()).stack.id);
     const [leaving, staying] = [await ready((await create()).stack.id), await ready((await create()).stack.id)];

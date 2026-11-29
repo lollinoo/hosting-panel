@@ -242,10 +242,11 @@ async function insertRevision(
 const LEAVING_STATUSES: readonly AppStackStatus[] = ["deleting", "delete_failed", "deleted"];
 
 /**
- * A link, in any state, to an application that is not deleted (ADR-0039). Not the `removing` link of an application
- * whose delete is queued or failed: the delete marked it and the links pass detaches it, so the database can go.
+ * A link, in any state, to an application that is not deleted (ADR-0039). With `ignoreLeaving`, not the `removing` link
+ * of an application whose delete is queued or failed: the delete marked it and the links pass detaches it, so the
+ * database can go. Without it, that row counts too: it waits for the pass, and what it waits for is not gone yet.
  */
-async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string): Promise<boolean> {
+async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string, options: { ignoreLeaving: boolean }): Promise<boolean> {
   const [used] = await tx
     .select({ id: appStackLinks.id })
     .from(appStackLinks)
@@ -254,7 +255,7 @@ async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string
       and(
         eq(appStackLinks.providerStackId, providerStackId),
         isNull(appStacks.deletedAt),
-        or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])),
+        options.ignoreLeaving ? or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])) : undefined,
       ),
     )
     .limit(1);
@@ -629,10 +630,11 @@ export async function enqueueAppStackOperationTransactional(
         throw new AppStackRepositoryError("ADDRESS_REMOVING", "A web address this version no longer serves is still being removed.");
       }
       // ADR-0039: a database that applications use stays one component listening on one port. With more, the executor
-      // could attach nothing and a disconnection could never be confirmed.
+      // could attach nothing and a disconnection could never be confirmed. Every row counts, a `removing` one of an
+      // application being deleted too: the links pass has not detached it yet, and after this version it could not.
       const parts = planList(next.plan, "components");
       const linkable = parts.length === 1 && Array.isArray(parts[0]!.expose) && parts[0]!.expose.length === 1;
-      if (!linkable && (await usedByAnApplication(tx, stack.id))) {
+      if (!linkable && (await usedByAnApplication(tx, stack.id, { ignoreLeaving: false }))) {
         throw new AppStackRepositoryError("DATABASE_IN_USE", "Applications still use this database. Disconnect them first.");
       }
 
@@ -658,7 +660,7 @@ export async function enqueueAppStackOperationTransactional(
       // A link whose application is already deleted (a previous release deleted it during a rollback), or is being
       // deleted, holds nothing back. The links of the application being deleted stay as `removing` until the links
       // pass has the database detached: the delete may fail before it detaches them, and they count towards the limit.
-      if (await usedByAnApplication(tx, stack.id)) {
+      if (await usedByAnApplication(tx, stack.id, { ignoreLeaving: true })) {
         throw new AppStackRepositoryError("DATABASE_IN_USE", "Applications still use this database. Disconnect them first.");
       }
       await tx.delete(appStackLinks).where(eq(appStackLinks.providerStackId, stack.id));

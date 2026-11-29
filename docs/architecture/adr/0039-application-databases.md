@@ -82,7 +82,7 @@ Un collegamento attacca il container del database alla **rete privata dell'appli
 - Al massimo 4 database per applicazione e 8 applicazioni per database. Un collegamento che si sta ancora togliendo (D8) conta finché il server non ha confermato.
 - Un collegamento si può creare anche prima che una delle due parti sia installata: resta «in attesa» e si attiva da solo (D9).
 - Non si crea un collegamento mentre una delle due parti sta cambiando (un'installazione, un avvio, un fermo o una cancellazione in corso) o mentre la sua cancellazione è rimasta a metà: la richiesta risponde `409` e si ripete dopo.
-- **Finché un'applicazione lo usa, un database resta collegabile.** Una versione nuova del database il cui piano non ha più un solo componente con una sola porta è rifiutata (`database_in_use`): prima si tolgono i collegamenti.
+- **Finché un'applicazione lo usa, un database resta collegabile.** Una versione nuova del database il cui piano non ha più un solo componente con una sola porta è rifiutata (`database_in_use`): prima si tolgono i collegamenti. Qui conta ogni riga, anche quella `removing` di un'applicazione in cancellazione: finché il passaggio dei collegamenti non l'ha staccata (circa un minuto) la versione non si può cambiare così, perché dopo non la si potrebbe più staccare.
 
 ### D7 — Nome interno
 
