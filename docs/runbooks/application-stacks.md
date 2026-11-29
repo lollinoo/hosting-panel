@@ -391,7 +391,9 @@ names only the key of a task, and the command is read from the template version 
    (`OPERATION_INTERRUPTED`), components `missing`, volumes `missing`, domains back to `pending` without a certificate,
    stacks `failed` (`delete_failed` if they were deleting). Addresses being removed (issue #112) are deleted, which
    frees their names: no route file serves them on the new server. Drafts stay `draft`; revisions, parameters and
-   secrets are kept.
+   secrets are kept. An upgrade or rollback that was in flight is taken back by the API when it starts, to the revision
+   it replaced (the same code as for a request that failed before `create`), unless an address or path rule now needs a
+   part only the new revision has: then it stays `failed` on the new revision and **Reinstalla** installs that one.
 2. Point each stack domain's DNS to the new server; the panel checks the domains again by itself.
 3. The customer presses **Reinstalla** on each stack: images are pulled again by digest (the server needs the
    registries), new **empty** volumes are created, the secret files are written from the stored values. The routes

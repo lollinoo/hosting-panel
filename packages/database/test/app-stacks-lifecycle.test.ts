@@ -55,6 +55,8 @@ import {
   resourceQuotas,
   setAppStackSecretTransactional,
   setAppStackVolumeStatusTransactional,
+  sql,
+  takeBackAppStacksOfPanelRestoreTransactional,
   transitionAppStackTransactional,
   updateAppStackDeploymentTransactional,
   updateAppTemplate,
@@ -1162,6 +1164,192 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
       ["cache", "starting", at(6).toISOString()],
       ["web", "healthy", at(6).toISOString()],
     ]);
+  });
+
+  /**
+   * What infra/linux/hp-restore-panel.sql leaves of a request in flight: its operation and its deployment closed, the stack
+   * failed, and the target as the request wrote it. A request that changed the target is marked PANEL_RESTORED.
+   */
+  async function panelRestored(write: AppStackWriteResult): Promise<void> {
+    await db().update(operations).set({ status: "failed" }).where(eq(operations.id, write.operation!.id));
+    await db()
+      .update(appStackDeployments)
+      .set({ status: "failed", problem: "PANEL_RESTORED", endedAt: new Date() })
+      .where(eq(appStackDeployments.id, write.deployment!.id));
+    await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, write.stack.id));
+  }
+
+  it("takes back an upgrade or a rollback the panel restore marked, to what it replaced, and a second run changes nothing (issue #131)", async () => {
+    await organization("org_sl_panel", true);
+    const t = await template("sl-panel");
+    const created = await create("org_sl_panel", { templateVersionId: t.versionId, components: ["web", "cache"], volumes: ["data"] });
+    const scope = { organizationId: "org_sl_panel", stackId: created.stack.id };
+    const rev1 = created.revision!;
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: created.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: null,
+      appliedRevisionId: rev1.id,
+    });
+    let stack = await ready(created.stack.id);
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const rows = async () => {
+      const row = await stackOf(stack.id);
+      return {
+        stack: { desired: row.desiredRevisionId, applied: row.appliedRevisionId, version: row.templateVersionId, status: row.status },
+        parameters: (await listAppStackParameters(db(), scope)).map((p) => [p.parameterKey, p.publicValue]),
+        components: (await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.appliedRevisionId]),
+        quota: await quotaOf("rq_org_sl_panel").then((q) => [q.usedServices, q.usedCpuMilli, q.usedMemoryBytes]),
+      };
+    };
+    const before = await rows();
+    expect(before.quota).toEqual([2, 500, String(2 * 134217728)]);
+
+    // An upgrade to a smaller plan with other parameters is in flight when the copy is made: the target is the new one.
+    const upgrade = await enqueue(stack, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web"], volumes: ["data", "logs"], parameters: [{ parameterKey: "title", value: "Second" }] },
+    });
+    await panelRestored(upgrade);
+    expect(await rows()).toMatchObject({ stack: { desired: upgrade.revision!.id, version: v2.version.id, status: "failed" } });
+    expect(await rows()).not.toEqual(before);
+
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    // The target, its version, the parameters, the components and the quota are those from before the request.
+    expect(await rows()).toEqual({ ...before, stack: { ...before.stack, status: "failed" } });
+    expect(await getAppStackDeployment(db(), { organizationId: scope.organizationId, deploymentId: upgrade.deployment!.id })).toMatchObject({
+      status: "failed",
+      problem: "OPERATION_INTERRUPTED",
+      revisionId: upgrade.revision!.id,
+    });
+    expect(await keysOf(stack.id)).toMatchObject({ components: ["cache", "web"], volumes: ["data", "logs"], revisions: 2 });
+    // A second run finds no mark and writes nothing.
+    const settled = await rows();
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 0, failed: [] });
+    expect(await rows()).toEqual(settled);
+
+    // A rollback from an applied second revision goes back to that revision.
+    stack = await ready(stack.id);
+    const second = await enqueue(stack, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web", "worker"], parameters: [{ parameterKey: "title", value: "Second" }] },
+    });
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: second.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: "running",
+      appliedRevisionId: second.revision!.id,
+    });
+    stack = await ready(stack.id);
+    const applied = await rows();
+    const rollback = await enqueue(stack, "stack.rollback", { plan: { templateVersionId: t.versionId, components: ["web", "cache"] } });
+    await panelRestored(rollback);
+    expect(await rows()).not.toEqual({ ...applied, stack: { ...applied.stack, status: "failed" } });
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    expect(await rows()).toEqual({ ...applied, stack: { ...applied.stack, status: "failed" } });
+    expect((await stackOf(stack.id)).desiredRevisionId).toBe(second.revision!.id);
+  });
+
+  it("leaves the target alone when a web address needs a part only the new revision has, and still rewrites the mark (issue #131)", async () => {
+    const t = await template("sl-panel-address");
+    const created = await create(orgA, { templateVersionId: t.versionId });
+    const scope = { organizationId: orgA, stackId: created.stack.id };
+    await updateAppStackDeploymentTransactional(db(), {
+      ...scope,
+      deploymentId: created.deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: null,
+      appliedRevisionId: created.revision!.id,
+    });
+    const live = await ready(created.stack.id);
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel address v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel address v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const adding = await enqueue(live, "stack.upgrade", {
+      plan: { templateVersionId: v2.version.id, components: ["web", "cache", "api"], ingress: [{ componentKey: "api", port: 9000 }] },
+    });
+    await domain(live, "api.panel.example", "api", 9000);
+    await panelRestored(adding);
+
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 1, failed: [] });
+    expect(await stackOf(live.id)).toMatchObject({ status: "failed", desiredRevisionId: adding.revision!.id, templateVersionId: v2.version.id });
+    expect((await listAppStackComponents(db(), scope)).map((c) => c.componentKey)).toEqual(["api", "cache", "web"]);
+    expect(await getAppStackDeployment(db(), { organizationId: orgA, deploymentId: adding.deployment!.id })).toMatchObject({
+      status: "failed",
+      problem: "OPERATION_INTERRUPTED",
+    });
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 0, kept: 0, failed: [] });
+  });
+
+  it("an application that cannot be taken back is reported by id and code, keeps its mark for the next start, and stops no other (issue #131)", async () => {
+    const t = await template("sl-panel-failing");
+    const installed: { id: string; before: string; deployment: string }[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const created = await create(orgA, { templateVersionId: t.versionId });
+      await updateAppStackDeploymentTransactional(db(), {
+        organizationId: orgA,
+        stackId: created.stack.id,
+        deploymentId: created.deployment!.id,
+        deploymentStatus: "succeeded",
+        problem: null,
+        stackStatus: null,
+        appliedRevisionId: created.revision!.id,
+      });
+      installed.push({ id: (await ready(created.stack.id)).id, before: created.revision!.id, deployment: "" });
+    }
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source panel failing v2", specVersion: 1, compiledSchema: {}, specHash: hex("panel failing v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const upgraded: { id: string; before: string; after: string; deployment: string }[] = [];
+    for (const app of installed) {
+      const write = await enqueue(await ready(app.id), "stack.upgrade", { plan: { templateVersionId: v2.version.id, components: ["web"] } });
+      await panelRestored(write);
+      upgraded.push({ ...app, after: write.revision!.id, deployment: write.deployment!.id });
+    }
+    // Applications are taken in the order of their ids, so the one that fails is the one that sorts first.
+    const [one, two] = upgraded.sort((a, b) => a.id.localeCompare(b.id));
+    await db().execute(
+      sql.raw(`CREATE FUNCTION sl_panel_blocked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$`),
+    );
+    await db().execute(
+      sql.raw(
+        `CREATE TRIGGER sl_panel_blocked BEFORE DELETE ON app_stack_parameters FOR EACH ROW WHEN (OLD.stack_id = '${one!.id}') EXECUTE FUNCTION sl_panel_blocked()`,
+      ),
+    );
+    try {
+      const result = await takeBackAppStacksOfPanelRestoreTransactional(db());
+      expect(result).toMatchObject({ takenBack: 1, kept: 0 });
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0]).toEqual({ stackId: one!.id, code: expect.stringMatching(/^[A-Z0-9_]{1,64}$/) });
+      // The next application was taken back; the failing one is as it was, mark included, so the next start tries again.
+      expect(await stackOf(two!.id)).toMatchObject({ desiredRevisionId: two!.before, templateVersionId: t.versionId });
+      expect(await stackOf(one!.id)).toMatchObject({ desiredRevisionId: one!.after, templateVersionId: v2.version.id });
+      expect((await db().select().from(appStackDeployments).where(eq(appStackDeployments.id, one!.deployment)))[0]).toMatchObject({
+        problem: "PANEL_RESTORED",
+      });
+      expect((await db().select().from(appStackDeployments).where(eq(appStackDeployments.id, two!.deployment)))[0]).toMatchObject({
+        problem: "OPERATION_INTERRUPTED",
+      });
+    } finally {
+      await db().execute(sql.raw("DROP TRIGGER sl_panel_blocked ON app_stack_parameters"));
+      await db().execute(sql.raw("DROP FUNCTION sl_panel_blocked()"));
+    }
+    expect(await takeBackAppStacksOfPanelRestoreTransactional(db())).toEqual({ takenBack: 1, kept: 0, failed: [] });
+    expect(await stackOf(one!.id)).toMatchObject({ desiredRevisionId: one!.before, templateVersionId: t.versionId });
   });
 
   it("boot repair: busy stacks without an active operation fail, their deployments are interrupted, locked ones are untouched", async () => {
