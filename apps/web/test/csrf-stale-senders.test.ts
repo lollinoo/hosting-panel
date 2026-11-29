@@ -28,7 +28,8 @@ const EXCEPTIONS: Record<string, string> = {
   "components/admin/terminal-console.tsx": "its texts come from `terminalErrorText` in lib/terminal-session.ts",
   "components/customer/file-editor.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",
   "components/customer/files-panel.tsx": "its texts come from `mutationErrorFromResponse` in lib/file-browser.ts",
-  "components/customer/file-uploads.tsx": "its texts come from `fileErrorText` in lib/file-browser.ts",
+  "components/customer/file-uploads.tsx":
+    "a refusal of the guard shows `upload.sessionEnded`, whose Try again reads the new token and resumes the upload (a reload would lose it); its other texts come from `fileErrorText` in lib/file-browser.ts",
 };
 
 /** Every file that writes the CSRF header (in any case: six write it in lower case), and what it does about a stale token. */

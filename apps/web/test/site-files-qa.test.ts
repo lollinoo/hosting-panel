@@ -910,7 +910,9 @@ describe("rendering and accessibility", () => {
     }
   });
 
-  it("a stale token reads as a page to reload in every scope, before the protected text (#249)", () => {
+  it("fileErrorText and mutationErrorFromResponse read a stale token as a page to reload in every scope, before the protected text (#249)", () => {
+    // The upload queue does not get here for a refusal of the guard: it shows `upload.sessionEnded` and resumes after
+    // Try again (file-uploads.tsx), so a reload does not lose the upload. The `upload` scope covers any other caller.
     const stale = [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }];
     for (const m of [en, itMsgs]) {
       for (const scope of ["files", "upload", "zip"] as const) {
