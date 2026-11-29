@@ -170,7 +170,7 @@ export type AppStackPlatformWork = (typeof APP_STACK_PLATFORM_WORK)[number];
 export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   templateVersionId: AppEntityIdSchema,
   createdAt: IsoDateTimeSchema,
-  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only
+  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only: it holds the application, or is a task run waiting for its turn without holding it (ADR-0042)
   platformWork: z.enum(APP_STACK_PLATFORM_WORK).nullable(), // the application is busy with work of the platform
   // what the stored status, the lock and this caller's permissions allow now (appStackAllowedActions); a request can
   // still be refused for a reason of its own; upgrade and rollback also need their target below; [] while an operation

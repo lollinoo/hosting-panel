@@ -14990,7 +14990,7 @@ components:
             activeOperationId:
               type: string
               nullable: true
-              description: The organisation's own operation that holds the application, to follow; `null` otherwise
+              description: The organisation's own operation that holds the application, or a run of a task that waits for its turn without holding it (ADR-0042), to follow; `null` otherwise
             platformWork:
               type: string
               enum: [backups_cleanup]
