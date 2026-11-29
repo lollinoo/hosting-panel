@@ -3670,6 +3670,7 @@ x-hp-ingress:
       noAddress: "—",
       state: { pending: "In attesa", active: "Attivo", removing: "Scollegamento in corso" },
       pendingHint: "Un collegamento in attesa diventa attivo da solo quando il database e l'applicazione sono entrambi installati. Ricarica la pagina per vedere lo stato aggiornato.",
+      stillApplying: "Il cambiamento è ancora in corso. L'elenco mostra a che punto è.",
       disconnect: "Scollega",
       disconnectTitle: "Scollegare il database?",
       disconnectBody: "{application} non raggiungerà più {database}. I dati del database restano.",
