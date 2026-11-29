@@ -146,6 +146,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           actions={s.allowedActions}
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
+          database={s.isDatabase}
         />
       </Section>
       <Section id="resources" title={d.section.resources}>

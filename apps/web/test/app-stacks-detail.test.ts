@@ -65,6 +65,7 @@ import {
   AppStackResources,
   AppStackSettings,
 } from "@/components/app-stacks/app-stack-sections";
+import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
 import { AppStackSecrets } from "@/components/app-stacks/app-stack-secrets";
 import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
 import { APP_STACK_LOG_TAIL, AppStackLogs } from "@/components/app-stacks/app-stack-logs";
@@ -1342,6 +1343,20 @@ describe("databases", () => {
     expect(h2s(h)).toContain(en.apps.detail.section.connection);
     expect(h2s(h)).not.toContain(en.apps.detail.section.links);
     expect(h).toContain(en.apps.links.addressTitle);
+  });
+
+  it("the private values and the backups are told what the application is, even when its links could not be read (#179, #192)", async () => {
+    const read = async (detail: unknown, links: unknown) => {
+      answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: links });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return {
+        secrets: els(tree).find((e) => e.type === AppStackSecrets)!.props.database,
+        backups: els(tree).find((e) => e.type === AppStackBackups)!.props.database,
+      };
+    };
+    expect(await read({ ...DETAIL, isDatabase: true }, ok(DATABASE_LINKS))).toEqual({ secrets: true, backups: true });
+    expect(await read({ ...DETAIL, isDatabase: true }, fail(500, "INTERNAL_ERROR"))).toEqual({ secrets: true, backups: true });
+    expect(await read(DETAIL, fail(500, "INTERNAL_ERROR"))).toEqual({ secrets: false, backups: false });
   });
 
   it("the section is named by what the application is, not by whether its links could be read (#108)", async () => {

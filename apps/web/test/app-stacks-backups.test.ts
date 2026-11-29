@@ -670,3 +670,51 @@ describe("backups of an application: restoring one", () => {
     expect(new Set(names).size).toBe(3);
   });
 });
+
+describe("backups of a database (issue #192)", () => {
+  const word = (m: Messages) => (m === en ? /web addresses/i : /indirizzi web/i);
+  const connected = (m: Messages) => (m === en ? /applications connected to it/i : /applicazioni collegate/i);
+
+  it.each(locales)("%s: the section note and the two dialogs say the connected applications cannot reach it, and no web address", (_n, m) => {
+    const t = m.apps.backups;
+    const note = run({ database: true }, m).markup;
+    expect(note).toContain(t.stopNoteDatabase);
+    expect(note).not.toContain(t.stopNote);
+    expect(t.stopNoteDatabase).toMatch(connected(m));
+    expect(t.stopNoteDatabase).not.toMatch(word(m));
+
+    const create = run({ database: true }, m, { 0: true }).markup;
+    expect(create).toContain(t.createBodyDatabase);
+    expect(create).not.toContain(t.createBody);
+    expect(t.createBodyDatabase).toMatch(connected(m));
+    expect(t.createBodyDatabase).not.toMatch(word(m));
+
+    const restore = run({ database: true, backups: list(GOOD, PARTIAL) }, m, { 1: PARTIAL.id }).markup;
+    expect(restore).toContain(format(t.restoreBodyDatabase, { date: dateOf(m, PARTIAL.startedAt) }));
+    expect(restore).not.toContain(format(t.restoreBody, { date: dateOf(m, PARTIAL.startedAt) }));
+    expect(t.restoreBodyDatabase).toMatch(connected(m));
+    expect(t.restoreBodyDatabase).not.toMatch(word(m));
+    // What the generic text says of a restore stays true for a database.
+    expect(t.restoreBodyDatabase).toContain("{date}");
+    expect(restore).toContain(t.restoreFailNote);
+  });
+
+  it.each(locales)("%s: an ordinary application, with the prop false or missing, shows the three generic texts", (_n, m) => {
+    const t = m.apps.backups;
+    for (const over of [{}, { database: false }]) {
+      const note = run(over, m).markup;
+      expect(note).toContain(t.stopNote);
+      expect(note).not.toContain(t.stopNoteDatabase);
+      const create = run(over, m, { 0: true }).markup;
+      expect(create).toContain(t.createBody);
+      expect(create).not.toContain(t.createBodyDatabase);
+      const restore = run({ ...over, backups: list(GOOD, PARTIAL) }, m, { 1: PARTIAL.id }).markup;
+      expect(restore).toContain(format(t.restoreBody, { date: dateOf(m, PARTIAL.startedAt) }));
+      expect(restore).not.toContain(t.restoreBodyDatabase.slice(0, 40));
+    }
+    // The generic texts are the ones that shipped, byte for byte.
+    expect(en.apps.backups.stopNote).toBe("During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.");
+    expect(en.apps.backups.createBody).toContain("its web addresses do not answer");
+    expect(itMsgs.apps.backups.stopNote).toBe("Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.");
+  });
+});

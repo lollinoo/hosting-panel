@@ -3416,6 +3416,9 @@ x-hp-ingress:
     backups: {
       intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
+      // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
+      stopNoteDatabase:
+        "During the copy the database is stopped and the applications connected to it cannot reach it; at the end it starts again by itself.",
       busy: "Not possible right now: the application is busy with another operation. Wait for it to end.",
       notAllowed: "Your account cannot create or restore backups of this application at the moment.",
       keptNote:
@@ -3425,6 +3428,8 @@ x-hp-ingress:
       createTitle: "Create a backup now?",
       createBody:
         "The application is stopped for the duration of the copy and its web addresses do not answer. At the end it starts again by itself; if it is already stopped, it stays stopped.",
+      createBodyDatabase:
+        "The database is stopped for the duration of the copy, and the applications connected to it cannot reach it. At the end it starts again by itself; if it is already stopped, it stays stopped.",
       createConfirm: "Create the backup",
       starting: "Starting…",
       unavailable: {
@@ -3442,6 +3447,8 @@ x-hp-ingress:
       restoreTitle: "Restore this backup?",
       restoreBody:
         "The application's data goes back to what it was on {date}: whatever changed after that is replaced. The application is stopped, we make a backup of the data as it is now, put back the data of this backup and start the application again; if it is already stopped, it stays stopped. The software version does not change.",
+      restoreBodyDatabase:
+        "The database's data goes back to what it was on {date}: whatever changed after that is replaced. The database is stopped, we make a backup of the data as it is now, put back the data of this backup and start the database again; if it is already stopped, it stays stopped. Until it starts again, the applications connected to it cannot reach it. The software version does not change.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",

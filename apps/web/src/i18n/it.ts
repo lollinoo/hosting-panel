@@ -3444,6 +3444,9 @@ x-hp-ingress:
     backups: {
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
+      // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
+      stopNoteDatabase:
+        "Durante la copia il database viene fermato e le applicazioni collegate non riescono a raggiungerlo; alla fine riparte da solo.",
       busy: "Non è possibile adesso: l'applicazione è occupata da un'altra operazione. Attendi che finisca.",
       notAllowed: "Al momento il tuo account non può creare o ripristinare i backup di questa applicazione.",
       keptNote:
@@ -3453,6 +3456,8 @@ x-hp-ingress:
       createTitle: "Creare un backup adesso?",
       createBody:
         "L'applicazione viene fermata per la durata della copia e i suoi indirizzi web non rispondono. Alla fine riparte da sola; se è già ferma, resta ferma.",
+      createBodyDatabase:
+        "Il database viene fermato per la durata della copia e le applicazioni collegate non riescono a raggiungerlo. Alla fine riparte da solo; se è già fermo, resta fermo.",
       createConfirm: "Crea il backup",
       starting: "Avvio…",
       unavailable: {
@@ -3470,6 +3475,8 @@ x-hp-ingress:
       restoreTitle: "Ripristinare questo backup?",
       restoreBody:
         "I dati dell'applicazione tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. L'applicazione viene fermata, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e la facciamo ripartire; se è già ferma, resta ferma. La versione del software non cambia.",
+      restoreBodyDatabase:
+        "I dati del database tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. Il database viene fermato, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e lo facciamo ripartire; se è già fermo, resta fermo. Finché non riparte, le applicazioni collegate non riescono a raggiungerlo. La versione del software non cambia.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",

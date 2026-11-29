@@ -85,6 +85,7 @@ export function AppStackBackups({
   actions,
   busy: held,
   backups,
+  database = false,
 }: {
   orgId: string;
   stackId: string;
@@ -96,6 +97,8 @@ export function AppStackBackups({
   actions?: readonly AppStackAllowedAction[];
   busy: boolean;
   backups: AppStackBackupsDto | null;
+  /** The application is a database (`isDatabase` of its detail): the texts name its connected applications, not web addresses. */
+  database?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.backups;
@@ -173,7 +176,7 @@ export function AppStackBackups({
   return (
     <div className="space-y-3">
       <p className={muted}>{t.intro}</p>
-      <p className={muted}>{t.stopNote}</p>
+      <p className={muted}>{database ? t.stopNoteDatabase : t.stopNote}</p>
       <div className="space-y-2">
         <Button type="button" disabled={block !== null} aria-describedby={block !== null ? "app-backup-block" : undefined} onClick={() => show(null)}>
           {t.create}
@@ -244,7 +247,7 @@ export function AppStackBackups({
           <form onSubmit={create} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{t.createTitle}</DialogTitle>
-              <DialogDescription>{t.createBody}</DialogDescription>
+              <DialogDescription>{database ? t.createBodyDatabase : t.createBody}</DialogDescription>
             </DialogHeader>
             {failure}
             <DialogFooter>
@@ -264,7 +267,7 @@ export function AppStackBackups({
             <form onSubmit={restore} className="space-y-4">
               <DialogHeader>
                 <DialogTitle>{t.restoreTitle}</DialogTitle>
-                <DialogDescription>{format(t.restoreBody, { date: timeText(source.startedAt) })}</DialogDescription>
+                <DialogDescription>{format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}</DialogDescription>
               </DialogHeader>
               <p className={muted}>{t.restoreFailNote}</p>
               <div className="space-y-2">
