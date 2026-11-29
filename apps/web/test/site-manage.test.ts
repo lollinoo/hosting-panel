@@ -107,7 +107,7 @@ describe("site management UI", () => {
       "A restore of this site is still finishing. Try again in a few minutes.",
     );
     expect(deleteErrorMessage(en, "RESOURCE_LOCKED", "backup_running")).toBe(
-      "A backup of this site is running. Try again when it has finished.",
+      "A backup task of this site is running. Try again when it has finished.",
     );
     expect(deleteErrorMessage(itMsgs, "RESOURCE_LOCKED", "restore_settling")).toBe(itMsgs.site.delete.restoreSettling);
     expect(deleteErrorMessage(itMsgs, "RESOURCE_LOCKED", "backup_running")).toBe(itMsgs.site.delete.backupRunning);

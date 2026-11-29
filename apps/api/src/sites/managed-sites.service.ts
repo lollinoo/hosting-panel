@@ -1074,7 +1074,7 @@ export class ManagedSitesService {
       if (idle.data.busy === "restore") {
         throw lockedDelete("A restore of this site is still finishing. Try again in a few minutes.", "restore_settling");
       }
-      throw lockedDelete("A backup of this site is running. Try again when it has finished.", "backup_running");
+      throw lockedDelete("A backup task of this site is running. Try again when it has finished.", "backup_running");
     }
     throw new ControlPlaneError(
       "DOCKER_ENGINE_UNAVAILABLE",

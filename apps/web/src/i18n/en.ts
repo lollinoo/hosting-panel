@@ -423,7 +423,7 @@ export const en: Messages = {
       confirm: "Delete application",
       deleting: "Deleting...",
       restoreSettling: "A restore of this site is still finishing. Try again in a few minutes.",
-      backupRunning: "A backup of this site is running. Try again when it has finished.",
+      backupRunning: "A backup task of this site is running. Try again when it has finished.",
     },
     logs: {
       visits: "Visits",

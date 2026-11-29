@@ -424,7 +424,7 @@ export const it = {
       confirm: "Elimina l'applicazione",
       deleting: "Eliminazione...",
       restoreSettling: "Un ripristino di questo sito si sta ancora concludendo. Riprova tra qualche minuto.",
-      backupRunning: "Un backup di questo sito è in corso. Riprova quando sarà terminato.",
+      backupRunning: "Un'attività di backup di questo sito è in corso. Riprova quando sarà terminata.",
     },
     logs: {
       visits: "Visite",

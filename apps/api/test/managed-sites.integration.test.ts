@@ -670,7 +670,7 @@ describe("managed WordPress sites API", () => {
   describe("delete asks the executor whether the site is idle", () => {
     const WORDS = {
       restore: "A restore of this site is still finishing. Try again in a few minutes.",
-      job: "A backup of this site is running. Try again when it has finished.",
+      job: "A backup task of this site is running. Try again when it has finished.",
     } as const;
     let real: typeof sim.backups;
     beforeEach(() => {
