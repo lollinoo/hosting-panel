@@ -1,5 +1,5 @@
 import { APP_TEMPLATE_SPEC_VERSION, toAppStackPreview } from "@hosting-panel/contracts";
-import { auditEvents, createAppTemplate, type HostingPanelDatabase } from "@hosting-panel/database";
+import { addAppTemplateVersion, auditEvents, createAppTemplate, type HostingPanelDatabase } from "@hosting-panel/database";
 import { computeAppTemplateSpecHash } from "@hosting-panel/hosting-domain";
 import { compileAppStackPlan, validateAppTemplateSource } from "@hosting-panel/policy-engine";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -38,6 +38,20 @@ function manyServices(count: number, name = "Octet"): string {
     ),
   ).join("");
   return `${HEADER(name)}services:\n${services}x-hp-ingress:\n  - service: s1\n    port: 8001\n    protocol: http\n`;
+}
+
+/**
+ * Two services of 64 environment values, each `${p}` sixteen times: with a default of 256 characters the plan that every
+ * default compiles to is over the 262 144 bytes of a plan, and every value is still within its own limit. The shape of
+ * `bigSource` in packages/policy-engine/test/app-template-compile.test.ts, which is not exported.
+ */
+function bigSource(defaultValue: string, name = "Big"): string {
+  const value = `"${"${p}".repeat(16)}"`;
+  const environment = Array.from({ length: 64 }, (_, i) => `      - name: V${String(i).padStart(2, "0")}\n        value: ${value}\n`).join("");
+  const big = (key: string) =>
+    `  ${key}:\n    image: ${APP_IMAGE}\n    environment:\n${environment}    deploy:\n      resources:\n        limits:\n          cpus: "0.1"\n          memory: 64M\n`;
+  const parameters = `x-hp-parameters:\n  - key: p\n    label: p\n    type: string\n    default: "${defaultValue}"\n    customer: true\n`;
+  return `${HEADER(name)}${parameters}services:\n${big("one")}${big("two")}`;
 }
 
 const renamed = (name: string) => NOTES_DEMO_SOURCE.replace("name: Notes Demo", `name: ${name}`);
@@ -240,6 +254,95 @@ describe("application template catalogue (Q1)", () => {
       expect(res.status, res.raw).toBe(201);
       const floor = oneService("Floor").replace('cpus: "0.1"', 'cpus: "0.05"').replace("memory: 64M", "memory: 32M");
       expect((await create(floor, "q1-floor")).status).toBe(201);
+    });
+  });
+
+  describe("a plan over the byte cap (issue #168): what validate refuses, a save and a publish refuse too", () => {
+    const tooLarge = bigSource("a".repeat(256));
+    const tooLargeDetail = expect.objectContaining({ field: "source", reason: "STACK_TEMPLATE_INVALID", message: expect.stringContaining("PLAN_TOO_LARGE:") });
+
+    /** A version row as it was stored before the check: the source validated, never compiled. */
+    function stored(source: string) {
+      const checked = validateAppTemplateSource(source, { allowlist: APP_TEST_ALLOWLIST });
+      if (!checked.ok) throw new Error(`fixture does not validate: ${JSON.stringify(checked.errors)}`);
+      return {
+        spec: checked.spec,
+        version: {
+          source,
+          specVersion: APP_TEMPLATE_SPEC_VERSION,
+          compiledSchema: checked.spec as unknown as Record<string, unknown>,
+          specHash: computeAppTemplateSpecHash(checked.spec),
+        },
+      };
+    }
+
+    it("validate names PLAN_TOO_LARGE; create and add-version refuse it on the source and store nothing", async () => {
+      const { templateId } = await h.publish(oneService("Base"), "q1-base");
+      const before = await h.counts();
+
+      const viaValidate = await validate(tooLarge);
+      expect(viaValidate.status, viaValidate.raw).toBe(200);
+      expect(viaValidate.body.data).toMatchObject({ valid: false, preview: null, parameters: [] });
+      expect(viaValidate.body.data.issues).toContainEqual(expect.objectContaining({ code: "PLAN_TOO_LARGE", reason: "STACK_TEMPLATE_INVALID" }));
+
+      const viaCreate = await create(tooLarge, "q1-too-large");
+      const viaVersion = await h.call(h.adminToken, "POST", `${BASE}/${templateId}/versions`, { source: tooLarge, makeDefault: true });
+      for (const res of [viaCreate, viaVersion]) {
+        expect(res.status, res.raw).toBe(400);
+        expect(res.body.error.code).toBe("VALIDATION_ERROR");
+        expect(res.body.error.details, res.raw).toContainEqual(tooLargeDetail);
+      }
+      expect(await h.counts()).toEqual(before);
+      expect((await h.call(h.adminToken, "GET", `${BASE}/${templateId}`)).body.data.versions).toHaveLength(1);
+    });
+
+    it("the cap measures the plan with every default: the same shape with a short default is saved", async () => {
+      const short = bigSource("x", "Short");
+      expect((await validate(short)).body.data).toMatchObject({ valid: true, issues: [] });
+      const created = await create(short, "q1-short");
+      expect(created.status, created.raw).toBe(201);
+      const added = await h.call(h.adminToken, "POST", `${BASE}/${created.body.data.id as string}/versions`, { source: bigSource("y", "Short Two") });
+      expect(added.status, added.raw).toBe(201);
+    });
+
+    it("a version stored over the cap before this check is not offered: PATCH enabled is refused, with no publish audit row", async () => {
+      const { spec, version } = stored(tooLarge);
+      const { template, version: row } = await createAppTemplate(h.dbClient.db as HostingPanelDatabase, {
+        slug: "q1-stored-big",
+        name: spec.name,
+        description: spec.description,
+        category: spec.category,
+        firstVersion: version,
+        createdBy: null,
+      });
+      // Its own page already says so; the publish agrees with it.
+      const shown = await h.call(h.adminToken, "GET", `${BASE}/${template.id}/versions/${row.id}`);
+      expect(shown.body.data).toMatchObject({ valid: false, preview: null });
+      expect(shown.body.data.issues).toContainEqual(expect.objectContaining({ code: "PLAN_TOO_LARGE" }));
+
+      const before = await h.counts();
+      const publish = await h.call(h.adminToken, "PATCH", `${BASE}/${template.id}`, { enabled: true });
+      expect(publish.status, publish.raw).toBe(400);
+      expect(publish.body.error.code).toBe("VALIDATION_ERROR");
+      expect(publish.body.error.details, publish.raw).toContainEqual(tooLargeDetail);
+      expect(await h.counts()).toEqual(before);
+      expect((await auditDump(h)).rows.map((r) => r.action)).not.toContain("admin.app_template.publish");
+      expect((await h.call(h.adminToken, "GET", `${BASE}/${template.id}`)).body.data).toMatchObject({ enabled: false });
+    });
+
+    it("an offered template cannot make a stored over-the-cap version its default", async () => {
+      const { templateId, versionId } = await h.publish(oneService("Offered"), "q1-offered");
+      const { version } = stored(tooLarge);
+      const big = await addAppTemplateVersion(h.dbClient.db as HostingPanelDatabase, { templateId, version, createdBy: null });
+      expect(big.created).toBe(true);
+
+      const before = await h.counts();
+      const res = await h.call(h.adminToken, "PATCH", `${BASE}/${templateId}`, { defaultVersionId: big.version.id });
+      expect(res.status, res.raw).toBe(400);
+      expect(res.body.error.details, res.raw).toContainEqual(tooLargeDetail);
+      expect(await h.counts()).toEqual(before);
+      expect((await h.call(h.adminToken, "GET", `${BASE}/${templateId}`)).body.data).toMatchObject({ enabled: true, defaultVersionId: versionId });
+      expect((await auditDump(h)).rows.filter((r) => r.action === "admin.app_template.publish")).toHaveLength(1);
     });
   });
 

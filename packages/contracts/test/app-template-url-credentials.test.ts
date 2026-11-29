@@ -332,9 +332,10 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
   });
 
   it("has its users named, and none of them decides: a text pin on the source tree", () => {
-    // What reads a stored thing with the stored reading is the schema of an approved plan (plan.ts, three places) and
-    // the schema that shows a stored template version (spec.ts); the API shows a version through that schema in two
-    // methods (`#displaySpec` of the applications, with four uses named below, and `summaryOf` of the templates) and nowhere else.
+    // What reads a stored thing with the stored reading is the schema of an approved plan (plan.ts, one helper that three
+    // places call) and the schema that shows a stored template version (spec.ts); the API shows a version through that
+    // schema in two methods (`#displaySpec` of the applications, with four uses named below, and `summaryOf` of the
+    // templates) and nowhere else.
     expect(usersOf("appStackStoredTextProblem")).toEqual([
       "contracts/src/app-templates/parameters.ts",
       "contracts/src/app-templates/plan.ts",
@@ -350,8 +351,17 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     const source = (name: string): string => codeOf(new URL(`../src/app-templates/${name}`, import.meta.url));
     const plan = source("plan.ts");
     expect(plan).not.toMatch(/\bappStackTextProblem\b/);
-    // The three places that read a text of an approved plan, and no other: a second schema in plan.ts would add a call.
-    expect([...plan.matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(3);
+    // The one helper that reads a text of a plan, called from the three places that read one (an environment value, the
+    // literal piece of an environment secret, an argument), and no other: a second schema in plan.ts would add a call.
+    expect([...plan.matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(1);
+    expect([...plan.matchAll(/\btextRefused\(/g)]).toHaveLength(3);
+    // The plan schemas are built once each, from one definition, and the stored one (issue #135) skips the mark of a
+    // platform feature and nothing else: it is the last problem of the order, so any other problem of a text is still found.
+    expect([...plan.matchAll(/\bplanSchemaFor\(/g)]).toHaveLength(2);
+    expect([...plan.matchAll(/process_mark/g)]).toHaveLength(1);
+    expect(plan).toMatch(/return problem !== null && !\(reading === "stored" && problem === "process_mark"\);/);
+    expect(plan).toMatch(/export const ApprovedStackPlanSchema = planSchemaFor\("approved"\);/);
+    expect(plan).toMatch(/export const StoredStackPlanSchema: typeof ApprovedStackPlanSchema = planSchemaFor\("stored"\);/);
     expect([...source("text.ts").matchAll(/appStackStoredTextProblem\(/g)]).toHaveLength(1);
     // The stored schema is built once, from the one definition of the whole one, and each service parses with it once.
     expect([...source("spec.ts").matchAll(/specSchemasFor\(/g)]).toHaveLength(3);
@@ -372,6 +382,20 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     expect(stacksService).toMatch(/\bspec: this\.#displaySpec\(version\),/);
     expect(stacksService).toMatch(/appTemplateHiddenSecretKeys\(this\.#displaySpec\(version\)\.parameters\)/);
     expect(stacksService).toMatch(/: this\.#displaySpec\(await this\.#version\(stack\)\)\.services;/);
+    // The stored reading of a plan (issue #135, ADR-0041) shows a plan or compares it, and is used by the applications
+    // service alone, in three methods: `#desired` (the page, the health, the preview, the check of a deploy), `#appliedPlan`
+    // (the routes the page shows) and `#rollbackCandidate`, which only tells a damaged revision from one that today's
+    // rule refuses, and then reads the plan with the whole rule. What runs an application or reaches the executor (the
+    // runtime, the executor, the IPC requests, the domains and links) reads with the whole one.
+    expect(usersOf("StoredStackPlanSchema")).toEqual(["api/src/app-stacks/app-stacks.service.ts", "contracts/src/app-templates/plan.ts"]);
+    expect([...stacksService.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(3);
+    expect([...stacksService.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(2);
+    const method = (from: string, to?: string): string => stacksService.slice(stacksService.indexOf(from), to === undefined ? undefined : stacksService.indexOf(to));
+    expect(method("async #desired(", "async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
+    expect(method("async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
+    expect(method("async #rollbackCandidate(", "async #assertDomainTargets(")).toMatch(
+      /StoredStackPlanSchema\.safeParse\(revision\.plan\);[^]*ApprovedStackPlanSchema\.safeParse\(revision\.plan\)\.success[^]*"revision_unusable"/,
+    );
     expect([...api("app-templates/app-templates.service.ts").matchAll(/StoredAppTemplateSpecSchema\.safeParse\(/g)]).toHaveLength(1);
     expect(api("app-templates/app-templates.service.ts")).toMatch(/function summaryOf\([^{]*\{\s*const parsed = StoredAppTemplateSpecSchema\.safeParse\(/);
   });

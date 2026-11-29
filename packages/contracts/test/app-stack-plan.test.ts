@@ -5,6 +5,7 @@ import {
   type AppStackPlanComponentV1 as AppStackPlanComponent,
   ApprovedStackPlanSchema,
   AppStackPreviewSchema,
+  StoredStackPlanSchema,
   appStackComponentHashInput,
   appStackEngineNameProblem,
   appStackPlanHashInput,
@@ -198,6 +199,72 @@ describe("ApprovedStackPlanSchema: refine rules", () => {
         expect(pathsOf(inArgv(`--url=${address}`))).toEqual(["components.1.argv.1"]);
       },
     );
+  });
+
+  // Issue #135: a plan stored before the platform's marks were refused may hold one in a value, and the page of the
+  // application must still open. The stored reading is the one schema of a plan that skips that single problem.
+  describe("the stored reading of a plan that holds the mark of a platform feature (issue #135)", () => {
+    const isMark = ([name]: (typeof cases)[number]): boolean => / mark in /.test(name);
+    const storedPathsOf = (value: unknown): string[] => {
+      const result = StoredStackPlanSchema.safeParse(value);
+      return result.success ? [] : result.error.issues.map((issue) => issue.path.join(".")).sort();
+    };
+    const inEnvironment = (value: string): unknown => variant((_, __, app) => void ((app.environment[0] as { value: string }).value = value));
+
+    it("has the three mark rows of the table above", () => {
+      expect(cases.filter(isMark).map(([name]) => name)).toEqual(["a terminal's mark in env", "a task run's mark in env", "a task run's mark in argv"]);
+    });
+
+    it.each(cases.filter(isMark))("accepts %s, which the approved schema still refuses", (_, change, paths) => {
+      expect(pathsOf(variant(change))).toEqual(paths);
+      expect(storedPathsOf(variant(change))).toEqual([]);
+    });
+
+    it("returns the plan as it is stored: the marked value is not changed, dropped or masked", () => {
+      const marked = variant((_, __, app) => void ((app.environment[0] as { value: string }).value = "x HP_TASK_RUN=srun_1"));
+      const read = StoredStackPlanSchema.parse(marked);
+      expect(read).toEqual(marked);
+      expect(JSON.stringify(read)).toBe(JSON.stringify(marked));
+    });
+
+    it("reads the fixture plan as the approved schema does", () => {
+      expect(StoredStackPlanSchema.parse(PLAN_FIXTURE)).toEqual(PLAN);
+      expect(StoredStackPlanSchema.safeParse(PLAN_FIXTURE).success).toBe(true);
+    });
+
+    it.each(cases.filter((row) => !isMark(row)))("refuses %s, as the approved schema does", (_, change, paths) => {
+      expect(storedPathsOf(variant(change))).toEqual(paths);
+    });
+
+    // The Docker socket is also found at the plan itself (path "") by the scan of the whole plan, which is not the rule of a text.
+    it.each([
+      ["a control character", "a\nb HP_TASK_RUN=srun_1", ["components.1.environment.0.value"]],
+      ["the Docker socket", "/var/run/docker.sock HP_TASK_RUN=srun_1", ["", "components.1.environment.0.value"]],
+      ["a metadata endpoint", "http://169.254.169.254/ HP_TERMINAL_SESSION=term_", ["components.1.environment.0.value"]],
+      ["an address with a password in the shape the older rule refused", "http://u:p@h HP_TASK_RUN=srun_1", ["components.1.environment.0.value"]],
+    ])("refuses a value with the mark and also %s: only the mark is skipped", (_, value, paths) => {
+      expect(storedPathsOf(inEnvironment(value))).toEqual(paths);
+      expect(pathsOf(inEnvironment(value))).toEqual(paths);
+      // The same value without the mark is refused at the same paths: the mark was never what refused it.
+      const without = value.replace(/ HP_[A-Z_]+=\w+/, "");
+      expect(storedPathsOf(inEnvironment(without))).toEqual(paths);
+    });
+
+    it("refuses the same extra keys as the approved schema", () => {
+      expect(StoredStackPlanSchema.safeParse({ ...PLAN, resolvedSecrets: [{ parameterKey: "app_secret", value: "x" }] }).success).toBe(false);
+      expect(storedPathsOf(variant((_, __, app) => Object.assign(app, { password: "x" })))).toEqual(["components.1"]);
+    });
+
+    it("shares one definition of the refine with the approved schema: the same paths for a plan that breaks several rules and holds a mark", () => {
+      const broken = variant((plan, __, app) => {
+        (app.environment[0] as { value: string }).value = "x HP_TASK_RUN=srun_1";
+        app.environment.push({ name: "A_HOST", value: "x" });
+        app.dependsOn = ["db"];
+        plan.volumes.push({ key: "logs" });
+      });
+      expect(pathsOf(broken)).toEqual(["components.1.dependsOn.0", "components.1.environment.0.value", "components.1.environment.1.name", "volumes.1.key"]);
+      expect(storedPathsOf(broken)).toEqual(["components.1.dependsOn.0", "components.1.environment.1.name", "volumes.1.key"]);
+    });
   });
 
   it("refuses an extra key at every object", () => {
