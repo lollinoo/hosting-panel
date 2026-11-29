@@ -43,7 +43,7 @@ what the code does.
 | critical | 2 | 2 | 0 | 0 |
 | high | 9 | 9 | 0 | 0 |
 | medium | 24 | 23 | 1 | 0 |
-| low | 82 | 14 | 2 | 66 |
+| low | 82 | 14 | 4 | 64 |
 
 How the rows are counted:
 
@@ -166,7 +166,7 @@ last cycle unless a repair item names them.
 | L6 | backups of a site without a known type | The item `backup_failed` lasts for ever for such a site. | `aud-console` | **open.** |
 | L7 | logs to the Logs page | Control and text-direction characters reach the page. | `aud-console` | **open.** |
 | L8 | the import undo | With a deleted plan file the undo says "put back" while the imported files stay. | `aud-data` | **open.** Needs a file deleted by hand on the server. |
-| L9 | phpMyAdmin uploads | The real panel cuts uploads at 300 s; the proof turned that limit off. | `aud-data` | **open.** |
+| L9 | phpMyAdmin uploads | The real panel cuts uploads at 300 s, in the web server and in the proxy (the proxy cut at 60 s before #117); the proof turned the web server's limit off. | `aud-data` | **written as a limit**: ADR 0028 limit 31. The proxy now reads a request for up to 300 s on both entry points; a request still being read after that is cut. Test: `apps/docker-executor/test/traefik-routes.test.ts`, "both entry points read a request for up to 300 s and keep the proxy's other time limits". |
 | L10 | `docs/api/openapi.yaml` | No test of the repository parses the file (R201 5). | `aud-docs` | **open.** The infra-layout case added in the documents phase compares the operation kinds and error codes; a full parse is not in the repository. |
 | L11 | `docs/api/openapi.yaml`, `CreateManagedSiteInput` | `includeWww` missing. | `aud-docs` | **repaired** in the documents phase (`docs-truth`). |
 | L12 | `apps/api/test/infra-layout.test.ts` | No test ties the README capability table to the flags. | `aud-docs` | **repaired** in the documents phase: case "m6b the capability table of the README agrees with the flags". |
@@ -210,7 +210,7 @@ last cycle unless a repair item names them.
 | L50 | `operation-timeline.tsx`, `site-progress.tsx` | Polling ignores a hidden tab and stacks requests. | `aud-web` | **open.** |
 | L51 | `apps/web/test/ui-copy.test.ts` | The vocabulary test missed `common`, `errors` and the Italian words. | `aud-web` | **repaired** (`web.5`). Test: "reads every catalog section but the administrator's (a new section must be classified), and knows the Italian words". |
 | L52 | four web tests | They reach into React internals. | `aud-web` | **open.** |
-| L53 | the web server | Node's request time limit of 300 s. | `aud-web` | **open.** |
+| L53 | the web server and the proxy | Node's request time limit of 300 s, and the proxy's read time limit, 60 s until #117 and now 300 s on both entry points. | `aud-web` | **written as a limit**: ADR 0028 limit 31. The proxy now reads a request for up to 300 s on both entry points; a request still being read after that is cut. Test: `apps/docker-executor/test/traefik-routes.test.ts`, "both entry points read a request for up to 300 s and keep the proxy's other time limits". |
 | L54 | `admin-audit.controller.ts`, old audit rows | Rows written before the repairs may hold fragments of a database password; no tool removes them. Whether any exist was not settled. | `aud-access` | **open.** |
 | L55 | `backup-runner.ts` (about line 2660), `backup-jobs.ts` (about line 26) | A backup that waits 24 hours for the database and then sees the executor restart ends as interrupted. | `aud-backups` | **open.** |
 | L56 | the real-Docker restore script | It does not assert `restore_invalid_object_name`. | `aud-backups` | **open.** |
@@ -242,8 +242,8 @@ last cycle unless a repair item names them.
 | L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** |
 
 Low rows: 82. Repaired 17 (in the code with a test: L1, L5, L18, L30, L41, L43, L45, L46, L49, L51; in the
-documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 2 (L36, L44). Open: 63 (L2 to L53 less
-the eighteen others above, and L54 to L82).
+documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 61 (L2 to L53 less
+the twenty others above, and L54 to L82).
 
 ## Findings the lead judged not a defect
 
@@ -488,7 +488,7 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 | 2 Path traversal and filesystem | `local-target-adversarial.test.ts` (253), `manual-tls-adversarial.test.ts` (80), AB step `local-hostile` | holds for the code; two store defects repaired (S4-M9); the executor unit's sandbox defect (S4-H1) was found by the final review and repaired |
 | 3 Secret leakage | `tls-keysafety.qa.test.ts`, `backup-targets-web.qa.test.ts`, `tls-web.qa.test.ts`, `docker inspect` steps of the acceptance scripts | the key canary is absent everywhere; the audit guard bug S4-H2 was found and repaired |
 | 4 Races | `tls-lifecycle.qa.test.ts`, `backup-dual.qa.test.ts`, `backup-retention-recovery.qa.test.ts` | holds. PGlite runs one transaction at a time, so the row locks are proven by outcome only, not by contention (S4-L6) |
-| 5 CP-01 (no proxy recreate) | `accept-tls-manual.mjs`, `accept-tls-adapter.mjs` (rotation under load, `upgrade-no-recreate`) | holds on a throw-away proxy; a live proxy on the test host was never touched. Reboot not run (owner) |
+| 5 CP-01 (certificate work and a restart of the executor never recreate the proxy) | `accept-tls-manual.mjs`, `accept-tls-adapter.mjs` (rotation under load, `executor-restart-recovers`, `upgrade-recreates-once`) | holds on a throw-away proxy; a live proxy on the test host was never touched. An update that changes the proxy's own start configuration recreates it once: the one that brings the 300 s read limit (#117) does, once, and again if that update rolls back; `upgrade-recreates-once` asserts a new container, `acme.json` byte-identical, the same bind mounts, a certificate of the dynamic directory served with the same fingerprint, and a second start keeping the new container. Reboot not run (owner) |
 | 6 Irreversible restore | `backup-retention-recovery.qa.test.ts`, `backups-restore-qa.integration.test.ts`, `restore-panel.test.ts` | holds in tests; no real new-host restore (owner) |
 | 7 SNI capture and ACME eviction | `tls-tenancy.qa.test.ts`, `manual-tls-adversarial.test.ts`, AM steps `capture-refused`, `tls05-*` | holds |
 | 8 Downgrade gate | `update.test.ts`, `features-gate.test.ts`, `rollback-compat.test.ts` | holds; one documented limit (S4-L4) |

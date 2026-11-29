@@ -31,6 +31,9 @@ export const INGRESS_PROXY_CONTAINER_NAME = "hp_ingress_proxy" as const;
 export const SITE_JOB_ROLE = "site_job" as const;
 export const INGRESS_BRIDGE_NETWORK_NAME = "hp_ingress_net" as const;
 export const DEFAULT_TRAEFIK_IMAGE = "traefik:v3.7" as const;
+// How long the proxy may take to read one whole request, body included: 300 s, the panel web server's own bound.
+// A bound against slow requests stays, so an upload that needs longer is still cut.
+export const INGRESS_READ_TIMEOUT_SECONDS = 300 as const;
 export const DEFAULT_INGRESS_ROOT_DIR = "/var/lib/hosting-panel/ingress" as const;
 export const DEFAULT_INGRESS_HTTP_PORT = 80 as const;
 export const DEFAULT_INGRESS_HTTPS_PORT = 443 as const;
@@ -242,6 +245,11 @@ export function buildTraefikStaticYaml(
   panel: PanelIngressConfig | null,
   dns: DnsProviderState | null = null,
 ): string {
+  const readLimit = [
+    "    transport:",
+    "      respondingTimeouts:",
+    `        readTimeout: ${String(INGRESS_READ_TIMEOUT_SECONDS)}s`,
+  ];
   const lines = [
     "# Managed by hp-docker-executor — Zero-Sock Static Configuration (HCP-SPEC-003 §4.2)",
     "api:",
@@ -251,8 +259,10 @@ export function buildTraefikStaticYaml(
     "entryPoints:",
     "  web:",
     '    address: ":80"',
+    ...readLimit,
     "  websecure:",
     '    address: ":443"',
+    ...readLimit,
     "",
     "providers:",
     "  file:",

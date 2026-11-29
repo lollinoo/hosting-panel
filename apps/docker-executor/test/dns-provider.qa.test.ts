@@ -64,7 +64,7 @@ const route = (hosts: readonly SiteHostRoute[]): SiteIngressRouteEntry => ({
 });
 
 describe("no provider: the proxy config is what an install without DNS-01 produced", () => {
-  // Copied from the static config before the feature (git HEAD).
+  // The static config before the DNS-01 feature, with the entry points' read limit.
   const HEAD_HEADER = [
     "# Managed by hp-docker-executor — Zero-Sock Static Configuration (HCP-SPEC-003 §4.2)",
     "api:",
@@ -74,8 +74,14 @@ describe("no provider: the proxy config is what an install without DNS-01 produc
     "entryPoints:",
     "  web:",
     '    address: ":80"',
+    "    transport:",
+    "      respondingTimeouts:",
+    "        readTimeout: 300s",
     "  websecure:",
     '    address: ":443"',
+    "    transport:",
+    "      respondingTimeouts:",
+    "        readTimeout: 300s",
     "",
     "providers:",
     "  file:",

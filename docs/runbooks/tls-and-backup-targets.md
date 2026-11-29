@@ -113,7 +113,10 @@ HTTP.
 What persists: `/var/lib/hosting-panel/ingress/dynamic/manual-certs/<versionId>/{fullchain,privkey}.pem` (directory 0700,
 files 0400, owner `hp-executor`), the top-level manifest `/var/lib/hosting-panel/ingress/dynamic/hp-manual-certificates.yml`
 (file references only, no PEM) and `/var/lib/hosting-panel/ingress/manual-tls-state.json` (generation, last verified set).
-The proxy keeps serving with the API and the database down, and `hp-update` never recreates the proxy.
+The proxy keeps serving with the API and the database down. Certificate work and an ordinary `hp-update` never recreate the
+proxy; an update recreates it only when the release changes the proxy's own start configuration, as the update that brings the
+300 s request read limit does, once, and again if that update rolls back: the sites do not answer for a few seconds each time.
+`acme.json` and the certificate directories are not touched, and the new proxy mounts the same files.
 
 1. After `hp-update` or a reboot nothing needs doing: the executor regenerates the manifest from its inventory at start, and
    the API reads the executor's inventory, re-sends any missing version (the key is decrypted from the database and travels
@@ -299,8 +302,11 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
 
 1. Update: `sudo hp-update` (or `--version <v>` / `--archive <file>`). Run `sudo hp-update --dry-run` first to see the plan.
    Migrations 0021, 0022 and 0024 (site templates) are additive: no column is dropped or retyped and every new column is nullable or has a default.
-   The proxy is **not** recreated; nothing for TLS needs doing, and the executor unit gains one `Environment=` line and the
-   bootstrap one directory (plus `/var/lib/hosting-panel/site-php` for the per-site PHP settings of ADR 0033).
+   The proxy is recreated only when the release changes its own start configuration, which the update that brings the 300 s
+   request read limit does, once, and again if the update rolls back: the sites do not answer for a few seconds each time.
+   `acme.json` is not touched and the new proxy mounts the same files, so nothing for TLS needs doing. The executor unit
+   gains one `Environment=` line and the bootstrap one directory (plus `/var/lib/hosting-panel/site-php` for the per-site
+   PHP settings of ADR 0033).
 2. **Automatic rollback** (health window 90 s) stays unconditional: it happens before any data of the new features can exist.
    The older release keeps working because the new code still writes `site_backups.snapshot_id` and `size_bytes` for the
    primary copy.
