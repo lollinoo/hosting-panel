@@ -3355,6 +3355,8 @@ x-hp-ingress:
       notInstalledLine: "Version {version} (release #{release}) was not installed.",
       draftBody: "The application is not installed yet: set the required private values and press Install.",
       unknownBody: "We do not know yet whether the last operation succeeded. Nothing is repeated automatically.",
+      unconfirmedBody:
+        "The outcome could not be confirmed, and nothing is repeated automatically. Check the application, then start, restart or stop it.",
       staleBody: "The panel could not read the state of the application lately: what this page shows may be out of date.",
       staleBadge: "State not up to date",
       platformWork: {

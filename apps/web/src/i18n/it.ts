@@ -3383,6 +3383,8 @@ x-hp-ingress:
       notInstalledLine: "La versione {version} (rilascio n. {release}) non è stata installata.",
       draftBody: "L'applicazione non è ancora installata: imposta i valori riservati obbligatori e premi Installa.",
       unknownBody: "Non sappiamo ancora se l'ultima operazione è riuscita. Nessuna azione viene ripetuta da sola.",
+      unconfirmedBody:
+        "Non è stato possibile confermare l'esito e nessuna azione viene ripetuta da sola. Controlla l'applicazione, poi avviala, riavviala o fermala.",
       staleBody: "Il pannello non è riuscito a leggere di recente lo stato dell'applicazione: quello che questa pagina mostra potrebbe non essere aggiornato.",
       staleBadge: "Stato non aggiornato",
       platformWork: {

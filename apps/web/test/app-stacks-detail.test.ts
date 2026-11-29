@@ -340,7 +340,9 @@ describe("detail page", () => {
       expect(stale).not.toContain(m.apps.status.unknown);
       answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
       const doubt = await page();
-      expect(doubt).toContain(m.apps.detail.unknownBody);
+      // No operation holds the application any more: the panel stopped checking (issue #212).
+      expect(doubt).toContain(m.apps.detail.unconfirmedBody);
+      expect(doubt).not.toContain(m.apps.detail.unknownBody);
       expect(doubt).not.toContain(m.apps.detail.staleBody);
       expect(doubt).toContain(`>${m.apps.status.unknown}<`);
       expect(doubt).not.toContain(m.apps.detail.staleBadge);
@@ -349,6 +351,33 @@ describe("detail page", () => {
       expect(m.apps.detail.staleBody).not.toBe(m.apps.detail.unknownBody);
       expect(m.apps.detail.staleBadge).not.toBe(m.apps.status.unknown);
     }
+  });
+
+  it("issue #212: while an operation still holds the application the page says it is not known yet; after the panel gave up it says what to do", async () => {
+    for (const m of [en, itMsgs]) {
+      loc.value = m === en ? "en" : "it";
+      const routes = { [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) };
+      answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true, activeOperationId: "op_parked" }), ...routes });
+      const checking = await page();
+      expect(checking).toContain(m.apps.detail.unknownBody);
+      expect(checking).not.toContain(m.apps.detail.unconfirmedBody);
+      answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true, activeOperationId: null }), ...routes });
+      const gaveUp = await page();
+      expect(gaveUp).toContain(m.apps.detail.unconfirmedBody);
+      expect(gaveUp).not.toContain(m.apps.detail.unknownBody);
+      // The reading that went stale is another text again, with or without an operation.
+      answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: false, activeOperationId: null }), ...routes });
+      const stale = await page();
+      expect(stale).toContain(m.apps.detail.staleBody);
+      expect(stale).not.toContain(m.apps.detail.unconfirmedBody);
+      expect(stale).not.toContain(m.apps.detail.unknownBody);
+      // It names the actions (a reader without the buttons is not told to press them) and promises no repeat.
+      expect(m.apps.detail.unconfirmedBody).not.toBe(m.apps.detail.unknownBody);
+    }
+    expect(en.apps.detail.unconfirmedBody).toMatch(/nothing is repeated automatically/i);
+    expect(en.apps.detail.unconfirmedBody).toMatch(/start, restart or stop/i);
+    expect(en.apps.detail.unconfirmedBody).not.toMatch(/button|below|press/i);
+    expect(itMsgs.apps.detail.unconfirmedBody).not.toMatch(/pulsant|sotto|premi/i);
   });
 
   it("issue #106: the backups section follows the list, not the status shown", async () => {
@@ -438,7 +467,7 @@ describe("detail page", () => {
     answer({ [UP]: ok({ ...DETAIL, status: "unknown", outcomeUnknown: true }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
     const h = await page();
     expect(h).toContain("Esito da verificare");
-    expect(h).toContain(itMsgs.apps.detail.unknownBody);
+    expect(h).toContain(itMsgs.apps.detail.unconfirmedBody);
     expect(h).not.toContain(itMsgs.apps.status.failed);
     expect(h).not.toContain(itMsgs.apps.detail.draftBody);
 

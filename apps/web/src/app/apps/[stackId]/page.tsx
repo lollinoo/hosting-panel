@@ -69,6 +69,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
   const stale = s.status === "unknown" && !s.outcomeUnknown;
   // A change is going on: the status says so, or an operation of it is in doubt (it parks the status in `unknown`).
   const changing = s.outcomeUnknown || (APP_STACK_BUSY_STATUSES as readonly string[]).includes(s.status);
+  // An operation of the application itself is still open (the customer's own, never the platform's): the one rule for
+  // the progress panel and for the text of an unconfirmed outcome. `changing` asks another thing: whether a version is moving.
+  const openOperation = s.activeOperationId;
 
   return (
     <div className="space-y-8">
@@ -90,7 +93,8 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         {s.outcomeUnknown ? (
           <Alert variant="warning" role="status">
             <AlertTitle>{m.apps.status.unknown}</AlertTitle>
-            <AlertDescription>{d.unknownBody}</AlertDescription>
+            {/* While an operation is open the panel still checks; once none is, it gave up and the customer is told what to do. */}
+            <AlertDescription>{openOperation !== null ? d.unknownBody : d.unconfirmedBody}</AlertDescription>
           </Alert>
         ) : (
           stale && (
@@ -112,7 +116,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         )}
         <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
       </section>
-      {s.activeOperationId !== null && <AppStackProgress orgId={orgId} operationId={s.activeOperationId} />}
+      {openOperation !== null && <AppStackProgress orgId={orgId} operationId={openOperation} />}
       <Section id="components" title={d.section.components}>
         <AppStackComponents components={s.components} m={m} locale={locale} />
       </Section>

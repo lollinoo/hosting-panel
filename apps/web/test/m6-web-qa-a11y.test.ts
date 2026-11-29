@@ -1140,14 +1140,16 @@ describe("words, not colours", () => {
 
   it.each(LOCALES)("%s · the draft and unknown states explain themselves in a status region", async (_l, m) => {
     loc.value = localeOf(m);
-    for (const [status, outcomeUnknown, text] of [
-      ["unknown", true, m.apps.detail.unknownBody],
-      ["unknown", false, m.apps.detail.staleBody],
-      ["draft", false, m.apps.detail.draftBody],
+    for (const [status, outcomeUnknown, activeOperationId, text] of [
+      // An operation still holds it: not known yet. None does (the panel gave up): what to do (issue #212).
+      ["unknown", true, "op_parked", m.apps.detail.unknownBody],
+      ["unknown", true, null, m.apps.detail.unconfirmedBody],
+      ["unknown", false, null, m.apps.detail.staleBody],
+      ["draft", false, null, m.apps.detail.draftBody],
     ] as const) {
       fetchUpstream.mockImplementation(async (p: string) =>
         p === UP
-          ? ok({ ...DETAIL, status, outcomeUnknown, revisionNumber: null })
+          ? ok({ ...DETAIL, status, outcomeUnknown, activeOperationId, revisionNumber: null })
           : ok(
               p.endsWith("/links")
                 ? { ...LINKS, links: [] }

@@ -457,7 +457,9 @@ describe("application page", () => {
   it.each(locales)("A17: an unknown worker + storage application reads «%s» wording, never the failed wording, and nothing is repeated automatically", async (_l, m) => {
     const h = await page(workerStack(), m);
     expect(h).toContain(m.apps.status.unknown);
-    expect(h).toContain(m.apps.detail.unknownBody);
+    // No operation holds the application (its actions are offered): the panel gave up confirming (issue #212).
+    expect(h).toContain(m.apps.detail.unconfirmedBody);
+    expect(h).not.toContain(m.apps.detail.unknownBody);
     expect(h).not.toContain(m.apps.status.failed);
     expect(h).not.toContain(m.apps.status.degraded);
     expect(h).not.toContain(m.apps.history.status.failed);
