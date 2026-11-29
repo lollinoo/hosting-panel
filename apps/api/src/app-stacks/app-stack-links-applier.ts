@@ -66,6 +66,19 @@ export class AppStackLinksApplier {
   }
 
   /**
+   * The answer of the server to a change of this database was lost, so what it holds is not known: the links shown as
+   * applied go back to `pending` and the observer reads them again. A database write only, no call to the executor, so it
+   * is safe while the change is still open. Never throws (#252).
+   */
+  public async unsettle(providerStackId: string): Promise<void> {
+    try {
+      await unsettleAppStackLinks(this.#db, providerStackId);
+    } catch {
+      // Best effort: the next action on the database reads the links again.
+    }
+  }
+
+  /**
    * Before the components of a rollout start: the databases this application uses are attached to its private network,
    * and a database gets its own list applied. For a database the server is always asked, so that an attachment to a
    * network that no longer exists is taken off before the start it would fail. Never throws.

@@ -30,6 +30,7 @@ import {
   operationSteps,
   organizations,
   platformInstallations,
+  repairOrphanedAppStackStatusesTransactional,
   setAppStackSecretTransactional,
   sql,
   transitionOperation,
@@ -612,6 +613,7 @@ describe("AppStackRuntime (RT3)", () => {
       const atCall: { providerStackId: string; deployment: string; operation: string; stack: string; removed: boolean }[] = [];
       const links = {
         rollout: vi.fn(async () => undefined),
+        unsettle: vi.fn(async () => undefined),
         apply: vi.fn(async (providerStackId: string) => {
           atCall.push({
             providerStackId,
@@ -652,6 +654,39 @@ describe("AppStackRuntime (RT3)", () => {
       expect([...fake.stack(stackId).components.keys()].sort()).toEqual(["cache", "web"]);
       expect(links.apply).toHaveBeenCalledTimes(1);
       expect(atCall).toEqual([{ providerStackId: stackId, deployment: "failed", operation: "failed", stack: "failed", removed: true }]);
+    });
+
+    it("a clean-up whose removal gets no answer puts the links back to pending, and does not call apply while the operation is open (#252)", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+      fake.failNext("removeAppStackComponents", "ambiguous");
+
+      const err = await run(upgrade, rt);
+
+      // The refusal the customer reads is still the uncertain one, and the operation and the deployment are parked.
+      expect(err).toBeInstanceOf(ControlPlaneError);
+      expect((err as ControlPlaneError).code).toBe("OPERATION_AMBIGUOUS");
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+      // The start step attached the new container to its links; the removal may or may not have taken it away.
+      expect(links.unsettle).toHaveBeenCalledTimes(1);
+      expect(links.unsettle).toHaveBeenCalledWith(stackId);
+      // The applier asks the server, and the operation is still open: it would hold the lease and the lock (ADR-0039).
+      expect(links.apply).not.toHaveBeenCalled();
+    });
+
+    it("a clean-up whose removal the executor refuses for sure does not unsettle the links: apply reads them after the close", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+      fake.failNext("removeAppStackComponents", "definite");
+
+      expectFailure(await run(upgrade, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(links.unsettle).not.toHaveBeenCalled();
+      expect(links.apply).toHaveBeenCalledTimes(1);
     });
 
     it("a first deploy that fails keeps its containers and does not read the links again", async () => {
@@ -1272,6 +1307,135 @@ describe("AppStackRuntime (RT3)", () => {
       const stored = JSON.stringify([await opOf(upgrade.operation!.id), await deploymentOf(upgrade), await stepsOf(upgrade), await stackOf(stackId)]);
       expect(stored).not.toContain("before_change");
       expect(JSON.stringify(err)).not.toContain("before_change");
+    });
+  });
+
+  describe("a refused change whose settle fails is parked unknown, not told as refused (#231)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+
+    // A trigger makes every move of an operation to failed throw a plain error, as a database that drops between the
+    // refusal and its record does; `allowSettle` is the database coming back.
+    async function refuseSettle(): Promise<void> {
+      await db().execute(sql`CREATE FUNCTION rt3_refuse_failed_settle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+      await db().execute(
+        sql`CREATE TRIGGER rt3_refuse_failed_settle BEFORE UPDATE ON operations FOR EACH ROW WHEN (NEW.status = 'failed') EXECUTE FUNCTION rt3_refuse_failed_settle()`,
+      );
+    }
+    async function allowSettle(): Promise<void> {
+      await db().execute(sql`DROP TRIGGER IF EXISTS rt3_refuse_failed_settle ON operations`);
+      await db().execute(sql`DROP FUNCTION IF EXISTS rt3_refuse_failed_settle()`);
+    }
+    /** The change run while its settle fails once; the worker then moves its operation to unknown. */
+    async function parkedBySettle(write: AppStackWriteResult): Promise<unknown> {
+      await refuseSettle();
+      let err: unknown;
+      try {
+        err = await run(write);
+      } finally {
+        await allowSettle();
+      }
+      await transitionOperation(db(), write.operation!.id, "unknown");
+      return err;
+    }
+    const expectParked = (err: unknown) => {
+      expect(err).toBeInstanceOf(ControlPlaneError);
+      expect((err as ControlPlaneError).code).toBe("OPERATION_AMBIGUOUS");
+      expect((err as ControlPlaneError).message).toBe(APP_STACK_UNCERTAIN_TEXT);
+    };
+    const createOf = async (write: AppStackWriteResult) => (await stepsOf(write))["create"]?.[0];
+
+    it("an upgrade refused at pull whose settle fails is parked unknown with create pending; recovery takes its target back", async () => {
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const v2 = revision(stackId, [CACHE, WEB_V2]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", v2);
+      fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+
+      expectParked(await parkedBySettle(upgrade));
+
+      expect(trace()).toEqual(["pullAppStackImage", "getAppStackStatus"]);
+      expect(await createOf(upgrade)).toBe("pending");
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+      expect((await opOf(upgrade.operation!.id)).status).toBe("unknown");
+      // Nothing took the new revision back yet: it is still what the application is asked to run.
+      expect(await stackOf(stackId)).toMatchObject({ status: "unknown", appliedRevisionId: rev.revisionId, desiredRevisionId: v2.revisionId });
+
+      fake.calls.length = 0;
+      expect(await runtime().recover(await opOf(upgrade.operation!.id))).toBe("settled");
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId, desiredRevisionId: rev.revisionId });
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", revisionId: v2.revisionId });
+      expect((await opOf(upgrade.operation!.id)).status).toBe("failed");
+    });
+
+    it("a rollback refused at pull whose settle fails is taken back to the revision that runs", async () => {
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const v2 = revision(stackId, [CACHE, WEB_V2]);
+      expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+
+      expectParked(await parkedBySettle(rollback));
+
+      expect(await createOf(rollback)).toBe("pending");
+      expect((await stackOf(stackId)).desiredRevisionId).not.toBe(v2.revisionId);
+
+      expect(await runtime().recover(await opOf(rollback.operation!.id))).toBe("settled");
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: v2.revisionId, desiredRevisionId: v2.revisionId });
+      expect(await deploymentOf(rollback)).toMatchObject({ status: "failed" });
+    });
+
+    it("a settle that never works leaves the application unknown with its operation holding the lock; the repair of busy applications does not touch it", async () => {
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+      expectParked(await parkedBySettle(upgrade));
+      await refuseSettle();
+      try {
+        // The recovery's settle fails too: nothing moves, and the pass would try again.
+        await expect(runtime().recover(await opOf(upgrade.operation!.id))).rejects.toThrow();
+        expect(await repairOrphanedAppStackStatusesTransactional(db(), new Date(Date.now() + 3_600_000))).toBe(0);
+      } finally {
+        await allowSettle();
+      }
+
+      expect((await opOf(upgrade.operation!.id)).status).toBe("unknown");
+      expect(await stackOf(stackId)).toMatchObject({ status: "unknown", appliedRevisionId: rev.revisionId });
+      await expect(enqueue(stackId, "stack.restart")).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+
+      // The database is back: the next pass settles it as before.
+      expect(await runtime().recover(await opOf(upgrade.operation!.id))).toBe("settled");
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", desiredRevisionId: rev.revisionId });
+    });
+
+    it("a settle that works still tells the refusal: the operation fails with its reason, as before", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+
+      expectFailure(await run(upgrade), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect((await opOf(upgrade.operation!.id)).status).toBe("failed");
+      expect((await deploymentOf(upgrade)).status).toBe("failed");
+    });
+
+    it("a stop and a delete refused for sure whose settle fails are parked unknown the same way", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const stop = await enqueue(stackId, "stack.stop");
+      fake.failNext("stopAppStack", "definite");
+      expectParked(await parkedBySettle(stop));
+      expect(await deploymentOf(stop)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+      expect((await stackOf(stackId)).status).toBe("unknown");
+      expect(await runtime().recover(await opOf(stop.operation!.id))).toBe("settled");
+
+      const removal = await enqueue(stackId, "stack.delete");
+      fake.failNext("removeAppStack", "definite");
+      expectParked(await parkedBySettle(removal));
+      expect(await deploymentOf(removal)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+      // A delete stays deleting: its only way on is to be asked again.
+      expect((await stackOf(stackId)).status).toBe("deleting");
+      expect((await opOf(removal.operation!.id)).status).toBe("unknown");
     });
   });
 
