@@ -3564,7 +3564,7 @@ x-hp-ingress:
       zone: "Times are shown in {zone}.",
     },
     tasks: {
-      intro: "What this application can do on request: run a task now or choose when it runs by itself.",
+      intro: "Tasks this application can run on request: now, or by itself at a chosen time.",
       runNow: "Run now",
       runOff: {
         busy: "Another action on this application is in progress. You can run this when it ends.",

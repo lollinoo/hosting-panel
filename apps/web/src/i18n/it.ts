@@ -3593,7 +3593,7 @@ x-hp-ingress:
       zone: "Gli orari sono nel fuso {zone}.",
     },
     tasks: {
-      intro: "Operazioni previste da questa applicazione: puoi eseguirle subito o scegliere quando partono da sole.",
+      intro: "Operazioni previste da questa applicazione: si possono eseguire subito o programmare perché partano da sole.",
       runNow: "Esegui ora",
       runOff: {
         busy: "Un'altra azione su questa applicazione è in corso. Potrai eseguirla quando finisce.",

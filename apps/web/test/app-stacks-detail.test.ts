@@ -1271,6 +1271,13 @@ describe("databases", () => {
       for (const t of ["stk-db1-0123456789abcdef0123456789", "3306", en.apps.links.state.active]) expect(h, side).toContain(t);
       for (const t of [en.apps.links.disconnect, en.apps.links.disconnectTitle, en.apps.links.connect, en.apps.links.choose]) expect(h, side).not.toContain(t);
     }
+    // On a database page the hint says how to connect an application from that application's page; the caller who may not update
+    // cannot, since the candidates leave the database out. The applications that use it stay listed.
+    const database = { stackId: "stk_db1", initial: DATABASE_LINKS };
+    const dbRead = html(callHooks(AppStackLinks, props({ ...database, canUpdate: false })).out);
+    expect(dbRead).toContain("team-notes");
+    expect(dbRead).not.toContain(en.apps.links.usedByHint);
+    expect(html(callHooks(AppStackLinks, props(database)).out)).toContain(en.apps.links.usedByHint);
     // What the application reads stays: the databases it uses, where each is reached, and the hint of how.
     const app = html(callHooks(AppStackLinks, props({ canUpdate: false })).out);
     for (const t of ["orders-db", "Database MariaDB", en.apps.links.connectHint]) expect(app).toContain(t);

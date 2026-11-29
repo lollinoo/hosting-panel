@@ -169,7 +169,7 @@ export function AppStackLinks({
           <div className="space-y-2">
             <h3 className="text-sm font-medium">{t.usedByTitle}</h3>
             {links.length === 0 ? <p className="text-sm text-muted-foreground">{t.usedByNone}</p> : rows}
-            <p className="text-sm text-muted-foreground">{t.usedByHint}</p>
+            {canUpdate && <p className="text-sm text-muted-foreground">{t.usedByHint}</p>}
           </div>
         </>
       ) : (
