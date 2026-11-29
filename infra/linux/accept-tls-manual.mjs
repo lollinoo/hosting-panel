@@ -28,7 +28,8 @@
  *   gc-after-verify, container-serves-manual-0700, inspect-no-secrets, nothing-left.
  * `upgrade-recreates-once` (proxy created by the previous release with its static text, new
  * executor ensure => the proxy is recreated once, because the static text changed with the 300 s
- * read limit; acme.json and the served certificates come through; a second ensure keeps it) is
+ * read limit; acme.json, the bind mounts and a certificate of the dynamic directory come through;
+ * a second ensure keeps it) is
  * not run here: DockerEngineSocketAdapter.ensureIngressProxy owns the fixed name
  * hp_ingress_proxy, which on a host with a live proxy would be that proxy. It runs in
  * accept-tls-adapter.mjs, on a throw-away proxy.
