@@ -982,7 +982,8 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    `/bin/sh` the engine refuses that clean-up too (`OCI runtime exec failed`, exit 127 or 126): no shell ever ran
    there, so the executor counts it as done and logs no `terminal_kill_failed`.
 7. **What is recorded.** `admin.terminal.open` and one `admin.terminal.close` per session, on the application, with the
-   component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code.
+   component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code that
+   reaches the API; a code that is not six digits is refused by the web (400) with no row.
    Nothing typed and nothing printed is stored or logged anywhere. An audit row written since this release names its
    session by `sessionRef`, the first 16 hex characters of the SHA-256 of the session's id, never by the id itself
    (rows written before keep `sessionId`); the first query prints that reference beside each session, so that the rows

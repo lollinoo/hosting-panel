@@ -58,7 +58,7 @@ Un'immagine senza `/bin/sh` non ha un terminale: la sessione si apre e finisce s
 3. runtime o esecutore non disponibili (`503`);
 4. applicazione in modifica: il suo stato è uno di quelli occupati (in coda, in installazione, in avvio, in arresto, in aggiornamento, in eliminazione) o un'operazione tiene il suo blocco (`409`, motivo `site_changing`); se a tenerlo è l'esecuzione di un'attività (`stack.task`, ADR-0042), che non cambia l'applicazione, il motivo è `task_running`, con una frase sua: il terminale si apre quando l'esecuzione finisce, al più tardi al suo limite di tempo;
 5. applicazione mai installata o fermata (`409`, motivo `container_down`);
-6. il codice a sei cifre, con le stesse regole e gli stessi rifiuti dei siti: mancante (`400`), account senza autenticazione in due passaggi (`403`), account bloccato (`423`), errato o già usato (`401`). Ogni rifiuto del codice scrive `admin.terminal.denied` con il motivo, l'applicazione e l'organizzazione del cliente;
+6. il codice a sei cifre, con le stesse regole e gli stessi rifiuti dei siti: mancante (`400`), account senza autenticazione in due passaggi (`403`), account bloccato (`423`), errato o già usato (`401`). Un codice che non è di sei cifre è rifiutato dal web (`400`) prima dell'API, senza riga `admin.terminal.denied` e senza contare per il blocco. Ogni rifiuto del codice che arriva all'API scrive `admin.terminal.denied` con il motivo, l'applicazione e l'organizzazione del cliente;
 7. la riga della sessione e la riga di audit `admin.terminal.open`, salvate **prima** di chiamare l'esecutore;
 8. l'esecutore.
 
