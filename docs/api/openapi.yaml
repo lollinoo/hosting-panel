@@ -5603,7 +5603,9 @@ paths:
         The same lines the customer reads on their own page, with the same secret values masked: at most 500
         (200 by default), read from the server on demand. Every read writes one `admin.app_stack.logs.read`
         audit row (organisation = the customer the application belongs to) with the component and the number
-        of lines asked for; the lines themselves are never stored. A read that cannot be masked answers 503, as
+        of lines asked for; the lines themselves are never stored. Control characters (the tab stays) and the
+        characters that set the direction of text are removed from every line. A read that cannot be masked
+        answers 503, as
         on the customer's page (`ADR-0041` §4). Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE)
         while the capability flag `applicationStacksAvailable` is false, or when the server's Docker executor
         cannot read application logs.
@@ -6375,9 +6377,10 @@ paths:
       operationId: getAppStackComponentLogs
       summary: Read the last log lines of one component of an application (app.read)
       description: >-
-        At most 500 lines (200 by default), read from the server on demand; secret values are masked. A read that
-        cannot be masked answers 503: a secret file the component's container was given is missing (after a host
-        reboot, until **Riavvia** writes it again), or a value stored before the 6-character minimum is shorter
+        At most 500 lines (200 by default), read from the server on demand; secret values are masked. Control
+        characters (the tab stays) and the characters that set the direction of text are removed from every line.
+        A read that cannot be masked answers 503: a secret file the component's container was given is missing
+        (after a host reboot, until **Riavvia** writes it again), or a value stored before the 6-character minimum is shorter
         (`ADR-0041` §4). The stored plan of the application is not read, so an application whose plan no longer
         parses still has its logs.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
@@ -15727,7 +15730,7 @@ components:
             output:
               type: string
               maxLength: 16384
-              description: The last lines the run printed, secrets masked; empty while it is queued or running. Empty with `outputTruncated` true means the run printed something and none of it was kept
+              description: The last lines the run printed, secrets masked, without control characters (the tab stays) or characters that set the direction of text; empty while it is queued or running. Empty with `outputTruncated` true means the run printed something and none of it was kept
             outputTruncated:
               type: boolean
               description: True when lines of the output were left out. With an empty `output` it means the run printed something and none of it was kept, because it was one very long line or because the panel could not read the private values of the application to mask it

@@ -98,7 +98,7 @@ Una passata dell'API, ogni minuto, mette in coda ciò che è in programma:
 
 ### A8 — Che cosa resta di un'esecuzione
 
-Di ogni esecuzione restano: l'attività, il componente, chi l'ha chiesta (una persona o il programma), l'inizio, la fine, l'esito (`succeeded`, `failed`, `timed_out`, `not_started`, `unknown`), il codice di uscita e le **ultime righe stampate**: al massimo 16 KiB e 200 righe, senza caratteri di controllo, con i valori dei segreti del componente mascherati come nei log.
+Di ogni esecuzione restano: l'attività, il componente, chi l'ha chiesta (una persona o il programma), l'inizio, la fine, l'esito (`succeeded`, `failed`, `timed_out`, `not_started`, `unknown`), il codice di uscita e le **ultime righe stampate**: al massimo 16 KiB e 200 righe, senza caratteri di controllo (il tab resta) e senza i caratteri che impostano la direzione del testo (la regola dei log, `ADR-0041` §T3), con i valori dei segreti del componente mascherati come nei log. La pulizia avviene quando l'uscita viene limitata e salvata: le esecuzioni già salvate non vengono riscritte.
 
 Un'uscita vuota con `outputTruncated` vero vuol dire una cosa sola: l'esecuzione ha stampato qualcosa e nulla è stato conservato, perché era un'unica riga troppo lunga o perché l'esecutore non ha potuto leggere i valori dei segreti del componente per mascherarla; l'uscita si conserva mascherata con tutti quei valori, oppure non si conserva.
 
