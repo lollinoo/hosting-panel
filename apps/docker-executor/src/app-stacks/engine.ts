@@ -648,6 +648,8 @@ export class AppStackEngine implements StackExecutorPort {
   }
 
   public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+    // Sampled before the reads too: a change that ends while they run leaves a listing taken in the middle of it.
+    const heldBefore = this.busy.has(req.stackId) || this.linking.has(req.stackId);
     const listed = await this.listAll(req);
     const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c)));
     const routes = await this.deps.routes.read(req.stackId);
@@ -664,7 +666,7 @@ export class AppStackEngine implements StackExecutorPort {
         hostnames: [...new Set(routes.flatMap((route) => route.hosts.map((host) => host.hostname)))].sort(),
       },
       // What is read may be half done: the recovery of an operation waits instead of judging it. Taking no lock.
-      changing: this.busy.has(req.stackId) || this.linking.has(req.stackId),
+      changing: heldBefore || this.busy.has(req.stackId) || this.linking.has(req.stackId),
     };
   }
 

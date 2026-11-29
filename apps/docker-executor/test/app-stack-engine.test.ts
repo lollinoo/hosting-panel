@@ -1787,6 +1787,25 @@ describe("busy lock", () => {
     await expect(h.engine.prepareAppStack({ plan })).resolves.toBeDefined();
   });
 
+  it("a status read that began during a change still says so when the change ends while it reads (issue #97)", async () => {
+    const h = await setup();
+    await deployed(h);
+    const plan = appStackTestPlan();
+    const change = h.fake.hold(/^GET \/networks\/hp_appnet_/);
+    const changing = h.engine.prepareAppStack({ plan });
+    // The read lists containers and networks, then waits on the volumes while the change finishes: its listing is
+    // from before the end of the change, so it must not report a stack that is no longer held.
+    const reading = h.fake.hold(/^GET \/volumes\?filters=/);
+    const status = h.engine.getAppStackStatus(REF);
+    await vi.waitFor(() => expect(h.fake.log.some((line) => line.startsWith("GET /volumes?filters="))).toBe(true));
+    change.release();
+    await changing;
+    expect(h.engine.isChanging(ID)).toBe(false);
+    reading.release();
+    expect((await status).changing).toBe(true);
+    expect((await h.engine.getAppStackStatus(REF)).changing).toBe(false);
+  });
+
   it("is released after a failure", async () => {
     const h = await setup();
     h.fake.failNext(/^GET \/networks/, 500);
