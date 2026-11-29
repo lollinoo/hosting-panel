@@ -538,7 +538,8 @@ export class SiteTlsApplier {
     restoreRoutes: ReadonlyMap<string, () => Promise<void>>,
   ): Promise<never> {
     const db = this.dbClient.db;
-    // A lost answer may have taken effect: the worker parks the operation as unknown and the converge tick republishes.
+    // A lost answer may have taken effect: the worker parks the operation as unknown, its recovery raises the desired
+    // generation (also for a change that names no version still to apply) and the converge tick republishes.
     // The worker stores the message of what we throw, so it is fixed text, never the executor's.
     if (isAmbiguousFailure(err)) return this.#parkAmbiguous(op, progress);
     const fixed = toFixedError(err);
@@ -551,7 +552,8 @@ export class SiteTlsApplier {
         if (back.outcome !== "served") throw new Error("rollback not served");
       }
     } catch {
-      // The executor may hold a set the database does not: the operation stays in doubt and the tick republishes.
+      // The executor may hold a set the database does not: the operation stays in doubt, its recovery raises the desired
+      // generation and the tick republishes.
       return this.#parkAmbiguous(op, progress);
     }
 
