@@ -762,7 +762,12 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored.
+   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
+   destination did not answer the executor's own check, or restic refused its key or found no repository on the first
+   volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
+   the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
+   disabled or archived, so what lets the other copy be used is that the first one fails to open.
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest
