@@ -385,18 +385,37 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     expect(stacksService).toMatch(/appTemplateHiddenSecretKeys\(this\.#displaySpec\(version\)\.parameters\)/);
     expect(stacksService).toMatch(/const labels = \(version: AppTemplateVersionRow\) => new Map\(this\.#displaySpec\(version\)\.parameters\.map\(\(p\) => \[p\.key, p\.label\]\)\);/);
     expect(stacksService).toMatch(/: this\.#displaySpec\(await this\.#version\(stack\)\)\.services;/);
-    // The stored reading of a plan (issue #135, ADR-0041) shows a plan or compares it, and is used by the applications
-    // service alone, in three methods: `#desired` (the page, the health, the preview, the check of a deploy), `#appliedPlan`
-    // (the routes the page shows) and `#rollbackCandidate`, which only tells a damaged revision from one that today's
-    // rule refuses, and then reads the plan with the whole rule. What runs an application or reaches the executor (the
-    // runtime, the executor, the IPC requests, the domains and links) reads with the whole one.
-    expect(usersOf("StoredStackPlanSchema")).toEqual(["api/src/app-stacks/app-stacks.service.ts", "contracts/src/app-templates/plan.ts"]);
-    expect([...stacksService.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(3);
-    // The whole rule is read three times: by the list, by the way back that `detail` offers
-    // (`restorable`, which skips a revision the way back would refuse, so the offer is never a dead button, issue #246) and
-    // by `#rollbackCandidate` itself.
-    expect([...stacksService.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(3);
+    // The stored reading of a plan (issue #135, ADR-0041) shows a plan or compares it; nothing that sends a plan to the
+    // executor or runs the application reads through it. Its users are the applications service (`list` and `#desired`,
+    // the page, the health, the preview and the check of a deploy; `#appliedPlan`, the routes the page shows;
+    // `#rollbackCandidate`, which only tells a damaged revision from one that today's rule refuses, and then reads the
+    // plan with the whole rule), the status the administrator's list and the usage of a template show, and the health
+    // pass of the observer (`#observedPlan`: it sends the executor the ids of the stack, never a plan; its routes pass,
+    // `#appliedPlan`, keeps the whole rule). What runs an application or reaches the executor (the runtime, the executor,
+    // the IPC requests, the domains and links) reads with the whole one.
+    expect(usersOf("StoredStackPlanSchema")).toEqual([
+      "api/src/app-stacks/app-stack-display-status.ts",
+      "api/src/app-stacks/app-stack-observer.service.ts",
+      "api/src/app-stacks/app-stacks.service.ts",
+      "contracts/src/app-templates/plan.ts",
+    ]);
+    expect([...stacksService.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(4);
+    // The whole rule is read twice: by the way back that `detail` offers (`restorable`, which skips a revision the way back
+    // would refuse, so the offer is never a dead button, issue #246) and by `#rollbackCandidate` itself.
+    expect([...stacksService.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(2);
     expect(stacksService).toMatch(/const restorable = \(plan: unknown\): boolean => \{\s*const parsed = ApprovedStackPlanSchema\.safeParse\(plan\);/);
+    expect(stacksService).toMatch(/const plan = running === undefined \? null : StoredStackPlanSchema\.safeParse\(running\.plan\);/);
+    const displayStatus = api("app-stacks/app-stack-display-status.ts");
+    expect([...displayStatus.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(1);
+    expect(displayStatus).not.toMatch(/ApprovedStackPlanSchema/);
+    const observer = api("app-stacks/app-stack-observer.service.ts");
+    expect([...observer.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(1);
+    expect([...observer.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(1);
+    // The health pass reads the stored plan and the routes pass the whole rule: the one use of each is in its own method.
+    expect(observer).toMatch(/async #observedPlan\([^)]*\)[^{]*\{\s*const parsed = StoredStackPlanSchema\.safeParse\(/);
+    expect(observer).toMatch(/async #appliedPlan\([^)]*\)[^{]*\{\s*const parsed = ApprovedStackPlanSchema\.safeParse\(/);
+    expect(observer).toMatch(/const plan = await this\.#observedPlan\(stack\);\s*if \(plan === null\) return;[^]*port\.getAppStackStatus\(\{ stackId: stack\.stackId, organizationId: stack\.organizationId \}\)/);
+    expect(observer).toMatch(/const plan = await this\.#appliedPlan\(stack\);\s*if \(plan === null\) return false;/);
     const method = (from: string, to?: string): string => stacksService.slice(stacksService.indexOf(from), to === undefined ? undefined : stacksService.indexOf(to));
     expect(method("async #desired(", "async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
     expect(method("async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);

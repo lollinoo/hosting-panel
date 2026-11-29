@@ -148,12 +148,14 @@ describe("AppStackObserverService (PGlite)", () => {
     ingress?: ApprovedStackPlan["ingress"];
     /** Keeps only this component of the fixture plan, with no volume and no address: a database that can be linked. */
     only?: string;
+    /** A plan stored before the mark of a platform feature was refused (issue #135): the mark is in a value of `app`. */
+    mark?: string;
   }): Promise<Seeded> {
     counter += 1;
     const id = `stk_obs_${String(counter).padStart(3, "0")}`;
     const revisionId = `astr_obs_${String(counter)}`;
     const full = { ...PLAN, stackId: id, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: "atv_obs1", revisionId };
-    const plan: ApprovedStackPlan =
+    const unmarked: ApprovedStackPlan =
       input.only !== undefined
         ? { ...full, components: full.components.filter((c) => c.key === input.only), volumes: [], ingress: [] }
         : {
@@ -170,6 +172,13 @@ describe("AppStackObserverService (PGlite)", () => {
                   }),
                 }
               : {}),
+          };
+    const plan: ApprovedStackPlan =
+      input.mark === undefined
+        ? unmarked
+        : {
+            ...unmarked,
+            components: unmarked.components.map((c) => (c.key === "app" ? { ...c, environment: [...c.environment, { name: "NOTE", value: `hello ${input.mark!}` }] } : c)),
           };
     await db()
       .insert(appStacks)
@@ -394,6 +403,23 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(statusReads()).toEqual([stack.id, stack.id]);
       // The pass that waited is the first one queued after the running one.
       expect((await health(stack.id)).map((c) => stampedAt(c.healthObservedAt, at(1)))).toEqual([true, true]);
+    });
+
+    it("reads the health of a plan that holds the mark of a platform feature, which the routes pass does not publish (issue #247)", async () => {
+      // The read sends the executor the ids of the stack, never a plan: the health pass only needs the keys of the components.
+      const stack = await seedStack({ status: "running", observedAt: at(-4), mark: "HP_TASK_RUN=srun_1" });
+      expect(JSON.stringify(stack.plan)).toContain("HP_TASK_RUN=");
+
+      await observer().reconcileOnce(NOW);
+
+      expect(statusReads()).toEqual([stack.id]);
+      const read = await health(stack.id);
+      expect(read.map((c) => [c.componentKey, c.health])).toEqual([
+        ["app", "healthy"],
+        ["cache", "stopped"],
+      ]);
+      expect(read.map((c) => stampedAt(c.healthObservedAt, NOW))).toEqual([true, true]);
+      expect(mutatingCalls()).toEqual([]);
     });
 
     it("a failed read records every component unknown at the current time", async () => {
@@ -808,6 +834,19 @@ describe("AppStackObserverService (PGlite)", () => {
       await observer().reconcileOnce(NOW);
       expect(await deploys(stack.id)).toHaveLength(1);
       expect(triggerAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it("publishes no address of a plan that holds the mark of a platform feature: no deploy is queued (issue #247)", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "marked.example.com" }], mark: "HP_TERMINAL_SESSION=term_1" });
+
+      await observer().reconcileOnce(NOW);
+
+      // The health pass reads it (the stack is observed); the routes pass sends the proxy a plan, so it needs the whole rule.
+      expect(statusReads()).toEqual([stack.id]);
+      expect(await deploys(stack.id)).toEqual([]);
+      expect(await db().select().from(operations)).toEqual([]);
+      expect(triggerAsync).not.toHaveBeenCalled();
+      expect(mutatingCalls()).toEqual([]);
     });
 
     /** The fingerprint a successful publication of these routes leaves with the routes hash (issue #113: unknown means refresh). */

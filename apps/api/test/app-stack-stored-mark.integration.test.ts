@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type AppImageAllowlistEntry } from "@hosting-panel/contracts";
-import { and, appStackDeployments, appStackParameters, appStackRevisions, appStacks, asc, eq, resourceQuotas, sql } from "@hosting-panel/database";
+import { and, appStackComponents, appStackDeployments, appStackParameters, appStackRevisions, appStacks, asc, eq, resourceQuotas, sql } from "@hosting-panel/database";
 import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
@@ -138,6 +138,25 @@ describe("an application whose stored setting holds the mark of a platform featu
       const list = await get("");
       expect(list.status, list.raw).toBe(200);
       expect((list.body.data as Json[]).map((s) => s.id)).toContain(stackId);
+    });
+
+    it("shows the same status on the list as on the page when a component is unhealthy (issue #247)", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      await storedWithMark(stackId, rev1!.id, mark, true);
+      // A fresh reading says the worker is down. Every component of this application is essential (it has no address).
+      await h.dbClient.db
+        .update(appStackComponents)
+        .set({ health: "unhealthy", healthObservedAt: new Date() })
+        .where(and(eq(appStackComponents.stackId, stackId), eq(appStackComponents.componentKey, "worker")));
+
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.status).toBe("failed");
+      const list = await get("");
+      expect(list.status, list.raw).toBe(200);
+      // The list reads the plan as the page does: a mark in the plan hides neither the failure nor the health of the application.
+      expect((list.body.data as Json[]).find((s) => s.id === stackId)?.status).toBe("failed");
     });
 
     it("refuses a deploy that keeps the stored value, on the setting, and replaces it with a deploy that gives a new one", async () => {

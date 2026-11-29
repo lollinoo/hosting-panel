@@ -398,8 +398,9 @@ export class AppStacksService {
     const now = new Date();
     const data = kept.map((stack) => {
       const running = stack.appliedRevisionId === null ? undefined : appliedById.get(stack.appliedRevisionId);
-      // A plan that cannot be read shows the stored status; the list never fails for one application.
-      const plan = running === undefined ? null : ApprovedStackPlanSchema.safeParse(running.plan);
+      // A plan that cannot be read shows the stored status; the list never fails for one application. It reads the stored
+      // plan, as the page does, only to show the status: nothing here reaches the executor (issue #247).
+      const plan = running === undefined ? null : StoredStackPlanSchema.safeParse(running.plan);
       return appStackSummaryDto({
         stack,
         templateName: names.get(stack.templateId) ?? "",

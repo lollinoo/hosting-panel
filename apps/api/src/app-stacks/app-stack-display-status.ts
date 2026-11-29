@@ -1,4 +1,4 @@
-import { ApprovedStackPlanSchema, type AppStackStatus } from "@hosting-panel/contracts";
+import { StoredStackPlanSchema, type AppStackStatus } from "@hosting-panel/contracts";
 import {
   and,
   appStackComponents,
@@ -40,7 +40,8 @@ export async function appStackDisplayStatuses(
       .from(appStackDomains)
       .where(and(inArray(appStackDomains.stackId, stackIds), isNull(appStackDomains.removalRequestedAt))),
   ]);
-  const plans = new Map(revisions.map((r) => [r.id, ApprovedStackPlanSchema.safeParse(r.plan)]));
+  // The stored plan, as the customer's page reads it: the status only counts components, nothing here reaches the executor.
+  const plans = new Map(revisions.map((r) => [r.id, StoredStackPlanSchema.safeParse(r.plan)]));
   for (const stack of followed) {
     const parsed = plans.get(stack.appliedRevisionId!);
     shown.set(
