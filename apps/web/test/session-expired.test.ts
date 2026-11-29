@@ -26,10 +26,9 @@ const session = {
     mustChangePassword: false,
   },
 };
-const expiredReq = async (withSession: boolean) =>
-  new Request("http://localhost:3000/api/session/expired", {
-    headers: withSession ? { Cookie: `${SESSION_COOKIE_NAME}=${await encryptSession(session)}` } : {},
-  });
+const expiredReqWith = (cookie?: string) =>
+  new Request("http://localhost:3000/api/session/expired", { headers: cookie ? { Cookie: cookie } : {} });
+const expiredReq = async (withSession: boolean) => expiredReqWith(withSession ? `${SESSION_COOKIE_NAME}=${await encryptSession(session)}` : undefined);
 // The route clears a cookie with an empty value and a zero lifetime.
 const clears = (res: Response) => {
   const setCookie = (res.headers.get("set-cookie") ?? "").toLowerCase();
@@ -53,6 +52,15 @@ describe("dead API session handling", () => {
       const res = await getExpired(await expiredReq(false));
       expect(res.status).toBe(307);
       expect(res.headers.get("location")).toBe("/login");
+      expect(clears(res)).toBe(true);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    });
+
+    it("clears a cookie that holds no session and sends to /login without asking the API", async () => {
+      const res = await getExpired(expiredReqWith(`${SESSION_COOKIE_NAME}=garbage`));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("location")).toBe("/login");
+      expect(clears(res)).toBe(true);
       expect(fetchUpstream).not.toHaveBeenCalled();
     });
 
