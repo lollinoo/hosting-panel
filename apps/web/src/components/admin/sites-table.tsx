@@ -15,6 +15,7 @@ import { StatusPill } from "@/components/customer/status-pill";
 import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { deleteErrorMessage } from "@/lib/site-delete";
 
 /** The site's template has a newer default version and the site is in a state that can be redeployed. */
 export function canUpgradeTemplate(s: AdminSiteDto): boolean {
@@ -65,7 +66,7 @@ export function SitesTable({
   const confirmDelete: ConfirmDelete = async (confirmName) => {
     const site = deleting!;
     const sent = await keyedSend(keys.current, csrfToken, `delete:${site.id}:${confirmName}`, "DELETE", `/api/admin/sites/${site.id}`, { confirmName });
-    if (!sent.ok) return errorMessage(m, sent.code);
+    if (!sent.ok) return deleteErrorMessage(m, sent.code, sent.reason);
     setDeleting(null);
     router.refresh();
     return null;

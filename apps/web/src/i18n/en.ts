@@ -422,6 +422,10 @@ export const en: Messages = {
       cancel: "Cancel",
       confirm: "Delete application",
       deleting: "Deleting...",
+      restoreSettling: "A restore of this site is still finishing. Try again in a few minutes.",
+      backupRunning: "A backup task of this site is running. Try again when it has finished.",
+      unavailable:
+        "The panel cannot check right now whether a backup task of this site is running, so the site was not deleted. Try again in a few minutes.",
     },
     logs: {
       visits: "Visits",

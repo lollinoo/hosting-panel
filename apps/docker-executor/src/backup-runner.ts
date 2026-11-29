@@ -11,6 +11,7 @@ import {
   SITE_FILE_CHUNK_BYTES,
   type BackupFailureClass,
   type BackupJobStatus,
+  type BackupSiteIdle,
   type BackupSiteState,
   type BackupsIpcRequest,
   type BackupsResultByAction,
@@ -2928,6 +2929,10 @@ export class BackupRunner {
           request,
           this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE),
         )) as BackupsResultByAction[R["action"]];
+      case "siteIdle": {
+        const { busy } = await this.readSiteHold(request.siteId);
+        return { busy } as BackupsResultByAction[R["action"]];
+      }
       case "restore": {
         const t = this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE);
         this.evictJobs();
@@ -3478,19 +3483,31 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * What holds a site, read from the two places `forgetSite` refuses by: a job on the site's lane first, then a restore
+   * note of the site that has not ended. Both `forgetSite` and the `siteIdle` question read it here, so the question the
+   * API asks before it queues a delete (#221) cannot disagree with the refusal that delete would meet. It takes no lock,
+   * writes nothing and starts nothing. `notes` are the site's own, read only when no job holds the lane.
+   */
+  private async readSiteHold(
+    siteId: string,
+  ): Promise<{ readonly busy: BackupSiteIdle["busy"]; readonly notes: readonly RestoreNote[] }> {
+    assertSafeIdentifier(siteId, "siteId");
+    if (this.activeSiteIds.has(siteId)) return { busy: "job", notes: [] };
+    const notes = (await this.listRestoreNotesSafe({ logErrors: false })).filter((note) => note.siteId === siteId);
+    return { busy: notes.some((note) => note.stage !== "ended") ? "restore" : null, notes };
+  }
+
   /** Clears a purged site's archive and ended restore notes/staging volumes, refusing unsettled restores. */
   public async forgetSite(siteId: string): Promise<void> {
-    assertSafeIdentifier(siteId, "siteId");
-    if (this.activeSiteIds.has(siteId)) {
+    const { busy, notes: siteNotes } = await this.readSiteHold(siteId);
+    if (busy === "job") {
       throw new ExecutorCodedError(
         "A backup or restore job is already running for this site",
         "RESOURCE_LOCKED",
       );
     }
-
-    const notes = await this.listRestoreNotesSafe({ logErrors: false });
-    const siteNotes = notes.filter((note) => note.siteId === siteId);
-    if (siteNotes.some((note) => note.stage !== "ended")) {
+    if (busy === "restore") {
       throw new ExecutorCodedError(
         "Site has an unsettled restore operation",
         "RESOURCE_LOCKED",

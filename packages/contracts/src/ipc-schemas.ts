@@ -1060,6 +1060,13 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       siteType: SiteTypeKeySchema.optional(),
     })
     .strict(),
+  // Read-only: does anything hold the site, so the API can refuse a delete before it drops the databases (#221).
+  z
+    .object({
+      action: z.literal("siteIdle"),
+      siteId: BackupPathIdSchema,
+    })
+    .strict(),
   // Applications (ADR-0038). The executor names the volumes itself from the stack id and the keys.
   z
     .object({
@@ -1164,6 +1171,12 @@ export const BackupSiteStateSchema = z
   .strict();
 export type BackupSiteState = z.infer<typeof BackupSiteStateSchema>;
 
+/** What holds a site, nothing else: a job on its lane ("job"), or a restore note that has not ended ("restore"). */
+export const BackupSiteIdleSchema = z
+  .object({ busy: z.enum(["job", "restore"]).nullable() })
+  .strict();
+export type BackupSiteIdle = z.infer<typeof BackupSiteIdleSchema>;
+
 export type BackupsIpcRequest = z.infer<typeof BackupsIpcRequestSchema>;
 export type BackupsAction = BackupsIpcRequest["action"];
 
@@ -1180,6 +1193,7 @@ export const BACKUPS_RESULT_SCHEMAS = {
   settle: BackupJobStatusSchema,
   panelStart: BackupJobStatusSchema,
   siteState: BackupSiteStateSchema,
+  siteIdle: BackupSiteIdleSchema,
   stackStart: BackupJobStatusSchema,
   stackRestore: BackupJobStatusSchema,
   stackForget: BackupJobStatusSchema,

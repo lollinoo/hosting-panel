@@ -278,6 +278,13 @@ export class SimulatedBackups {
       case "siteState":
         return { ...this.siteStateOf(req.serviceInstanceId) } as BackupsResultByAction[R["action"]];
 
+      // Read-only, like the real runner's: a job running on the site holds it. The simulator keeps no restore note (a
+      // restore here runs or has ended), so it never answers "restore".
+      case "siteIdle":
+        return {
+          busy: [...this.jobs.values()].some((job) => job.state === "running" && job.siteId === req.siteId) ? "job" : null,
+        } as BackupsResultByAction[R["action"]];
+
       case "restore": {
         const volumeMissing = !this.siteStateOf(req.serviceInstanceId).filesVolume;
         return this.enqueueJob("restore", req.jobId, req.siteId, {
