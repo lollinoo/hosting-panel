@@ -132,13 +132,13 @@ Un collegamento che non si riesce ad applicare **non fa fallire** l'operazione i
 
 ### D10 — Permessi
 
-Nessun permesso nuovo: `app.read` per leggere i collegamenti, `app.update` per crearli e toglierli. Le due parti devono essere dello stesso cliente; l'applicazione o il database di un altro cliente risponde `404`.
+Nessun permesso nuovo: `app.read` per leggere i collegamenti, `app.update` per crearli e toglierli. Un collegamento mostra il nome dell'altra applicazione a chi può leggere l'una o l'altra parte; toglierlo chiede `app.update` su entrambe le parti, come crearlo. Le due parti devono essere dello stesso cliente; l'applicazione o il database di un altro cliente risponde `404`.
 
 ### D11 — API
 
-- `GET /v1/organizations/:orgId/app-stacks/:stackId/links` — che cosa è l'applicazione (`database` o `application`), i suoi collegamenti e il loro limite; se è un database il suo indirizzo interno, se non lo è i database che si possono ancora collegare (al più 50, per nome).
+- `GET /v1/organizations/:orgId/app-stacks/:stackId/links` — che cosa è l'applicazione (`database` o `application`), i suoi collegamenti e il loro limite; se è un database il suo indirizzo interno, se non lo è i database che si possono ancora collegare e che chi chiede può leggere e aggiornare (al più 50, per nome).
 - `POST /v1/organizations/:orgId/app-stacks/:stackId/links` con `{ databaseStackId }` — collega un database all'applicazione `:stackId`. Si chiama solo dalla parte dell'applicazione. Risponde `201` con l'elenco aggiornato, dopo al più cinque secondi (D9): il collegamento può essere ancora `pending`.
-- `DELETE /v1/organizations/:orgId/app-stacks/:stackId/links/:linkId` — toglie il collegamento, da una qualunque delle due parti, e risponde l'elenco aggiornato.
+- `DELETE /v1/organizations/:orgId/app-stacks/:stackId/links/:linkId` — toglie il collegamento e risponde l'elenco aggiornato. Si chiama da una qualunque delle due parti, ma chi chiede ha bisogno di `app.update` su tutte e due (D10): la parte da cui parte la richiesta decide solo quale delle due è `:stackId`.
 
 Le tre route sono sincrone come quelle degli indirizzi web: nessuna `Idempotency-Key`, nessuna operazione. L'indirizzo interno (nome e porta) è vuoto per un database che non è collegabile.
 
