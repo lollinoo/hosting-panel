@@ -230,7 +230,7 @@ describe("an application installed from a version whose address the rule now ref
       it("has no task any more: none is listed or run, and the schedule passes in silence, once each hour", async () => {
         const listed = await get(`/${installed}/tasks`);
         expect(listed.status, listed.raw).toBe(200);
-        expect(listed.body.data).toEqual({ tasks: [] });
+        expect(listed.body.data).toEqual({ tasks: [], run: { allowed: true, reason: null } });
         expect((await post(`/${installed}/tasks/ping/runs`, {})).status).toBe(404);
 
         const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
