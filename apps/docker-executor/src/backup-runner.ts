@@ -62,6 +62,7 @@ import {
   RESTORE_JOB_ID_PATTERN,
   RestoreEarlierUnsettledError,
   isGateOffNote,
+  isUndoIncompleteNote,
   buildArchiveContainerPayload,
   buildRestoreFetchContainerPayload,
   buildRestoreFetchFilesContainerPayload,
@@ -1715,12 +1716,12 @@ export class BackupRunner {
   ): Promise<void> {
     const notes = await this.listRestoreNotesSafe({ logErrors: false }).catch(() => []);
     for (const note of notes) {
+      // A leftover of a deleted site has no volume to clean: the start drops its schemas (#264).
       if (
         note.siteId !== siteId ||
         note.jobId === currentJobId ||
-        note.stage !== "ended" ||
-        note.state !== "failed" ||
-        note.failure !== "undo_incomplete"
+        !isUndoIncompleteNote(note) ||
+        note.siteDeleted === true
       ) {
         continue;
       }
@@ -1730,20 +1731,18 @@ export class BackupRunner {
       const cleanupRefs: string[] = [];
       try {
         const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
-        const finishOutcome = await this.tryRunContainer(
-          this.restoreFinishSpec(t, note, dbSecret),
+        // The clean-up step, not the finish: the gate belongs to the restore that just ended, and a leftover's clean-up
+        // must never touch the maintenance page (#264).
+        const cleanupOutcome = await this.tryRunContainer(
+          this.restoreFinishSpec(t, note, dbSecret, "cleanup"),
           cleanupRefs,
           BACKUP_RESTORE_FINISH_TIMEOUT_MS,
         );
-        if (
-          finishOutcome.kind !== "exited" ||
-          (finishOutcome.exitCode !== 0 &&
-            classifyRestoreFinishExitCode(finishOutcome.exitCode) !== null)
-        ) {
+        // Anything but exit 0 (97, 11 and 124 too) leaves schemas behind, so its volume and note stay for the next restore.
+        if (cleanupOutcome.kind !== "exited" || cleanupOutcome.exitCode !== 0) {
           this.logRunnerError("undo_incomplete_cleanup_failed", {
             jobId: note.jobId,
-            siteId,
-            reason: "finish_failed",
+            ...(cleanupOutcome.kind === "exited" ? { exitCode: cleanupOutcome.exitCode } : {}),
           });
           continue;
         }
@@ -1754,7 +1753,6 @@ export class BackupRunner {
       } catch (err) {
         this.logRunnerError("undo_incomplete_cleanup_failed", {
           jobId: note.jobId,
-          siteId,
           code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
         });
       } finally {
@@ -3680,9 +3678,9 @@ export class BackupRunner {
 
     for (const note of siteNotes) {
       await this.deleteStagingVolume(`hp_bk_${note.jobId}`);
-      if (isGateOffNote(note)) {
+      if (isGateOffNote(note) || isUndoIncompleteNote(note)) {
         // Its schemas are the only record of the site's data left in the shared database. When the drop fails, the delete
-        // goes on and the note stays, marked, for the next start to retry (#261).
+        // goes on and the note stays, marked, for the next start to retry (#261, #264).
         const dropped = await this.dropRestoreSchemas(note);
         if (!dropped.ok) {
           this.logRunnerError("restore_schema_drop_failed", {

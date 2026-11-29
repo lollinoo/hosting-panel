@@ -638,6 +638,11 @@ export function isGateOffNote(note: Pick<RestoreNote, "stage" | "state">): boole
   return note.stage === "switched" && note.state === "succeeded";
 }
 
+/** An ended restore that failed `undo_incomplete`: R80 keeps its staging volume, schemas and note for the next restore. */
+export function isUndoIncompleteNote(note: Pick<RestoreNote, "stage" | "state" | "failure">): boolean {
+  return note.stage === "ended" && note.state === "failed" && note.failure === "undo_incomplete";
+}
+
 /**
  * RESOURCE_LOCKED for a restore that was not started because another job's restore of the same site is left at its
  * switch with no end (issue #199). `reason` is the executor-internal condition that travels in `details[0].reason`, so

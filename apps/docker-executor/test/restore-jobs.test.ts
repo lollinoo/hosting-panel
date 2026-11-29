@@ -77,6 +77,7 @@ import {
   classifyRestoreUndoExitCode,
   readRestoreNote,
   isGateOffNote,
+  isUndoIncompleteNote,
   writeRestoreNote,
   type BackupContainerSpec,
   type RestoreNote,
@@ -574,6 +575,14 @@ describe("restore-jobs container payload builders", () => {
     expect(isGateOffNote({ stage: "switched" })).toBe(false);
     expect(isGateOffNote({ stage: "switch", state: "succeeded" })).toBe(false);
     expect(isGateOffNote({ stage: "ended", state: "succeeded" })).toBe(false);
+  });
+
+  it("calls an ended failed restore with failure undo_incomplete a leftover (#264)", () => {
+    const ended = { stage: "ended", state: "failed", failure: "undo_incomplete" } as const;
+    expect(isUndoIncompleteNote(ended)).toBe(true);
+    expect(isUndoIncompleteNote({ ...ended, failure: "interrupted" })).toBe(false);
+    expect(isUndoIncompleteNote({ stage: "ended", state: "succeeded" })).toBe(false);
+    expect(isUndoIncompleteNote({ ...ended, stage: "switched" })).toBe(false);
   });
 
   it("builds hardened _rs_files and _rs_undo_files payloads with network none, no staging, no secrets", () => {
