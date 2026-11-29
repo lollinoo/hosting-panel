@@ -3181,6 +3181,7 @@ x-hp-ingress:
       "Il tuo account non è ancora pronto. Contatta il tuo amministratore per completare la configurazione.",
     PASSWORD_CHANGE_REQUIRED: "Per continuare scegli una nuova password: ricarica la pagina.",
     PERMISSION_DENIED: "Non hai i permessi per questa operazione. Chiedi al tuo amministratore.",
+    csrfStale: "Questa pagina non è più aggiornata dopo un nuovo accesso. Ricaricala per continuare.",
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
@@ -3290,6 +3291,8 @@ x-hp-ingress:
       createUnknown:
         "Il pannello non ha avuto una risposta chiara e non sa ancora se l'applicazione è stata creata. Riprovare da questa pagina è sicuro: vengono inviati di nuovo gli stessi dati e l'applicazione non viene mai creata due volte. Prima di installarla di nuovo da un'altra pagina, guarda tra le tue applicazioni: potrebbe esserci già.",
       createSignedOut: "La sessione è scaduta. Accedi di nuovo, poi apri «Le tue applicazioni», perché l'applicazione potrebbe esserci già.",
+      createStaleUnknown:
+        "Questa pagina non è più aggiornata dopo un nuovo accesso, e il pannello non sa ancora se l'applicazione è stata creata. Ricarica la pagina, poi guarda tra «Le tue applicazioni» prima di installarla di nuovo: potrebbe esserci già.",
       appsLink: "Le tue applicazioni",
       openApp: "Apri l'applicazione",
       domainInvalid: "Scrivi solo il nome dell'indirizzo, per esempio shop.example.com, senza http:// né percorsi.",

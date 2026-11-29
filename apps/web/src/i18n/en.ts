@@ -3153,6 +3153,7 @@ x-hp-ingress:
       "Your account isn't ready yet. Contact your administrator to finish setting it up.",
     PASSWORD_CHANGE_REQUIRED: "Choose a new password to go on: reload the page.",
     PERMISSION_DENIED: "You don't have permission to do this. Ask your administrator.",
+    csrfStale: "This page is out of date after a new sign-in. Reload it to continue.",
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",
@@ -3262,6 +3263,8 @@ x-hp-ingress:
       createUnknown:
         "The panel got no clear answer and does not know yet whether the application was created. Trying again from this page is safe: the same details are sent again and the application is never created twice. Before installing it again from another page, look at your applications: it may already be there.",
       createSignedOut: "Your session has ended. Sign in again, then open «Your applications», because the application may already be there.",
+      createStaleUnknown:
+        "This page is out of date after a new sign-in, and the panel does not know yet whether the application was created. Reload the page, then look at «Your applications» before installing it again: it may already be there.",
       appsLink: "Your applications",
       openApp: "Open the application",
       domainInvalid: "Write the address name only, for example shop.example.com, without http:// or a path.",
