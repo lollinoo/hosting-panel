@@ -2096,14 +2096,19 @@ export class BackupRunner {
     let t: ExecutorSiteType | null = null;
     // R79 (issue #243): `state: "succeeded"` on a `switched` note says the gate came off and only the clean-up is left.
     const gateOff = note.stage === "switched" && note.state === "succeeded";
-    // A retry that cannot run: with the gate off the restore stays succeeded and the note stays, to be tried again at
-    // the next start; otherwise the gate may still be on and the restore is undo_incomplete.
-    const retryCannotRun = (): void => {
+    // A retry that does not succeed: with the gate off the restore stays succeeded, whatever the retry ended with, and
+    // the note stays to be tried again at the next start (exit 96 included: the files and the database are switched,
+    // only the site's maintenance file could not be removed); otherwise the gate may still be on and the restore is
+    // undo_incomplete.
+    const retryCannotRun = (exitCode?: number): void => {
       if (gateOff) {
         leaveNoteSwitched = true;
         finalState = "succeeded";
         finalFailure = null;
-        this.logRunnerError("restore_cleanup_retry_failed", { jobId: note.jobId });
+        this.logRunnerError("restore_cleanup_retry_failed", {
+          jobId: note.jobId,
+          ...(exitCode === undefined ? {} : { exitCode }),
+        });
         return;
       }
       keepVolume = true;
@@ -2183,7 +2188,9 @@ export class BackupRunner {
             retryCannotRun();
           } else {
             const finishProblem = classifyRestoreFinishExitCode(finishOutcome.exitCode);
-            if (finishProblem !== null) {
+            if (finishProblem !== null && gateOff) {
+              retryCannotRun(finishOutcome.exitCode);
+            } else if (finishProblem !== null) {
               keepVolume = true;
               finalState = "failed";
               finalFailure = finishProblem;
