@@ -977,10 +977,16 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     action that creates the component's container (install, **Reinstalla**, upgrade, rollback) fails with a generic
     reason, and the executor logs one line with `"event":"app_stack_env_mark_refused"`, the application and the
     component, never a value (`journalctl -u hp-docker-executor`); the customer replaces one of the two private
-    values, then presses **Reinstalla**. A revision or a private value saved before this rule that holds such text is
-    refused after the update: the application's page answers an error and a start is refused. Applications were first
-    switched on in release 0.10.0, so none is expected. If one exists, correct the value (the customer replaces a
-    private value from the application's page), or stop the application or delete it (procedure 3).
+    values, then presses **Reinstalla**. A setting saved before this rule that holds such text leaves a stored plan that
+    holds it in an environment value. That application still opens: its page and its health show, and so does the
+    preview of a deploy (the page prints no environment value, only the setting as the customer typed it, so the
+    customer sees which value to replace). What runs it stays shut: **Avvia** and **Riavvia** fail with
+    `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
+    setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
+    it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
+    start works again once it is the current one. A private value saved before this rule that holds such text is
+    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2
 

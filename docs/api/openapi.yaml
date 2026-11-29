@@ -6009,7 +6009,11 @@ paths:
       description: >-
         A new revision is built only when the settings or the plan changed (a rotated secret changes the plan);
         otherwise the current revision is deployed again. A required secret that is not set is refused
-        (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). Returns 422 NOT_SUPPORTED (reason
+        (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). A stored setting that holds the mark of a
+        platform feature (`HP_TERMINAL_SESSION=` or `HP_TASK_RUN=`, stored before the rule that refuses it) does not
+        stop the application from opening; a deploy that keeps it is refused (`details[0].field: parameters.<key>`,
+        `details[0].reason: STACK_PARAMETER_INVALID`) and a deploy that gives that setting a new value replaces it.
+        Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -6261,7 +6265,9 @@ paths:
       description: >-
         Send the `planHash` of the preview (`POST .../plan` with the same `revisionId`); a plan that changed since is
         refused (`details[0].reason: plan_changed`). Other refusals on `revisionId` are `unknown_revision`,
-        `already_current`, `STACK_IMAGE_NOT_ALLOWED` (software no longer allowed) and `STACK_TEMPLATE_INVALID` (its
+        `already_current`, `STACK_IMAGE_NOT_ALLOWED` (software no longer allowed), `revision_unusable` (the revision
+        holds the mark of a platform feature in a value, which a setting stored before that rule may do: it can still be
+        shown, and a deploy with a new value replaces it, but it cannot be restored) and `STACK_TEMPLATE_INVALID` (its
         template version no longer passes today's checks); a web address whose entry point that revision lacks is
         refused with `domain_target_removed`, and a path of a web address whose entry point it lacks with
         `path_target_removed`; when every such address is one being removed, with 409 `RESOURCE_LOCKED`,
