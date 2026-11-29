@@ -60,7 +60,7 @@ export function AppCatalog({ entries, categories }: { entries: CustomerAppTempla
                   <CardContent className="flex-1 space-y-1 text-sm">
                     <Badge variant="outline">{categoryLabel(m, e.category)}</Badge>
                     <ul className="space-y-1 pt-2">
-                      <li>{format(t.components, { n: e.componentCount })}</li>
+                      <li>{format(e.componentCount === 1 ? t.componentsOne : t.components, { n: e.componentCount })}</li>
                       <li>{format(t.resources, { cpu: formatCpu(e.cpuMilli), memory: formatMemory(e.memoryBytes) })}</li>
                       <li>{e.volumeCount > 0 ? t.keepsData : t.noData}</li>
                       <li>{e.hasIngress ? t.web : t.noWeb}</li>

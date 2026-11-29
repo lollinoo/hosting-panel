@@ -50,7 +50,7 @@ export function AppStackList({
                     <TableCell>
                       <StackStatusBadge status={e.stack.status} m={m} />
                       {e.stack.unhealthyCount > 0 && (
-                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{format(t.unhealthy, { n: e.stack.unhealthyCount })}</p>
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{format(e.stack.unhealthyCount === 1 ? t.unhealthyOne : t.unhealthy, { n: e.stack.unhealthyCount })}</p>
                       )}
                     </TableCell>
                     {/* The version that runs, as the detail shows it: not one asked for and not installed. */}

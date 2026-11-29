@@ -3223,6 +3223,7 @@ x-hp-ingress:
       version: "{name}, versione {n}",
       noAddress: "Nessun indirizzo web",
       unhealthy: "{n} componenti da controllare",
+      unhealthyOne: "{n} componente da controllare",
       col: { name: "Nome", status: "Stato", version: "Tipo", address: "Indirizzo web", updated: "Aggiornata" },
       wordpress: "WordPress",
       partial: "Non siamo riusciti a caricare tutte le tue applicazioni. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
@@ -3234,6 +3235,7 @@ x-hp-ingress:
       empty: "Il catalogo è vuoto per ora.",
       noMatch: "Nessuna applicazione in questa categoria.",
       components: "{n} componenti",
+      componentsOne: "{n} componente",
       resources: "CPU {cpu} · Memoria {memory}",
       keepsData: "Conserva dati",
       noData: "Non conserva dati",
@@ -3398,6 +3400,7 @@ x-hp-ingress:
     },
     components: {
       summary: "{healthy} di {total} componenti funzionano",
+      summaryOne: "{healthy} di 1 componente funziona",
       lastCheck: "Ultimo controllo: {time}",
       neverChecked: "Mai controllato",
       dependsOn: "Dipende da: {list}",

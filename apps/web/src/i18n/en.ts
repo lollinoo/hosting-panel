@@ -3195,6 +3195,7 @@ x-hp-ingress:
       version: "{name}, version {n}",
       noAddress: "No web address",
       unhealthy: "{n} components need attention",
+      unhealthyOne: "{n} component needs attention",
       col: { name: "Name", status: "Status", version: "Type", address: "Web address", updated: "Updated" },
       wordpress: "WordPress",
       partial: "We couldn't load all your applications. Reload the page in a minute; if it keeps happening, contact your administrator.",
@@ -3206,6 +3207,7 @@ x-hp-ingress:
       empty: "The catalog is empty for now.",
       noMatch: "No application in this category.",
       components: "{n} components",
+      componentsOne: "{n} component",
       resources: "CPU {cpu} · Memory {memory}",
       keepsData: "Keeps data",
       noData: "Keeps no data",
@@ -3370,6 +3372,7 @@ x-hp-ingress:
     },
     components: {
       summary: "{healthy} of {total} components are working",
+      summaryOne: "{healthy} of 1 component is working",
       lastCheck: "Last check: {time}",
       neverChecked: "Never checked",
       dependsOn: "Depends on: {list}",

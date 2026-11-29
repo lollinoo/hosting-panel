@@ -507,6 +507,15 @@ describe("detail page", () => {
 });
 
 describe("sections", () => {
+  it.each([
+    ["en", en, /\b1 components\b/, "1 of 1 component is working"],
+    ["it", itMsgs, /\b1 componenti\b/, "1 di 1 componente funziona"],
+  ] as const)("%s: one component is counted in the singular (#108)", (_n, m, plural, singular) => {
+    const h = html(AppStackComponents({ components: [{ ...DETAIL.components[0]! }], m, locale: m === en ? "en" : "it" }), m);
+    expect(h).toContain(singular);
+    expect(h).not.toMatch(plural);
+  });
+
   it("components: health exactly as given, last check, dependencies, web, resources", () => {
     const unknown = [{ ...DETAIL.components[0]!, health: "unknown" as const }];
     expect(html(AppStackComponents({ components: unknown, m: itMsgs, locale: "it" }), itMsgs)).toContain("Non verificato");

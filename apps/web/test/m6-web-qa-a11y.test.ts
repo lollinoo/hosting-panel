@@ -1076,7 +1076,7 @@ describe("words, not colours", () => {
     expect(secrets).toContain(`>${m.apps.secrets.set}<`);
     expect(secrets).toContain(`>${m.apps.secrets.unset}<`);
     const stacks = html(createElement(AppStackList, { stacks: STACKS, m, locale: localeOf(m) }), m);
-    expect(stacks).toContain(format(m.apps.list.unhealthy, { n: 1 }));
+    expect(stacks).toContain(format(m.apps.list.unhealthyOne, { n: 1 }));
     expect(stacks).toContain(`>${m.apps.status.degraded}<`);
     expect(stacks).toContain(`>${m.apps.status.draft}<`);
     const components = html(createElement(AppStackComponents, { components: DETAIL.components, m, locale: localeOf(m) }), m);

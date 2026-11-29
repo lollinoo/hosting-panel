@@ -13,7 +13,7 @@ export function AppStackComponents({ components, m, locale }: { components: Comp
   const healthy = components.filter((c) => c.health === "healthy").length;
   return (
     <div className="space-y-3">
-      <p className="text-sm">{format(t.summary, { healthy, total: components.length })}</p>
+      <p className="text-sm">{format(components.length === 1 ? t.summaryOne : t.summary, { healthy, total: components.length })}</p>
       <ul className="divide-y rounded-md border">
         {components.map((c) => (
           <li key={c.key} className="space-y-1 p-3 text-sm">
