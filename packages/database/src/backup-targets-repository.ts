@@ -343,8 +343,12 @@ export async function archiveBackupTarget(tx: DatabaseExecutor, id: string): Pro
   await tx.delete(backupPolicyTargets).where(eq(backupPolicyTargets.targetId, id));
 }
 
-/** An application copy (`c`) of a backup (`b`) that ended, whose copy failed and never recorded a snapshot id. */
-const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NULL AND b.status <> 'running')`;
+/**
+ * An application copy (`c`, app_stack_backup_copies) of a backup (`b`, app_stack_backups) that ended, whose copy failed and
+ * never recorded a snapshot id. The delete guard below and the administrator's usage count both read it, so the page counts
+ * exactly the copies that keep a destination from being deleted: use it only in a query that joins `c` to `b` by that alias.
+ */
+export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NULL AND b.status <> 'running')`;
 
 /**
  * Deletes the row of a target nothing refers to (site, application and panel copies, policies, a restore/download in progress
