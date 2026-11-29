@@ -114,6 +114,9 @@ describe("application backups HTTP API (ADR-0038)", () => {
   const stackRow = async (stackId: string) => (await db().select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
   const opsOf = (stackId: string) => db().select().from(operations).where(eq(operations.resourceId, stackId));
   const rowsOf = (stackId: string) => db().select().from(appStackBackups).where(eq(appStackBackups.stackId, stackId));
+  /** What the administrator's page reads of the destination: its copies are what keep the delete button. */
+  const usage = async () =>
+    ((await h.call(h.adminToken, "GET", "/v1/admin/backup-targets")).body.data.targets as Json[]).find((t) => t.id === LOCAL)!.usage as Json;
   const audits = (action: string, stackId: string) =>
     db().select().from(auditEvents).where(and(eq(auditEvents.action, action), eq(auditEvents.targetId, stackId)));
 
@@ -177,8 +180,6 @@ describe("application backups HTTP API (ADR-0038)", () => {
 
   it("a running application is stopped, saved and started again; the list follows it and names no destination", async () => {
     const stackId = await running("diario");
-    const usage = async () =>
-      ((await h.call(h.adminToken, "GET", "/v1/admin/backup-targets")).body.data.targets as Json[]).find((t) => t.id === LOCAL)!.usage as Json;
     const copiesBefore = (await usage()).copies as number;
 
     const res = await backup(stackId);
@@ -273,6 +274,25 @@ describe("application backups HTTP API (ADR-0038)", () => {
     });
     expect(await h.counts()).toEqual(before);
     expect((await stackRow(stackId)).status).toBe("running");
+  });
+
+  // The page hides the delete button while a destination counts copies, so it counts what blocks the delete and no more
+  // (ADR-0038 K7): a copy that failed without a snapshot is dropped with the destination.
+  it("the usage of a destination counts the copies of an application that hold a snapshot, not the ones that failed without it", async () => {
+    const stackId = await running("conteggio");
+    const before = (await usage()).copies as number;
+
+    h.sim.backupState.failNext("other");
+    expect((await backup(stackId)).status).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+    const [failedBackup] = await rowsOf(stackId);
+    const failedCopies = await db().select().from(appStackBackupCopies).where(eq(appStackBackupCopies.backupId, failedBackup!.id));
+    expect(failedCopies).toMatchObject([{ targetId: LOCAL, status: "failed", snapshotId: null }]);
+    expect((await usage()).copies).toBe(before);
+
+    expect((await backup(stackId)).status).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+    expect((await usage()).copies).toBe(before + 1);
   });
 
   it("restore: the name is typed again, the data as they are get a safety backup, the chosen one is written back", async () => {

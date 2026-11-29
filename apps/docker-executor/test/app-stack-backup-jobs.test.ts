@@ -12,6 +12,7 @@ import {
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
   buildAppStackJobLabels,
+  buildAppStackJobSnapshotsContainerPayload,
   buildAppStackPartialSnapshotDropContainerPayload,
   buildAppStackRepoContainerPayload,
   buildAppStackRestoreContainerPayload,
@@ -218,6 +219,7 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
     drop: buildAppStackPartialSnapshotDropContainerPayload({ ...base(repo), snapshotId: SNAPSHOT }),
     restore: buildAppStackRestoreContainerPayload({ ...base(repo, RESTORE_JOB), volumeKey: "data", snapshotId: SNAPSHOT }),
     forget: buildAppStackForgetContainerPayload({ ...base(repo, FORGET_JOB), snapshotIds: [SNAPSHOT] }),
+    list: buildAppStackJobSnapshotsContainerPayload({ ...base(repo, FORGET_JOB), copyJobId: JOB, index: 0 }),
   });
   const capAdd = (spec: BackupContainerSpec): unknown =>
     (spec.payload.HostConfig as unknown as { CapAdd?: unknown }).CapAdd;
@@ -235,6 +237,7 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
       expect(capAdd(jobs.repo!)).toBeUndefined();
       expect(capAdd(jobs.drop!)).toBeUndefined();
       expect(capAdd(jobs.forget!)).toBeUndefined();
+      expect(capAdd(jobs.list!)).toBeUndefined();
       expect(capAdd(jobs.copy!)).toEqual(["DAC_READ_SEARCH"]);
       expect(capAdd(jobs.restore!)).toEqual(["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"]);
     }
@@ -278,7 +281,7 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
     });
     expect(APP_STACK_BACKUP_OF_LABEL).toBe("io.hostingpanel.app_backup_of");
     for (const [name, spec] of Object.entries(everyJob())) {
-      const jobId = name === "restore" ? RESTORE_JOB : name === "forget" ? FORGET_JOB : JOB;
+      const jobId = name === "restore" ? RESTORE_JOB : name === "forget" || name === "list" ? FORGET_JOB : JOB;
       expect(spec.payload.Labels).toEqual(buildAppStackJobLabels(STACK, jobId));
       expect(Object.keys(spec.payload.Labels)).not.toContain("io.hostingpanel.stack_id");
       expect(Object.keys(spec.payload.Labels)).not.toContain("io.hostingpanel.site_id");
@@ -382,6 +385,35 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
     expect(drop.containerName).toBe(`hp_bk_${JOB}_drop`);
     expect(drop.payload.Cmd).toEqual(["forget", SNAPSHOT]);
     expect(drop.payload.HostConfig.Binds).toEqual(SECRET_BINDS);
+  });
+
+  it("lists the snapshots of one copy by its job id, one tag a call, and reads nothing else", () => {
+    const second = `${JOB}-t2`;
+    const list = buildAppStackJobSnapshotsContainerPayload({ ...base(localRepo(), FORGET_JOB), copyJobId: JOB, index: 0 });
+    expect(list.containerName).toBe(`hp_bk_${FORGET_JOB}_ls_0`);
+    expect(list.payload.Cmd).toEqual(["snapshots", "-q", "--tag", JOB, "--json"]);
+    expect(list.payload.HostConfig.Binds).toEqual(SECRET_BINDS);
+    // The second copy of an operation is another tag: it never selects the first copy's snapshot.
+    const other = buildAppStackJobSnapshotsContainerPayload({ ...base(s3Repo(), FORGET_JOB), copyJobId: second, index: 3 });
+    expect(other.containerName).toBe(`hp_bk_${FORGET_JOB}_ls_3`);
+    expect(other.payload.Cmd).toEqual(["-o", "s3.bucket-lookup=path", "-o", "s3.region=eu-central-1", "snapshots", "-q", "--tag", second, "--json"]);
+    expect((other.payload.Cmd ?? []).filter((arg) => arg === "--tag")).toHaveLength(1);
+  });
+
+  it("refuses to list by a job that is not the tag of a copy, or in a repository that is not this application's own", () => {
+    for (const copyJobId of ["", "latest", `${JOB}-apply`, `${JOB}-forget`, `${JOB}-t3`, `${JOB},${JOB}`, `${JOB}; rm -rf /`, `x${JOB}`]) {
+      expect(() => buildAppStackJobSnapshotsContainerPayload({ ...base(localRepo(), FORGET_JOB), copyJobId, index: 0 }), copyJobId).toThrow(
+        coded("VALIDATION_ERROR"),
+      );
+    }
+    for (const index of [-1, 1.5, 100, Number.NaN]) {
+      expect(() => buildAppStackJobSnapshotsContainerPayload({ ...base(localRepo(), FORGET_JOB), copyJobId: JOB, index })).toThrow(
+        coded("VALIDATION_ERROR"),
+      );
+    }
+    expect(() => buildAppStackJobSnapshotsContainerPayload({ ...base(localRepo(OTHER_STACK), FORGET_JOB), copyJobId: JOB, index: 0 })).toThrow(
+      coded("HOST_POLICY_DENIED"),
+    );
   });
 
   it("refuses a repository that is not this application's own", () => {
