@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   findForbiddenPublicDtoKeys,
+  PLATFORM_OPS_ORG_ID,
   type ApiErrorEnvelope,
   type AsyncAcceptedEnvelope,
   type AuditEventDto,
@@ -21,6 +22,7 @@ import {
   type StackRevisionDto,
 } from "@hosting-panel/contracts";
 import {
+  auditEvents,
   DEMO_IDS,
   eq,
   hostAgentHeartbeats,
@@ -37,6 +39,7 @@ import {
   SignedDockerExecutorIpcClient,
 } from "@hosting-panel/docker-executor";
 import {
+  HostAgentIpcClientError,
   HostAgentIpcServer,
   InMemoryHostSimulatorAdapter,
 } from "@hosting-panel/host-agent";
@@ -598,6 +601,83 @@ describe("Control-Plane /v1 API Phase 2 Runtime, Outbox, Signed UDS IPC, Secrets
     expect(secOpRes.body.data.status).toBe("succeeded");
     expect(secOpRes.body.data.kind).toBe("host.security");
     expect(hostSim.getExecutedSecurityHistory().length).toBe(1);
+  });
+
+  it("3b. host maintenance on a customer's host stays with the platform: the owner's organisation never lists or reads it", async () => {
+    const host = DEMO_IDS.hosts.acme;
+    const org = DEMO_IDS.organizations.acme;
+    const maint = await requestJson<AsyncAcceptedEnvelope>(`/v1/hosts/${host}/maintenance`, {
+      method: "POST",
+      token: tokens["usr_infra"],
+      headers: { "Idempotency-Key": "idem-acme-host-maint-platform" },
+      body: { action: "collect_diagnostics", reason: "Diagnostics on a customer's host" },
+    });
+    expect(maint.status).toBe(202);
+    const operationId = maint.body.data.operationId;
+    expect((await app.outboxWorker.processPendingOnce()).succeeded).toBe(1);
+
+    // The row is the platform's, as for host jobs and the panel update; the audit row follows it.
+    const row = (await app.dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]!;
+    expect(row.organizationId).toBe(PLATFORM_OPS_ORG_ID);
+    const audits = await app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "host.maintenance.execute"));
+    expect(
+      audits.filter((e) => (e.details as { operationId?: string } | null)?.operationId === operationId).map((e) => e.organizationId),
+    ).toEqual([PLATFORM_OPS_ORG_ID]);
+
+    // The owner of the host's customer sees no host operation, by list or by id.
+    const ownerList = await requestJson<{ data: OperationDto[] }>(`/v1/organizations/${org}/operations`, {
+      token: tokens["usr_elena"],
+    });
+    expect(ownerList.status).toBe(200);
+    expect(ownerList.body.data.map((o) => o.kind)).not.toContain("host.maintenance");
+    expect(ownerList.body.data.map((o) => o.kind)).not.toContain("host.security");
+    const ownerById = await requestJson<ApiErrorEnvelope>(`/v1/organizations/${org}/operations/${operationId}`, {
+      token: tokens["usr_elena"],
+    });
+    expect(ownerById.status).toBe(404);
+    expect(ownerById.body.error.code).toBe("NOT_FOUND");
+
+    // The administrator still reads it by host, by id and in the host's list, steps included.
+    const adminOp = await requestJson<{ data: OperationDto }>(`/v1/hosts/${host}/operations/${operationId}`, {
+      token: tokens["usr_infra"],
+    });
+    expect(adminOp.status).toBe(200);
+    expect(adminOp.body.data.kind).toBe("host.maintenance");
+    expect(adminOp.body.data.status).toBe("succeeded");
+    expect(adminOp.body.data.steps.length).toBeGreaterThan(0);
+    expect(adminOp.body.data.steps.every((s) => s.status === "succeeded")).toBe(true);
+    const adminList = await requestJson<{ data: OperationDto[] }>(`/v1/hosts/${host}/operations`, {
+      token: tokens["usr_infra"],
+    });
+    expect(adminList.body.data.map((o) => o.id)).toContain(operationId);
+    const adminById = await requestJson<{ data: OperationDto }>(`/v1/admin/operations/${operationId}`, {
+      token: tokens["usr_infra"],
+    });
+    expect(adminById.status).toBe(200);
+    expect(adminById.body.data.id).toBe(operationId);
+  });
+
+  it("3c. a host agent that cannot be read leaves the host page its heartbeats and no telemetry", async () => {
+    await app.driftReconciler.reconcileAllOnce();
+    const hostPath = `/v1/hosts/${DEMO_IDS.hosts.acme}/telemetry`;
+    for (const failure of [
+      new HostAgentIpcClientError("UNAUTHENTICATED", 401, "signature rejected"),
+      new Error("connect ECONNREFUSED"),
+    ]) {
+      const read = vi.spyOn(app.hostAgent, "getHostTelemetry").mockRejectedValueOnce(failure);
+      const res = await requestJson<{ data: { telemetry: HostTelemetryDto | null; daemons: HostDaemonHeartbeatDto[] } }>(hostPath, {
+        token: tokens["usr_infra"],
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      read.mockRestore();
+      expect(res.status).toBe(200);
+      expect(res.body.data.telemetry).toBeNull();
+      expect(res.body.data.daemons.map((d) => d.component).sort()).toEqual(["docker_executor", "host_agent"]);
+      expect(res.rawText).not.toMatch(/signature|ECONNREFUSED/);
+    }
+    // Once the agent answers again, the telemetry is back.
+    const again = await requestJson<{ data: { telemetry: HostTelemetryDto | null } }>(hostPath, { token: tokens["usr_infra"] });
+    expect(again.body.data.telemetry).not.toBeNull();
   });
 
   it("4. AC-F2-05 & AC-F2-06: Write-only encrypted secrets, 202 lifecycle, idempotency, lock contention, 0400 secret files & Traefik ingress", async () => {

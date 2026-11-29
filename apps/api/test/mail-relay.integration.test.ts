@@ -327,6 +327,17 @@ describe("mail relay API", () => {
     expect(down.body.error.code).toBe("MAIL_RELAY_UNAVAILABLE");
   });
 
+  it("an executor that refuses the API's signature is a 503, never a 401 that would read as the admin's own session", async () => {
+    await saveAndApply();
+    sim.sendTestMail = () => Promise.reject(coded("UNAUTHENTICATED"));
+    const res = await call("POST", `${RELAY}/test`, { to: "admin@x.it" });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
+    expect(JSON.stringify(res.body)).not.toContain("simulated");
+    // The admin's own session is still good.
+    expect((await call("GET", RELAY)).status).toBe(200);
+  });
+
   it("status failures appear in GET", async () => {
     await saveAndApply();
     const failure = {
