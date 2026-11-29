@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { TERMINAL_SESSIONS_MAX, type TerminalEndReason } from "@hosting-panel/contracts";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
@@ -12,6 +13,16 @@ interface OpenTerminalSessionInput {
 }
 /** The container a session is in: a site's, or the one of a component of an application (ADR-0041). */
 type TerminalSessionTarget = { readonly siteId: string } | { readonly stackId: string; readonly componentKey: string };
+
+/**
+ * What an audit row, an outbox payload, an operation or a log line says about a session in place of its id: the
+ * first 16 hex digits of the SHA-256 of the id. The id is what lets a page write into, read and close a session, so
+ * only the answer that opens the session and the sessions table hold it; the reference pairs an open row with its
+ * close row and cannot be used as the id.
+ */
+export function terminalSessionRef(id: string): string {
+  return createHash("sha256").update(id).digest("hex").slice(0, 16);
+}
 
 /** Inserts the session row and its open audit row unless the site or the server is full. */
 export async function openTerminalSession(
@@ -63,7 +74,7 @@ async function openSession(
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
       details: {
-        outcome: "succeeded", requestId: input.requestId, sessionId: input.id, containerName: input.containerName,
+        outcome: "succeeded", requestId: input.requestId, sessionRef: terminalSessionRef(input.id), containerName: input.containerName,
         ...("siteId" in target ? {} : { componentKey: target.componentKey }),
       },
     });
@@ -100,7 +111,7 @@ export async function closeTerminalSession(db: HostingPanelDatabase, input: {
       targetId: row.stack_id ?? row.site_id,
       details: {
         outcome: "succeeded",
-        sessionId: input.id,
+        sessionRef: terminalSessionRef(input.id),
         containerName: row.container_name,
         ...(row.component_key === null ? {} : { componentKey: row.component_key }),
         reason: input.reason,

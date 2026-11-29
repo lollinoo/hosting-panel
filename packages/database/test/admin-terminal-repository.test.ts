@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   adminTerminalSessions,
@@ -13,11 +14,17 @@ import {
   platformInstallations,
   schemaMigrations,
   sql,
+  terminalSessionRef,
   users,
   type DatabaseClient,
 } from "../src/index.js";
 
 const sid = (n: number) => `term_${n.toString(16).padStart(32, "0")}`;
+/** What the audit rows carry instead of the id: the first 16 hex digits of its SHA-256 (computed here, not by the code under test). */
+const ref = (n: number) => createHash("sha256").update(sid(n)).digest("hex").slice(0, 16);
+/** Every string value anywhere inside a value. */
+const strings = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : v !== null && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
 
 describe("admin terminal sessions repository", () => {
   let client: DatabaseClient;
@@ -66,10 +73,49 @@ describe("admin terminal sessions repository", () => {
     expect(rows[0]).toMatchObject({
       actorId: "u_admin", actorType: "user", organizationId: "org_a", targetType: "site", targetId: "site_1",
       ipAddress: "192.0.2.10", userAgent: "vitest",
-      details: { outcome: "succeeded", requestId: "req_1", sessionId: sid(1), containerName: "hp_svc_svc_1" },
+      details: { outcome: "succeeded", requestId: "req_1", sessionRef: ref(1), containerName: "hp_svc_svc_1" },
     });
     expect(await findTerminalSession(client.db, sid(1), "u_other")).toBeNull();
     expect((await listOpenTerminalSessions(client.db)).map((r) => r.id)).toEqual([sid(1)]);
+  });
+
+  // The id of a session is the one thing that lets a page type into it: the audit rows carry a short digest of it instead (#228).
+  it("writes no id in the open and close rows of a site or of a component, only a reference", async () => {
+    expect(await open(1)).toBe("opened");
+    expect(await openApp(2, "stk_a", "web")).toBe("opened");
+    expect(await closeTerminalSession(client.db, { id: sid(1), reason: "closed", endedAt: null, actorType: "user", requestId: "req_c" })).toBe(true);
+    // A close written by the pass has no request.
+    expect(await closeTerminalSession(client.db, { id: sid(2), reason: "idle", endedAt: null, actorType: "system" })).toBe(true);
+    const written = [...(await audits("admin.terminal.open")), ...(await audits("admin.terminal.close"))];
+    expect(written).toHaveLength(4);
+    for (const row of written) {
+      for (const n of [1, 2]) {
+        expect(strings(row.details).filter((v) => v.includes(sid(n)) || v.includes(sid(n).slice("term_".length)))).toEqual([]);
+        expect(JSON.stringify(row)).not.toContain(sid(n).slice("term_".length));
+      }
+      expect(Object.keys(row.details as object)).not.toContain("sessionId");
+    }
+  });
+
+  it("gives the open and the close of one session the same reference, and two sessions two references", async () => {
+    await open(1);
+    await openApp(2, "stk_a", "web");
+    await closeTerminalSession(client.db, { id: sid(1), reason: "closed", endedAt: null, actorType: "user", requestId: "req_c" });
+    await closeTerminalSession(client.db, { id: sid(2), reason: "idle", endedAt: null, actorType: "system" });
+    const refOf = async (action: string, targetId: string) =>
+      ((await audits(action)).find((r) => r.targetId === targetId)?.details as { sessionRef?: unknown } | undefined)?.sessionRef;
+    expect(await refOf("admin.terminal.open", "site_1")).toMatch(/^[0-9a-f]{16}$/);
+    expect(await refOf("admin.terminal.close", "site_1")).toBe(await refOf("admin.terminal.open", "site_1"));
+    expect(await refOf("admin.terminal.close", "stk_a")).toBe(await refOf("admin.terminal.open", "stk_a"));
+    expect(await refOf("admin.terminal.open", "site_1")).toBe(ref(1));
+    expect(await refOf("admin.terminal.open", "stk_a")).toBe(ref(2));
+    expect(ref(1)).not.toBe(ref(2));
+  });
+
+  it("terminalSessionRef is the first 16 hex digits of the SHA-256 of the id", () => {
+    expect(terminalSessionRef("abc")).toBe("ba7816bf8f01cfea");
+    expect(terminalSessionRef(sid(1))).toBe(ref(1));
+    expect(terminalSessionRef(sid(1))).not.toBe(terminalSessionRef(sid(2)));
   });
 
   it("refuses a second session on a site and a fifth on the server, writing nothing", async () => {
@@ -93,7 +139,7 @@ describe("admin terminal sessions repository", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       actorId: "u_admin", actorType: "system", organizationId: "org_a", targetType: "site", targetId: "site_1",
-      details: { outcome: "succeeded", sessionId: sid(1), containerName: "hp_svc_svc_1", reason: "idle", durationSeconds: 90 },
+      details: { outcome: "succeeded", sessionRef: ref(1), containerName: "hp_svc_svc_1", reason: "idle", durationSeconds: 90 },
     });
     const row = await findTerminalSession(client.db, sid(1), "u_admin");
     expect(row?.closeReason).toBe("idle");
@@ -127,7 +173,7 @@ describe("admin terminal sessions repository", () => {
     await open(1);
     expect(await findTerminalSession(client.db, sid(1), "u_admin")).toMatchObject({ siteId: "site_1", stackId: null, componentKey: null });
     expect((await audits("admin.terminal.open"))[0]?.details).toEqual({
-      outcome: "succeeded", requestId: "req_1", sessionId: sid(1), containerName: "hp_svc_svc_1",
+      outcome: "succeeded", requestId: "req_1", sessionRef: ref(1), containerName: "hp_svc_svc_1",
     });
   });
 
@@ -144,7 +190,7 @@ describe("admin terminal sessions repository", () => {
       ipAddress: "192.0.2.10", userAgent: "vitest",
     });
     expect(rows[0]?.details).toEqual({
-      outcome: "succeeded", requestId: "req_1", sessionId: sid(1), containerName: "hp_app_stk_a_web", componentKey: "web",
+      outcome: "succeeded", requestId: "req_1", sessionRef: ref(1), containerName: "hp_app_stk_a_web", componentKey: "web",
     });
     expect(await findTerminalSession(client.db, sid(1), "u_other")).toBeNull();
   });
@@ -178,7 +224,7 @@ describe("admin terminal sessions repository", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ actorId: "u_admin", actorType: "system", organizationId: "org_a", targetType: "app_stack", targetId: "stk_a" });
     expect(rows[0]?.details).toEqual({
-      outcome: "succeeded", sessionId: sid(1), containerName: "hp_app_stk_a_web", componentKey: "web", reason: "container_gone", durationSeconds: 120,
+      outcome: "succeeded", sessionRef: ref(1), containerName: "hp_app_stk_a_web", componentKey: "web", reason: "container_gone", durationSeconds: 120,
     });
     expect(await listOpenTerminalSessions(client.db)).toEqual([]);
   });

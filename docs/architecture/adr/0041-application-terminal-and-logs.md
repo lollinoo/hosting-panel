@@ -96,7 +96,7 @@ La chiamata è nuova e separata da quella dei siti, e sta in un'interfaccia opzi
 
 Una sessione appartiene a **un sito oppure a un componente**, mai a entrambi e mai a nessuno. La migrazione `0030` rende `site_id` facoltativa, aggiunge `stack_id` e `component_key` e un vincolo che vuole esattamente uno dei due bersagli. La tabella resta senza chiavi esterne: una riga resta anche quando l'applicazione non c'è più.
 
-Le righe di audit sono le stesse dei siti, con un bersaglio diverso: `admin.terminal.open` e una sola `admin.terminal.close` per sessione, sull'applicazione, con il componente, il nome del container, la durata e il motivo della fine.
+Le righe di audit sono le stesse dei siti, con un bersaglio diverso: `admin.terminal.open` e una sola `admin.terminal.close` per sessione, sull'applicazione, con il componente, il nome del container, la durata e il motivo della fine. Come per i siti, l'id della sessione non sta in nessuna riga: le due righe portano `sessionRef`, il riferimento breve di `ADR-0027` (§ «Cosa è registrato e cosa no»).
 
 **Ciò che viene digitato e ciò che la shell stampa non è mai salvato**: né nella tabella, né nell'audit, né nei log dell'API, del web o dell'esecutore.
 
