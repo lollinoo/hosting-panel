@@ -10,6 +10,7 @@ export {
   DockerEngineSocketAdapter,
   FORBIDDEN_CAPABILITIES,
   MANAGED_DOCKER_LABELS,
+  PULL_TIMEOUT_MS,
   buildHardenedContainerCreatePayload,
   detectOutOfBandContainerModification,
   isServiceHttpExposed,

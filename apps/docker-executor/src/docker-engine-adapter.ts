@@ -1051,7 +1051,8 @@ interface DockerHttpResponse {
   readonly body: Buffer;
 }
 
-const PULL_TIMEOUT_MS = 240_000;
+/** Longest wait for the engine to pull one image: the API sums it into the deadline of a site restore. */
+export const PULL_TIMEOUT_MS = 240_000;
 /** How long after its start an «Applica» may still be pulling its image: the API's 900 s for the call, minus 60 s to recreate. */
 export const PANEL_APPLY_PULL_TOTAL_MS = 840_000;
 /** Longest wait for a concurrent removal of the same container to finish. */

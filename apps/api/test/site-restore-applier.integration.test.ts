@@ -36,7 +36,16 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
-import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import {
+  BACKUP_RESTORE_FETCH_TIMEOUT_MS,
+  BACKUP_RESTORE_FILES_TIMEOUT_MS,
+  BACKUP_RESTORE_FINISH_TIMEOUT_MS,
+  BACKUP_RESTORE_PREPARE_TIMEOUT_MS,
+  BACKUP_RESTORE_SWITCH_TIMEOUT_MS,
+  ExecutorIpcClientError,
+  InMemoryDockerSimulatorAdapter,
+  PULL_TIMEOUT_MS,
+} from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +56,7 @@ import {
   BACKUP_LEASE_MS,
   BACKUP_POLL_GIVE_UP_MS,
   BACKUP_POLL_MS,
+  SITE_RESTORE_POLL_DEADLINE_MS,
   SiteBackupsApplier,
 } from "../src/backups/site-backups-applier.js";
 import {
@@ -1218,6 +1228,85 @@ describe("site restore and download applier (M3b)", () => {
     expect(sim.jobs[0]?.resolvedSecrets).toEqual({ HP_DB_PASSWORD: MOVED_PW });
   });
 
+  // Issue #238: the executor refuses a second job of the same site and kind while one runs. For the password job that
+  // is the answer to an earlier send of the same job, not a failure of this one.
+  const alreadyRunning = () => Object.assign(new Error("Site job already running"), { code: "RESOURCE_LOCKED" });
+
+  it("a database password job refused as already running is left to recovery, which settles the restore from the job's result (#238)", async () => {
+    await giveNewDatabasePassword();
+    const { backupId } = await seedSucceededBackup();
+    const { operationId } = await enqueueRestore(backupId);
+    let sends = 0;
+    sim.onJob = async (req) => {
+      if (req.kind !== "wordpress.settle") return;
+      sends += 1;
+      if (sends === 1) throw alreadyRunning();
+    };
+
+    expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]).toMatchObject({
+      status: "unknown",
+      errorCode: "OPERATION_AMBIGUOUS",
+    });
+    const [pending] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(pending?.restoreStatus).toBe("running");
+    expect(pending?.restoreProblem).toBeNull();
+    expect(kinds()).toEqual(["wordpress.settle"]);
+
+    // The next pass sends it again once the first one has ended: it answers, the restore succeeds and the address job runs.
+    expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+    expect(kinds()).toEqual(["wordpress.settle", "wordpress.settle", "wordpress.set-url"]);
+    const [settled] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(settled?.restoreStatus).toBe("succeeded");
+    expect(settled?.restoreProblem).toBeNull();
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]?.status).toBe("succeeded");
+  });
+
+  it("holds SITE_STEP_LEASE_MS during the database password job so recovery does not send it again or free the site lock (#238)", async () => {
+    await giveNewDatabasePassword();
+    applier.leaseMs = 80;
+    applier.pollMs = 10;
+    const { backupId } = await seedSucceededBackup();
+    const { operationId } = await enqueueRestore(backupId);
+
+    let sends = 0;
+    let releaseFirstSend!: () => void;
+    const firstSendEntered = new Promise<void>((resolve) => {
+      const gate = new Promise<void>((release) => {
+        releaseFirstSend = release;
+      });
+      sim.onJob = async (req) => {
+        if (req.kind !== "wordpress.settle") return;
+        sends += 1;
+        if (sends === 1) {
+          resolve();
+          await gate;
+        } else {
+          throw alreadyRunning();
+        }
+      };
+    });
+
+    const runPromise = app.outboxWorker.processPendingOnce();
+    try {
+      await firstSendEntered;
+      // Longer than the short lease of the restore, while the job still runs.
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      const midRecovery = await app.outboxWorker.recoverUnknownOperations();
+      expect(midRecovery.markedUnknown).toBe(0);
+      expect(kinds().filter((k) => k === "wordpress.settle")).toHaveLength(1);
+    } finally {
+      releaseFirstSend();
+      await runPromise.catch(() => undefined);
+    }
+
+    expect(await runPromise).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
+    expect(kinds()).toEqual(["wordpress.settle", "wordpress.set-url"]);
+    const [row] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(row?.restoreStatus).toBe("succeeded");
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]?.status).toBe("succeeded");
+  });
+
   it("a site type without the database password job runs nothing for it at a restore (C1)", async () => {
     const config = app.nestApp.get<ControlPlaneRuntimeConfig>(CONTROL_PLANE_CONFIG_TOKEN);
     const restorer = new SiteRestoreApplier(applier, dbClient, sim, config, () => ({
@@ -1706,8 +1795,24 @@ describe("site restore and download applier (M3b)", () => {
       expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
     });
 
-    it("a restore the executor still gives as running is left alone for six hours, and closed as not confirmed after", async () => {
-      const { opId, backupId } = await inDoubt(5 * HOUR + 50 * MINUTE);
+    it("the restore's deadline is longer than every step of a restore at its executor limit, in whole hours (issue #236)", () => {
+      // Three image pulls (the site's, the database's and the address step's), the two prepare-limit steps, the two
+      // fetches, the gate and the switch, the files and the finish: the executor never waits longer in all.
+      const limits =
+        3 * PULL_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_PREPARE_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_FETCH_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_SWITCH_TIMEOUT_MS +
+        BACKUP_RESTORE_FILES_TIMEOUT_MS +
+        BACKUP_RESTORE_FINISH_TIMEOUT_MS;
+      expect(SITE_RESTORE_POLL_DEADLINE_MS).toBeGreaterThan(limits);
+      expect(SITE_RESTORE_POLL_DEADLINE_MS % HOUR).toBe(0);
+      expect(SITE_RESTORE_POLL_DEADLINE_MS).toBe(8 * HOUR);
+    });
+
+    it("a restore the executor still gives as running is left alone past six hours, and closed as not confirmed after eight (issue #236)", async () => {
+      // 7 h 50 min: past the 6 h of a backup, inside the restore's own deadline (a long restore is not cut short).
+      const { opId, backupId } = await inDoubt(7 * HOUR + 50 * MINUTE);
       const w = worker();
       executorScript.setStatusSequence(opId, [running(opId)]);
       for (let pass = 0; pass < 3; pass += 1) {
@@ -1718,12 +1823,12 @@ describe("site restore and download applier (M3b)", () => {
       expect((await restoreOf(backupId)).status).toBe("running");
       expect(await unconfirmed(opId)).toEqual([]);
 
-      await startedAgo(opId, 6 * HOUR + MINUTE);
+      await startedAgo(opId, SITE_RESTORE_POLL_DEADLINE_MS + MINUTE);
       await w.recoverUnknownOperations();
 
       // Not the download's "timeout": nobody knows that it failed.
       await expectClosed(opId, backupId);
-      expect((await unconfirmed(opId))[0]!.details).toMatchObject({ kind: "site.backups.restore", minutesWaited: 360, failure: "past_deadline" });
+      expect((await unconfirmed(opId))[0]!.details).toMatchObject({ kind: "site.backups.restore", minutesWaited: 480, failure: "past_deadline" });
       expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
       expect(sim.jobs).toEqual([]);
     });
@@ -1759,8 +1864,8 @@ describe("site restore and download applier (M3b)", () => {
         expect(callsOf(opId)).toEqual(["settle", "settle", "settle"]);
       });
 
-      it("no answer at all is a wait: it is closed only by the six hours of the restore", async () => {
-        const { opId, backupId } = await inDoubt(5 * HOUR);
+      it("no answer at all is a wait: it is closed only by the eight hours of the restore", async () => {
+        const { opId, backupId } = await inDoubt(7 * HOUR);
         const w = worker();
         executorScript.setStatusSequence(opId, [succeeded(opId)]);
         sim.onJob = async () => {
@@ -1774,11 +1879,11 @@ describe("site restore and download applier (M3b)", () => {
         expect((await restoreOf(backupId)).status).toBe("running");
         expect(await unconfirmed(opId)).toEqual([]);
 
-        await startedAgo(opId, 6 * HOUR + MINUTE);
+        await startedAgo(opId, SITE_RESTORE_POLL_DEADLINE_MS + MINUTE);
         await w.recoverUnknownOperations();
 
         await expectClosed(opId, backupId);
-        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 360, failure: "past_deadline" });
+        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 480, failure: "past_deadline" });
       });
     });
   });

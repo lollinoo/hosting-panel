@@ -1566,6 +1566,20 @@ export class BackupRunner {
     return removed;
   }
 
+  /**
+   * R79 (issue #243): the finish took the gate off and only its clean-up failed. A `switched` note without state may
+   * have been written with the gate still on, so the note says the restore succeeded; a failed write leaves it as it
+   * was, which is how it behaved before.
+   */
+  private async markRestoreGateOff(note: RestoreNote): Promise<void> {
+    await writeRestoreNote(this.restoresDir, { ...note, stage: "switched", state: "succeeded" }).catch((err: unknown) => {
+      this.logRunnerError("restore_note_write_failed", {
+        jobId: note.jobId,
+        code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+      });
+    });
+  }
+
   /** Creates the missing site files volume and gives it to the type's owner; false when either step fails. */
   private async createSiteVolume(
     req: RestoreBackupRequest,
@@ -1652,6 +1666,7 @@ export class BackupRunner {
     siteId: string,
     currentJobId: string,
     dbSecret: SecretMounts | null,
+    entry: JobRecord,
   ): Promise<void> {
     const notes = await this.listRestoreNotesSafe({ logErrors: false }).catch(() => []);
     for (const note of notes) {
@@ -1664,6 +1679,9 @@ export class BackupRunner {
       ) {
         continue;
       }
+      // The restore's result is final and each leftover's clean-up takes up to 30 minutes: answer now, so the API's
+      // poll is not spent on it. The site's lane stays held until the clean-up ends (issue #236).
+      if (entry.status.state === "running") this.settleEntry(entry, "succeeded", null, null);
       const cleanupRefs: string[] = [];
       try {
         const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
@@ -2000,7 +2018,7 @@ export class BackupRunner {
       }
       filesSwitched = true;
 
-      await writeRestoreNote(this.restoresDir, {
+      const switchedNote: RestoreNote = {
         v: 1,
         jobId: req.jobId,
         siteId: req.siteId,
@@ -2008,7 +2026,8 @@ export class BackupRunner {
         ...noteSiteType(t.def.key),
         stage: "switched",
         ...(createdVolume ? { createdVolume: true as const } : {}),
-      });
+      };
+      await writeRestoreNote(this.restoresDir, switchedNote);
 
       const finishOutcome = await this.tryRunContainer(
         this.restoreFinishSpec(t, req, dbSecret),
@@ -2030,9 +2049,10 @@ export class BackupRunner {
       if (finishOutcome.exitCode !== 0) {
         // R79: post-gate cleanup failure keeps note at `switched` while reporting succeeded.
         leaveNoteSwitched = true;
+        await this.markRestoreGateOff(switchedNote);
       }
       setOutcome("succeeded", null);
-      await this.cleanupSameSiteUndoIncomplete(req.siteId, req.jobId, dbSecret);
+      await this.cleanupSameSiteUndoIncomplete(req.siteId, req.jobId, dbSecret, entry);
     } catch {
       // H10: once the files are switched the site runs the restored content: keep everything, never "nothing changed".
       // Cast: the outcome is set through a closure TypeScript does not follow.
@@ -2074,6 +2094,27 @@ export class BackupRunner {
     let finalFailure: BackupJobStatus["failure"] =
       note.stage === "prepare" ? "interrupted" : "undo_incomplete";
     let t: ExecutorSiteType | null = null;
+    // R79 (issue #243): `state: "succeeded"` on a `switched` note says the gate came off and only the clean-up is left.
+    const gateOff = note.stage === "switched" && note.state === "succeeded";
+    // A retry that does not succeed: with the gate off the restore stays succeeded, whatever the retry ended with, and
+    // the note stays to be tried again at the next start (exit 96 included: the files and the database are switched,
+    // only the site's maintenance file could not be removed); otherwise the gate may still be on and the restore is
+    // undo_incomplete.
+    const retryCannotRun = (exitCode?: number): void => {
+      if (gateOff) {
+        leaveNoteSwitched = true;
+        finalState = "succeeded";
+        finalFailure = null;
+        this.logRunnerError("restore_cleanup_retry_failed", {
+          jobId: note.jobId,
+          ...(exitCode === undefined ? {} : { exitCode }),
+        });
+        return;
+      }
+      keepVolume = true;
+      finalState = "failed";
+      finalFailure = "undo_incomplete";
+    };
 
     try {
       t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
@@ -2136,9 +2177,7 @@ export class BackupRunner {
           ? await this.writeDbSecrets(`job_bk_db_${note.jobId}`, secretInstanceIds)
           : null;
         if (!dbReady || (!noDb && !dbSecret)) {
-          keepVolume = true;
-          finalState = "failed";
-          finalFailure = "undo_incomplete";
+          retryCannotRun();
         } else {
           const finishOutcome = await this.tryRunContainer(
             this.restoreFinishSpec(t, note, dbSecret),
@@ -2146,22 +2185,23 @@ export class BackupRunner {
             BACKUP_RESTORE_FINISH_TIMEOUT_MS,
           );
           if (finishOutcome.kind !== "exited") {
-            keepVolume = true;
-            finalState = "failed";
-            finalFailure = "undo_incomplete";
+            retryCannotRun();
           } else {
             const finishProblem = classifyRestoreFinishExitCode(finishOutcome.exitCode);
-            if (finishProblem !== null) {
+            if (finishProblem !== null && gateOff) {
+              retryCannotRun(finishOutcome.exitCode);
+            } else if (finishProblem !== null) {
               keepVolume = true;
               finalState = "failed";
               finalFailure = finishProblem;
             } else {
               if (finishOutcome.exitCode !== 0) {
                 leaveNoteSwitched = true;
+                await this.markRestoreGateOff(note);
               }
               finalState = "succeeded";
               finalFailure = null;
-              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret);
+              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
             }
           }
         }
@@ -2170,6 +2210,9 @@ export class BackupRunner {
       if (note.stage === "prepare") {
         finalState = "failed";
         finalFailure = "interrupted";
+      } else if (gateOff) {
+        // A retry that threw leaves a restore the finish already settled as it is.
+        if (finalState !== "succeeded") retryCannotRun();
       } else {
         keepVolume = true;
         finalState = "failed";
@@ -2263,6 +2306,14 @@ export class BackupRunner {
         }
       }
       return cloneJobStatus(status);
+    }
+    // R79: the restore succeeded and only the clean-up is left. The executor's start repeats it; a settle that
+    // started it again would answer running until the API gives up (issue #237). The note says so too once the gate
+    // came off, which covers a record that is gone (issue #243).
+    if (note.stage === "switched" && (existing?.status.state === "succeeded" || note.state === "succeeded")) {
+      return existing?.status.state === "succeeded"
+        ? cloneJobStatus(existing.status)
+        : { jobId: note.jobId, state: "succeeded", failure: null, snapshot: null };
     }
 
     if (this.activeSiteIds.has(note.siteId) || this.activeJobCount >= BACKUP_MAX_RUNNING_JOBS) {
