@@ -26,9 +26,12 @@
  *   wildcard-sibling-renews, capture-refused, tls08-rotation-under-load, bad-entry-not-fatal,
  *   tls10-restart-x5, tls09-crash-recovery, tls06-back-to-acme, tls06-refused-under-wildcard,
  *   gc-after-verify, container-serves-manual-0700, inspect-no-secrets, nothing-left.
- * `upgrade-no-recreate` (proxy created by the previous release, new executor ensure => same
- * container) is not run here: DockerEngineSocketAdapter.ensureIngressProxy owns the fixed name
- * hp_ingress_proxy, which on a host with a live proxy would be that proxy. Run it on a clean host.
+ * `upgrade-recreates-once` (proxy created by the previous release with its static text, new
+ * executor ensure => the proxy is recreated once, because the static text changed with the 300 s
+ * read limit; acme.json and the served certificates come through; a second ensure keeps it) is
+ * not run here: DockerEngineSocketAdapter.ensureIngressProxy owns the fixed name
+ * hp_ingress_proxy, which on a host with a live proxy would be that proxy. It runs in
+ * accept-tls-adapter.mjs, on a throw-away proxy.
  */
 
 import { execFile, spawn } from "node:child_process";

@@ -360,11 +360,15 @@ describe("release workflow and docs", () => {
     expect([...script.matchAll(/\b(1[0-9]{4})\b/g)].map((m) => Number(m[1])).filter((p) => p >= 10000 && p < 16000)).toEqual([]);
     for (const stepName of [
       "setup-proxy-through-ensure", "publish-on-fresh-empty-acme-store", "rotation-under-load", "executor-restart-recovers",
-      "setup-legacy-payload-proxy", "upgrade-no-recreate", "cold-path-refused-hot", "cold-path-evicts-with-backup",
+      "setup-legacy-payload-proxy", "upgrade-recreates-once", "cold-path-refused-hot", "cold-path-evicts-with-backup",
       "cold-path-failed-probe-restores", "gate-clean",
     ]) {
       expect(script, stepName).toContain(`"${stepName}"`);
     }
+    // The 300 s read limit changed the proxy's static text, so the update recreates a proxy built by 680febb once:
+    // the script must not promise the old "no recreate" and must compare the static text with that release but for the limit.
+    expect(script).not.toContain("upgrade-no-recreate");
+    expect(script).toContain("buildTraefikStaticYaml differs from ${LEGACY_COMMIT} only by the entry points' read limit");
     // A step that cannot run is reported in the RESULT line, not passed silently (both acceptance scripts).
     for (const file of ["infra/linux/accept-tls-adapter.mjs", "infra/linux/accept-tls-manual.mjs"]) {
       expect(read(file), file).toMatch(/skipped \(not counted in n\/m\)/);
