@@ -7,12 +7,13 @@ import {
   builtInAppTemplateItems,
   ensureBuiltInAppTemplates,
   eq,
+  inArray,
   organizations,
   resourceGrants,
   resourceQuotas,
 } from "@hosting-panel/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { AppStackLinksService } from "../src/app-stacks/app-stack-links.service.js";
+import { AppStackLinksService, LINK_CANDIDATES_LIMIT } from "../src/app-stacks/app-stack-links.service.js";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
@@ -448,6 +449,40 @@ x-hp-tasks:
         await h.dbClient.db.delete(appStackLinks).where(eq(appStackLinks.id, settled.linkId));
       });
       expect([gone.status, code(gone)], gone.raw).toEqual([404, "NOT_FOUND"]);
+    });
+
+    it("the search for databases to offer looks at the first 500 by name, and a database that cannot be offered takes no place in it", async () => {
+      const application = await draft(web);
+      const target = await draft(valkey);
+      const [base] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, target));
+      // 500 databases that sort before the target, a name of their own so no other test's database comes between.
+      const fillers = Array.from({ length: LINK_CANDIDATES_LIMIT }, (_, i) => ({
+        ...base!,
+        id: `stk_${"b".repeat(20)}${String(i).padStart(4, "0")}`,
+        name: `aaa-bound-${String(i).padStart(4, "0")}`,
+        idempotencyKey: null,
+        requestHash: null,
+        status: "deleting" as const,
+      }));
+      const ids = fillers.map((f) => f.id);
+      const offered = async () => ((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId as string);
+      await h.dbClient.db.insert(appStacks).values(fillers);
+      try {
+        // Being deleted, they are not offered and they do not count: the target is within the bound.
+        expect(await offered()).toContain(target);
+
+        // Not offered to this caller (the grants are the policy engine's, which the search asks one database at a time),
+        // they are the first 500: the target is the 501st and is not looked at.
+        await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(inArray(appStacks.id, ids));
+        await h.dbClient.db
+          .insert(resourceGrants)
+          .values(ids.map((id) => ({ id: `rg_${randomUUID()}`, organizationId: h.a.orgId, principalUserId: h.a.userId, resourceId: id, permission: "app.read" as const, effect: "deny" as const })));
+        expect(await offered()).not.toContain(target);
+      } finally {
+        await h.dbClient.db.delete(resourceGrants);
+        await h.dbClient.db.delete(appStacks).where(inArray(appStacks.id, ids));
+      }
+      expect(await offered()).toContain(target);
     });
 
     it("a suspended customer's application still lists the databases the caller may read, and a connect answers the suspension", async () => {

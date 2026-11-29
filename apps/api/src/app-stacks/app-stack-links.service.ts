@@ -28,6 +28,7 @@ import {
   isNull,
   listAppStackLinks,
   markAppStackLinkRemoving,
+  not,
   type AppStackRow,
   type DatabaseClient,
   type DatabaseExecutor,
@@ -48,6 +49,8 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
+/** Databases of a customer the search for them looks at, by name; the ones after that are not offered. */
+export const LINK_CANDIDATES_LIMIT = 500;
 /**
  * How long a connect or a disconnect waits for its pass before it answers with the links as stored. It must stay below the
  * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
@@ -257,7 +260,9 @@ export class AppStackLinksService {
   /**
    * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
    * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place. A caller
-   * who may not update the application itself is offered the ones they may read.
+   * who may not update the application itself is offered the ones they may read. The ones already linked and the ones
+   * that cannot take a link are left out by the query, so they take no place in the first LINK_CANDIDATES_LIMIT it reads;
+   * the caller's permissions are the policy engine's answer for each database, so those stay out of the query.
    */
   async #candidates(
     db: DatabaseExecutor,
@@ -274,16 +279,18 @@ export class AppStackLinksService {
           eq(appStacks.organizationId, stack.organizationId),
           isNull(appStacks.deletedAt),
           eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
+          not(inArray(appStacks.status, [...NOT_OFFERED])),
+          not(inArray(appStacks.id, [...linked])),
         ),
       )
-      .orderBy(asc(appStacks.name), asc(appStacks.id));
+      .orderBy(asc(appStacks.name), asc(appStacks.id))
+      .limit(LINK_CANDIDATES_LIMIT);
     // Without `app.update` on the application (every caller of a suspended customer) a connect is refused whatever the
     // database, with its own reason: the update filter would only hide the databases.
     const mayConnect = may("app.update", stack.id);
     const candidates: AppStackLinksDto["candidates"] = [];
     for (const row of rows) {
       if (candidates.length >= CANDIDATES_MAX) break;
-      if (linked.has(row.stack.id) || NOT_OFFERED.has(row.stack.status)) continue;
       if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
       if ((await this.#connection(db, row.stack)) === null) continue;
       candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
