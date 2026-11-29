@@ -54,6 +54,7 @@ import {
   repairOrphanedAppStackStatusesTransactional,
   resourceQuotas,
   setAppStackSecretTransactional,
+  settleAppStackLinks,
   setAppStackVolumeStatusTransactional,
   transitionAppStackTransactional,
   updateAppStackDeploymentTransactional,
@@ -822,21 +823,68 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(4);
   });
 
-  it("deleting an application takes its own links with it and leaves the links of the others (ADR-0039)", async () => {
+  it("deleting an application marks its own links removing and leaves the links of the others (ADR-0039)", async () => {
     const database = await ready((await create()).stack.id);
     const [leaving, staying] = [await ready((await create()).stack.id), await ready((await create()).stack.id)];
     for (const app of [leaving, staying]) {
       await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
     }
+    const states = async () => (await listAppStackLinksOfProvider(db(), database.id)).map((row) => [row.consumerStackId, row.state]).sort();
     // A change that is not a delete touches no link.
     await enqueue(leaving, "stack.stop");
-    expect(await listAppStackLinksOfProvider(db(), database.id)).toHaveLength(2);
+    expect(await states()).toEqual([[leaving.id, "pending"], [staying.id, "pending"]].sort());
     const result = await enqueue(await ready(leaving.id, "stopped"), "stack.delete");
     expect(result.stack.status).toBe("deleting");
-    expect((await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.consumerStackId)).toEqual([staying.id]);
-    // The database can go once the last application has.
+    // The row stays until the server confirms the database is detached (the next links pass settles it).
+    expect(await states()).toEqual([[leaving.id, "removing"], [staying.id, "pending"]].sort());
+    // The database can go once the last application's delete is queued: its row no longer holds the database back.
     await enqueue(await ready(staying.id), "stack.delete");
     expect((await enqueue(database, "stack.delete")).stack.status).toBe("deleting");
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
+  });
+
+  it("a link of an application being deleted counts towards the limit of its database until the server has detached it (ADR-0039)", async () => {
+    const database = await ready((await create()).stack.id);
+    const apps: AppStackRow[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const app = await ready((await create()).stack.id);
+      apps.push(app);
+      await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    }
+    await enqueue(apps[0]!, "stack.delete");
+    const ninth = await ready((await create()).stack.id);
+    const link = () =>
+      createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: ninth.id, providerStackId: database.id, createdBy: null });
+    await expect(link()).rejects.toMatchObject({ code: "LINK_LIMIT_DATABASE" });
+    // The delete fails half way: the retry marks the same row again and nothing is lost.
+    await enqueue(await ready(apps[0]!.id, "delete_failed"), "stack.delete");
+    expect((await listAppStackLinksOfProvider(db(), database.id)).filter((row) => row.state === "removing")).toHaveLength(1);
+    await expect(link()).rejects.toMatchObject({ code: "LINK_LIMIT_DATABASE" });
+    // The server confirmed the detach: the row goes and the place is free.
+    const [removing] = (await listAppStackLinksOfProvider(db(), database.id)).filter((row) => row.state === "removing");
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect((await link()).consumerStackId).toBe(ninth.id);
+  });
+
+  it("a database can be deleted while the delete of its only application is queued or failed, but not while a customer is disconnecting a live one (ADR-0039)", async () => {
+    const database = await ready((await create()).stack.id);
+    const [deleting, failed, live] = [await ready((await create()).stack.id), await ready((await create()).stack.id), await ready((await create()).stack.id)];
+    for (const app of [deleting, failed, live]) {
+      await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    }
+    await enqueue(deleting, "stack.delete");
+    await enqueue(failed, "stack.delete");
+    await db().update(appStacks).set({ status: "delete_failed" }).where(eq(appStacks.id, failed.id));
+    // The live application still counts, in the state it is in, `removing` included.
+    for (const state of ["pending", "active", "removing"] as const) {
+      await db().update(appStackLinks).set({ state }).where(eq(appStackLinks.consumerStackId, live.id));
+      await expect(enqueue(database, "stack.delete"), state).rejects.toMatchObject({ code: "DATABASE_IN_USE" });
+    }
+    await db().delete(appStackLinks).where(eq(appStackLinks.consumerStackId, live.id));
+    expect((await listAppStackLinksOfProvider(db(), database.id)).map((row) => row.state)).toEqual(["removing", "removing"]);
+    expect((await enqueue(database, "stack.delete")).stack.status).toBe("deleting");
+    // The rows of the database go with it, as before.
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
   });
 
   it("a link of an application that is already deleted does not hold its database back, and goes with it (ADR-0039)", async () => {

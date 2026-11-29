@@ -26,7 +26,7 @@ import {
   type AppStackVolumeStatus,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, exists, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
@@ -238,13 +238,25 @@ async function insertRevision(
   return row!;
 }
 
-/** A link, in any state, to an application that is not deleted (ADR-0039). */
+/** What a delete leaves an application in, until it is gone. */
+const LEAVING_STATUSES: readonly AppStackStatus[] = ["deleting", "delete_failed", "deleted"];
+
+/**
+ * A link, in any state, to an application that is not deleted (ADR-0039). Not the `removing` link of an application
+ * whose delete is queued or failed: the delete marked it and the links pass detaches it, so the database can go.
+ */
 async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string): Promise<boolean> {
   const [used] = await tx
     .select({ id: appStackLinks.id })
     .from(appStackLinks)
     .innerJoin(appStacks, eq(appStacks.id, appStackLinks.consumerStackId))
-    .where(and(eq(appStackLinks.providerStackId, providerStackId), isNull(appStacks.deletedAt)))
+    .where(
+      and(
+        eq(appStackLinks.providerStackId, providerStackId),
+        isNull(appStacks.deletedAt),
+        or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])),
+      ),
+    )
     .limit(1);
   return used !== undefined;
 }
@@ -642,13 +654,15 @@ export async function enqueueAppStackOperationTransactional(
       });
     }
     if (input.kind === "stack.delete") {
-      // ADR-0039, under the stack row lock a link insert takes too: a database goes only once no application uses it;
-      // an application takes its own links with it (the executor detaches the databases before it removes the network).
-      // A link whose application is already deleted (a previous release deleted it during a rollback) holds nothing back.
+      // ADR-0039, under the stack row lock a link insert takes too: a database goes only once no application uses it.
+      // A link whose application is already deleted (a previous release deleted it during a rollback), or is being
+      // deleted, holds nothing back. The links of the application being deleted stay as `removing` until the links
+      // pass has the database detached: the delete may fail before it detaches them, and they count towards the limit.
       if (await usedByAnApplication(tx, stack.id)) {
         throw new AppStackRepositoryError("DATABASE_IN_USE", "Applications still use this database. Disconnect them first.");
       }
-      await tx.delete(appStackLinks).where(or(eq(appStackLinks.consumerStackId, stack.id), eq(appStackLinks.providerStackId, stack.id)));
+      await tx.delete(appStackLinks).where(eq(appStackLinks.providerStackId, stack.id));
+      await tx.update(appStackLinks).set({ state: "removing", updatedAt: now }).where(eq(appStackLinks.consumerStackId, stack.id));
       await tx
         .update(appStackVolumes)
         .set({ retentionPolicy: input.destroyData ? "destroy" : "retain", updatedAt: now })
