@@ -778,7 +778,9 @@ approval.
    three for some hours. It is an operation of the platform, not of the customer: the customer cannot open it, and
    while it runs the application page says that its expired backups are being removed and every action on it answers
    `409 RESOURCE_LOCKED`. A destination that fails keeps the rows, and the next night finishes the work.
-   On a server with no usable destination the nightly run does nothing, and no backup of an application is removed.
+   On a server with no usable destination the sites' nightly run does nothing, but the applications' clean-up still runs
+   once a night, from the schedule hour: it closes the rows an interrupted action left open, and it still tries the
+   removal on a destination that is disabled or archived. At most one clean-up is queued for an application each UTC day.
    The executor runs two backup jobs at a time: the sites' nightly backups and the panel's own nightly copy, queued in
    the same run, may find both taken by a clean-up, an application's backup or restore, or another job (the copy
    before a WordPress update). A refused one is asked again every minute under its own operation, but the night has
