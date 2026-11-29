@@ -65,8 +65,12 @@ export function validateOrigin(
     const forwardedHost = req.headers.get("x-forwarded-host");
     const host = req.headers.get("host");
     // An Origin that is no URL ("null" from a sandboxed frame) gives undefined, which matches no header.
-    const originHost = URL.parse(origin)?.host;
-    if (originHost !== host && originHost !== forwardedHost) {
+    const originUrl = URL.parse(origin);
+    // The scheme is the request's own (Next reads it from X-Forwarded-Proto): a page served over plain http is not the panel's.
+    if (
+      originUrl?.protocol !== new URL(req.url).protocol ||
+      (originUrl.host !== host && originUrl.host !== forwardedHost)
+    ) {
       return bffErrorResponse(
         "PERMISSION_DENIED",
         "Origine della richiesta non consentita",
