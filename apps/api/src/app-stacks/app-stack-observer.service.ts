@@ -182,7 +182,7 @@ export class AppStackObserverService {
     const every = await listAppStackDomains(tx, { ...ref, includeRemoving: true });
     const domains = every.filter((row) => row.removalRequestedAt === null);
     // An address being removed frees its host name only with a route file published without it (issue #112).
-    if (!appStackRoutesPending({ ...stack, domains }) && domains.length === every.length) return false;
+    if (!appStackRoutesPending({ ...stack, domains }) && !appStackRoutesUnrecorded({ ...stack, domains }) && domains.length === every.length) return false;
     await this.#enqueueRefresh(tx, { ...ref, appliedRevisionId: stack.appliedRevisionId });
     this.#routesQueuedAt.set(stack.id, { at: now.getTime(), addresses: appStackAddressesHash(domains, null) });
     return true;

@@ -1221,6 +1221,33 @@ describe("B3: application web addresses touch only the application's own route f
       for (const minutes of [741, 760, 800]) await pass(minutes);
       expect(await refreshesOf(appId)).toBe(before + 1);
     });
+
+    it("the first address of an application with neither routes nor a fingerprint recorded is queued in the request, whatever failed before", async () => {
+      const appId = await running();
+      await dbClient.db.update(appStacks).set({ appliedRoutesHash: null, appliedAddressesHash: null }).where(eq(appStacks.id, appId));
+      await dbClient.db.insert(operations).values({
+        id: `op_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
+        organizationId: orgId,
+        kind: "stack.deploy",
+        status: "failed",
+        resourceType: "stack",
+        resourceId: appId,
+        lockKey: `stack:${appId}`,
+        submittedAt: new Date(),
+        completedAt: new Date(),
+      });
+      const hostname = "unrecorded-e.example.test";
+      lookup.set(hostname, []);
+      const before = await refreshesOf(appId);
+      await unreachable(async () => {
+        const added = await owner("POST", base(appId), { hostname, ...WEB });
+        expect(added.status, added.raw).toBe(201);
+        expect(await refreshesOf(appId)).toBe(before + 1);
+      });
+      await drain();
+      expect(await fileOf(appId)).toContain(hostname);
+      expect(await pending(appId)).toBe(false);
+    });
   });
 
   // ADR-0042: a run of a task holds the application while it executes, at most its time limit.
