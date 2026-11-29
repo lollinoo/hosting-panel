@@ -897,8 +897,12 @@ export async function setAppStackVolumeStatusTransactional(
  * Boot repair: a busy stack with no active operation on its lock key → `failed` (`deleting` → `delete_failed`,
  * `stopping` → `unknown`: only moves the transition table allows); a queued/running deployment whose operation is no
  * longer active → `failed`, problem OPERATION_INTERRUPTED. Returns the number of stacks repaired.
+ * `olderThan` (the worker's pass, while the API runs): only stacks last written before it. The NOT EXISTS reads the
+ * statement's snapshot, so an operation enqueued meanwhile is not seen by it; the stack row it rewrote is, with a fresh
+ * `updated_at`, because every enqueue writes that column in the transaction that inserts the operation. The deployments
+ * need no bound: an operation settles in the transaction that settles its deployment.
  */
-export async function repairOrphanedAppStackStatusesTransactional(db: HostingPanelDatabase): Promise<number> {
+export async function repairOrphanedAppStackStatusesTransactional(db: HostingPanelDatabase, olderThan?: Date): Promise<number> {
   const active = [...ACTIVE_OPERATION_LOCK_STATUSES];
   return db.transaction(async (tx) => {
     const now = new Date();
@@ -920,6 +924,7 @@ export async function repairOrphanedAppStackStatusesTransactional(db: HostingPan
       .where(
         and(
           inArray(appStacks.status, [...APP_STACK_BUSY_STATUSES]),
+          olderThan === undefined ? undefined : lt(appStacks.updatedAt, olderThan),
           sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${operations.lockKey} = 'stack:' || ${appStacks.id} AND ${inArray(operations.status, active)})`,
         ),
       )
