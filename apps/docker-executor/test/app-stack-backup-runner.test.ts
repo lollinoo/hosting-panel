@@ -1077,21 +1077,35 @@ describe("a restore that tries the second copy of the backup (ADR-0038 K5)", () 
     expect(notKnown).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
   });
 
-  it.each<[string, Error | number, number]>([
-    ["the request to the engine fails", new Error("engine socket closed"), 2],
-    ["the engine answers 500", 500, 2],
-    ["the container is already gone", 404, 1],
-  ])("a container the clean-up between the two sources could not remove is removed again at the end: %s", async (_label, fault, removals) => {
+  it.each<[string, Error | number]>([
+    ["the request to the engine fails", new Error("engine socket closed")],
+    ["the engine answers 500", 500],
+  ])("does not try the second copy when the clean-up between the two sources left the first container: %s", async (_label, fault) => {
     const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
     await copied(env, 2);
     env.docker.removalFaults.push(fault);
-    // The second destination does not answer, so the second source creates no container that the end would remove anyway.
-    env.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
-    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "failed", wroteNothing: true });
-
-    const container = `/containers/id_hp_bk_${apply}_rs_data`;
+    // The container keeps its name, so the second source's container of that name would be refused by the engine.
+    await expect(ended(env, { fallback: second })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
     expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
-    expect(env.requests.filter((r) => r.method === "DELETE").map((r) => r.path.split("?")[0])).toEqual(Array(removals).fill(container));
+    expect(env.fetchSpy).not.toHaveBeenCalled();
+    // The end of the job removes it again.
+    const container = `/containers/id_hp_bk_${apply}_rs_data`;
+    expect(env.requests.filter((r) => r.method === "DELETE").map((r) => r.path.split("?")[0])).toEqual([container, container]);
+    await expectClean(env);
+  });
+
+  it("goes on to the second copy when the container of the first is already gone", async () => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(404);
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.created.map(snapshotOf)).toEqual([SNAPSHOT_ID, SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
     await expectClean(env);
   });
 

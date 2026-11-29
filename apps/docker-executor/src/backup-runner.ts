@@ -2808,6 +2808,9 @@ export class BackupRunner {
       const left = await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
       ctx.createdRefs.splice(0, ctx.createdRefs.length, ...left.containers);
       ctx.secretIds.splice(0, ctx.secretIds.length, ...left.secretIds);
+      // A container still there keeps its name: the second source's container of that name would be refused, and the
+      // job would end without the mark although nothing was written. The first source's end stands, mark included.
+      if (left.containers.length > 0) return first;
       return restoreFrom(ctx, req.fallback);
     };
     // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
