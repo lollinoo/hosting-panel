@@ -1,8 +1,40 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { classifyUpstream } from "@/lib/server-api";
 import { GET as getExpired } from "@/app/api/session/expired/route";
 import { encryptSession, SESSION_COOKIE_NAME } from "@/lib/session";
 import { getSessionFromRequest } from "@/lib/server-session";
+
+const fetchUpstream = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/upstream", async (orig) => ({
+  ...(await orig<typeof import("@/lib/upstream")>()),
+  fetchUpstream: (...a: unknown[]) => fetchUpstream(...a),
+}));
+
+const session = {
+  accessToken: "sentinel-access-token",
+  csrfToken: "csrf-sentinel-value",
+  activeConsole: "customer" as const,
+  activeOrgSlug: null,
+  user: {
+    id: "user_1",
+    email: "owner@example.test",
+    name: "Owner",
+    globalRoles: [],
+    hostingAdminOrgIds: [],
+    locale: "en" as const,
+    isServerAdmin: false,
+    mustChangePassword: false,
+  },
+};
+const expiredReq = async (withSession: boolean) =>
+  new Request("http://localhost:3000/api/session/expired", {
+    headers: withSession ? { Cookie: `${SESSION_COOKIE_NAME}=${await encryptSession(session)}` } : {},
+  });
+// The route clears a cookie with an empty value and a zero lifetime.
+const clears = (res: Response) => {
+  const setCookie = (res.headers.get("set-cookie") ?? "").toLowerCase();
+  return setCookie.includes(`${SESSION_COOKIE_NAME}=;`) && setCookie.includes("max-age=0");
+};
 
 describe("dead API session handling", () => {
   it("classifyUpstream tells a dead session, a missing resource and other failures apart", () => {
@@ -14,13 +46,43 @@ describe("dead API session handling", () => {
     expect(classifyUpstream({ ok: false, status: 502 })).toBe("error");
   });
 
-  it("GET /api/session/expired clears the session cookie and sends the user to /login", async () => {
-    const res = await getExpired();
-    expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toBe("/login");
-    const setCookie = res.headers.get("set-cookie") ?? "";
-    expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=;`);
-    expect(setCookie.toLowerCase()).toContain("max-age=0");
+  describe("GET /api/session/expired", () => {
+    beforeEach(() => fetchUpstream.mockReset());
+
+    it("sends a visitor with no session to /login without asking the API", async () => {
+      const res = await getExpired(await expiredReq(false));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("location")).toBe("/login");
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    });
+
+    it("clears the cookie and sends to /login when the API no longer accepts the session", async () => {
+      fetchUpstream.mockResolvedValue({ ok: false, status: 401, error: null });
+      const res = await getExpired(await expiredReq(true));
+      expect(fetchUpstream).toHaveBeenCalledWith("v1/me", expect.objectContaining({ accessToken: "sentinel-access-token" }));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("location")).toBe("/login");
+      expect(clears(res)).toBe(true);
+    });
+
+    // A page on another site can send the browser here: a live session must survive it.
+    it("keeps the cookie of a live session and sends it back to the panel", async () => {
+      fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: {} } });
+      const res = await getExpired(await expiredReq(true));
+      expect(res.status).toBe(307);
+      expect(res.headers.get("location")).toBe("/");
+      expect(res.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("keeps the cookie when the API cannot answer: a 503, no answer or a timeout", async () => {
+      for (const status of [503, 502, 504]) {
+        fetchUpstream.mockResolvedValue({ ok: false, status, error: null });
+        const res = await getExpired(await expiredReq(true));
+        expect(res.status).toBe(307);
+        expect(res.headers.get("location")).toBe("/");
+        expect(res.headers.get("set-cookie")).toBeNull();
+      }
+    });
   });
 
   it("a foreign cookie with a broken % code is skipped: the session still reads, and alone it means no session", async () => {
