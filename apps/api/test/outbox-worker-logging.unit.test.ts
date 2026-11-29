@@ -83,7 +83,7 @@ describe("the outbox worker says why a recovery or a pass failed (#233)", () => 
   }
 
   /** Every line of the journal this test wrote, parsed; a line that is not JSON would fail the test that reads it. */
-  const lines = (event: string) =>
+  const lines = (event: string): Record<string, unknown>[] =>
     warn.mock.calls
       .map((call: unknown[]) => String(call[0]))
       .filter((line: string) => line.includes(`"event":"${event}"`))
