@@ -546,11 +546,16 @@ describe("private links between a database and an application (ADR-0039)", () =>
       .select()
       .from(auditEvents)
       .where(and(eq(auditEvents.actorId, collaborator.userId), eq(auditEvents.targetType, "app_stack")));
-    expect(denied.map((row) => [row.action, row.targetId, (row.details as Json).outcome])).toEqual([
-      ["app.read", app.stackId, "denied"],
-      ["app.update", app.stackId, "denied"],
-      ["app.update", database.stackId, "denied"],
-    ]);
+    // A select with no ORDER BY: which row comes first depends on the plan, which depends on how many rows the table has.
+    const outcomes = denied.map((row) => [row.action, row.targetId, (row.details as Json).outcome]);
+    expect(outcomes).toHaveLength(3);
+    expect(outcomes).toEqual(
+      expect.arrayContaining([
+        ["app.read", app.stackId, "denied"],
+        ["app.update", app.stackId, "denied"],
+        ["app.update", database.stackId, "denied"],
+      ]),
+    );
     expect(await linkRows()).toEqual(rows);
   });
 
