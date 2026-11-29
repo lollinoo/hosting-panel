@@ -115,7 +115,7 @@ import {
 } from "./app-stack-compile.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
-import { isDatabaseCategory } from "./app-stack-links.service.js";
+import { isDatabaseCategory } from "./app-stack-links-applier.js";
 import { addressRemovingInTheWay, customerIssuesError, mapAppStackError } from "./app-stack-errors.js";
 import { readAppStackComponentLogs } from "./app-stack-logs.js";
 import { shownComponentHealth } from "./app-stack-runtime-policy.js";

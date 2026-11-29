@@ -42,7 +42,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { validatedSpec } from "./app-stack-compile.js";
 import { mapAppStackError } from "./app-stack-errors.js";
-import { AppStackLinksApplier } from "./app-stack-links-applier.js";
+import { AppStackLinksApplier, isDatabaseCategory } from "./app-stack-links-applier.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
@@ -57,11 +57,6 @@ export const LINK_CANDIDATES_LIMIT = 500;
  * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
  */
 export const LINK_ANSWER_WAIT_MS = 5_000;
-/**
- * Whether an application of this template category is a database. The one place that decides it: the role of its links
- * (a database lists the applications that use it) and the application detail (`isDatabase`) both ask here.
- */
-export const isDatabaseCategory = (category: string | undefined): boolean => category === APP_DATABASE_TEMPLATE_CATEGORY;
 
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
