@@ -1810,6 +1810,33 @@ describe("SiteBackups restore and download (C1)", () => {
     expect(undoHtml).toContain(en.site.backups.copyProblem.undo_incomplete);
     expect(undoHtml).not.toContain(en.site.backups.restore.failed);
 
+    // A restore whose end was not confirmed, and one refused for an earlier restore left unfinished, stand alone
+    // too (issue #199): neither is "exactly as it was", and a prefix would say so.
+    for (const problem of ["outcome_unconfirmed", "earlier_restore_unsettled"] as const) {
+      for (const [locale, catalog] of [
+        ["en", en],
+        ["it", itCatalog],
+      ] as const) {
+        const banner = restoreBanner(
+          catalog,
+          {
+            backupId: "bak_1",
+            backupStartedAt: row.startedAt,
+            status: "failed",
+            finishedAt: "2026-11-01T02:10:00.000Z",
+            problem,
+          },
+          locale,
+        );
+        expect(banner, `${locale} ${problem}`).toEqual({
+          variant: "destructive",
+          role: "alert",
+          text: catalog.site.backups.copyProblem[problem],
+        });
+        expect(banner?.text, `${locale} ${problem}`).not.toContain(catalog.site.backups.restore.failed);
+      }
+    }
+
     const switchUndoneBanner = restoreBanner(
       en,
       {

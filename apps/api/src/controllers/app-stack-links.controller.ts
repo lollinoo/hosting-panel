@@ -41,6 +41,18 @@ export class AppStackLinksController {
   ): Promise<{ data: AppStackLinksDto }> {
     const { auth, stack } = await this.#require(req, orgId, stackId, "app.update");
     const input = CreateAppStackLinkInputSchema.parse(raw ?? {});
+    // The database is the second application the route names, in the body: what the caller may do with it decides
+    // too, so a denied database cannot be linked to. A missing or foreign one is the same 404 as the service gives.
+    const database = await this.stacks.require(orgId, input.databaseStackId);
+    for (const permission of ["app.read", "app.update"] as const) {
+      await this.authz.requireOrgPermission(auth, req, {
+        organizationId: orgId,
+        permission,
+        targetType: "app_stack",
+        targetId: database.id,
+        resource: { id: database.id, organizationId: orgId },
+      });
+    }
     return { data: await this.links.create(this.#context(auth, req, orgId), stack, input) };
   }
 
@@ -64,7 +76,13 @@ export class AppStackLinksController {
     permission: PermissionKey,
   ): Promise<{ auth: AuthenticatedRequestContext; stack: AppStackRow }> {
     const auth = await this.authz.authenticateRequest(req);
-    await this.authz.requireOrgPermission(auth, req, { organizationId: orgId, permission, targetType: "app_stack", targetId: stackId });
+    await this.authz.requireOrgPermission(auth, req, {
+      organizationId: orgId,
+      permission,
+      targetType: "app_stack",
+      targetId: stackId,
+      resource: { id: stackId, organizationId: orgId },
+    });
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return { auth, stack: await this.stacks.require(orgId, stackId) };
   }

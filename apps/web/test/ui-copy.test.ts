@@ -39,10 +39,14 @@ const strip = (t: string) =>
     .replace(/^\s*import[^;]*;?$/gm, "");
 const sources = () => dirs.flatMap(files).map((f) => strip(fs.readFileSync(f, "utf-8")));
 const jargon = /\b(container|docker|image|volume|network|service|template|mariadb|job|organization|revision|drift|allocation|outbox|relay|smtp|postfix|spf|dkim|schema|contenitore|contenitori|immagine|immagini|volumi|servizio|servizi|rete|reti|revisione|revisioni|organizzazione|organizzazioni)\b|HCP-SPEC|AC-F|ADR-/i;
-const copy = () => [
-  ...sources(),
-  ...sections.flatMap((s) => [JSON.stringify(en[s]), JSON.stringify(itMsgs[s])]),
-];
+// What a visitor's browser shows, quoted so the customer can recognise it (issue #199): the web server's own words,
+// not the panel's. Only this exact quoted message is let through; the same word elsewhere is still jargon.
+const QUOTED_BROWSER_MESSAGE = /(?:\\"|«)Service Unavailable(?:\\"|»)/g;
+const copy = () =>
+  [
+    ...sources(),
+    ...sections.flatMap((s) => [JSON.stringify(en[s]), JSON.stringify(itMsgs[s])]),
+  ].map((text) => text.replace(QUOTED_BROWSER_MESSAGE, ""));
 
 describe("ui copy", () => {
   it("no persona or dev-login remnants", () => {

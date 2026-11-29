@@ -83,6 +83,8 @@ const BASE = "/api/bff/orgs/org_qa1/managed-sites/site_qa1/wordpress";
 // Test-only value shaped like the contract; not a real password.
 const FAKE_PASSWORD = "QaOnlyNotARealPassword24x";
 const JARGON = /\b(docker|container|image|network|volume|service|template|job|organization|revision|drift)s?\b/i;
+// What a visitor's browser shows, quoted so the customer can recognise it (issue #199): the web server's own words.
+const QUOTED_BROWSER_MESSAGE = /["«]Service Unavailable["»]/g;
 
 const STATE: SiteWordpressStateDto = {
   checkedAt: "2026-11-15T10:00:00.000Z",
@@ -205,7 +207,10 @@ describe("B1. the catalogs", () => {
 
   it("no infrastructure jargon in the copy or in what the tab renders", () => {
     for (const c of [en, itCatalog]) {
-      for (const [key, text] of leaves(sections(c))) expect([key, text]).not.toEqual([key, expect.stringMatching(JARGON)]);
+      for (const [key, text] of leaves(sections(c))) {
+        const scanned = text.replace(QUOTED_BROWSER_MESSAGE, "");
+        expect([key, scanned]).not.toEqual([key, expect.stringMatching(JARGON)]);
+      }
     }
     expect("the job failed").toMatch(JARGON); // the scan can match
     const running = { id: "o", kind: "site.wordpress.update" as const, status: "processing" as const, steps: [{ key: "backup" as const, status: "running" as const }] };

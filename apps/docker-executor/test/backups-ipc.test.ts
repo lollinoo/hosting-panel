@@ -4,6 +4,7 @@ import {
   BACKUPS_RESULT_SCHEMAS,
   BackupJobStatusSchema,
   BackupTestResultSchema,
+  RESTORE_EARLIER_UNSETTLED_REASON,
   SITE_FILE_CHUNK_BYTES,
   signIpcRequest,
   type IpcSigningKey,
@@ -15,6 +16,7 @@ import {
   DockerExecutorIpcServer,
   ExecutorIpcClientError,
   InMemoryDockerSimulatorAdapter,
+  RestoreEarlierUnsettledError,
   SignedDockerExecutorIpcClient,
 } from "../src/index.js";
 
@@ -580,6 +582,18 @@ describe("Backups over signed loopback IPC (127.0.0.1:0) and simulator", () => {
       expect((goneErr as ExecutorIpcClientError).statusCode).toBe(404);
       expect((goneErr as ExecutorIpcClientError).message).toBe("archive_gone");
     }
+  });
+
+  it("carries the reason of a restore refused for an earlier restore left at its switch, as RESOURCE_LOCKED (issue #199)", async () => {
+    const { simulator, client } = await createLoopbackHarness();
+    vi.spyOn(simulator, "backups").mockRejectedValue(new RestoreEarlierUnsettledError());
+
+    const refused = await client
+      .backups({ action: "restore", jobId: JOB_1, siteId: "site1", serviceInstanceId: "svc_site1", target: VALID_TARGET, snapshotId: SNAP_DUMMY })
+      .catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ExecutorIpcClientError);
+    expect(refused).toMatchObject({ code: "RESOURCE_LOCKED", ambiguousOutcome: false, reason: RESTORE_EARLIER_UNSETTLED_REASON });
+    expect((refused as ExecutorIpcClientError).details).toHaveLength(1);
   });
 
   it("rejects malformed M3b requests (extra keys, invalid jobId/snapshotId, invalid readArchive bounds)", async () => {

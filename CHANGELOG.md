@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Recoveries that end, grants on one site or application, the template pages and more fixes (2026-11-29)
+*hosting-panel v0.17.9*
+
+**Bug Fixes & Stability**
+- **api**: Recoveries that end, grants on one site or application, the template pages and more fixes
+
+---
+
 ### Image folders, the built-in databases, task runs, the statuses of an application and five more fixes (2026-11-24)
 *hosting-panel v0.17.8*
 

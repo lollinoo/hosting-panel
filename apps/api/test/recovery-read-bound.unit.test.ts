@@ -12,6 +12,7 @@ import {
   unlockOperationBreakGlassTransactional,
   type DatabaseClient,
 } from "@hosting-panel/database";
+import { ExecutorIpcClientError } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -37,6 +38,20 @@ const schemaError = (): unknown => {
   }
   throw new Error("the schema accepted a bad answer");
 };
+
+// What the real client throws for a change (issue #182): an answer it could not read, and calls that got no answer.
+const unreadableChange = () =>
+  new ExecutorIpcClientError(
+    "Unreadable docker-executor IPC answer after mutating command dispatch: the body is not JSON",
+    "OPERATION_AMBIGUOUS",
+    502,
+    true,
+  );
+const noAnswer = () => [
+  new ExecutorIpcClientError("Timed out waiting for docker-executor IPC response after mutating command dispatch", "OPERATION_AMBIGUOUS", 502, true),
+  new ExecutorIpcClientError("Connection to docker-executor IPC daemon dropped after mutating command dispatch", "OPERATION_AMBIGUOUS", 502, true),
+  new ExecutorIpcClientError("IPC response stream dropped after mutating command was dispatched to docker-executor", "OPERATION_AMBIGUOUS", 502, true),
+];
 
 describe("isHonestRecoveryWait (issue #183)", () => {
   it("waits for an executor it cannot reach, an answer that did not come back, and a busy resource", () => {
@@ -65,6 +80,18 @@ describe("isHonestRecoveryWait (issue #183)", () => {
     ]) {
       expect(isHonestRecoveryWait(err), String(err)).toBe(false);
     }
+  });
+
+  it("counts an answer that could not be read to a change (issue #199): the executor is there and keeps answering", () => {
+    expect(isHonestRecoveryWait(unreadableChange())).toBe(false);
+    expect(recoveryReadFailure(unreadableChange())).toBe("unreadable_answer");
+  });
+
+  it("still waits for a change that got no answer at all: a timeout, a lost connection, a dropped stream (issue #199)", () => {
+    for (const err of noAnswer()) {
+      expect(isHonestRecoveryWait(err), err.message).toBe(true);
+    }
+    expect(isHonestRecoveryWait(new ExecutorIpcClientError("Docker executor IPC daemon is unreachable", "DOCKER_ENGINE_UNAVAILABLE", 503, false))).toBe(true);
   });
 
   it("names the class of a counted failure with a fixed word, never with the error's text", () => {
@@ -120,6 +147,28 @@ describe("RecoveryReadBound (issue #183)", () => {
     expect(reads.failed("op_a", coded("INTERNAL_ERROR"))).toBeNull();
     clock.t += MINUTE;
     expect(reads.failed("op_a", coded("INTERNAL_ERROR"))).toMatchObject({ minutesWaited: 30 });
+  });
+
+  it("gives up on a change whose answer keeps being unreadable, and not on one that gets no answer (issue #199)", () => {
+    const { clock, reads } = bound();
+    expect(reads.failed("op_a", unreadableChange())).toBeNull();
+    clock.t += RECOVERY_READ_GIVE_UP_MS;
+    expect(reads.failed("op_a", unreadableChange())).toEqual({ minutesWaited: 30, failure: "unreadable_answer" });
+
+    // Every kind of honest wait clears the count of an operation whose answers were unreadable until then.
+    for (const wait of [...noAnswer(), coded("DOCKER_ENGINE_UNAVAILABLE"), coded("RESOURCE_LOCKED")]) {
+      expect(reads.failed("op_b", unreadableChange())).toBeNull();
+      clock.t += 20 * MINUTE;
+      expect(reads.failed("op_b", wait)).toBeNull();
+      clock.t += 20 * MINUTE;
+      expect(reads.failed("op_b", unreadableChange()), String(wait)).toBeNull();
+      reads.forget("op_b");
+    }
+    for (let hour = 0; hour < 24; hour += 1) {
+      expect(reads.failed("op_c", noAnswer()[0])).toBeNull();
+      clock.t += 60 * MINUTE;
+    }
+    expect(reads.size).toBe(1);
   });
 
   it("keeps only the operations still unknown: one unlocked or settled meanwhile is dropped", () => {

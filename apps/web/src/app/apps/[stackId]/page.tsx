@@ -114,9 +114,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       <Section id="logs" title={d.section.logs}>
         <AppStackLogs orgId={orgId} stackId={stackId} componentKeys={s.components.map((c) => c.key)} />
       </Section>
-      {tasks !== null && tasks.length > 0 && (
+      {tasks !== null && tasks.tasks.length > 0 && (
         <Section id="tasks" title={d.section.tasks}>
-          <AppStackTasks {...ids} initial={tasks} />
+          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} />
         </Section>
       )}
       <Section id="settings" title={d.section.settings}>

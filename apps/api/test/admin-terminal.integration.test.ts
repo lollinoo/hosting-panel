@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { TERMINAL_SESSION_ID_PATTERN, TERMINAL_SESSION_MAX_MS } from "@hosting-panel/contracts";
 import {
@@ -6,6 +6,9 @@ import {
   auditEvents,
   createDatabaseClient,
   eq,
+  operations,
+  operationSteps,
+  outboxEvents,
   serviceInstances,
   sites,
   sql,
@@ -70,6 +73,8 @@ describe("administrator terminal routes", () => {
   const deniedReasons = async () => (await audits("admin.terminal.denied")).map((a) => (a.details as Json).reason as string);
   const rows = () => dbClient.db.select().from(adminTerminalSessions);
   const sweep = (now: Date) => app.nestApp.get(AdminTerminalService).sweepOnce(now);
+  /** What the audit rows carry instead of a session id: the first 16 hex digits of its SHA-256 (computed here, not by the code under test). */
+  const refOf = (sessionId: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
   const row = async (id: string) => (await dbClient.db.select().from(adminTerminalSessions).where(eq(adminTerminalSessions.id, id)))[0]!;
   const adminRow = async () => (await dbClient.db.select().from(users).where(eq(users.id, adminId)))[0]!;
   const webService = async (id = siteId) =>
@@ -109,6 +114,32 @@ describe("administrator terminal routes", () => {
       if (text.includes(want) || res.body.data.ended) return { text, cursor, ended: res.body.data.ended as Json | null };
     }
     throw new Error("output never arrived");
+  }
+
+  /** The answer of the administrator's audit route, every page of it, as the audit page reads it (50 rows at a time there, 100 here). */
+  async function auditAnswer(): Promise<string> {
+    let text = "";
+    let cursor = "";
+    for (let i = 0; i < 50; i++) {
+      const res = await fetch(`${app.baseUrl!}/v1/admin/audit?limit=100${cursor}`, { headers: { Authorization: `Bearer ${adminToken}` } });
+      const raw = await res.text();
+      expect(res.status, raw).toBe(200);
+      text += raw;
+      const page = (JSON.parse(raw) as Json).page as { hasMore: boolean; nextCursor: string | null };
+      if (!page.hasMore) return text;
+      cursor = `&cursor=${page.nextCursor}`;
+    }
+    throw new Error("the audit answer never ended");
+  }
+
+  /** Every row an audit, outbox or operation write can leave, as text. */
+  async function writtenRows(): Promise<string> {
+    return JSON.stringify([
+      await dbClient.db.select().from(auditEvents),
+      await dbClient.db.select().from(outboxEvents),
+      await dbClient.db.select().from(operations),
+      await dbClient.db.select().from(operationSteps),
+    ]);
   }
 
   async function createSite(domain = SITE.domain): Promise<string> {
@@ -160,7 +191,7 @@ describe("administrator terminal routes", () => {
     expect(Date.parse(dto.expiresAt as string) - Date.parse(dto.openedAt as string)).toBe(TERMINAL_SESSION_MAX_MS);
     const [openRow] = await audits("admin.terminal.open");
     expect(openRow).toMatchObject({ actorId: adminId, targetType: "site", targetId: siteId });
-    expect(openRow!.details).toMatchObject({ outcome: "succeeded", sessionId: dto.sessionId, containerName: dto.containerName });
+    expect(openRow!.details).toMatchObject({ outcome: "succeeded", sessionRef: refOf(dto.sessionId as string), containerName: dto.containerName });
     expect((await row(dto.sessionId as string)).closedAt).toBeNull();
 
     expect((await write(dto.sessionId as string, "echo hi\n")).status).toBe(204);
@@ -175,7 +206,7 @@ describe("administrator terminal routes", () => {
     expect((await close(dto.sessionId as string)).status).toBe(204);
     const closes = await audits("admin.terminal.close");
     expect(closes).toHaveLength(1);
-    expect(closes[0]!.details).toMatchObject({ outcome: "succeeded", sessionId: dto.sessionId, reason: "closed" });
+    expect(closes[0]!.details).toMatchObject({ outcome: "succeeded", sessionRef: refOf(dto.sessionId as string), reason: "closed" });
     expect(await row(dto.sessionId as string)).toMatchObject({ closeReason: "closed" });
     expect(await audits("admin.terminal.open")).toHaveLength(1);
 
@@ -445,6 +476,55 @@ describe("administrator terminal routes", () => {
     const closes = await audits("admin.terminal.close");
     expect(closes.map((x) => (x.details as Json).reason)).toEqual(["container_gone", "executor_gone"]);
     expect(closes.every((x) => x.actorType === "system")).toBe(true);
+  });
+
+  // The id is what lets a page type into a session, and the open answer is the only place that holds it (#228).
+  it("keeps the id out of every audit, outbox and operation row and out of the audit answer, and the page still works", async () => {
+    // The page's own use: open, write, read, close.
+    const a = (await open()).body.data.sessionId as string;
+    expect((await write(a, "echo hi\n")).status).toBe(204);
+    expect((await readUntil(a, "hi\r\n")).text).toContain("hi\r\n");
+    expect((await close(a)).status).toBe(204);
+    // An end the page did not ask for: the executor forgot the session and the pass closes it after the grace.
+    const b = (await open()).body.data.sessionId as string;
+    sim.forgetTerminalSessions();
+    await sweep(new Date(Date.now() + 61_000));
+    expect(await row(b)).toMatchObject({ closeReason: "executor_gone" });
+
+    const written = await writtenRows();
+    const answer = await auditAnswer();
+    for (const id of [a, b]) {
+      for (const part of [id, id.slice("term_".length)]) {
+        expect(written).not.toContain(part);
+        expect(answer).not.toContain(part);
+      }
+    }
+    // The table of sessions holds the ids, so the search above can find one.
+    expect(JSON.stringify(await rows())).toContain(a);
+    // The rows carry the reference, and the open and the close of one session carry the same.
+    for (const id of [a, b]) {
+      const mine = (action: string) => audits(action).then((all) => all.filter((r) => (r.details as Json).sessionRef === refOf(id)));
+      expect(await mine("admin.terminal.open"), id).toHaveLength(1);
+      expect(await mine("admin.terminal.close"), id).toHaveLength(1);
+    }
+    expect(answer).toContain(refOf(a));
+  });
+
+  it("writes the reference, not the id, in the row of a call refused to someone who is no longer an administrator", async () => {
+    const c = (await open()).body.data.sessionId as string;
+    await dbClient.db.update(users).set({ platformRole: null }).where(eq(users.id, adminId));
+    for (const res of [await write(c, "id\n"), await read(c, 0), await close(c)]) expect(res.status).toBe(403);
+    await dbClient.db.update(users).set({ platformRole: "infrastructure_admin" }).where(eq(users.id, adminId));
+
+    const refused = (await audits("platform.users.manage")).filter((r) => r.targetType === "terminal_session");
+    expect(refused).toHaveLength(3);
+    expect(refused.map((r) => r.targetId)).toEqual([refOf(c), refOf(c), refOf(c)]);
+    for (const text of [await writtenRows(), await auditAnswer()]) {
+      expect(text).not.toContain(c);
+      expect(text).not.toContain(c.slice("term_".length));
+    }
+    // The administrator, back in the role, still owns the session.
+    expect((await close(c)).status).toBe(204);
   });
 
   it("stores nothing typed or printed: not in the database, an error or a console call", async () => {

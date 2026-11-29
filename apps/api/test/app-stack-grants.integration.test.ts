@@ -1,0 +1,335 @@
+import { randomUUID } from "node:crypto";
+import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type PermissionKey } from "@hosting-panel/contracts";
+import {
+  appStackLinks,
+  appStacks,
+  auditEvents,
+  builtInAppTemplateItems,
+  ensureBuiltInAppTemplates,
+  eq,
+  resourceGrants,
+  resourceQuotas,
+} from "@hosting-panel/database";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { AuthzContextService } from "../src/auth/authz-context.service.js";
+import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
+
+// Issue #142: a grant or a denial given on one application decides what the caller may do with that application, on
+// every route that names it. The application routes asked the organisation-wide question only, so a denial on one
+// application was ignored and an allow on one application was not enough.
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Reply = Awaited<ReturnType<AppStackHarness["call"]>>;
+type AuditRow = typeof auditEvents.$inferSelect;
+
+const HASH = "a".repeat(64);
+const ZERO = (prefix: string) => `${prefix}_${"0".repeat(24)}`;
+const APP_PERMISSIONS: readonly PermissionKey[] = ["app.read", "app.update", "app.control", "app.delete"];
+const WEB = APP_BUILT_IN_TEMPLATES[0]!;
+const VALKEY = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "valkey")!;
+
+/** [method, path after the application id, body, the permission the route asks]. One row per route that names an application. */
+const ROUTES: readonly (readonly [string, string, unknown, PermissionKey])[] = [
+  // app-stacks.controller.ts
+  ["GET", "", undefined, "app.read"],
+  ["POST", "/plan", {}, "app.update"],
+  ["POST", "/deploy", {}, "app.control"],
+  ["POST", "/start", {}, "app.control"],
+  ["POST", "/stop", {}, "app.control"],
+  ["POST", "/restart", {}, "app.control"],
+  ["POST", "/upgrade", { templateVersionId: ZERO("atv"), planHash: HASH }, "app.update"],
+  ["POST", "/rollback", { revisionId: ZERO("srev"), planHash: HASH }, "app.update"],
+  ["DELETE", "", { confirmName: "x", destroyData: false }, "app.delete"],
+  ["GET", "/deployments", undefined, "app.read"],
+  ["GET", "/components/app/logs", undefined, "app.read"],
+  ["GET", "/components/app/health", undefined, "app.read"],
+  ["POST", "/secrets", { parameterKey: "app_secret", value: "v" }, "app.update"],
+  ["GET", "/backups", undefined, "app.read"],
+  ["POST", "/backups", {}, "app.control"],
+  ["POST", `/backups/${ZERO("sbak")}/restore`, { confirmName: "x" }, "app.control"],
+  // app-stack-domains.controller.ts
+  ["GET", "/domains", undefined, "app.read"],
+  ["POST", "/domains", { hostname: "grants-x.example.test", componentKey: "app", port: 8080 }, "app.update"],
+  ["PATCH", `/domains/${ZERO("adm")}`, {}, "app.update"],
+  ["DELETE", `/domains/${ZERO("adm")}`, {}, "app.update"],
+  ["POST", `/domains/${ZERO("adm")}/check`, {}, "app.read"],
+  // app-stack-tasks.controller.ts
+  ["GET", "/tasks", undefined, "app.read"],
+  ["GET", "/tasks/save/runs", undefined, "app.read"],
+  ["POST", "/tasks/save/runs", {}, "app.control"],
+  ["PUT", "/tasks/save/schedule", {}, "app.control"],
+  // app-stack-links.controller.ts
+  ["GET", "/links", undefined, "app.read"],
+  ["POST", "/links", { databaseStackId: ZERO("stk") }, "app.update"],
+  ["DELETE", `/links/${ZERO("lnk")}`, {}, "app.update"],
+];
+
+describe("a grant or a denial on one application decides what the caller may do with it (issue #142)", () => {
+  let h: AppStackHarness;
+  let notes: string;
+  let web: string;
+  let valkey: string;
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ allowlist: [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST] });
+    // The harness injects its own database client, so the app skipped its boot seeding: run the call a boot makes.
+    await ensureBuiltInAppTemplates(h.dbClient.db, builtInAppTemplateItems());
+    for (const template of [WEB, VALKEY]) {
+      const enabled = await h.call(h.adminToken, "PATCH", `/v1/admin/app-templates/${template.templateId}`, { enabled: true });
+      expect(enabled.status, enabled.raw).toBe(200);
+    }
+    for (const c of [h.a, h.b]) {
+      await h.dbClient.db
+        .update(resourceQuotas)
+        .set({ maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) })
+        .where(eq(resourceQuotas.organizationId, c.orgId));
+    }
+    notes = (await h.publish()).versionId;
+    web = WEB.versionId;
+    valkey = VALKEY.versionId;
+  }, 120_000);
+
+  afterEach(async () => {
+    await h.dbClient.db.delete(resourceGrants);
+    (h.app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
+  });
+
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  const root = (c: HarnessCustomer = h.a) => `/v1/organizations/${c.orgId}/app-stacks`;
+  const idem = () => ({ "Idempotency-Key": randomUUID() });
+  const get = (c: HarnessCustomer, stackId: string, tail = "") => h.call(c.token, "GET", `${root(c)}/${stackId}${tail}`);
+
+  async function draft(versionId = notes): Promise<string> {
+    const res = await h.call(h.a.token, "POST", root(), { templateVersionId: versionId, name: `grt-${randomUUID().slice(0, 8)}`, deploy: false }, idem());
+    expect(res.status, res.raw).toBe(201);
+    return res.body.data.stackId as string;
+  }
+
+  async function grant(userId: string, stackId: string, permissions: readonly PermissionKey[], effect: "allow" | "deny"): Promise<void> {
+    for (const permission of permissions) {
+      await h.dbClient.db
+        .insert(resourceGrants)
+        .values({ id: `rg_${randomUUID()}`, organizationId: h.a.orgId, principalUserId: userId, resourceId: stackId, permission, effect });
+    }
+  }
+
+  const auditIds = async () => new Set((await h.dbClient.db.select({ id: auditEvents.id }).from(auditEvents)).map((r) => r.id));
+  const auditSince = async (seen: ReadonlySet<string>): Promise<AuditRow[]> =>
+    (await h.dbClient.db.select().from(auditEvents)).filter((row) => !seen.has(row.id));
+  const code = (res: Reply) => (res.body.error?.code as string | undefined) ?? "";
+
+  /** Sends every route at one application as `c`; each answer with the audit rows it wrote. */
+  async function sweep(c: HarnessCustomer, stackId: string): Promise<Array<{ label: string; permission: PermissionKey; res: Reply; rows: AuditRow[] }>> {
+    const out = [];
+    for (const [method, suffix, body, permission] of ROUTES) {
+      const seen = await auditIds();
+      const res = await h.call(c.token, method, `${root(c)}/${stackId}${suffix}`, body, idem());
+      out.push({ label: `${method} ${suffix || "/"} (${permission})`, permission, res, rows: await auditSince(seen) });
+    }
+    return out;
+  }
+
+  /** The routes that are not a 403 PERMISSION_DENIED with one denied row for `stackId` and the permission the route asks. */
+  const notRefused = (answers: Awaited<ReturnType<typeof sweep>>, c: HarnessCustomer, stackId: string) =>
+    answers
+      .filter((a) => {
+        const row = a.rows[0];
+        const refused = a.res.status === 403 && code(a.res) === "PERMISSION_DENIED" && a.rows.length === 1;
+        return !(
+          refused &&
+          row !== undefined &&
+          row.action === a.permission &&
+          row.targetType === "app_stack" &&
+          row.targetId === stackId &&
+          row.organizationId === c.orgId &&
+          row.actorId === c.userId &&
+          (row.details as Json).outcome === "denied"
+        );
+      })
+      .map((a) => `${a.label}: ${a.res.status} ${code(a.res)} audit+${a.rows.length}`);
+
+  it("a denial on one application refuses every route that names it, with one denied row each, and writes nothing else; its sibling answers", async () => {
+    const [denied, sibling] = [await draft(), await draft()];
+    await grant(h.a.userId, denied, APP_PERMISSIONS, "deny");
+
+    const before = await h.counts();
+    const refused = await sweep(h.a, denied);
+    expect(notRefused(refused, h.a, denied).join("\n")).toBe("");
+    const after = await h.counts();
+    expect(after.audit_events).toBe(before.audit_events! + ROUTES.length);
+    expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+
+    // The sibling, asked the same way, is not refused for its permissions.
+    const open = await sweep(h.a, sibling);
+    expect(open.filter((a) => code(a.res) === "PERMISSION_DENIED" || a.rows.some((r) => (r.details as Json).outcome === "denied")).map((a) => a.label)).toEqual([]);
+    for (const tail of ["", "/domains", "/links", "/tasks"]) {
+      const res = await get(h.a, sibling, tail);
+      expect(res.status, `${tail}: ${res.raw}`).toBe(200);
+    }
+  });
+
+  it("an allow on one application lets a caller without the role's permission through on that application and no other", async () => {
+    const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+    const [granted, other] = [await draft(), await draft()];
+    await grant(collaborator.userId, granted, ["app.read", "app.update"], "allow");
+
+    // The grant opens the routes of its two permissions.
+    for (const tail of ["", "/domains", "/links", "/tasks", "/deployments"]) {
+      const res = await get(collaborator, granted, tail);
+      expect(res.status, `${tail}: ${res.raw}`).toBe(200);
+    }
+    const added = await h.call(collaborator.token, "POST", `${root()}/${granted}/domains`, { hostname: "grants-ok.example.test", componentKey: "app", port: 8080 });
+    expect(added.status, added.raw).toBe(201);
+    // ... and only those: the permissions it does not give stay refused on the same application.
+    const control = await h.call(collaborator.token, "POST", `${root()}/${granted}/deploy`, {}, idem());
+    expect([control.status, code(control)]).toEqual([403, "PERMISSION_DENIED"]);
+    const removal = await h.call(collaborator.token, "DELETE", `${root()}/${granted}`, { confirmName: "x", destroyData: false }, idem());
+    expect([removal.status, code(removal)]).toEqual([403, "PERMISSION_DENIED"]);
+
+    // The other application, which no grant names, is refused on every route the grant would have opened.
+    const seen = await auditIds();
+    const refused = await sweep(collaborator, other);
+    expect(notRefused(refused, collaborator, other).join("\n")).toBe("");
+    expect((await auditSince(seen)).filter((r) => r.targetId === other)).toHaveLength(ROUTES.length);
+    // The list asks the organisation-wide question: one application's grant does not open it.
+    const list = await h.call(collaborator.token, "GET", root());
+    expect([list.status, code(list)]).toEqual([403, "PERMISSION_DENIED"]);
+  });
+
+  it("the page of an application offers the buttons the grants give on that application, as the routes will answer", async () => {
+    const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+    const [noControl, noDelete, plain, granted] = [await draft(), await draft(), await draft(), await draft()];
+    // The template asks for a secret before a deploy is accepted; the owner sets it before any grant exists.
+    for (const stackId of [noControl, noDelete, plain, granted]) {
+      const secret = await h.call(h.a.token, "POST", `${root()}/${stackId}/secrets`, { parameterKey: "app_secret", value: "first-value" }, idem());
+      expect(secret.status, secret.raw).toBe(200);
+    }
+    await grant(h.a.userId, noControl, ["app.control"], "deny");
+    await grant(h.a.userId, noDelete, ["app.delete"], "deny");
+    await grant(collaborator.userId, granted, ["app.read", "app.control"], "allow");
+
+    const actions = async (c: HarnessCustomer, stackId: string) => {
+      const res = await get(c, stackId);
+      expect(res.status, res.raw).toBe(200);
+      return (res.body.data.allowedActions as string[]).slice().sort();
+    };
+    // A draft can be deployed (app.control) and deleted (app.delete).
+    expect(await actions(h.a, plain)).toEqual(["stack.delete", "stack.deploy"]);
+    expect(await actions(h.a, noControl)).toEqual(["stack.delete"]);
+    expect(await actions(h.a, noDelete)).toEqual(["stack.deploy"]);
+    expect(await actions(collaborator, granted)).toEqual(["stack.deploy"]);
+
+    // Each button the page withholds is a refusal on its route, and the one it offers is accepted.
+    const deploy = (c: HarnessCustomer, stackId: string) => h.call(c.token, "POST", `${root(c)}/${stackId}/deploy`, {}, idem());
+    expect([(await deploy(h.a, noControl)).status]).toEqual([403]);
+    expect((await deploy(h.a, noDelete)).status).toBe(202);
+    expect((await deploy(collaborator, granted)).status).toBe(202);
+  });
+
+  describe("tasks: «Run now» is offered by the grants on that application, as the run route will answer (issue #156)", () => {
+    let tasked: string;
+    beforeAll(async () => {
+      // A built-in worker with its store (images on the code allowlist, so the simulator runs it), plus one task.
+      const source = `${APP_BUILT_IN_TEMPLATES[1]!.source.trimEnd()}
+x-hp-tasks:
+  - key: save
+    label: Save the data now
+    service: storage
+    command: ["valkey-cli", "BGSAVE"]
+`;
+      tasked = (await h.publish(source)).versionId;
+    }, 60_000);
+
+    /** An application of the customer, installed and running through the simulator. */
+    async function running(): Promise<string> {
+      const worker = h.app.nestApp.get(OutboxWorkerService);
+      const created = await h.call(h.a.token, "POST", root(), { templateVersionId: tasked, name: `grt-${randomUUID().slice(0, 8)}`, deploy: true }, idem());
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      const status = async () => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!.status;
+      for (let round = 0; round < 10 && (await status()) !== "running"; round += 1) await worker.processPendingOnce();
+      expect(await status()).toBe("running");
+      return stackId;
+    }
+    const runState = async (c: HarnessCustomer, stackId: string) => {
+      const res = await get(c, stackId, "/tasks");
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data.run as { allowed: boolean; reason: string | null };
+    };
+    const run = (c: HarnessCustomer, stackId: string) => h.call(c.token, "POST", `${root(c)}/${stackId}/tasks/save/runs`, {}, idem());
+
+    it("a collaborator granted `app.control` on the application reads the run on offer, and the run is accepted", async () => {
+      const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+      const granted = await running();
+      await grant(collaborator.userId, granted, ["app.read", "app.control"], "allow");
+      expect(await runState(collaborator, granted)).toEqual({ allowed: true, reason: null });
+      expect((await run(collaborator, granted)).status).toBe(202);
+    }, 120_000);
+
+    it("an owner denied `app.control` on the application reads it forbidden and the run is a 403; a sibling of the customer still offers the run", async () => {
+      const [denied, sibling] = [await running(), await running()];
+      await grant(h.a.userId, denied, ["app.control"], "deny");
+      expect(await runState(h.a, denied)).toEqual({ allowed: false, reason: "forbidden" });
+      const refused = await run(h.a, denied);
+      expect([refused.status, code(refused)], refused.raw).toEqual([403, "PERMISSION_DENIED"]);
+      expect(await runState(h.a, sibling)).toEqual({ allowed: true, reason: null });
+      expect((await run(h.a, sibling)).status).toBe(202);
+    }, 120_000);
+  });
+
+  describe("links: the application of the route and the database the body names", () => {
+    const connect = (c: HarnessCustomer, applicationId: string, databaseStackId: unknown) =>
+      h.call(c.token, "POST", `${root(c)}/${applicationId}/links`, { databaseStackId });
+    const links = () => h.dbClient.db.select().from(appStackLinks);
+
+    it("a database the caller is denied cannot be linked to; another database of the customer can, and a foreign or unknown one stays a 404", async () => {
+      const application = await draft(web);
+      const [updateDenied, readDenied, open] = [await draft(valkey), await draft(valkey), await draft(valkey)];
+      await grant(h.a.userId, updateDenied, ["app.update"], "deny");
+      await grant(h.a.userId, readDenied, ["app.read"], "deny");
+
+      for (const [database, permission] of [
+        [updateDenied, "app.update"],
+        [readDenied, "app.read"],
+      ] as const) {
+        const before = await h.counts();
+        const linksBefore = (await links()).length;
+        const seen = await auditIds();
+        const res = await connect(h.a, application, database);
+        expect([res.status, code(res)], res.raw).toEqual([403, "PERMISSION_DENIED"]);
+        const rows = await auditSince(seen);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ action: permission, targetType: "app_stack", targetId: database, organizationId: h.a.orgId, actorId: h.a.userId });
+        expect((rows[0]!.details as Json).outcome).toBe("denied");
+        expect((await links()).length).toBe(linksBefore);
+        const after = await h.counts();
+        expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+      }
+
+      const linked = await connect(h.a, application, open);
+      expect(linked.status, linked.raw).toBe(201);
+      expect(linked.body.data.links).toEqual([expect.objectContaining({ databaseStackId: open, applicationStackId: application })]);
+
+      // Neither a foreign database nor an unknown one is told apart from a missing one.
+      const foreign = await h.call(h.b.token, "POST", `${root(h.b)}/${await draftOf(h.b, valkey)}/links`, { databaseStackId: open });
+      expect([foreign.status, code(foreign)]).toEqual([404, "NOT_FOUND"]);
+      for (const unknown of [ZERO("stk"), `stk_${"f".repeat(24)}`]) {
+        const seenUnknown = await auditIds();
+        const res = await connect(h.a, application, unknown);
+        expect([res.status, code(res)], res.raw).toEqual([404, "NOT_FOUND"]);
+        expect(await auditSince(seenUnknown)).toEqual([]);
+      }
+    });
+  });
+
+  /** A draft of another customer. */
+  async function draftOf(c: HarnessCustomer, versionId: string): Promise<string> {
+    const res = await h.call(c.token, "POST", root(c), { templateVersionId: versionId, name: `grt-${randomUUID().slice(0, 8)}`, deploy: false }, idem());
+    expect(res.status, res.raw).toBe(201);
+    return res.body.data.stackId as string;
+  }
+});

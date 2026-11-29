@@ -13,6 +13,7 @@ import {
   appStackLinkTarget,
   appStackPlanImageProblems,
   appStackPlanSecretRefs,
+  appStackUrlCredentials,
   appTemplateHiddenSecretKeys,
   appTemplateInstallParameters,
   appTemplateSecretGenerate,
@@ -71,6 +72,17 @@ const CONFIG_EXTRA =
 const UPLOADS_ARGV = ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"];
 
 describe("the built-in application templates", () => {
+  // Issue #110: the rule that refuses credentials in an address was made stricter (a user with an '@' before the password),
+  // and a stored version it refuses cannot be installed, upgraded or rolled back to. No seed version may be one.
+  const EVERY_VERSION = APP_BUILT_IN_TEMPLATES.flatMap((t) => [
+    [`${t.slug} ${t.versionId}`, t.source] as const,
+    ...(t.previousVersions ?? []).map((previous) => [`${t.slug} ${previous.versionId}`, previous.source] as const),
+  ]);
+  it.each(EVERY_VERSION)("%s holds no credentials in an address, so the rule of an address cannot lock it", (_version, source) => {
+    expect(appStackUrlCredentials(source)).toBeNull();
+    expect(validateAppTemplateSource(source).ok).toBe(true);
+  });
+
   it.each(FIRST_FORMAT.map((t) => [t.slug, t] as const))("%s validates with the default allowlist only", (_slug, t) => {
     expect(validateAppTemplateSource(t.source).ok).toBe(true);
     const refused = validateAppTemplateSource(t.source, { allowlist: [] });

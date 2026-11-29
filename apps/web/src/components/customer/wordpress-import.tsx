@@ -206,10 +206,12 @@ export function ImportOutcome({ last, backupsHref }: { last: SiteWordpressLastIm
         ? t.outcome.nothingChanged
         : last.outcome === "site_restored"
           ? t.outcome.siteRestored
-          : format(last.backup === "taken" ? t.outcome.undoTaken : t.outcome.undoNoCopy, { date });
+          : last.outcome === "unconfirmed"
+            ? t.outcome.unconfirmed
+            : format(last.backup === "taken" ? t.outcome.undoTaken : t.outcome.undoNoCopy, { date });
   const Icon = imported ? CheckCircle2 : XCircle;
   return (
-    <Alert role={imported ? "status" : "alert"} variant={last.outcome === "undo_incomplete" ? "destructive" : "default"}>
+    <Alert role={imported ? "status" : "alert"} variant={last.outcome === "undo_incomplete" || last.outcome === "unconfirmed" ? "destructive" : "default"}>
       <Icon aria-hidden className="h-4 w-4" />
       <AlertTitle>{t.outcome.title}</AlertTitle>
       <AlertDescription className="space-y-1">
@@ -221,7 +223,7 @@ export function ImportOutcome({ last, backupsHref }: { last: SiteWordpressLastIm
         {imported && last.tables !== null && <p>{format(t.outcome.tables, { count: String(last.tables) })}</p>}
         {imported && last.leftOut.length > 0 && <p>{format(t.outcome.leftOut, { list: last.leftOut.join(", ") })}</p>}
         <p>{t.outcome.backup[last.backup]}</p>
-        {last.outcome === "undo_incomplete" && (
+        {(last.outcome === "undo_incomplete" || last.outcome === "unconfirmed") && (
           <Link href={backupsHref} className="underline">
             {t.backupsLink}
           </Link>

@@ -653,7 +653,8 @@ describe("application stack IPC routes", () => {
         ["getAppStackTaskRun", (c) => c.getAppStackTaskRun({ ...ref, runId: "srun_0123456789abcdef01234567" })],
         ["syncAppStackLinks", (c) => c.syncAppStackLinks(links)],
         ["backups status", (c) => c.backups({ action: "status", jobId: stackJob.jobId } as never)],
-        ["backups start", (c) => c.backups({ action: "start", siteId: "site_0123456789abcdef", jobId: "job-1" } as never)],
+        // A site's `start` is marked since #202; `forget` is kept as it was (a lost one is tried again the next night).
+        ["backups forget", (c) => c.backups({ action: "forget", siteId: "site_0123456789abcdef", jobId: "job-1" } as never)],
         ["siteFiles list", (c) => c.siteFiles({ serviceInstanceId: "svc_0123456789abcdef", op: "list", path: "" })],
       ];
       const seen = await (await answering())(others, UNREADABLE);

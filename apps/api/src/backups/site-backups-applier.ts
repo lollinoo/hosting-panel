@@ -266,9 +266,23 @@ export class SiteBackupsApplier {
     return settled === "unconfirmed" ? "pending" : settled;
   }
 
+  /**
+   * The same, for a recovery with a bound on its reads (issue #199): a copy whose status cannot be read for the whole
+   * bound closes as #183 closes it and answers "unconfirmed", the operation closed with it. `alsoClose` writes what the
+   * caller's own end needs in that same transaction (an import's end, its steps); it runs only then.
+   */
+  public async settleBackupJobWithin(
+    opId: string,
+    reads: RecoveryReadBound,
+    alsoClose: (tx: HostingPanelDatabase) => Promise<void>,
+  ): Promise<"pending" | "succeeded" | "unconfirmed" | ControlPlaneError> {
+    return this.#settleBackupJob(opId, reads, alsoClose);
+  }
+
   async #settleBackupJob(
     opId: string,
     reads: RecoveryReadBound | null,
+    alsoClose?: (tx: HostingPanelDatabase) => Promise<void>,
   ): Promise<"pending" | "succeeded" | "unconfirmed" | ControlPlaneError> {
     const db = this.dbClient.db;
     const [backup] = await db
@@ -302,7 +316,7 @@ export class SiteBackupsApplier {
         statusRes = await this.dockerExecutor.backups({ action: "status", jobId: copy.jobId ?? opId });
       } catch (err) {
         const giveUp = reads?.failed(opId, err) ?? null;
-        return giveUp === null ? "pending" : this.#unconfirmed(opId, backup.id, giveUp);
+        return giveUp === null ? "pending" : this.#unconfirmed(opId, backup.id, giveUp, alsoClose);
       }
       reads?.answered(opId);
       if (statusRes.state === "running") {
@@ -347,7 +361,12 @@ export class SiteBackupsApplier {
    * none per copy. The released `site:<id>` lock lets another backup, restore or download of the site be asked: the
    * executor refuses each (RESOURCE_LOCKED) while the old job runs. An operation unlocked by hand is left as it is.
    */
-  async #unconfirmed(opId: string, backupId: string, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
+  async #unconfirmed(
+    opId: string,
+    backupId: string,
+    giveUp: RecoveryGiveUp,
+    alsoClose?: (tx: HostingPanelDatabase) => Promise<void>,
+  ): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
       const copies = (await listSiteBackupCopies(tx, [backupId])).get(backupId) ?? [];
       for (const copy of copies.filter((c) => c.status === "running")) {
@@ -355,6 +374,7 @@ export class SiteBackupsApplier {
       }
       await settleSiteBackupAggregate(tx, backupId);
       await this.#failSteps(opId, RECOVERY_UNCONFIRMED_TEXT, tx);
+      await alsoClose?.(tx);
     });
     return closed ? "unconfirmed" : "pending";
   }

@@ -29,6 +29,7 @@ import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { siteDatabaseIdentifier } from "../src/runtime/site-provisioner.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
+import { startUnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 const KEY = Buffer.alloc(32, 7);
 const PW = "correct horse battery";
@@ -227,6 +228,34 @@ describe("managed WordPress sites API", () => {
     const { siteId } = await createAndRun();
     const site = await call("GET", org(`/sites/${siteId}`));
     expect(site.body.data.status).toBe("degraded");
+  });
+
+  // Issue #202: the setup job answers and the answer cannot be read. The call goes through the real client to a server
+  // that runs the simulator and answers garbage. The setup settles its own failure, so it ends as a failed setup does.
+  it("a setup job whose answer cannot be read fails the setup as before and is sent once", async () => {
+    const executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/jobs/run" && body["kind"] === "wordpress.install");
+    const direct = sim.runSiteJob;
+    const { client } = executor;
+    sim.runSiteJob = ((req: Parameters<typeof sim.runSiteJob>[0]) => client.runSiteJob(req)) as typeof sim.runSiteJob;
+    try {
+      const { siteId, operationId } = await createAndRun();
+      expect(executor.garbled()).toBe(1);
+      expect((await getOp(operationId)).status).toBe("failed");
+      const [dom] = await dbClient.db.select().from(domains).where(eq(domains.siteId, siteId));
+      expect(dom!.status).toBe("pending");
+      const [site] = await dbClient.db.select().from(sites).where(eq(sites.id, siteId));
+      expect(site!.status).toBe("degraded");
+      expect(siteSpecs(siteId)[0]!.domains).toEqual([]);
+      expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision", "wordpress.install"]);
+
+      // Nothing replays it: a closed operation is not recovered and no job is sent again.
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 });
+      expect(await run()).toEqual({ claimed: 0, succeeded: 0, failed: 0 });
+      expect(sim.jobs.map((j) => j.kind)).toEqual(["db.provision", "wordpress.install"]);
+    } finally {
+      sim.runSiteJob = direct;
+      await executor.stop();
+    }
   });
 
   it("a provisioned site has no secret refs and is deployed without secrets", async () => {

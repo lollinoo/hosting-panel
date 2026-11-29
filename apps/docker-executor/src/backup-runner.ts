@@ -59,6 +59,7 @@ import {
   BACKUP_RESTORE_UNDO_TIMEOUT_MS,
   RESTORE_EXIT_INVALID_OBJECT_NAME,
   RESTORE_JOB_ID_PATTERN,
+  RestoreEarlierUnsettledError,
   buildArchiveContainerPayload,
   buildRestoreFetchContainerPayload,
   buildRestoreFetchFilesContainerPayload,
@@ -857,6 +858,32 @@ export class BackupRunner {
     }
     this.takeJobLane(siteId);
     return this.launchJob(jobId, runner);
+  }
+
+  /**
+   * Starts a restore, unless another job's restore of the same site is left at its switch with no end (issue #199).
+   * The API closes a restore whose outcome it could not confirm; the next start of this executor would then run that
+   * old undo over a restore started after it. The lane is taken before the notes are read, as for an application:
+   * a worker of the old job that still runs refuses by the lane (a wait), and with the lane held no worker can end
+   * the note under this read. A note at `prepare` or `switched` is safe for a new restore, and a `switched` one can
+   * stay so for ever, so only `switch` refuses. Nothing is sent to Docker for the check.
+   */
+  private async startRestoreJob(req: RestoreBackupRequest, t: ExecutorSiteType): Promise<BackupJobStatus> {
+    this.evictJobs();
+    const existing = this.jobs.get(req.jobId);
+    if (existing) return cloneJobStatus(existing.status);
+    this.takeJobLane(req.siteId);
+    try {
+      const notes = await this.listRestoreNotesSafe({ logErrors: false });
+      if (notes.some((n) => n.siteId === req.siteId && n.jobId !== req.jobId && n.stage === "switch")) {
+        throw new RestoreEarlierUnsettledError();
+      }
+    } catch (err) {
+      this.activeSiteIds.delete(req.siteId);
+      this.activeJobCount = Math.max(0, this.activeJobCount - 1);
+      throw err;
+    }
+    return this.launchJob(req.jobId, (entry) => this.runRestoreJob(req, t, entry));
   }
 
   /** Takes the lane of a job and one running slot, or refuses. */
@@ -2802,9 +2829,7 @@ export class BackupRunner {
             return recovered as BackupsResultByAction[R["action"]];
           }
         }
-        return this.startBackgroundJob(request.siteId, request.jobId, (entry) =>
-          this.runRestoreJob(request, t, entry),
-        ) as BackupsResultByAction[R["action"]];
+        return (await this.startRestoreJob(request, t)) as BackupsResultByAction[R["action"]];
       }
       case "archive":
         return this.startArchiveJob(request) as BackupsResultByAction[R["action"]];

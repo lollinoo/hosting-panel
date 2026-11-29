@@ -656,6 +656,26 @@ export const OrganizationAppStackLimitDtoSchema = z.object({
 });
 export type OrganizationAppStackLimitDto = z.infer<typeof OrganizationAppStackLimitDtoSchema>;
 
+/** Upper bounds accepted by the admin route that sets the processor and memory maxima of a customer (issue #171). */
+export const MAX_CPU_MILLI_CEILING = 1_024_000; // 1 024 cores
+export const MAX_MEMORY_BYTES_CEILING = 4_398_046_511_104; // 4 TiB
+/** Both numbers are written together: the quota row is one record, and a half-set pair would be a guess. */
+export const UpdateOrganizationResourceLimitsInputSchema = z
+  .object({
+    maxCpuMilli: z.number().int().min(1).max(MAX_CPU_MILLI_CEILING),
+    maxMemoryBytes: z.number().int().min(1).max(MAX_MEMORY_BYTES_CEILING),
+  })
+  .strict();
+export type UpdateOrganizationResourceLimitsInput = z.infer<typeof UpdateOrganizationResourceLimitsInputSchema>;
+export const OrganizationResourceLimitsDtoSchema = z.object({
+  organizationId: EntityIdSchema,
+  maxCpuMilli: z.number().int().nonnegative(),
+  maxMemoryBytes: z.number().int().nonnegative(),
+  usedCpuMilli: z.number().int().nonnegative(),
+  usedMemoryBytes: z.number().int().nonnegative(),
+});
+export type OrganizationResourceLimitsDto = z.infer<typeof OrganizationResourceLimitsDtoSchema>;
+
 export const MemberDtoSchema = z.object({
   id: EntityIdSchema,
   organizationId: EntityIdSchema,
@@ -813,6 +833,14 @@ export const AdminSitesListDtoSchema = z.object({
       ownerEmail: z.string(),
       maxSites: z.number().int().nonnegative().nullable(),
       siteCount: z.number().int().nonnegative(),
+      // null: no limit on multi-service applications
+      maxAppStacks: z.number().int().nonnegative().nullable(),
+      appStackCount: z.number().int().nonnegative(),
+      // The customer's processor and memory maxima and what is in use; null when the customer has no quota row
+      maxCpuMilli: z.number().int().nonnegative().nullable(),
+      maxMemoryBytes: z.number().int().nonnegative().nullable(),
+      usedCpuMilli: z.number().int().nonnegative().nullable(),
+      usedMemoryBytes: z.number().int().nonnegative().nullable(),
     }),
   ),
   certificateAlerts: z.array(CertificateAlertDtoSchema),

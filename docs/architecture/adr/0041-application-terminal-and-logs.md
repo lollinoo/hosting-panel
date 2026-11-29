@@ -56,13 +56,13 @@ Un'immagine senza `/bin/sh` non ha un terminale: la sessione si apre e finisce s
 1. amministratore del server (`403` e una riga di audit per chiunque altro) e applicazioni disponibili;
 2. applicazione e componente (`404`);
 3. runtime o esecutore non disponibili (`503`);
-4. applicazione in modifica: il suo stato è uno di quelli occupati (in coda, in installazione, in avvio, in arresto, in aggiornamento, in eliminazione) o un'operazione tiene il suo blocco (`409`, motivo `site_changing`);
+4. applicazione in modifica: il suo stato è uno di quelli occupati (in coda, in installazione, in avvio, in arresto, in aggiornamento, in eliminazione) o un'operazione tiene il suo blocco (`409`, motivo `site_changing`); se a tenerlo è l'esecuzione di un'attività (`stack.task`, ADR-0042), che non cambia l'applicazione, il motivo è `task_running`, con una frase sua: il terminale si apre quando l'esecuzione finisce, al più tardi al suo limite di tempo;
 5. applicazione mai installata o fermata (`409`, motivo `container_down`);
 6. il codice a sei cifre, con le stesse regole e gli stessi rifiuti dei siti: mancante (`400`), account senza autenticazione in due passaggi (`403`), account bloccato (`423`), errato o già usato (`401`). Ogni rifiuto del codice scrive `admin.terminal.denied` con il motivo, l'applicazione e l'organizzazione del cliente;
 7. la riga della sessione e la riga di audit `admin.terminal.open`, salvate **prima** di chiamare l'esecutore;
 8. l'esecutore.
 
-I motivi di rifiuto restano i cinque dei siti (`container_down`, `site_changing`, `site_busy`, `server_full`, `session_ended`): sono chiavi di un elenco chiuso, non testi. Le frasi che l'amministratore legge parlano di «applicazione».
+I motivi di rifiuto sono quelli dei siti (`container_down`, `site_changing`, `site_busy`, `server_full`, `session_ended`) più `task_running`, che solo un componente può avere: sono chiavi di un elenco chiuso, non testi. Le frasi che l'amministratore legge parlano di «applicazione».
 
 Scrivere, leggere e chiudere usano le route che ci sono già (`/v1/admin/terminal/{sessionId}/write|read|close`): servono i due tipi di sessione.
 
@@ -96,7 +96,7 @@ La chiamata è nuova e separata da quella dei siti, e sta in un'interfaccia opzi
 
 Una sessione appartiene a **un sito oppure a un componente**, mai a entrambi e mai a nessuno. La migrazione `0030` rende `site_id` facoltativa, aggiunge `stack_id` e `component_key` e un vincolo che vuole esattamente uno dei due bersagli. La tabella resta senza chiavi esterne: una riga resta anche quando l'applicazione non c'è più.
 
-Le righe di audit sono le stesse dei siti, con un bersaglio diverso: `admin.terminal.open` e una sola `admin.terminal.close` per sessione, sull'applicazione, con il componente, il nome del container, la durata e il motivo della fine.
+Le righe di audit sono le stesse dei siti, con un bersaglio diverso: `admin.terminal.open` e una sola `admin.terminal.close` per sessione, sull'applicazione, con il componente, il nome del container, la durata e il motivo della fine. Come per i siti, l'id della sessione non sta in nessuna riga: le due righe portano `sessionRef`, il riferimento breve di `ADR-0027` (§ «Cosa è registrato e cosa no»).
 
 **Ciò che viene digitato e ciò che la shell stampa non è mai salvato**: né nella tabella, né nell'audit, né nei log dell'API, del web o dell'esecutore.
 
@@ -157,7 +157,7 @@ Scelte prese costruendo. Sono dell'agente, come T1–T12, e aspettano la stessa 
 
 - **Lo stato che la pagina mostra e quello che decide.** La pagina dell'amministratore mostra lo stato che il cliente vede sulla sua; il rifiuto di un terminale guarda lo stato salvato nella riga. «Sconosciuto» su una pagina è un'osservazione vecchia, non una modifica in corso, e non deve rifiutare un terminale.
 - **Che cosa è `404`.** Un id scritto male, un'applicazione sconosciuta o eliminata, una chiave che non è tra i componenti dell'applicazione. Vale per la pagina, per i log e per il terminale.
-- **Quale rifiuto.** Uno stato occupato, oppure un'operazione attiva sul blocco dell'applicazione, è `site_changing`. Un'applicazione mai installata (`draft`) o fermata (`stopped`) è `container_down`. Un runtime non disponibile e un esecutore che non offre la chiamata sono lo stesso `503`. Nessuno di questi rifiuti consuma il codice.
+- **Quale rifiuto.** Uno stato occupato, oppure un'operazione attiva sul blocco dell'applicazione, è `site_changing`; se l'operazione che tiene il blocco è l'esecuzione di un'attività, è `task_running` (la stessa domanda che si fa a un'azione sugli indirizzi, `taskRunHoldsStack`, scritta una volta sola nel pacchetto del database). Un'applicazione mai installata (`draft`) o fermata (`stopped`) è `container_down`. Un runtime non disponibile e un esecutore che non offre la chiamata sono lo stesso `503`. Nessuno di questi rifiuti consuma il codice.
 - **Un solo controllo del codice.** Siti e applicazioni passano dallo stesso passo, che riceve il bersaglio da scrivere nell'audit: le regole del codice non possono divergere tra i due.
 - **Il nome del container lo ricava anche l'API**, per la riga della sessione e per l'audit, che sono salvati prima di chiamare l'esecutore. L'esecutore lo ricava di nuovo per conto suo e non riceve quello dell'API.
 - **Ordine delle guardie nelle tre route.** Prima l'amministratore del server (`403` e riga di audit), poi le applicazioni disponibili (`422`). Chi non è amministratore riceve `403` anche dove le applicazioni sono spente.

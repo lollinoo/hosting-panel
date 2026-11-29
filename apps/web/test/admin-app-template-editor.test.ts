@@ -482,6 +482,233 @@ describe("AppTemplateEditor", () => {
   });
 });
 
+// ---------------------------------------------------------------- an edited source is not dropped without asking
+
+const EDITED = `${SOURCE}# edited\n`;
+
+// Like callHooks, but keeps the effects: `mount()` runs them as the browser would after the render and `unmount()` runs their cleanups.
+function withEffects<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}) {
+  let s = 0;
+  const sets: Array<[number, unknown]> = [];
+  const effects: Array<() => void | (() => void)> = [];
+  const ctx = { locale: m === en ? "en" : "it", messages: m };
+  const prev = internals.H;
+  internals.H = {
+    useState: (v: unknown) => {
+      const k = s++;
+      return [k in over ? over[k] : v, (x: unknown) => void sets.push([k, x])];
+    },
+    useRef: (v: unknown) => ({ current: v }),
+    useEffect: (fn: () => void | (() => void)) => void effects.push(fn),
+    useContext: () => ctx,
+  };
+  let tree: ReactNode;
+  try {
+    tree = C(props);
+  } finally {
+    internals.H = prev;
+  }
+  const cleanups: Array<() => void> = [];
+  return {
+    tree,
+    sets,
+    mount: () => {
+      for (const fn of effects) {
+        const cleanup = fn();
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      }
+    },
+    unmount: () => {
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    },
+  };
+}
+
+// The page's `window` and `document`, as far as the editor reaches them.
+function browser() {
+  const win = {
+    location: { origin: "https://panel.example", href: "https://panel.example/admin/templates/apps/new" },
+    confirm: vi.fn((_message: string) => true),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  const doc = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal("window", win);
+  vi.stubGlobal("document", doc);
+  return { win, doc };
+}
+const listener = (target: { addEventListener: { mock: { calls: unknown[][] } } }, type: string) =>
+  target.addEventListener.mock.calls.find((c) => c[0] === type)?.[1] as ((e: unknown) => void) | undefined;
+const linkClick = (href = "/admin/templates") => ({
+  defaultPrevented: false,
+  button: 0,
+  metaKey: false,
+  ctrlKey: false,
+  shiftKey: false,
+  altKey: false,
+  target: { closest: () => ({ hasAttribute: () => false, getAttribute: (name: string) => (name === "href" ? href : null) }) },
+  preventDefault: vi.fn(),
+  stopPropagation: vi.fn(),
+});
+const unloadEvent = () => ({ preventDefault: vi.fn(), returnValue: undefined as unknown });
+
+describe("AppTemplateEditor: an edited source is not dropped without asking", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    router.push.mockReset();
+    router.refresh.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const open = (props: { target?: AppEditorTarget; onDirtyChange?: (dirty: boolean) => void } = {}, over: Record<number, unknown> = {}) =>
+    withEffects(AppTemplateEditor, { csrfToken: "csrf", initialSource: SOURCE, target: VERSION, ...props }, en, over);
+
+  it("a source as it was opened is clean: the parent hears false and nothing listens", () => {
+    const { win, doc } = browser();
+    const onDirtyChange = vi.fn();
+    open({ onDirtyChange }).mount();
+    expect(onDirtyChange.mock.calls).toEqual([[false]]);
+    expect(win.addEventListener).not.toHaveBeenCalled();
+    expect(doc.addEventListener).not.toHaveBeenCalled();
+  });
+
+  it("an edited source is dirty: the parent hears true, closing the page warns and an in-app link asks first", () => {
+    const { win, doc } = browser();
+    const onDirtyChange = vi.fn();
+    open({ onDirtyChange }, { 0: EDITED }).mount();
+    expect(onDirtyChange.mock.calls).toEqual([[true]]);
+
+    const unload = unloadEvent();
+    listener(win, "beforeunload")!(unload);
+    expect(unload.preventDefault).toHaveBeenCalledTimes(1);
+    expect(unload.returnValue).toBe(t.editor.discard);
+
+    expect(doc.addEventListener).toHaveBeenCalledWith("click", expect.any(Function), true);
+    win.confirm.mockReturnValue(false);
+    const declined = linkClick();
+    listener(doc, "click")!(declined);
+    expect(win.confirm).toHaveBeenCalledWith(t.editor.discard);
+    expect(declined.preventDefault).toHaveBeenCalledTimes(1);
+    expect(declined.stopPropagation).toHaveBeenCalledTimes(1);
+
+    win.confirm.mockReturnValue(true);
+    const accepted = linkClick();
+    listener(doc, "click")!(accepted);
+    expect(accepted.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("a link to this page with another query asks too; only the page's own anchor does not", () => {
+    const { win, doc } = browser();
+    open({}, { 0: EDITED }).mount();
+    win.confirm.mockReturnValue(false);
+    const other = linkClick("/admin/templates/apps/new?version=atv_other_1");
+    listener(doc, "click")!(other);
+    expect(other.preventDefault).toHaveBeenCalledTimes(1);
+    const anchor = linkClick("/admin/templates/apps/new#source");
+    listener(doc, "click")!(anchor);
+    expect(anchor.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("both listeners are removed, and the parent hears false, when the editor goes", () => {
+    const { win, doc } = browser();
+    const onDirtyChange = vi.fn();
+    const run = open({ onDirtyChange }, { 0: EDITED });
+    run.mount();
+    const unload = listener(win, "beforeunload")!;
+    const click = listener(doc, "click")!;
+    run.unmount();
+    expect(win.removeEventListener).toHaveBeenCalledWith("beforeunload", unload);
+    expect(doc.removeEventListener).toHaveBeenCalledWith("click", click, true);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("without onDirtyChange the editor still guards the page", () => {
+    const { win, doc } = browser();
+    open({}, { 0: EDITED }).mount();
+    expect(listener(win, "beforeunload")).toBeTypeOf("function");
+    expect(listener(doc, "click")).toBeTypeOf("function");
+  });
+
+  it.each([
+    ["create", CREATE, { 0: EDITED, 5: "notes" }, { status: 201, body: { data: { id: "atpl_x" } } }, "/admin/templates/apps/atpl_x"],
+    ["version", VERSION, { 0: EDITED }, created(true), "/admin/templates/apps/atpl_notes"],
+  ] as const)("%s: a save that succeeds never asks, and the flag is cleared before the page changes", async (_name, target, over, saved, to) => {
+    const { win, doc } = browser();
+    answer(VALID, [saved]);
+    const onDirtyChange = vi.fn();
+    const run = open({ target, onDirtyChange }, over);
+    run.mount();
+    await click(run.tree, target.kind === "create" ? t.editor.saveCreate : t.editor.save);
+    expect(router.push).toHaveBeenCalledWith(to);
+    expect(onDirtyChange.mock.calls).toEqual([[true], [false]]);
+    expect(onDirtyChange.mock.invocationCallOrder[1]).toBeLessThan(router.push.mock.invocationCallOrder[0]!);
+    // Whatever the page does next, the listeners left in place stay quiet.
+    const unload = unloadEvent();
+    listener(win, "beforeunload")!(unload);
+    expect(unload.preventDefault).not.toHaveBeenCalled();
+    listener(doc, "click")!(linkClick());
+    expect(win.confirm).not.toHaveBeenCalled();
+  });
+
+  it("a save that stays on the page keeps asking (nothing new was stored)", async () => {
+    const { win, doc } = browser();
+    answer(VALID, [created(false)]);
+    const onDirtyChange = vi.fn();
+    const run = open({ onDirtyChange }, { 0: EDITED });
+    run.mount();
+    await click(run.tree, t.editor.save);
+    expect(router.push).not.toHaveBeenCalled();
+    expect(onDirtyChange.mock.calls).toEqual([[true]]);
+    listener(doc, "click")!(linkClick());
+    expect(win.confirm).toHaveBeenCalledWith(t.editor.discard);
+  });
+
+  it.each([
+    ["the server refuses it", refusal(409, "CONFLICT", "template_archived")],
+    ["the server cannot be reached", refusal(503, "SERVICE_UNAVAILABLE")],
+  ])("a save that fails keeps the guard: %s", async (_name, refused) => {
+    const { win, doc } = browser();
+    answer(VALID, [refused]);
+    const onDirtyChange = vi.fn();
+    const run = open({ onDirtyChange }, { 0: EDITED });
+    run.mount();
+    await click(run.tree, t.editor.save);
+    expect(router.push).not.toHaveBeenCalled();
+    // Nothing was stored: the parent is not told otherwise, no listener goes, and both guards still ask.
+    expect(onDirtyChange.mock.calls).toEqual([[true]]);
+    expect(win.removeEventListener).not.toHaveBeenCalled();
+    expect(doc.removeEventListener).not.toHaveBeenCalled();
+    const unload = unloadEvent();
+    listener(win, "beforeunload")!(unload);
+    expect(unload.preventDefault).toHaveBeenCalledTimes(1);
+    win.confirm.mockReturnValue(false);
+    const link = linkClick();
+    listener(doc, "click")!(link);
+    expect(win.confirm).toHaveBeenCalledWith(t.editor.discard);
+    expect(link.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  it("typed, then typed back to the opened source, is clean: both listeners are removed and the parent hears false", () => {
+    const { win, doc } = browser();
+    const onDirtyChange = vi.fn();
+    const typed = open({ onDirtyChange }, { 0: EDITED });
+    typed.mount();
+    const unload = listener(win, "beforeunload")!;
+    const guard = listener(doc, "click")!;
+    // Typing the source back sets it and renders again: React cleans up the effects of the dirty render, then runs the clean one.
+    (els(typed.tree).find((e) => e.props.id === "app-template-source")!.props.onChange as (v: string) => void)(SOURCE);
+    expect(typed.sets).toContainEqual([0, SOURCE]);
+    typed.unmount();
+    open({ onDirtyChange }, { 0: SOURCE }).mount();
+    expect(win.removeEventListener).toHaveBeenCalledWith("beforeunload", unload);
+    expect(doc.removeEventListener).toHaveBeenCalledWith("click", guard, true);
+    expect(win.addEventListener).toHaveBeenCalledTimes(1);
+    expect(doc.addEventListener).toHaveBeenCalledTimes(1);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
 // ---------------------------------------------------------------- pages
 
 describe("application template editor pages", () => {

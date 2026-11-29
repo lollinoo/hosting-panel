@@ -167,6 +167,39 @@ describe("ApprovedStackPlanSchema: refine rules", () => {
     },
   );
 
+  // Issue #110: a plan already stored is read with the reach the rule had before for the user that holds an '@'; the
+  // exception (a host, a port, then a query or fragment with the '@') holds in a plan as everywhere else.
+  describe("an address with credentials in the environment and the arguments", () => {
+    const inEnvironment = (value: string): unknown => variant((_, __, app) => void ((app.environment[0] as { value: string }).value = value));
+    const inArgv = (item: string): unknown => variant((_, __, app) => void (app.argv = ["serve", item]));
+
+    it.each(["redis://cache:6379?client=me@host", "http://[::1]:8080?x@y", "http://host:80#x@y", "postgres://app@db:5432?x=a@b"])("accepts %j, the exception", (address) => {
+      expect(pathsOf(inEnvironment(address))).toEqual([]);
+      expect(pathsOf(inArgv(`--url=${address}`))).toEqual([]);
+    });
+
+    it.each([
+      "smtp://me@example.org:password@mail:587",
+      "http://a@b:80@c",
+      "smtp://me@example.org:password@",
+      "ssh://git@host:repo?ref=a@b",
+    ])(
+      "still reads %j, a user that holds an '@': it was stored before the rule saw it",
+      (address) => {
+        expect(pathsOf(inEnvironment(address))).toEqual([]);
+        expect(pathsOf(inArgv(`--url=${address}`))).toEqual([]);
+      },
+    );
+
+    it.each(["postgres://app:pw@db:5432/app", "redis://:s3cret@cache:6379", "redis://u:pa?ss@host", "mysql://root:p#ss@db", "http://host?t=12:30&m=a@b"])(
+      "refuses %j in a value and in an argument, as before",
+      (address) => {
+        expect(pathsOf(inEnvironment(address))).toEqual(["components.1.environment.0.value"]);
+        expect(pathsOf(inArgv(`--url=${address}`))).toEqual(["components.1.argv.1"]);
+      },
+    );
+  });
+
   it("refuses an extra key at every object", () => {
     const targets: Array<(plan: Record<string, unknown>) => object> = [
       (plan) => plan,

@@ -10,6 +10,7 @@ import {
   TERMINAL_INPUT_MAX_BYTES,
   TERMINAL_OUTPUT_KEPT_BYTES,
   TERMINAL_READ_WAIT_MS,
+  TERMINAL_REFUSALS,
   TERMINAL_SESSION_ID_PATTERN,
   TERMINAL_SESSION_MAX_MS,
   TERMINAL_SESSIONS_MAX,
@@ -34,6 +35,10 @@ describe("admin terminal contract", () => {
     expect(TERMINAL_OUTPUT_KEPT_BYTES).toBe(256 * 1024);
     expect(TERMINAL_READ_WAIT_MS).toBe(20_000);
     expect(TERMINAL_EXECUTOR_END_REASONS.every((r) => TERMINAL_END_REASONS.includes(r))).toBe(true);
+  });
+
+  it("lists the refusals that spend no code, one of them for a task that holds an application (issue #150)", () => {
+    expect([...TERMINAL_REFUSALS]).toEqual(["container_down", "site_changing", "task_running", "site_busy", "server_full", "session_ended"]);
   });
 
   it("takes a six-digit code only", () => {
