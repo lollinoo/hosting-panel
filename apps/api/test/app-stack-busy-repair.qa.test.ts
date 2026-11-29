@@ -122,20 +122,22 @@ describe("an application left busy with nothing in flight is repaired by the rec
     expect((await stackRow(stackId)).status).toBe("deleted");
   }, 60_000);
 
-  it("way (ii): a delete that failed for sure whose settlement was refused is repaired the same way", async () => {
+  it("way (ii): a delete that failed for sure whose settlement was refused is parked unknown (#231), and recovery ends it delete_failed", async () => {
     const { stackId, name } = await running();
     sim.appStacks.failNextAppStackStep("remove", "engine_unavailable");
     await refuse("test_refuse_delete_failed", "app_stacks", "NEW.status = 'delete_failed'");
     expect((await del(stackId, name)).status).toBe(202);
     await drain(stackId);
     await dropTriggers();
-    // The operation ended, the application did not: the settlement that writes both was refused.
-    expect((await lastDelete(stackId)).status).toBe("failed");
+    // The settlement that writes both was refused, so neither ended: the operation is in doubt, not told as refused (#231),
+    // and it holds the application's lock until recovery reads the server. This used to leave it failed with the application
+    // still deleting, which only the repair of busy applications could end.
+    expect((await lastDelete(stackId)).status).toBe("unknown");
     expect((await stackRow(stackId)).status).toBe("deleting");
     expect((await del(stackId, name)).status).toBe(409);
 
-    await writtenBefore(stackId, clock + 61_000, 10 * MINUTE);
     expect((await passAt(clock + 61_000)).recoveryErrors).toBeUndefined();
+    expect((await lastDelete(stackId)).status).toBe("failed");
     expect((await stackRow(stackId)).status).toBe("delete_failed");
     expect((await del(stackId, name)).status).toBe(202);
     await drain(stackId);
