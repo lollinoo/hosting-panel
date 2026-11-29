@@ -47,7 +47,8 @@ interface Answers {
   readonly refused: readonly string[];
 }
 
-function ask(
+/** The list of applications asks it too (issue #215), so it and the operations leave out the same applications. */
+export function ask(
   authz: AuthzContextService,
   auth: AuthenticatedRequestContext,
   organizationId: string,

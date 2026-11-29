@@ -26,7 +26,7 @@ import {
   type AppStackVolumeStatus,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
@@ -1032,10 +1032,27 @@ export async function getAppStack(db: DatabaseExecutor, input: StackScope): Prom
   return row ?? null;
 }
 
+/** The live applications a list of the organisation shows: all but `excludeIds` (the ones its reader is refused). */
+const listedWhere = (organizationId: string, excludeIds: readonly string[] | undefined) =>
+  and(
+    eq(appStacks.organizationId, organizationId),
+    isNull(appStacks.deletedAt),
+    excludeIds !== undefined && excludeIds.length > 0 ? notInArray(appStacks.id, [...excludeIds]) : undefined,
+  );
+
+/** How many applications that list shows. The customer's limit reads `countAppStacksByOrganization`, which counts them all. */
+export async function countListedAppStacks(
+  db: DatabaseExecutor,
+  input: { organizationId: string; excludeIds?: readonly string[] },
+): Promise<number> {
+  const [row] = await db.select({ n: count() }).from(appStacks).where(listedWhere(input.organizationId, input.excludeIds));
+  return row?.n ?? 0;
+}
+
 /** ORDER BY created_at DESC, id DESC; `after` is the last row of the previous page. */
 export function listAppStacks(
   db: DatabaseExecutor,
-  input: { organizationId: string; limit: number; after?: { createdAt: Date; id: string } },
+  input: { organizationId: string; limit: number; after?: { createdAt: Date; id: string }; excludeIds?: readonly string[] },
 ): Promise<AppStackRow[]> {
   const { after } = input;
   return db
@@ -1043,8 +1060,7 @@ export function listAppStacks(
     .from(appStacks)
     .where(
       and(
-        eq(appStacks.organizationId, input.organizationId),
-        isNull(appStacks.deletedAt),
+        listedWhere(input.organizationId, input.excludeIds),
         after ? or(lt(appStacks.createdAt, after.createdAt), and(eq(appStacks.createdAt, after.createdAt), lt(appStacks.id, after.id))) : undefined,
       ),
     )
