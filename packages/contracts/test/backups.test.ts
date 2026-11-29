@@ -35,6 +35,7 @@ import {
   BackupRegionSchema,
   BackupSettingsDtoSchema,
   BackupSettingsInputSchema,
+  BackupSiteIdleSchema,
   BackupSiteStateSchema,
   BackupTargetSchema,
   BackupTestResultDtoSchema,
@@ -880,6 +881,21 @@ describe("M3c panel copy and admin restore contracts", () => {
     expect(
       BackupSiteStateSchema.safeParse({ filesVolume: true, container: false, id: "x" }).success,
     ).toBe(false);
+  });
+
+  it("siteIdle asks about one site and answers only whether something holds it", () => {
+    const req = { action: "siteIdle", siteId: "site_a" };
+    expect(ok(req)).toBe(true);
+    expect(ok({ ...req, extra: true })).toBe(false);
+    expect(ok({ ...req, serviceInstanceId: "svc_a" })).toBe(false);
+    expect(ok({ action: "siteIdle" })).toBe(false);
+    expect(ok({ action: "siteIdle", siteId: "../x" })).toBe(false);
+    expect(BACKUPS_RESULT_SCHEMAS.siteIdle).toBe(BackupSiteIdleSchema);
+    const answer = (body: unknown) => BackupSiteIdleSchema.safeParse(body).success;
+    for (const busy of [null, "job", "restore"]) expect(answer({ busy })).toBe(true);
+    for (const busy of ["", "idle", "backup", true, 1, undefined]) expect(answer({ busy })).toBe(false);
+    expect(answer({})).toBe(false);
+    expect(answer({ busy: null, siteId: "site_a" })).toBe(false);
   });
 
   it("restore accepts createVolume true and refuses false", () => {
