@@ -301,7 +301,6 @@ export {
   purgeAppStackComponentSecrets,
   purgeAppStackSecrets,
   reapAppStackTasks,
-  readAppStackComponentSecretValues,
   writeAppStackComponentSecrets,
   type AppStackContainerCreatePayload,
   type AppStackDockerRequest,

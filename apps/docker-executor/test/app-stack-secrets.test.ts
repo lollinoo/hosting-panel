@@ -9,7 +9,6 @@ import {
   maskAppStackLogLines,
   purgeAppStackComponentSecrets,
   purgeAppStackSecrets,
-  readAppStackComponentSecretValues,
   writeAppStackComponentSecrets,
 } from "../src/app-stacks/index.js";
 
@@ -131,15 +130,6 @@ describe("stack secret files", () => {
     await purgeAppStackSecrets(path.join(root, "missing"), ID);
     await purgeAppStackComponentSecrets(root, ID, "web");
     expect(await readdir(root)).toEqual([]);
-  });
-
-  it("reads the current values best effort", async () => {
-    const root = await tempRoot();
-    await writeAppStackComponentSecrets(root, ID, "worker", { shared_key: "value-one-123", api_key: "value-two-456" });
-    expect((await readAppStackComponentSecretValues(root, ID, "worker")).sort()).toEqual(["value-one-123", "value-two-456"]);
-    expect(await readAppStackComponentSecretValues(root, ID, "web")).toEqual([]);
-    expect(await readAppStackComponentSecretValues(path.join(root, "missing"), ID, "worker")).toEqual([]);
-    expect(await readAppStackComponentSecretValues(root, "../x", "worker")).toEqual([]);
   });
 });
 

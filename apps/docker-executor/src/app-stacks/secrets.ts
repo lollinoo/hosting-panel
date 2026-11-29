@@ -119,19 +119,6 @@ export async function readAppStackComponentSecretFiles(
   }
 }
 
-/** Best effort: contents of the regular files of the component dir; [] on any error. */
-export async function readAppStackComponentSecretValues(
-  secretsRootDir: string,
-  stackId: string,
-  componentKey: string,
-): Promise<string[]> {
-  try {
-    return (await readAppStackComponentSecretFiles(secretsRootDir, stackId, componentKey, [])) ?? [];
-  } catch {
-    return []; // an identifier the folder name refuses
-  }
-}
-
 /** What a reader of a component's output needs from its inspected container. */
 export interface AppStackInspectedContainer {
   readonly labels: Readonly<Record<string, string>> | null | undefined;
