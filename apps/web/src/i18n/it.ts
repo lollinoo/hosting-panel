@@ -3723,7 +3723,7 @@ x-hp-ingress:
       not_a_database: "Questa applicazione non è un database.",
       database_not_linkable: "Questo database non può essere collegato alle applicazioni.",
       link_exists: "L'applicazione è già collegata a questo database.",
-      database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o cancellando, riprova tra un minuto.",
+      database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",
       draftUnpublished: "Questa versione non si può più installare. Elimina questa bozza e installa di nuovo l'applicazione: una bozza non ha dati, quindi non perdi nulla.",
       versionAddressRemoving: "Un indirizzo web che punta a un componente che questa versione toglie è ancora in rimozione: riprova tra qualche minuto. Se non è ancora possibile, premi Riavvia (o Arresta, se l'applicazione non si avvia), poi riprova.",
