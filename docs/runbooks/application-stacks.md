@@ -80,6 +80,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    envelope) counts as lost too. The operation and the stack become `unknown` (a delete in doubt stays `deleting`).
    The operation keeps its lock, so every new action on that stack is refused until it settles. A client error
    (`4xx`) the panel could not read is not a lost answer: the operation fails as after any other refusal.
+   While the operation is `unknown`, its running steps and its error message hold one fixed sentence ("The result of
+   this action is being checked."), the same for an application, a site and a service; the executor's own text is in
+   the `operation.ambiguous` audit row and in the `last_error` of the operation's outbox event.
 2. **What the panel does.** On every outbox poll and at every API start, recovery reads the stack's state from the
    executor once (a `GET`) and settles the operation from what it sees. It never continues or repeats the action
    (`HARNESS.md`, `TH-08`):
