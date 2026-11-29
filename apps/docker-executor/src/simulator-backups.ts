@@ -43,6 +43,8 @@ interface SimBackupJob {
   readonly plannedFailure: BackupFailureClass | null;
   /** The planned failure of a write-back happens before any volume is touched (the real job's mark). */
   readonly plannedWroteNothing: boolean;
+  /** A write-back whose first source failed with the mark ended on its second source (planned at the start). */
+  readonly usedFallback: boolean;
   state: "running" | "succeeded" | "failed";
   failure: BackupFailureClass | null;
   snapshot: SimJobSnapshot | null;
@@ -158,6 +160,10 @@ export interface SimulatedAppStackBackupJob {
   readonly organizationId: string;
   readonly volumeKeys: readonly string[];
   readonly snapshotId: string | null;
+  /** The snapshot of the second source a restore carried; absent when it carried none. */
+  readonly fallbackSnapshotId?: string;
+  /** Present when the restore went on to its second source, because the first one failed with the mark. */
+  readonly usedFallback?: true;
 }
 
 /** In-memory simulator for backup jobs and per-site snapshot repositories. */
@@ -244,6 +250,7 @@ export class SimulatedBackups {
             : this.enqueueJob("stackRestore", req.jobId, stackLane(req.stackId), {
                 requiredSnapshotId: req.snapshotId,
                 target: req.target,
+                ...(req.fallback === undefined ? {} : { fallback: req.fallback }),
               });
         if (!known) {
           this.appStackJobLog.push({
@@ -253,6 +260,8 @@ export class SimulatedBackups {
             organizationId: req.organizationId,
             volumeKeys: [...req.volumeKeys],
             snapshotId: req.action === "stackRestore" ? req.snapshotId : null,
+            ...(req.action === "stackRestore" && req.fallback !== undefined ? { fallbackSnapshotId: req.fallback.snapshotId } : {}),
+            ...(this.jobs.get(req.jobId)?.usedFallback === true ? { usedFallback: true as const } : {}),
           });
         }
         return status as BackupsResultByAction[R["action"]];
@@ -489,6 +498,8 @@ export class SimulatedBackups {
       failure?: BackupFailureClass | undefined;
       createsVolumeFor?: string | null;
       target: SimTarget;
+      /** A restore's second source: tried, once, only after the first one failed with the mark. */
+      fallback?: { readonly snapshotId: string; readonly target: SimTarget };
     },
   ): BackupJobStatus {
     const existing = this.jobs.get(jobId);
@@ -508,6 +519,20 @@ export class SimulatedBackups {
     const missingSnapshot =
       options.requiredSnapshotId !== undefined &&
       !this.hasSnapshot(targetKey, siteId, options.requiredSnapshotId);
+    let plannedFailure = queuedFailure ?? (missingSnapshot ? "other" : null);
+    // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
+    let plannedWroteNothing = action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true);
+    let usedFallback = false;
+    if (options.fallback !== undefined && plannedFailure !== null && plannedWroteNothing) {
+      // The same job goes on with the second source; its end is the end of the job. The next queued failure is its own.
+      const { snapshotId, target } = options.fallback;
+      const deadSecond = "kind" in target && target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
+      const pendingSecond = deadSecond ? undefined : this.pendingFailures.shift();
+      const queuedSecond = deadSecond ? "local_target_unmounted" : (pendingSecond?.problem ?? null);
+      plannedFailure = queuedSecond ?? (this.hasSnapshot(targetKeyOf(target), siteId, snapshotId) ? null : "other");
+      plannedWroteNothing = queuedSecond !== null && (deadSecond || pendingSecond?.wroteNothing === true);
+      usedFallback = true;
+    }
     const job: SimBackupJob = {
       action,
       jobId,
@@ -516,9 +541,9 @@ export class SimulatedBackups {
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
       jobIdsToForget: options.jobIdsToForget ? [...options.jobIdsToForget] : [],
-      plannedFailure: queuedFailure ?? (missingSnapshot ? "other" : null),
-      // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
-      plannedWroteNothing: action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true),
+      plannedFailure,
+      plannedWroteNothing,
+      usedFallback,
       state: "running",
       failure: null,
       snapshot: null,
