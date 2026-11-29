@@ -621,7 +621,8 @@ export async function createControlPlaneApp(
   const firewall = nestApp.get(FirewallService);
 
   if (options?.recoverUnknownOnStart ?? runtimeBackend !== "disabled") {
-    await outboxWorker.recoverUnknownOperations().catch(() => undefined);
+    // A recovery that throws as a whole never stops the start: it is logged by code, and the timer's passes go on.
+    await outboxWorker.recoverUnknownOperations().catch((err: unknown) => outboxWorker.reportPassFailure("recovery", err));
     await nestApp.get(SiteBackupsApplier).panel.sweepStaleDumps().catch(() => undefined);
   }
 

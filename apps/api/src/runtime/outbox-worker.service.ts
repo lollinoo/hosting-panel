@@ -146,6 +146,12 @@ export interface UnknownRecoveryResult {
 
 type RecoveryError = { readonly kind: string; readonly operationId: string | null; readonly errorCode: ErrorCode };
 
+/** The two passes the timer (and, for the first, the start of the API) runs; the name a failed one is logged under. */
+export type OutboxPassName = "recovery" | "pending";
+
+/** The key of the repair of busy applications in the log memory: it has no operation. */
+const STACK_REPAIR_LOG_KEY = "stack.repair";
+
 function extractErrorCode(err: unknown, fallback: ErrorCode = "INTERNAL_ERROR"): ErrorCode {
   if (
     err !== null &&
@@ -179,6 +185,13 @@ export class OutboxWorkerService {
   #activeRecoveryPromise: Promise<UnknownRecoveryResult> | null = null;
   /** When the recovery pass last repaired the applications left busy, on the pass's own clock. */
   #lastStackRepairAt: number | null = null;
+  /**
+   * The code last logged for each operation whose recovery threw (the repair of busy applications under its own key), so
+   * a pass that fails the same way every few seconds adds no line. Only operations still unknown are kept (#233).
+   */
+  readonly #loggedRecoveryFailures = new Map<string, ErrorCode>();
+  /** The code last logged for each pass that threw as a whole; a pass that works clears it. */
+  readonly #loggedPassFailures = new Map<OutboxPassName, ErrorCode>();
   readonly #mainLane: OutboxLaneState = {
     filter: {
       excludeKinds: [
@@ -303,10 +316,47 @@ export class OutboxWorkerService {
       if (this.#stopped) {
         return;
       }
-      void this.recoverUnknownOperations().catch(() => undefined);
-      void this.processPendingOnce().catch(() => undefined);
+      void this.#runPass("recovery", () => this.recoverUnknownOperations());
+      void this.#runPass("pending", () => this.processPendingOnce());
     }, intervalMs);
     this.#pollTimer.unref();
+  }
+
+  /** A pass of the timer: one that throws as a whole is logged (once per code until a pass works) and never stops the loop. */
+  async #runPass(pass: OutboxPassName, run: () => Promise<unknown>): Promise<void> {
+    try {
+      await run();
+      this.#loggedPassFailures.delete(pass);
+    } catch (err) {
+      this.reportPassFailure(pass, err);
+    }
+  }
+
+  /**
+   * Writes `outbox_pass_failed` for a pass that threw as a whole: the pass and the code only, never the message of the
+   * error (it can carry a host path, a Docker id or a secret). The API runs with Nest's logger off, so this is a line of
+   * JSON on stderr like the other events. The same code of the same pass is told once, until a pass of it works.
+   */
+  public reportPassFailure(pass: OutboxPassName, err: unknown): void {
+    const code = extractErrorCode(err);
+    if (this.#loggedPassFailures.get(pass) === code) return;
+    this.#loggedPassFailures.set(pass, code);
+    console.warn(JSON.stringify({ event: "outbox_pass_failed", pass, code }));
+  }
+
+  /**
+   * Writes `operation_recovery_failed` for each operation whose recovery threw in this pass: kind, operation and code
+   * only. An operation is told again only when its code changes; the memory keeps no operation that is no longer unknown.
+   */
+  #logRecoveryFailures(errors: readonly RecoveryError[], unknownIds: readonly string[]): void {
+    for (const e of errors) {
+      const key = e.operationId ?? e.kind;
+      if (this.#loggedRecoveryFailures.get(key) === e.errorCode) continue;
+      this.#loggedRecoveryFailures.set(key, e.errorCode);
+      console.warn(JSON.stringify({ event: "operation_recovery_failed", kind: e.kind, operationId: e.operationId, code: e.errorCode }));
+    }
+    const keep = new Set([...unknownIds, STACK_REPAIR_LOG_KEY]);
+    for (const key of [...this.#loggedRecoveryFailures.keys()]) if (!keep.has(key)) this.#loggedRecoveryFailures.delete(key);
   }
 
   public triggerAsync(): void {
@@ -1055,6 +1105,7 @@ export class OutboxWorkerService {
       this.#lastStackRepairAt = now.getTime();
       try {
         await repairOrphanedAppStackStatusesTransactional(db, new Date(now.getTime() - STACK_REPAIR_AGE_MS));
+        this.#loggedRecoveryFailures.delete(STACK_REPAIR_LOG_KEY);
       } catch (err) {
         // Never stops the pass: the operations below are still recovered.
         recoveryErrors.push({ kind: "stack.repair", operationId: null, errorCode: extractErrorCode(err) });
@@ -1307,6 +1358,11 @@ export class OutboxWorkerService {
         recoveryErrors.push({ kind: op.kind, operationId: op.id, errorCode: extractErrorCode(err) });
       }
     }
+
+    this.#logRecoveryFailures(
+      recoveryErrors,
+      unknownOps.map((op) => op.id),
+    );
 
     return {
       markedUnknown: newlyMarked.length,
