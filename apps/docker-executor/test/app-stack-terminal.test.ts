@@ -14,11 +14,12 @@ import {
   InMemoryDockerSimulatorAdapter,
   MANAGED_DOCKER_LABELS,
   SignedDockerExecutorIpcClient,
+  TERMINAL_END_SETTLE_MS,
   TERMINAL_KILL_SCRIPT,
   reapAppStackTerminalShells,
   startAppStackTerminal,
 } from "../src/index.js";
-import { TerminalSessions, type TerminalShell, type TerminalShellSink } from "../src/terminal-sessions.js";
+import { TERMINAL_ENDED_KEPT_MS, TerminalSessions, type TerminalShell, type TerminalShellSink } from "../src/terminal-sessions.js";
 import { ExecutorCodedError } from "../src/traefik-config.js";
 import { type MockDockerContainerRecord, type MockDockerDaemon, startMockDockerDaemon } from "./mock-docker-daemon.js";
 import { TEST_ALLOWLIST, appStackTestPlan } from "./support/app-stack-plans.js";
@@ -79,6 +80,16 @@ async function setup(execExitCode?: number) {
 const paths = (d: MockDockerDaemon, from = 0) => d.requestedPaths.slice(from).map((p) => decodeURIComponent(p.replace(/^\/v1\.\d+/, "")));
 const appKills = (d: MockDockerDaemon) => d.execBodies.filter((b) => (b.Cmd as string[])[2] === APP_STACK_TERMINAL_KILL_SCRIPT);
 const siteKills = (d: MockDockerDaemon) => d.execBodies.filter((b) => (b.Cmd as string[])[2] === TERMINAL_KILL_SCRIPT);
+/** Every exec the executor asked the engine to create in the component, whether or not the engine accepted it. */
+const execAttempts = (d: MockDockerDaemon) => paths(d).filter((p) => p === `/containers/${WEB}_id/exec`).length;
+
+/** The times the engine was asked how an exec ended. */
+const execInspects = (d: MockDockerDaemon) => paths(d).filter((p) => /^\/exec\/[^/]+\/json$/.test(p)).length;
+
+/** Waits for real I/O while setTimeout is faked (vi.waitFor would move the fake clock). It never throws: the next expect says what is missing. */
+async function untilIo(done: () => boolean | Promise<boolean>, ms = 2_000): Promise<void> {
+  for (const end = Date.now() + ms; Date.now() < end && !(await done()); ) await new Promise((resolve) => setImmediate(resolve));
+}
 
 describe("openAppStackTerminal on the Docker Engine", () => {
   it("creates /bin/sh with a TTY in the checked container and names no user and no folder", async () => {
@@ -170,20 +181,102 @@ describe("openAppStackTerminal on the Docker Engine", () => {
     await vi.waitFor(() => expect(mockDaemon.execStreams[0]!.socket.destroyed).toBe(true));
   });
 
-  const endings: Array<[string, (d: MockDockerDaemon) => void, "shell_exited" | "container_gone"]> = [
-    ["the same container still runs", () => undefined, "shell_exited"],
-    ["the container is gone", (d) => d.containers.delete(`${WEB}_id`), "container_gone"],
-    ["the container stopped", (d) => Object.assign(d.containers.get(`${WEB}_id`)!, { running: false, status: "exited" }), "container_gone"],
-    ["the container started again", (d) => Object.assign(d.containers.get(`${WEB}_id`)!, { startedAt: "2026-11-23T01:05:00Z" }), "container_gone"],
+  // The last number is the clean-up execs the engine accepted: the shell's own end starts one at once, before it is known
+  // which end it is. The engine refuses an exec in a container that is not there, so that attempt leaves no body.
+  const endings: Array<[string, (d: MockDockerDaemon) => void, "shell_exited" | "container_gone", number]> = [
+    ["the same container still runs", () => undefined, "shell_exited", 1],
+    ["the container is gone", (d) => d.containers.delete(`${WEB}_id`), "container_gone", 0],
+    ["the container stopped", (d) => Object.assign(d.containers.get(`${WEB}_id`)!, { running: false, status: "exited" }), "container_gone", 1],
+    ["the container started again", (d) => Object.assign(d.containers.get(`${WEB}_id`)!, { startedAt: "2026-11-23T01:05:00Z" }), "container_gone", 1],
   ];
-  it.each(endings)("when the stream ends and %s the session ends for that reason", async (_name, change, reason) => {
+  it.each(endings)("when the stream ends and %s the session ends for that reason", async (_name, change, reason, kills) => {
     const { adapter, mockDaemon } = await setup();
     await adapter.openAppStackTerminal(REQ);
     change(mockDaemon);
     mockDaemon.execStreams[0]!.socket.end();
     await expect(adapter.readTerminal({ sessionId: SID, cursor: 0 })).resolves.toMatchObject({ ended: { reason } });
-    // Ctrl-D leaves background children: they are killed. A container that went away has nothing left.
-    await vi.waitFor(() => expect(appKills(mockDaemon)).toHaveLength(reason === "shell_exited" ? 1 : 0));
+    // Ctrl-D leaves background children: they are killed, and at once. A container that went away has nothing left.
+    await vi.waitFor(() => expect(appKills(mockDaemon)).toHaveLength(kills));
+    expect(execAttempts(mockDaemon)).toBe(2); // the shell and one clean-up, never a second one
+  });
+
+  describe("a shell that ends by itself", () => {
+    // The clean-up's answer is real I/O and the manager asks again only once it is in: wait for it (before its inspect
+    // count) so that no test acts on the session while the first clean-up is still running.
+    const answered = async (d: MockDockerDaemon, before: number, expectInspect: boolean) => {
+      if (expectInspect) await untilIo(() => execInspects(d) > before);
+      await untilIo(() => false, 30);
+    };
+    const logged = () => {
+      const lines: string[] = [];
+      vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+      return lines;
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+    const endedOf = async (adapter: DockerEngineSocketAdapter) => (await adapter.listTerminals())[0]?.ended ?? null;
+
+    it("has its clean-up created before the settle second is over, and the end takes that clean-up's answer", async () => {
+      const { adapter, mockDaemon } = await setup();
+      await adapter.openAppStackTerminal(REQ);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      mockDaemon.execStreams[0]!.socket.end();
+      await untilIo(() => appKills(mockDaemon).length > 0);
+      expect(appKills(mockDaemon)).toEqual([
+        { Cmd: ["/bin/sh", "-c", APP_STACK_TERMINAL_KILL_SCRIPT, "sh", SID], AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false },
+      ]);
+      expect(await endedOf(adapter)).toBeNull(); // the reason is not decided yet
+      await vi.advanceTimersByTimeAsync(TERMINAL_END_SETTLE_MS);
+      await untilIo(async () => (await endedOf(adapter)) !== null);
+      expect(await endedOf(adapter)).toMatchObject({ reason: "shell_exited" });
+      expect(appKills(mockDaemon)).toHaveLength(1); // the end asked for no second one
+      vi.useRealTimers();
+      await expect(adapter.closeTerminal({ sessionId: SID })).resolves.toMatchObject({ reason: "shell_exited" });
+      expect(appKills(mockDaemon)).toHaveLength(1);
+      await expect(adapter.listTerminals()).resolves.toEqual([]);
+    });
+
+    it("is tried again by the manager when the first one did not work, and only then", async () => {
+      const { adapter, mockDaemon } = await setup();
+      await adapter.openAppStackTerminal(REQ);
+      mockDaemon.execReplies.push({ frames: [], exitCode: 1 });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const before = execInspects(mockDaemon);
+      mockDaemon.execStreams[0]!.socket.end();
+      await untilIo(() => appKills(mockDaemon).length > 0);
+      await answered(mockDaemon, before, true);
+      await vi.advanceTimersByTimeAsync(TERMINAL_END_SETTLE_MS);
+      await untilIo(async () => (await endedOf(adapter)) !== null);
+      expect(await endedOf(adapter)).toMatchObject({ reason: "shell_exited" });
+      expect(appKills(mockDaemon)).toHaveLength(1); // its failure was taken as it stands: the record stays
+      vi.useRealTimers();
+      await expect(adapter.closeTerminal({ sessionId: SID })).resolves.toMatchObject({ reason: "shell_exited" });
+      expect(appKills(mockDaemon)).toHaveLength(2); // the retry
+      await expect(adapter.listTerminals()).resolves.toEqual([]);
+    });
+
+    it.each(endings)("when the stream ends and %s, a clean-up that fails is logged for shell_exited only", async (_name, change, reason, kills) => {
+      const { adapter, mockDaemon } = await setup();
+      await adapter.openAppStackTerminal(REQ);
+      const lines = logged();
+      mockDaemon.execReplies.push({ frames: [], exitCode: 1 });
+      change(mockDaemon);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const before = execInspects(mockDaemon);
+      mockDaemon.execStreams[0]!.socket.end();
+      await untilIo(() => execAttempts(mockDaemon) === 2);
+      expect(execAttempts(mockDaemon)).toBe(2); // the clean-up was asked for before the reason was known, and it failed
+      await answered(mockDaemon, before, kills > 0);
+      await vi.advanceTimersByTimeAsync(TERMINAL_END_SETTLE_MS);
+      await untilIo(async () => (await endedOf(adapter)) !== null);
+      expect(await endedOf(adapter)).toMatchObject({ reason });
+      // A record is dropped after TERMINAL_ENDED_KEPT_MS, and a clean-up the manager still wants is logged then.
+      await vi.advanceTimersByTimeAsync(TERMINAL_ENDED_KEPT_MS);
+      await expect(adapter.listTerminals()).resolves.toEqual([]);
+      expect(lines.map((l) => (JSON.parse(l) as { event: string }).event)).toEqual(reason === "shell_exited" ? ["terminal_kill_failed"] : []);
+    });
   });
 
   it("the kill says whether it worked", async () => {

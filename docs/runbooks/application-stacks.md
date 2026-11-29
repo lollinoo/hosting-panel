@@ -1000,7 +1000,8 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    customer's **Riavvia**.
 9. **Known limits.** A process that deliberately leaves the session and removes the session's mark from its own
    environment survives the end of the session; a background program can also survive when the executor dies within
-   one second after a shell ended by itself. Either stays inside the component's limits, and nobody is connected to
+   a few milliseconds after a shell ended by itself (the clean-up starts at once, before the executor decides which end
+   it was, and covers a death after that). Either stays inside the component's limits, and nobody is connected to
    it: the customer's **Riavvia** on the application ends it. After a downgrade to the previous release, a shell left
    in a component is not cleaned by the old executor (it cleans sites only): **Riavvia** ends it as well.
 10. **A value that holds a platform mark.** No value of an application (a setting, a private value, a template's text
