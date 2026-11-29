@@ -558,7 +558,15 @@ export class AppStackRuntime {
       const health = (observed ? appStackHealthRows(plan, observed, "final") : ctx.lastHealth)?.map((h) =>
         removed.includes(h.componentKey) ? { ...h, health: "missing" as const } : h,
       );
-      await settle({ stackStatus: "failed" }, health);
+      try {
+        await settle({ stackStatus: "failed" }, health);
+      } catch (err) {
+        // The close cannot be written, so the `apply` below never runs, and the removal that worked left the links `active`
+        // for a container that is gone: they go back to `pending` for the observer to read (ADR-0039, #263). The guard
+        // then parks the operation, as for any settle that fails.
+        if (cleanup.length > 0) await this.#links.unsettle(ctx.ref.stackId);
+        throw err;
+      }
       // The start step attached this version's container to its links (`active`) and the clean-up took it away, or tried to:
       // the server is asked again what it holds (ADR-0039). The operation is already closed, so a slow call holds neither its
       // lease nor the application's lock; the call never throws.

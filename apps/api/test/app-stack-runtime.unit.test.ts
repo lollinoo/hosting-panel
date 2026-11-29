@@ -605,6 +605,19 @@ describe("AppStackRuntime (RT3)", () => {
     });
   });
 
+  // A trigger makes every move of an operation to failed throw a plain error, as a database that drops between the
+  // refusal and its record does; `allowSettle` is the database coming back.
+  async function refuseSettle(): Promise<void> {
+    await db().execute(sql`CREATE FUNCTION rt3_refuse_failed_settle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+    await db().execute(
+      sql`CREATE TRIGGER rt3_refuse_failed_settle BEFORE UPDATE ON operations FOR EACH ROW WHEN (NEW.status = 'failed') EXECUTE FUNCTION rt3_refuse_failed_settle()`,
+    );
+  }
+  async function allowSettle(): Promise<void> {
+    await db().execute(sql`DROP TRIGGER IF EXISTS rt3_refuse_failed_settle ON operations`);
+    await db().execute(sql`DROP FUNCTION IF EXISTS rt3_refuse_failed_settle()`);
+  }
+
   describe("a failed upgrade that removed a component has the links read again (#154, ADR-0039)", () => {
     const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
 
@@ -687,6 +700,51 @@ describe("AppStackRuntime (RT3)", () => {
 
       expect(links.unsettle).not.toHaveBeenCalled();
       expect(links.apply).toHaveBeenCalledTimes(1);
+    });
+
+    it("a clean-up whose removal worked and whose close cannot be written puts the links back to pending: apply never runs (#263)", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+
+      await refuseSettle();
+      let err: unknown;
+      try {
+        err = await run(upgrade, rt);
+      } finally {
+        await allowSettle();
+      }
+
+      // The new container is gone, and the start step had attached it to its links (`active`): nothing else would read them.
+      expect(trace().filter((c) => c === "removeAppStackComponents")).toHaveLength(1);
+      expect([...fake.stack(stackId).components.keys()]).toEqual(["cache"]);
+      expect(links.unsettle).toHaveBeenCalledTimes(1);
+      expect(links.unsettle).toHaveBeenCalledWith(stackId);
+      expect(links.apply).not.toHaveBeenCalled();
+      // The run ends as it did: the close that failed parks the operation, and the customer reads the uncertain answer.
+      expect(err).toBeInstanceOf(ControlPlaneError);
+      expect((err as ControlPlaneError).code).toBe("OPERATION_AMBIGUOUS");
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+    });
+
+    it("a close that cannot be written, with nothing cleaned up, does not touch the links", async () => {
+      const created = await create([CACHE, WEB]);
+      const { links, rt } = withLinks(created.write);
+      fake.failNext("startAppStackComponent", "definite");
+
+      await refuseSettle();
+      let err: unknown;
+      try {
+        err = await run(created.write, rt);
+      } finally {
+        await allowSettle();
+      }
+
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect((err as ControlPlaneError).code).toBe("OPERATION_AMBIGUOUS");
+      expect(links.unsettle).not.toHaveBeenCalled();
+      expect(links.apply).not.toHaveBeenCalled();
     });
 
     it("a first deploy that fails keeps its containers and does not read the links again", async () => {
@@ -1313,18 +1371,6 @@ describe("AppStackRuntime (RT3)", () => {
   describe("a refused change whose settle fails is parked unknown, not told as refused (#231)", () => {
     const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
 
-    // A trigger makes every move of an operation to failed throw a plain error, as a database that drops between the
-    // refusal and its record does; `allowSettle` is the database coming back.
-    async function refuseSettle(): Promise<void> {
-      await db().execute(sql`CREATE FUNCTION rt3_refuse_failed_settle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
-      await db().execute(
-        sql`CREATE TRIGGER rt3_refuse_failed_settle BEFORE UPDATE ON operations FOR EACH ROW WHEN (NEW.status = 'failed') EXECUTE FUNCTION rt3_refuse_failed_settle()`,
-      );
-    }
-    async function allowSettle(): Promise<void> {
-      await db().execute(sql`DROP TRIGGER IF EXISTS rt3_refuse_failed_settle ON operations`);
-      await db().execute(sql`DROP FUNCTION IF EXISTS rt3_refuse_failed_settle()`);
-    }
     /** The change run while its settle fails once; the worker then moves its operation to unknown. */
     async function parkedBySettle(write: AppStackWriteResult): Promise<unknown> {
       await refuseSettle();
