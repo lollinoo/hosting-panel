@@ -36,10 +36,8 @@ import {
   hostAllocations,
   hosts,
   listHostAgentHeartbeats,
-  not,
   operationSteps,
   operations,
-  organizations,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
@@ -51,6 +49,7 @@ import {
 import { evaluateHostModeTransition } from "@hosting-panel/policy-engine";
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService } from "../auth/authz-context.service.js";
+import { ensurePlatformOpsOrg } from "../backups/backup-scheduler.service.js";
 import {
   ControlPlaneError,
   paginateItems,
@@ -65,8 +64,6 @@ import {
   HOST_AGENT_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-
-const PLATFORM_OPS_ORG_SLUG = "platform-ops";
 
 const HOST_OPERATION_STEPS = [
   { key: "validate_spec", label: "Validate host policy allowlist" },
@@ -438,10 +435,11 @@ export class HostsController {
     const idempotencyKey = requireIdempotencyKey(
       req.headers as Record<string, string | string[] | undefined>,
     );
-    const organizationId = await this.#resolveHostOperationOrganizationId(host);
+    // Host operations belong to the platform, as host jobs and the panel update do: a customer never lists them.
+    await ensurePlatformOpsOrg(this.dbClient.db);
 
     const enqueued = await enqueueOperationTransactional(this.dbClient.db, {
-      organizationId,
+      organizationId: PLATFORM_OPS_ORG_ID,
       kind: "host.maintenance",
       resourceType: "host",
       resourceId: hostId,
@@ -457,7 +455,7 @@ export class HostsController {
 
     if (!enqueued.idempotentReplay) {
       await this.authzService.recordAudit(auth, req, {
-        organizationId,
+        organizationId: PLATFORM_OPS_ORG_ID,
         action: "host.maintenance.execute",
         targetType: "host",
         targetId: hostId,
@@ -536,10 +534,11 @@ export class HostsController {
     const idempotencyKey = requireIdempotencyKey(
       req.headers as Record<string, string | string[] | undefined>,
     );
-    const organizationId = await this.#resolveHostOperationOrganizationId(host);
+    // Host operations belong to the platform, as host jobs and the panel update do: a customer never lists them.
+    await ensurePlatformOpsOrg(this.dbClient.db);
 
     const enqueued = await enqueueOperationTransactional(this.dbClient.db, {
-      organizationId,
+      organizationId: PLATFORM_OPS_ORG_ID,
       kind: "host.security",
       resourceType: "host",
       resourceId: hostId,
@@ -555,7 +554,7 @@ export class HostsController {
 
     if (!enqueued.idempotentReplay) {
       await this.authzService.recordAudit(auth, req, {
-        organizationId,
+        organizationId: PLATFORM_OPS_ORG_ID,
         action: "host.security.manage",
         targetType: "host",
         targetId: hostId,
@@ -798,39 +797,5 @@ export class HostsController {
     });
 
     return { data: mapAllocationToDto(result.allocation) };
-  }
-
-  async #resolveHostOperationOrganizationId(
-    host: typeof hosts.$inferSelect,
-  ): Promise<string> {
-    const [activeAlloc] = await this.dbClient.db
-      .select({ organizationId: hostAllocations.organizationId })
-      .from(hostAllocations)
-      .where(
-        and(
-          eq(hostAllocations.hostId, host.id),
-          eq(hostAllocations.status, "active"),
-          // The platform-ops allocation only holds unassigned sites; host ops belong to the customer.
-          not(eq(hostAllocations.organizationId, PLATFORM_OPS_ORG_ID)),
-        ),
-      )
-      .limit(1);
-
-    if (activeAlloc) {
-      return activeAlloc.organizationId;
-    }
-
-    await this.dbClient.db
-      .insert(organizations)
-      .values({
-        id: PLATFORM_OPS_ORG_ID,
-        platformInstallationId: host.platformInstallationId,
-        name: "Platform Infrastructure Operations",
-        slug: PLATFORM_OPS_ORG_SLUG,
-        status: "active",
-      })
-      .onConflictDoNothing();
-
-    return PLATFORM_OPS_ORG_ID;
   }
 }
