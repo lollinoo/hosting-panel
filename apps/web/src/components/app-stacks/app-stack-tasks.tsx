@@ -14,6 +14,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { useTimeText } from "@/components/shared/local-time";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
@@ -119,8 +120,8 @@ export function AppStackTasks({
     setTasks(initial);
   }, [initial]);
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
-  const when = (iso: string) => date.format(new Date(iso));
+  // The rule of the other panels: UTC and named on the server and in the browser's first render, then the reader's zone.
+  const when = useTimeText(locale);
 
   async function send(name: string, method: string, url: string, body: object, done: string): Promise<unknown> {
     if (busy) return null;

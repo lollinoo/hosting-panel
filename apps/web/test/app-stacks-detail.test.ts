@@ -74,6 +74,7 @@ import { AppStackDomainOptions, buildDomainOptions } from "@/components/app-stac
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
+import { formatTime } from "@/components/shared/local-time";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";
@@ -2207,6 +2208,31 @@ describe("scheduled tasks", () => {
     const going = callHooks(AppStackTasks, props, en, { 1: true });
     await (buttons(going.out, en.apps.tasks.runNow)[0]!.props.onClick as () => Promise<void>)();
     expect(keyedSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: every time of the panel names its zone, the same text on the server and in the browser's first render, then the reader's zone (#108)", (locale, m) => {
+    const t = m.apps.tasks;
+    const task = TASKS[0]!;
+    const at = (iso: string, zone?: string) => formatTime(iso, locale, zone);
+    const sentences = (zone?: string) => [
+      format(t.next, { date: at(task.nextRunAt!, zone) }),
+      format(t.skipped.not_running, { date: at(task.skipped!.at, zone) }),
+      format(t.last, { status: t.trigger.schedule, date: at(NOW, zone) }),
+    ];
+    // The slots: 6 the task whose runs are shown, 7 the runs, 9 whether the page is mounted in the browser.
+    const shown = (mounted: boolean) => html(callHooks(AppStackTasks, props, m, { 6: "save", 7: RUNS, 9: mounted }).out, m);
+    const server = shown(false);
+    for (const sentence of sentences("UTC")) expect(server).toContain(sentence);
+    expect(server).toContain(`<time dateTime="${NOW}">${at(NOW, "UTC")}</time>`);
+    // Not a time without a zone: every date of the panel carries the name of its zone.
+    for (const [, text] of server.matchAll(/<time dateTime="[^"]*">([^<]*)<\/time>/g)) expect(text).toMatch(/\bUTC\b/);
+    // Once mounted, the browser's own zone (the one the test runs in).
+    const mounted = shown(true);
+    for (const sentence of sentences()) expect(mounted).toContain(sentence);
+    expect(mounted).toContain(`<time dateTime="${NOW}">${at(NOW)}</time>`);
   });
 
   it("the schedule form has labelled choices and saves exactly what was chosen; the answered list replaces the rows", async () => {
