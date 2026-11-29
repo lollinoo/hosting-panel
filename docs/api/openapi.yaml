@@ -2305,6 +2305,14 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            Something still holds the site (`RESOURCE_LOCKED`). `details[0].reason: restore_settling` is a restore of
+            the site that has not ended; `details[0].reason: backup_running` is a backup or restore job running on it.
+            Nothing is queued or dropped; try again later. Another operation active on the site is a `RESOURCE_LOCKED`
+            without a reason.
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The executor did not answer whether the site is held (`DOCKER_ENGINE_UNAVAILABLE`); nothing is queued
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/managed-sites/{siteId}/actions:
@@ -4607,6 +4615,14 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            Something still holds the site (`RESOURCE_LOCKED`). `details[0].reason: restore_settling` is a restore of
+            the site that has not ended; `details[0].reason: backup_running` is a backup or restore job running on it.
+            Nothing is queued or dropped; try again later. Another operation active on the site is a `RESOURCE_LOCKED`
+            without a reason.
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The executor did not answer whether the site is held (`DOCKER_ENGINE_UNAVAILABLE`); nothing is queued
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}/owner:
