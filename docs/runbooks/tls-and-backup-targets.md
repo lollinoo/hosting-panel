@@ -302,6 +302,13 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
    built-in image); it still serves imported certificates (the files and the manifest
    stay) but cannot rotate or remove them; it does not see local copies; and its change of S3 endpoint empties
    `site_backups` again. Local repositories and snapshots are untouched on disk.
+
+   If the older release changes the S3 path of the settings, no backup data is lost: its backups, and `hp-restore-panel`,
+   read the repository itself, not the panel's rows. After you upgrade again, the panel keeps the rows of the panel's own
+   backups made before the downgrade, and until the next panel backup of the new release the Backups page and the
+   `panel_backup_failed` alert show the outcome recorded before the downgrade, so they can hide a failure the older
+   release recorded. The panel backup runs only at night, after the sites' backups, and there is no button to start it
+   earlier: after upgrading again, read the result of the next night's panel backup on the Backups page the next morning.
 5. Panel copies written by an older release are re-attached on the next API start (boot repair).
 6. Exit codes of `hp-update` otherwise: `0` updated, `1` generic error, `2` downgrade refused or bad arguments, `4` checksum,
    `6` rolled back, `7` rollback failed, `8` downgrade refused because it would lose a feature in use.

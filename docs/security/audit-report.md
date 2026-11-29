@@ -530,7 +530,7 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 | S4-L2 | The customer `GET backup-policy`, when destinations are inherited, returns the ids of default-policy targets that are not offered to customers. Only the bare id leaks | repaired (`ffix-api-lows`): the inherited customer policy now returns only target ids that the customer is offered. Test: `apps/api/test/backup-policies.integration.test.ts` |
 | S4-L3 | Initialise does not check that the expected disk is mounted, so with an external disk unmounted the folder is made on the system disk (spec 6.5.6). The alert `backup_target_space_low` uses only the last admin test, so it can go stale | written as a limit (`review-final-backup`; ADR-0032 section 4): the marker is the only check, so the administrator must mount the disk before Initialise; the space alert follows the last admin test, and a target that is not tested again keeps its old value |
 | S4-L4 | The downgrade gate ignores an archived non-legacy destination that still holds copies. A disabled required destination is dropped at enqueue (a plain `succeeded`, no `partial`) | written as a limit (`.agents/brain/decisions.md` for the gate; ADR-0032 section 5 for the disabled destination) |
-| S4-L5 | Copies of the panel backup are not cascaded when an older release moves the legacy location after a forced downgrade | open, low: ADR-0032 limit 10 says a forced downgrade hides the local copies from the old release, but not this carry-over for panel copies |
+| S4-L5 | Copies of the panel backup are not cascaded when an older release moves the legacy location after a downgrade | written as a limit (#104; ADR-0032 limit 10 and the downgrade step of `docs/runbooks/tls-and-backup-targets.md`): the older release never reads those rows and no backup data is lost; after upgrading again, until the next night's panel backup, the page and the `panel_backup_failed` alert show the outcome recorded before the downgrade and can hide a failure the older release recorded. The test that pins the rows as they are: `packages/database/test/rollback-compat.test.ts`, "a succeeded panel copy on the legacy target is left as it was when the previous release moves the path" |
 | S4-L6 | PGlite runs one transaction at a time, so the `FOR UPDATE` locks are proved by outcome, not by contention | open, low: no test shows the locks under real contention; the outcomes are tested |
 | S4-L7 | `application/xml` and form bodies answered 500; the import cap of ten per hour reset on delete; the other lows of the reviews (store hardening, torn reads, texts) | repaired in the fix-up rounds (`c2-fixup1`, `c2-fixup2b`, `c3-fixup1`, `c3-fixup2`) |
 | S4-L8 | Pending addresses of a site that is still deploying are not protected from a wildcard (`tls-assignment.ts`). A wildcard assigned in that window covers them once routed, and every later publish is refused with `captures_host` | written as a limit (`review-final-tls`; ADR-0031 section 4). Same organisation only |
@@ -543,7 +543,7 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 |---|---|---|---|---|
 | high | 3 | 3 | 0 | 0 |
 | medium | 16 | 16 | 0 | 0 |
-| low (listed above) | 10 | 4 (S4-L1, S4-L2, S4-L7, S4-L10) | 4 (S4-L3, S4-L4, S4-L8, S4-L9) | 2 (S4-L5, S4-L6) |
+| low (listed above) | 10 | 4 (S4-L1, S4-L2, S4-L7, S4-L10) | 5 (S4-L3, S4-L4, S4-L5, S4-L8, S4-L9) | 1 (S4-L6) |
 
 The lows of the reviews that the fix-up rounds repaired in a group are counted once, in S4-L7.
 
