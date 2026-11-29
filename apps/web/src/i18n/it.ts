@@ -1459,6 +1459,8 @@ export const it = {
       reachable: "Raggiungibile",
       unreachable: "Non raggiungibile",
       noTelemetry: "Telemetria in tempo reale non disponibile con runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "L'agente dell'host non ha risposto. La telemetria in tempo reale torna quando risponde di nuovo; il suo stato è qui sotto.",
       noHeartbeat: "Nessun heartbeat registrato",
       heartbeat: "v{version} • visto alle {time}",
       waiting: "in attesa",

@@ -1434,6 +1434,8 @@ export const en: Messages = {
       reachable: "Reachable",
       unreachable: "Unreachable",
       noTelemetry: "Live telemetry is not available with runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "The host agent did not answer. Live telemetry shows again when it answers; see its status below.",
       noHeartbeat: "No heartbeat recorded",
       heartbeat: "v{version} • seen at {time}",
       waiting: "waiting",
