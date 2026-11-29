@@ -1148,28 +1148,31 @@ describe("databases", () => {
     expect(router.refresh).not.toHaveBeenCalled();
   });
 
-  it("an answer the web tier made up, or a link that exists, refreshes the page and says the change is still being applied", async () => {
-    for (const [refusal, name] of [
-      [{ code: "INTERNAL_ERROR" }, "a timeout"],
-      [{ code: "OPERATION_AMBIGUOUS" }, "a lost connection"],
-      [{ code: "ALREADY_EXISTS", reason: "link_exists" }, "a link that exists"],
+  it("an answer the web tier made up refreshes the page and says the change may still be being applied; a link that exists refreshes it and says so", async () => {
+    for (const [refusal, name, text] of [
+      [{ code: "INTERNAL_ERROR" }, "a timeout", en.apps.links.stillApplying],
+      [{ code: "OPERATION_AMBIGUOUS" }, "a lost connection", en.apps.links.stillApplying],
+      // The link may already be active (a stale tab): only its own sentence is true for pending and active.
+      [{ code: "ALREADY_EXISTS", reason: "link_exists" }, "a link that exists", en.apps.reasons.link_exists],
     ] as const) {
       router.refresh.mockClear();
       keyedSend.mockResolvedValue({ ok: false, ...refusal });
       const connecting = callHooks(AppStackLinks, props());
       await submit(connecting.out);
       expect(router.refresh, name).toHaveBeenCalledOnce();
-      expect(connecting.sets, name).toContainEqual([3, en.apps.links.stillApplying]);
+      expect(connecting.sets, name).toContainEqual([3, text]);
       expect(connecting.sets.filter(([slot]) => slot === 0), name).toEqual([]);
 
       router.refresh.mockClear();
       const { out, sets } = callHooks(AppStackLinks, props(), en, { 4: "slnk_1" });
       await (buttons(out, en.apps.links.disconnect).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
       expect(router.refresh, name).toHaveBeenCalledOnce();
-      expect(sets, name).toContainEqual([3, en.apps.links.stillApplying]);
+      expect(sets, name).toContainEqual([3, text]);
     }
     expect(en.apps.links.stillApplying).not.toBe(en.apps.reasons.link_exists);
     expect(itMsgs.apps.links.stillApplying).not.toBe(en.apps.links.stillApplying);
+    expect(en.apps.links.stillApplying).toMatch(/\bmay\b/);
+    expect(itMsgs.apps.links.stillApplying).toMatch(/\bpotrebbe\b/);
   });
 
   it("the other refusals do not refresh the page and keep their own sentence", async () => {

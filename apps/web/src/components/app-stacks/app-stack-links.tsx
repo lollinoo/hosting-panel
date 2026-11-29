@@ -88,13 +88,13 @@ export function AppStackLinks({
     const sent = await keyedSend(keys.current, csrfToken, name, method, url, body);
     setBusy(false);
     if (!sent.ok) {
-      // The web tier gave up (a timeout or a lost connection) or the link is already there: the change was stored and the
-      // server goes on with it, so the list shows where it stands.
-      const stored = sent.code === "INTERNAL_ERROR" || sent.code === "OPERATION_AMBIGUOUS" || sent.reason === "link_exists";
-      if (stored) router.refresh();
+      // The web tier gave up (a timeout or a lost connection): the change may be stored and the server goes on with it, so
+      // the list shows where it stands. A link that is already there is refreshed too, but its own sentence is the true one.
+      const gaveUp = sent.code === "INTERNAL_ERROR" || sent.code === "OPERATION_AMBIGUOUS";
+      if (gaveUp || sent.reason === "link_exists") router.refresh();
       // The plan's sentence for this reason speaks of applications and resources: here the limit is of links.
       setError(
-        stored
+        gaveUp
           ? t.stillApplying
           : sent.reason === "STACK_QUOTA_EXCEEDED"
             ? format(t.limitReached, { databases: MAX_APP_STACK_LINKS_PER_APPLICATION, applications: MAX_APP_STACK_LINKS_PER_DATABASE })
