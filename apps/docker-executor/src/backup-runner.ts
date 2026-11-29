@@ -11,6 +11,7 @@ import {
   SITE_FILE_CHUNK_BYTES,
   type BackupFailureClass,
   type BackupJobStatus,
+  type BackupSiteIdle,
   type BackupSiteState,
   type BackupsIpcRequest,
   type BackupsResultByAction,
@@ -769,15 +770,21 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * Best effort: nothing it meets stops it. It returns what it could not remove (a request that failed, or an answer
+   * other than "removed" or "already gone"), for a caller that goes on working and cleans up again later.
+   */
   private async cleanupContainersAndSecrets(
     createdRefs: readonly string[],
     stagingVolumeName: string | null,
     secretInstanceIds: string | readonly string[] | null,
-  ): Promise<void> {
+  ): Promise<{ readonly containers: string[]; readonly secretIds: string[] }> {
+    const left: { containers: string[]; secretIds: string[] } = { containers: [], secretIds: [] };
     for (const ref of createdRefs) {
-      await this.deps
+      const answer = await this.deps
         .request("DELETE", `/containers/${encodeURIComponent(ref)}?force=true&v=true`)
-        .catch(() => undefined);
+        .catch(() => null);
+      if (answer === null || (answer.statusCode >= 300 && answer.statusCode !== 404)) left.containers.push(ref);
     }
     if (stagingVolumeName !== null) {
       await this.deps
@@ -791,8 +798,13 @@ export class BackupRunner {
           ? [secretInstanceIds]
           : secretInstanceIds;
     for (const secretId of ids) {
-      await purgeServiceSecrets(this.deps.secretsRootDir, secretId).catch(() => undefined);
+      const purged = await purgeServiceSecrets(this.deps.secretsRootDir, secretId).then(
+        () => true,
+        () => false,
+      );
+      if (!purged) left.secretIds.push(secretId);
     }
+    return left;
   }
 
   /** `test` (any target) and `localInit` (creates the local target first, then tests it like `test`). */
@@ -2744,11 +2756,20 @@ export class BackupRunner {
    * first volume that fails: the caller leaves the application stopped, since some volumes are already changed. The
    * failure carries the mark "wrote nothing" only where no volume can have been touched: while the repository is
    * opened, and for the first volume when the container never existed or restic could not open the repository.
+   *
+   * A request may carry a second source, the same backup on another destination. It runs in this same job, once,
+   * only after the first source failed with the mark, and its end is the end of the job: the mark then stays only
+   * when the second source carries it too (ADR-0038 K5).
    */
   private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
-    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
+    const restoreFrom = async (
+      ctx: AppStackJobContext,
+      source: { readonly snapshotId: string; readonly target: BackupRepositoryTarget },
+    ): Promise<AppStackJobOutcome> => {
       // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
-      const opened = await this.openAppStackRepository(req, "restore", ctx).catch(() => null);
+      const opened = await this.openAppStackRepository({ jobId: req.jobId, stackId: req.stackId, target: source.target }, "restore", ctx).catch(
+        () => null,
+      );
       if (opened === null) return appStackRestoreUntouched("other");
       if (!opened.ok) return appStackRestoreUntouched(opened.failure);
       const { repo } = opened;
@@ -2760,7 +2781,7 @@ export class BackupRunner {
             repo,
             ...opened.secrets,
             volumeKey,
-            snapshotId: req.snapshotId,
+            snapshotId: source.snapshotId,
           }),
           ctx.createdRefs,
           BACKUP_RESTORE_FETCH_TIMEOUT_MS,
@@ -2778,6 +2799,19 @@ export class BackupRunner {
         }
       }
       return APP_STACK_JOB_DONE;
+    };
+    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
+      const first = await restoreFrom(ctx, req);
+      if (first.state === "succeeded" || first.wroteNothing !== true || req.fallback === undefined) return first;
+      // The containers and secret files of the first source go before the second source reuses their names. What
+      // could not be removed stays on the lists: the clean-up at the end of the job removes it again.
+      const left = await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      ctx.createdRefs.splice(0, ctx.createdRefs.length, ...left.containers);
+      ctx.secretIds.splice(0, ctx.secretIds.length, ...left.secretIds);
+      // A container still there keeps its name: the second source's container of that name would be refused, and the
+      // job would end without the mark although nothing was written. The first source's end stands, mark included.
+      if (left.containers.length > 0) return first;
+      return restoreFrom(ctx, req.fallback);
     };
     // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
     return this.runAppStackJob(req.stackId, entry, body, (outcome) =>
@@ -2928,6 +2962,10 @@ export class BackupRunner {
           request,
           this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE),
         )) as BackupsResultByAction[R["action"]];
+      case "siteIdle": {
+        const { busy } = await this.readSiteHold(request.siteId);
+        return { busy } as BackupsResultByAction[R["action"]];
+      }
       case "restore": {
         const t = this.resolveSiteType(request.siteType ?? LEGACY_SITE_TYPE);
         this.evictJobs();
@@ -3478,19 +3516,31 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * What holds a site, read from the two places `forgetSite` refuses by: a job on the site's lane first, then a restore
+   * note of the site that has not ended. Both `forgetSite` and the `siteIdle` question read it here, so the question the
+   * API asks before it queues a delete (#221) cannot disagree with the refusal that delete would meet. It takes no lock,
+   * writes nothing and starts nothing. `notes` are the site's own, read only when no job holds the lane.
+   */
+  private async readSiteHold(
+    siteId: string,
+  ): Promise<{ readonly busy: BackupSiteIdle["busy"]; readonly notes: readonly RestoreNote[] }> {
+    assertSafeIdentifier(siteId, "siteId");
+    if (this.activeSiteIds.has(siteId)) return { busy: "job", notes: [] };
+    const notes = (await this.listRestoreNotesSafe({ logErrors: false })).filter((note) => note.siteId === siteId);
+    return { busy: notes.some((note) => note.stage !== "ended") ? "restore" : null, notes };
+  }
+
   /** Clears a purged site's archive and ended restore notes/staging volumes, refusing unsettled restores. */
   public async forgetSite(siteId: string): Promise<void> {
-    assertSafeIdentifier(siteId, "siteId");
-    if (this.activeSiteIds.has(siteId)) {
+    const { busy, notes: siteNotes } = await this.readSiteHold(siteId);
+    if (busy === "job") {
       throw new ExecutorCodedError(
         "A backup or restore job is already running for this site",
         "RESOURCE_LOCKED",
       );
     }
-
-    const notes = await this.listRestoreNotesSafe({ logErrors: false });
-    const siteNotes = notes.filter((note) => note.siteId === siteId);
-    if (siteNotes.some((note) => note.stage !== "ended")) {
+    if (busy === "restore") {
       throw new ExecutorCodedError(
         "Site has an unsettled restore operation",
         "RESOURCE_LOCKED",

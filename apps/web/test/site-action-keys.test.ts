@@ -198,4 +198,83 @@ describe("a site action keeps its Idempotency-Key until an answer comes (issue #
     for (const s of compresses) expect(s.key).toMatch(/\S{8,}/);
     expect(new Set(compresses.map((s) => s.key)).size).toBe(6);
   });
+
+  /** The first request waits until `answer(...)` is called; every later one is answered 202 at once. */
+  function firstOneOut() {
+    const sent: { key: string | null; body: string }[] = [];
+    let answer!: (a: number | "lost") => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        sent.push({ key: new Headers(init?.headers).get("idempotency-key"), body: String(init?.body) });
+        if (sent.length > 1) return new Response(JSON.stringify({ data: {} }), { status: 202, headers: { "content-type": "application/json" } });
+        return new Promise<Response>((resolve, reject) => {
+          answer = (a) =>
+            a === "lost"
+              ? reject(new TypeError("fetch failed"))
+              : resolve(new Response(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "refused" } }), { status: a, headers: { "content-type": "application/json" } }));
+        });
+      }),
+    );
+    return { sent, answer: (a: number | "lost") => answer(a) };
+  }
+
+  // A file finished uploading in the background ends the kept keys, but not the key of a request still out.
+  for (const reply of [500, "lost"] as const) {
+    it(`files: a compress that is out keeps its key when a file finishes uploading and the answer is ${reply === "lost" ? "lost" : reply}`, async () => {
+      const panel = filesPanel();
+      const { sent, answer } = firstOneOut();
+      const compress = () => nameDialog(panel.render(), en.site.files.compress.title).onSubmit("backup");
+      const first = compress();
+      uploads.onFileDone!("elsewhere");
+      answer(reply);
+      await first;
+      await compress();
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!.key).toMatch(/\S{8,}/);
+      expect(sent[1]!.key).toBe(sent[0]!.key);
+      expect(sent[1]!.body).toBe(sent[0]!.body);
+    });
+  }
+
+  it("files: the key of a request that was answered before the upload finished is still ended", async () => {
+    const panel = filesPanel();
+    panel.render();
+    const zip = { name: "site.zip", kind: "file", size: 10, modifiedAt: "2026-11-20T10:00:00.000Z", writable: true };
+    const selection = panel.h.state.findIndex((v) => v instanceof Set);
+    panel.h.state[panel.h.state.findIndex((v) => Array.isArray(v))] = [zip];
+    panel.h.state[selection] = new Set([zip.name]);
+    const open = panel.render().find((e) => (e.props as { children?: unknown }).children === en.site.files.actions.extract);
+    (open!.props as { onClick: () => void }).onClick();
+    panel.h.state[selection] = new Set();
+    const sent: { url: string; key: string | null }[] = [];
+    let answerCompress!: (a: number) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init?: RequestInit) => {
+        sent.push({ url: String(url), key: new Headers(init?.headers).get("idempotency-key") });
+        // The first extract has no answer; the first compress waits; every other request is accepted.
+        if (sent.length === 1) throw new TypeError("fetch failed");
+        if (sent.length === 2) {
+          return new Promise<Response>((resolve) => {
+            answerCompress = (a) => resolve(new Response(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "refused" } }), { status: a, headers: { "content-type": "application/json" } }));
+          });
+        }
+        return new Response(JSON.stringify({ data: {} }), { status: 202, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const extractTitle = format(en.site.files.extract.title, { name: zip.name });
+    const extract = () => nameDialog(panel.render(), extractTitle).onSubmit("");
+    const compress = () => nameDialog(panel.render(), en.site.files.compress.title).onSubmit("backup");
+    await extract(); // no answer: its key is kept
+    const out = compress();
+    uploads.onFileDone!("elsewhere"); // the compress is out, the extract is not
+    answerCompress(500);
+    await out;
+    await compress();
+    await extract();
+    expect(sent.map((s) => s.url.split("/").pop())).toEqual(["extract", "archive", "archive", "extract"]);
+    expect(sent[2]!.key).toBe(sent[1]!.key); // the request that was out keeps its key
+    expect(sent[3]!.key).not.toBe(sent[0]!.key); // the one that had been answered does not
+  });
 });

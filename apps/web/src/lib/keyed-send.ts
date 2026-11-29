@@ -1,3 +1,4 @@
+import { refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 
 /** Keys kept per action name, each with the JSON text it was sent with. Lives in a component ref, never in storage. */
@@ -20,7 +21,7 @@ export function settleKey(keys: Record<string, unknown>, name: string, status: n
   if ((status >= 200 && status < 300) || renewKeyAfter(status)) delete keys[name];
 }
 
-/** One Idempotency-Key per action name: kept after a 5xx or lost reply (replay), dropped after success or a 4xx. On a 2xx it returns the answer's body; a refusal carries the reason, the field and the bound (`limit`) of its first detail. */
+/** One Idempotency-Key per action name: kept after a 5xx or lost reply (replay), dropped after success or a 4xx. On a 2xx it returns the answer's body; a refusal carries the reason, the field and the bound (`limit`) of its first detail; its code is `refusalCode`'s. */
 export async function keyedSend(
   keys: Record<string, string>,
   csrfToken: string,
@@ -40,7 +41,7 @@ export async function keyedSend(
     settleKey(keys, name, res.status);
     if (res.ok) return { ok: true, data };
     const first = data?.error?.details?.[0];
-    return { ok: false, code: data?.error?.code ?? "", reason: first?.reason, field: first?.field, limit: first?.limit };
+    return { ok: false, code: refusalCode(data?.error?.code, first?.reason), reason: first?.reason, field: first?.field, limit: first?.limit };
   } catch {
     return { ok: false, code: "" };
   }

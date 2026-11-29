@@ -252,8 +252,13 @@ export function FilesPanel({
   const firstToolbarBtnRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const skipNextFocusRef = useRef(true);
-  // Zip and unzip keys, kept until answered; a reload forgets them.
+  // Zip and unzip keys, kept until answered; a reload forgets them. The object is never replaced: a request that
+  // is out holds it to settle its key, so a change that went through ends the others in place (endZipKeys).
   const zipKeysRef = useRef<KeptKeys>({});
+  const zipOutRef = useRef(new Set<string>());
+  const endZipKeys = () => {
+    for (const name of Object.keys(zipKeysRef.current)) if (!zipOutRef.current.has(name)) delete zipKeysRef.current[name];
+  };
 
   useEffect(() => {
     const raw = searchParams.get("path") ?? "";
@@ -452,7 +457,7 @@ export function FilesPanel({
     csrfToken: liveCsrf,
     onCsrfToken: setLiveCsrf,
     onFileDone: (dir) => {
-      zipKeysRef.current = {}; // an uploaded file, in any folder, ends the kept zip keys
+      endZipKeys(); // an uploaded file, in any folder, ends the kept zip keys
       if (dir === folderRef.current) {
         refresh();
       }
@@ -561,6 +566,7 @@ export function FilesPanel({
     keys?: KeptKeys,
   ): Promise<{ ok: true; data: T | undefined } | { ok: false; error: string }> {
     const payload = JSON.stringify(body);
+    if (keys) zipOutRef.current.add(subpath);
     try {
       const res = await fetch(`${apiBase}/${subpath}`, {
         method: "POST",
@@ -573,7 +579,7 @@ export function FilesPanel({
       });
       if (keys) settleKey(keys, subpath, res.status);
       // A change that went through ends every kept zip key: a retry would replay work done on the files before it.
-      if (res.ok) zipKeysRef.current = {};
+      if (res.ok) endZipKeys();
       const json = (await res.json().catch(() => null)) as {
         data?: T;
         error?: { code?: string; details?: Array<{ field?: string; reason?: string }> };
@@ -585,6 +591,8 @@ export function FilesPanel({
       return { ok: true, data: json?.data };
     } catch {
       return { ok: false, error: errorMessage(m, "NETWORK_ERROR") };
+    } finally {
+      zipOutRef.current.delete(subpath);
     }
   }
 
@@ -1053,7 +1061,7 @@ export function FilesPanel({
           if (!o) setEditingEntry(null);
         }}
         onSaved={() => {
-          zipKeysRef.current = {}; // a saved file ends the kept zip keys
+          endZipKeys(); // a saved file ends the kept zip keys
           refresh();
         }}
         onDownload={triggerDownload}

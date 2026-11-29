@@ -422,6 +422,10 @@ export const en: Messages = {
       cancel: "Cancel",
       confirm: "Delete application",
       deleting: "Deleting...",
+      restoreSettling: "A restore of this site is still finishing. Try again in a few minutes.",
+      backupRunning: "A backup task of this site is running. Try again when it has finished.",
+      unavailable:
+        "The panel cannot check right now whether a backup task of this site is running, so the site was not deleted. Try again in a few minutes.",
     },
     logs: {
       visits: "Visits",
@@ -3153,6 +3157,7 @@ x-hp-ingress:
       "Your account isn't ready yet. Contact your administrator to finish setting it up.",
     PASSWORD_CHANGE_REQUIRED: "Choose a new password to go on: reload the page.",
     PERMISSION_DENIED: "You don't have permission to do this. Ask your administrator.",
+    csrfStale: "This page is out of date after a new sign-in. Reload it to continue.",
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",
@@ -3262,6 +3267,8 @@ x-hp-ingress:
       createUnknown:
         "The panel got no clear answer and does not know yet whether the application was created. Trying again from this page is safe: the same details are sent again and the application is never created twice. Before installing it again from another page, look at your applications: it may already be there.",
       createSignedOut: "Your session has ended. Sign in again, then open «Your applications», because the application may already be there.",
+      createStaleUnknown:
+        "This page is out of date after a new sign-in, and the panel does not know yet whether the application was created. Reload the page, then look at «Your applications» before installing it again: it may already be there.",
       appsLink: "Your applications",
       openApp: "Open the application",
       domainInvalid: "Write the address name only, for example shop.example.com, without http:// or a path.",
@@ -3692,6 +3699,7 @@ x-hp-ingress:
       noAddress: "—",
       state: { pending: "Pending", active: "Active", removing: "Disconnecting" },
       pendingHint: "A pending connection becomes active by itself once the database and the application are both installed. Reload the page to see the current state.",
+      stillApplying: "This may still be being applied. The list shows what is saved now.",
       disconnect: "Disconnect",
       disconnectTitle: "Disconnect the database?",
       disconnectBody: "{application} will no longer reach {database}. The database's data stays.",
@@ -3730,6 +3738,7 @@ x-hp-ingress:
       not_newer: "This version is not newer than the installed one.",
       unknown_revision: "This release is not available.",
       already_current: "It is already the release in use.",
+      revision_unusable: "This release holds a setting that is no longer allowed, so it can't be restored. Change that setting instead.",
       unknown_ingress: "This address cannot point at that component.",
       redirect_target: "Choose another address of this application as the destination.",
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",

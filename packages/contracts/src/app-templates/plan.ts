@@ -158,9 +158,25 @@ type PlanShape = {
   readonly ingress: readonly { readonly componentKey: string; readonly port: number }[];
 };
 
+/** What reads a plan: the whole rule (a plan that is made, run or sent to the executor), or what only shows a stored one. */
+type PlanReading = "approved" | "stored";
+
+/**
+ * Whether the rule for the text of a plan (an environment value, a literal piece of an environment secret, an argument)
+ * refuses it. The one rule is appStackStoredTextProblem (ADR-0036 section 8.4: a plan stored under an older address rule
+ * stays readable). The stored reading (issue #135) leaves out one thing: the mark of a platform feature (ADR-0041), which
+ * a setting stored before that rule may hold. The mark is the last problem of the order of that rule, so a text that
+ * holds it and any other problem is still refused for the other one.
+ */
+function planTextRefused(text: string, reading: PlanReading): boolean {
+  const problem = appStackStoredTextProblem(text);
+  return problem !== null && !(reading === "stored" && problem === "process_mark");
+}
+
 /** Executor-side re-check of everything the compiler guarantees; each issue path is the offending field. */
-function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
+function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx, reading: PlanReading): void {
   const refuse = (path: Path, message: string) => ctx.addIssue({ code: "custom", path, message });
+  const textRefused = (text: string) => planTextRefused(text, reading);
   const ascending = <T>(items: readonly T[], before: (a: T, b: T) => boolean, pathOf: (index: number) => Path, message: string) => {
     items.forEach((item, index) => {
       if (index > 0 && !before(items[index - 1] as T, item)) refuse(pathOf(index), message);
@@ -200,7 +216,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
     const valueNames = new Set(component.environment.map((entry) => entry.name));
     component.environment.forEach((entry, e) => {
       if (appStackEnvValueNameProblem(entry.name) !== null) refuse(at("environment", e, "name"), "Invalid environment name");
-      if (appStackStoredTextProblem(entry.value) !== null) refuse(at("environment", e, "value"), "Forbidden environment value");
+      if (textRefused(entry.value)) refuse(at("environment", e, "value"), "Forbidden environment value");
     });
     ascending(component.environment, (a, b) => a.name < b.name, (e) => at("environment", e, "name"), "Environment must be sorted by unique name");
     component.secretFiles.forEach((file, f) => {
@@ -226,7 +242,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
           return;
         }
         literalLength += piece.literal.length;
-        if (appStackStoredTextProblem(piece.literal) !== null) refuse(at("secretEnvironment", s, "pieces", p, "literal"), "Forbidden environment value");
+        if (textRefused(piece.literal)) refuse(at("secretEnvironment", s, "pieces", p, "literal"), "Forbidden environment value");
         const previous = entry.pieces[p - 1];
         if (previous !== undefined && "literal" in previous) refuse(at("secretEnvironment", s, "pieces", p), "Adjacent literal pieces must be one piece");
       });
@@ -237,7 +253,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx): void {
     ascending(secretEnvironment, (a, b) => a.name < b.name, (s) => at("secretEnvironment", s, "name"), "Environment secrets must be sorted by unique name");
 
     component.argv?.forEach((item, a) => {
-      if (appStackStoredTextProblem(item) !== null || (a === 0 ? appStackArgvExecutableProblem(item) : appStackArgvItemProblem(item)) !== null) {
+      if (textRefused(item) || (a === 0 ? appStackArgvExecutableProblem(item) : appStackArgvItemProblem(item)) !== null) {
         refuse(at("argv", a), "Forbidden argument");
       }
     });
@@ -316,10 +332,30 @@ export const ApprovedStackPlanV2Schema = z
   })
   .strict();
 
-/** A key of one version in a plan of the other is an unknown key: a v1 plan can never carry a profile. */
-export const ApprovedStackPlanSchema = z
-  .discriminatedUnion("schemaVersion", [ApprovedStackPlanV1Schema, ApprovedStackPlanV2Schema])
-  .superRefine(appStackPlanRefine);
+/** The schema of a plan for a reading, built from one definition: nothing else of the two differs (issue #135). */
+const planSchemaFor = (reading: PlanReading) =>
+  z
+    .discriminatedUnion("schemaVersion", [ApprovedStackPlanV1Schema, ApprovedStackPlanV2Schema])
+    .superRefine((plan, ctx) => appStackPlanRefine(plan, ctx, reading));
+
+/**
+ * A key of one version in a plan of the other is an unknown key: a v1 plan can never carry a profile. The schema of every
+ * plan that is run, sent to the executor or checked by it: the whole rule, the mark of a platform feature included.
+ */
+export const ApprovedStackPlanSchema = planSchemaFor("approved");
+
+/**
+ * The schema that reads a plan already stored, to show it (issue #135, ADR-0041): the same schema as
+ * ApprovedStackPlanSchema, built from the same definition (planSchemaFor), with the same shape and the same type. It
+ * differs in one thing: a value or an argument that holds the mark of a platform feature is not refused. A setting that
+ * held one was stored before the rule that refuses it, and the plan made from it still holds it; the page of that
+ * application, its health and the preview or the deploy that replaces the setting read that plan, and must open instead
+ * of failing as a damaged application. Nothing that runs the application or reaches the executor reads through it: not a
+ * start, a restart, a stop, a deploy's own compile, a way back to that plan, the executor itself, the addresses and the
+ * links. The rule of ADR-0041 (one rule, the mark in no value, argument or secret of a component) stays as it was: it is
+ * applied when a plan is made and again by the executor. A source tree test names the users of this schema.
+ */
+export const StoredStackPlanSchema: typeof ApprovedStackPlanSchema = planSchemaFor("stored");
 export type ApprovedStackPlanV1 = z.infer<typeof ApprovedStackPlanV1Schema>;
 export type ApprovedStackPlanV2 = z.infer<typeof ApprovedStackPlanV2Schema>;
 export type ApprovedStackPlan = z.infer<typeof ApprovedStackPlanSchema>;
