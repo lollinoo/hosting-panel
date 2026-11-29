@@ -159,6 +159,8 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     jobRemovalStatus: 204,
     /** What the creation of the job container of that name answers. */
     createStatus: (_name: string): number => 201,
+    /** The next forced deletes of a job container: an error is a request that fails, a number is the answer. */
+    removalFaults: [] as Array<Error | number>,
     volumes: new Map<string, unknown>([
       [volumeName("data"), volumeView("data")],
       [volumeName("db"), volumeView("db")],
@@ -236,7 +238,11 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
       }
       return empty(docker.jobRemovalStatus);
     }
-    if (method === "DELETE" && p.startsWith("/containers/")) return empty(docker.jobRemovalStatus);
+    if (method === "DELETE" && p.startsWith("/containers/")) {
+      const fault = docker.removalFaults.shift();
+      if (fault instanceof Error) throw fault;
+      return empty(fault ?? docker.jobRemovalStatus);
+    }
     const vol = /^\/volumes\/([^/]+)$/.exec(p);
     if (vol && method === "GET") {
       const view = docker.volumes.get(decodeURIComponent(vol[1]!));
@@ -957,6 +963,22 @@ describe("a restore that tries the second copy of the backup (ADR-0038 K5)", () 
     await expectClean(env);
   });
 
+  it("restores from the second copy when the network of the first destination cannot be set up", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.networkSpy.mockRejectedValueOnce(new Error("the engine refused the network"));
+    await expect(ended(env, { target: S3_TARGET, fallback: { snapshotId: SECOND_SNAPSHOT, target: LOCAL_TARGET } })).resolves.toEqual({
+      jobId: apply,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    // The first source never got as far as a container: only the second one ran.
+    expect(env.created.map(snapshotOf)).toEqual([SECOND_SNAPSHOT, SECOND_SNAPSHOT]);
+    expect(env.networkSpy).toHaveBeenCalledTimes(1);
+    await expectClean(env);
+  });
+
   it("never touches the second copy when the first restores", async () => {
     const env = await setup({ steps: upStep });
     await copied(env, 2);
@@ -1053,6 +1075,24 @@ describe("a restore that tries the second copy of the backup (ADR-0038 K5)", () 
     unknown.docker.createStatus = (name) => (unknown.created.length >= 1 && name.endsWith("_rs_data") ? 500 : 201);
     const notKnown = await ended(unknown, { fallback: second });
     expect(notKnown).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+  });
+
+  it.each<[string, Error | number, number]>([
+    ["the request to the engine fails", new Error("engine socket closed"), 2],
+    ["the engine answers 500", 500, 2],
+    ["the container is already gone", 404, 1],
+  ])("a container the clean-up between the two sources could not remove is removed again at the end: %s", async (_label, fault, removals) => {
+    const env = await setup({ steps: scripted({ _rs_data: [refused(12)] }) });
+    await copied(env, 2);
+    env.docker.removalFaults.push(fault);
+    // The second destination does not answer, so the second source creates no container that the end would remove anyway.
+    env.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await expect(ended(env, { fallback: second })).resolves.toMatchObject({ state: "failed", wroteNothing: true });
+
+    const container = `/containers/id_hp_bk_${apply}_rs_data`;
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+    expect(env.requests.filter((r) => r.method === "DELETE").map((r) => r.path.split("?")[0])).toEqual(Array(removals).fill(container));
+    await expectClean(env);
   });
 
   it("keeps one note and one status for the job, with the mark only when every source tried carries it", async () => {

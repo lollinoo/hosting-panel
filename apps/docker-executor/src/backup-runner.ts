@@ -770,15 +770,21 @@ export class BackupRunner {
     }
   }
 
+  /**
+   * Best effort: nothing it meets stops it. It returns what it could not remove (a request that failed, or an answer
+   * other than "removed" or "already gone"), for a caller that goes on working and cleans up again later.
+   */
   private async cleanupContainersAndSecrets(
     createdRefs: readonly string[],
     stagingVolumeName: string | null,
     secretInstanceIds: string | readonly string[] | null,
-  ): Promise<void> {
+  ): Promise<{ readonly containers: string[]; readonly secretIds: string[] }> {
+    const left: { containers: string[]; secretIds: string[] } = { containers: [], secretIds: [] };
     for (const ref of createdRefs) {
-      await this.deps
+      const answer = await this.deps
         .request("DELETE", `/containers/${encodeURIComponent(ref)}?force=true&v=true`)
-        .catch(() => undefined);
+        .catch(() => null);
+      if (answer === null || (answer.statusCode >= 300 && answer.statusCode !== 404)) left.containers.push(ref);
     }
     if (stagingVolumeName !== null) {
       await this.deps
@@ -792,8 +798,13 @@ export class BackupRunner {
           ? [secretInstanceIds]
           : secretInstanceIds;
     for (const secretId of ids) {
-      await purgeServiceSecrets(this.deps.secretsRootDir, secretId).catch(() => undefined);
+      const purged = await purgeServiceSecrets(this.deps.secretsRootDir, secretId).then(
+        () => true,
+        () => false,
+      );
+      if (!purged) left.secretIds.push(secretId);
     }
+    return left;
   }
 
   /** `test` (any target) and `localInit` (creates the local target first, then tests it like `test`). */
@@ -2792,10 +2803,11 @@ export class BackupRunner {
     const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
       const first = await restoreFrom(ctx, req);
       if (first.state === "succeeded" || first.wroteNothing !== true || req.fallback === undefined) return first;
-      // The containers and secret files of the first source go before the second source reuses their names.
-      await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
-      ctx.createdRefs.length = 0;
-      ctx.secretIds.length = 0;
+      // The containers and secret files of the first source go before the second source reuses their names. What
+      // could not be removed stays on the lists: the clean-up at the end of the job removes it again.
+      const left = await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      ctx.createdRefs.splice(0, ctx.createdRefs.length, ...left.containers);
+      ctx.secretIds.splice(0, ctx.secretIds.length, ...left.secretIds);
       return restoreFrom(ctx, req.fallback);
     };
     // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
