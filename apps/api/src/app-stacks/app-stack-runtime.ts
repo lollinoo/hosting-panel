@@ -547,7 +547,12 @@ export class AppStackRuntime {
           await this.#renew(ctx);
           removed = (await ctx.port!.removeAppStackComponents({ plan, componentKeys: [...cleanup] })).removedComponents;
         } catch (err) {
-          if (isAmbiguousFailure(err)) throw err;
+          if (isAmbiguousFailure(err)) {
+            // The start step attached the new container to its links (`active`) and nothing is known of its removal: the links
+            // go back to `pending` for the observer to read, which `apply` would do only after the close (ADR-0039, #252).
+            await this.#links.unsettle(ctx.ref.stackId);
+            throw err;
+          }
         }
       }
       const health = (observed ? appStackHealthRows(plan, observed, "final") : ctx.lastHealth)?.map((h) =>

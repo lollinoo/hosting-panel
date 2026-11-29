@@ -613,6 +613,7 @@ describe("AppStackRuntime (RT3)", () => {
       const atCall: { providerStackId: string; deployment: string; operation: string; stack: string; removed: boolean }[] = [];
       const links = {
         rollout: vi.fn(async () => undefined),
+        unsettle: vi.fn(async () => undefined),
         apply: vi.fn(async (providerStackId: string) => {
           atCall.push({
             providerStackId,
@@ -653,6 +654,39 @@ describe("AppStackRuntime (RT3)", () => {
       expect([...fake.stack(stackId).components.keys()].sort()).toEqual(["cache", "web"]);
       expect(links.apply).toHaveBeenCalledTimes(1);
       expect(atCall).toEqual([{ providerStackId: stackId, deployment: "failed", operation: "failed", stack: "failed", removed: true }]);
+    });
+
+    it("a clean-up whose removal gets no answer puts the links back to pending, and does not call apply while the operation is open (#252)", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+      fake.failNext("removeAppStackComponents", "ambiguous");
+
+      const err = await run(upgrade, rt);
+
+      // The refusal the customer reads is still the uncertain one, and the operation and the deployment are parked.
+      expect(err).toBeInstanceOf(ControlPlaneError);
+      expect((err as ControlPlaneError).code).toBe("OPERATION_AMBIGUOUS");
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+      // The start step attached the new container to its links; the removal may or may not have taken it away.
+      expect(links.unsettle).toHaveBeenCalledTimes(1);
+      expect(links.unsettle).toHaveBeenCalledWith(stackId);
+      // The applier asks the server, and the operation is still open: it would hold the lease and the lock (ADR-0039).
+      expect(links.apply).not.toHaveBeenCalled();
+    });
+
+    it("a clean-up whose removal the executor refuses for sure does not unsettle the links: apply reads them after the close", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+      fake.failNext("removeAppStackComponents", "definite");
+
+      expectFailure(await run(upgrade, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(links.unsettle).not.toHaveBeenCalled();
+      expect(links.apply).toHaveBeenCalledTimes(1);
     });
 
     it("a first deploy that fails keeps its containers and does not read the links again", async () => {
