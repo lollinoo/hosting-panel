@@ -45,7 +45,7 @@ import {
 import { RESTORE_EXIT_INVALID_OBJECT_NAME, writeRestoreNote, type RestoreNote } from "../src/restore-jobs.js";
 
 // R124: lets a test fail chosen note writes the way a full disk does.
-const noteWrites = vi.hoisted(() => ({ fail: null as ((note: { stage: string }) => boolean) | null }));
+const noteWrites = vi.hoisted(() => ({ fail: null as ((note: { stage: string; state?: string }) => boolean) | null }));
 vi.mock("../src/restore-jobs.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../src/restore-jobs.js")>();
   return {
@@ -1154,6 +1154,113 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     }
     expect(finishes()).toHaveLength(1);
     expect((await readRestoreNote(ctx.restoresDir, jid))?.stage).toBe("switched");
+  });
+
+  it("marks a restore whose finish passed the gate as switched with state succeeded (#243)", async () => {
+    // A note written before the finish says nothing about the gate; one rewritten after an R79 exit says it is off.
+    for (const [idx, exitCode] of [
+      [350, RESTORE_EXIT_FINISH_CLEANUP_FAILED],
+      [351, RESTORE_EXIT_DB_UNREACHABLE],
+      [352, 124],
+    ] as const) {
+      const jid = jobHex(idx);
+      const ctx = await setupRestoreRunner({ harnessOpts: { stages: { rs_finish: { waitExitCode: exitCode } } } });
+      await ctx.runner.run(restoreReq(jid));
+      expect(await waitForSettled(ctx.runner, jid)).toMatchObject({ state: "succeeded", failure: null });
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded" });
+    }
+
+    // The same at the executor's start, when the retry of the finish exits after the gate again.
+    const retry = jobHex(353);
+    const ctxRetry = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    await writeRestoreNote(ctxRetry.restoresDir, {
+      v: 1,
+      jobId: retry,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+    });
+    await ctxRetry.runner.settleRestores();
+    expect(await waitForSettled(ctxRetry.runner, retry)).toMatchObject({ state: "succeeded", failure: null });
+    expect(await readRestoreNote(ctxRetry.restoresDir, retry)).toMatchObject({ stage: "switched", state: "succeeded" });
+
+    // A rewrite that fails changes nothing: the restore succeeded and the note is as the finish left it.
+    const unwritten = jobHex(354);
+    const ctxFull = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    noteWrites.fail = (note) => note.stage === "switched" && note.state === "succeeded";
+    await ctxFull.runner.run(restoreReq(unwritten));
+    expect(await waitForSettled(ctxFull.runner, unwritten)).toMatchObject({ state: "succeeded", failure: null });
+    const left = await readRestoreNote(ctxFull.restoresDir, unwritten);
+    expect(left?.stage).toBe("switched");
+    expect(left?.state).toBeUndefined();
+  });
+
+  it("leaves a restore succeeded when the retry of its clean-up cannot run, and never when the gate may be on (#243)", async () => {
+    const imageGone = async () => {
+      throw new Error("pull failed");
+    };
+    for (const [idx, retryOpts] of [
+      [355, { ensureImage: imageGone }],
+      [356, { harnessOpts: { stages: { rs_finish: { createStatus: 404 } } } }],
+    ] as const) {
+      const jid = jobHex(idx);
+      const first = await setupRestoreRunner({
+        harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+      });
+      await first.runner.run(restoreReq(jid));
+      expect(await waitForSettled(first.runner, jid)).toMatchObject({ state: "succeeded" });
+
+      // The executor restarts: a new runner on the same work dir, and the retry cannot run.
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const second = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null, ...retryOpts });
+      await second.runner.settleRestores();
+      expect(await waitForSettled(second.runner, jid)).toEqual({ jobId: jid, state: "succeeded", failure: null, snapshot: null });
+      expect(await readRestoreNote(second.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded" });
+      expect(await second.runner.run({ action: "settle", jobId: jid })).toMatchObject({ state: "succeeded", failure: null });
+      const logged = errSpy.mock.calls.flat().map(String).join("\n");
+      expect(logged).toContain("restore_cleanup_retry_failed");
+      expect(logged).toContain(jid);
+      expect(logged).not.toContain(GOOD_SNAPSHOT_ID);
+      errSpy.mockRestore();
+
+      // Its record is gone (evicted, or the executor restarted again): settle reads the note and starts nothing.
+      const third = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+      expect(await third.runner.run({ action: "settle", jobId: jid })).toEqual({
+        jobId: jid,
+        state: "succeeded",
+        failure: null,
+        snapshot: null,
+      });
+      expect(third.harness.createdSequence).toEqual([]);
+      expect(await readRestoreNote(third.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded" });
+    }
+
+    // A switched note without state may be written with the gate on: a retry that cannot run is undo_incomplete.
+    const unknownGate = jobHex(357);
+    const ctx = await setupRestoreRunner({ ensureImage: imageGone });
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: unknownGate,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+    });
+    await ctx.runner.settleRestores();
+    expect(await waitForSettled(ctx.runner, unknownGate)).toEqual({
+      jobId: unknownGate,
+      state: "failed",
+      failure: "undo_incomplete",
+      snapshot: null,
+    });
+    expect(await readRestoreNote(ctx.restoresDir, unknownGate)).toMatchObject({
+      stage: "ended",
+      state: "failed",
+      failure: "undo_incomplete",
+    });
   });
 
   it("answers a succeeded restore before it cleans the site's leftovers and frees the site's lane after (#236)", async () => {
