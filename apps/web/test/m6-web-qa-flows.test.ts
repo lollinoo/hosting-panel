@@ -143,6 +143,7 @@ const webStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto => (
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  isDatabase: false,
   revisionNumber: 1,
   installed: null,
   components: [
@@ -168,6 +169,7 @@ const workerStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto =
   status: "unknown",
   // The last operation's outcome is in doubt: the stored status is unknown, and so are its actions.
   outcomeUnknown: true,
+  isDatabase: false,
   allowedActions: ["stack.deploy", "stack.start", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete"],
   templateId: WORKER_APP.id,
   templateName: WORKER_APP.name,

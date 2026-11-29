@@ -14980,7 +14980,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, isDatabase, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -15027,6 +15027,12 @@ components:
                 The outcome of the application's last operation is not known: its stored status is `unknown` (an
                 operation in doubt until recovery settles it, or a stop interrupted by an API restart). `false` when
                 `status` reads `unknown` only because the components could not be read lately
+            isDatabase:
+              type: boolean
+              description: >-
+                The application is a database (its template is of the database category). It is the role the links of
+                the application report (`database`, otherwise `application`), answered with the application itself so
+                that the page names its sections after it even when the links could not be read
             revisionNumber:
               type: integer
               minimum: 1

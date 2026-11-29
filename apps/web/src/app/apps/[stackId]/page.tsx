@@ -123,7 +123,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         <AppStackSettings parameters={s.parameters} m={m} />
         <AppStackSecrets {...ids} secrets={s.secretParameters} />
       </Section>
-      <Section id="links" title={links?.role === "database" ? d.section.connection : d.section.links}>
+      <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} />
       </Section>
       <Section id="domains" title={d.section.domains}>

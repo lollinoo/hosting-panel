@@ -106,6 +106,7 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  isDatabase: false,
   revisionNumber: 3,
   installed: null,
   components: [
@@ -1234,11 +1235,26 @@ describe("databases", () => {
 
   it("the page names the section by what the application is: «Databases» or «Connection»", async () => {
     expect(h2s(await page())).toContain(en.apps.detail.section.links);
-    answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
+    answer({ [UP]: ok({ ...DETAIL, isDatabase: true }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
     const h = await page();
     expect(h2s(h)).toContain(en.apps.detail.section.connection);
     expect(h2s(h)).not.toContain(en.apps.detail.section.links);
     expect(h).toContain(en.apps.links.addressTitle);
+  });
+
+  it("the section is named by what the application is, not by whether its links could be read (#108)", async () => {
+    const without = { [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: fail(500, "INTERNAL_ERROR") };
+    // a database whose connection could not be read still has a «Connection», never «Databases»
+    answer({ [UP]: ok({ ...DETAIL, isDatabase: true }), ...without });
+    const database = await page();
+    expect(h2s(database)).toContain(en.apps.detail.section.connection);
+    expect(h2s(database)).not.toContain(en.apps.detail.section.links);
+    expect(database).toContain(en.apps.detail.sectionError);
+    // and an application is not named after a database because of what its links say
+    answer({ [UP]: ok(DETAIL), ...without });
+    const application = await page();
+    expect(h2s(application)).toContain(en.apps.detail.section.links);
+    expect(h2s(application)).not.toContain(en.apps.detail.section.connection);
   });
 });
 

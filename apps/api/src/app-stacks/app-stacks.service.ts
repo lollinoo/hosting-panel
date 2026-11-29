@@ -114,6 +114,7 @@ import {
 } from "./app-stack-compile.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
+import { isDatabaseCategory } from "./app-stack-links.service.js";
 import { addressRemovingInTheWay, customerIssuesError, mapAppStackError } from "./app-stack-errors.js";
 import { readAppStackComponentLogs } from "./app-stack-logs.js";
 import { shownComponentHealth } from "./app-stack-runtime-policy.js";
@@ -485,6 +486,7 @@ export class AppStacksService {
       allowedActions: appStackAllowedActions(stack.status, holder !== null, may),
       installed,
       platformWork,
+      isDatabase: isDatabaseCategory(template.category),
       upgrade: latest ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
       // The kept values of the offered version are listed only when the route would accept them: its source, checked as today.
       // Only an application that stores a key its installed version lacks pays for the check (the source is at most 64 KiB).

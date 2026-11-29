@@ -150,6 +150,7 @@ const detailInput = (change: Partial<Parameters<typeof appStackDetailDto>[0]> = 
   platformWork: null,
   upgrade: null,
   rollback: null,
+  isDatabase: false,
   now: NOW,
   ...change,
 });
@@ -487,6 +488,16 @@ describe("appStackDetailDto", () => {
       rollback: { revisionId: "srev_2", revisionNumber: 2, templateVersionNumber: 1 },
     });
     expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+  });
+});
+
+describe("issue #108: the detail says whether the application is a database", () => {
+  it("carries what the caller decided, as a boolean the contract requires", () => {
+    for (const isDatabase of [true, false]) {
+      const dto = appStackDetailDto(detailInput({ isDatabase }));
+      expect(dto.isDatabase).toBe(isDatabase);
+      expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+    }
   });
 });
 

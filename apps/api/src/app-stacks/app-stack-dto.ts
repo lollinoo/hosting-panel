@@ -90,6 +90,8 @@ export function appStackDetailDto(input: {
   /** The display spec of the version `upgrade` offers; the private values the application keeps for it are listed (issue #193). */
   upgradeSpec?: AppTemplateSpec | null;
   rollback: { revisionId: string; revisionNumber: number; templateVersionNumber: number } | null;
+  /** Whether its template is a database (`isDatabaseCategory`): the page names its sections after it. */
+  isDatabase: boolean;
   now: Date;
 }): AppStackDetailDto {
   const { stack, spec, desired, now } = input;
@@ -126,6 +128,7 @@ export function appStackDetailDto(input: {
     allowedActions: input.allowedActions,
     // Only an operation whose outcome is in doubt stores `unknown`; a stale reading leaves the stored status as it was.
     outcomeUnknown: stack.status === "unknown",
+    isDatabase: input.isDatabase,
     revisionNumber: desired?.revision.revisionNumber ?? null,
     components: components.map((c) => ({
       key: c.key,

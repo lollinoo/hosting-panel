@@ -222,6 +222,7 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  isDatabase: false,
   revisionNumber: 3,
   components: [
     { key: "web", health: "healthy", healthObservedAt: NOW, dependsOn: ["cache"], ingress: true, cpuMilli: 500, memoryBytes: String(256 * MIB) },
@@ -1090,9 +1091,10 @@ describe("words, not colours", () => {
   it.each(LOCALES)("%s · the stack detail page puts the status in words and keeps a heading per section", async (_l, m) => {
     loc.value = localeOf(m);
     let links = LINKS;
+    let isDatabase = false;
     fetchUpstream.mockImplementation(async (p: string) =>
       ({
-        [UP]: ok(DETAIL),
+        [UP]: ok({ ...DETAIL, isDatabase }),
         [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
         [`${UP}/domains`]: ok(DOMAINS),
         [`${UP}/backups`]: ok(BACKUPS),
@@ -1119,6 +1121,7 @@ describe("words, not colours", () => {
     expect(tagsOf(h).filter((x) => x.name === "time").length).toBeGreaterThanOrEqual(5);
     // on the page of a database the same section is named for what it shows there
     links = DATABASE_LINKS;
+    isDatabase = true;
     const database = html(await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) }), m);
     expectAccessible(database, "detail page of a database");
     expect(inner(database, "h2")).toContain(m.apps.detail.section.connection);

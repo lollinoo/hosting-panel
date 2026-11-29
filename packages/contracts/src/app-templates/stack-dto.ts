@@ -177,6 +177,7 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   // holds the application
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
+  isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
   revisionNumber: z.number().int().positive().nullable(), // desired revision; null for a draft
   // desired plan order; a draft: spec services by key
   components: z.array(

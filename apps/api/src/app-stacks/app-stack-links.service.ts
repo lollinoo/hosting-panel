@@ -47,6 +47,12 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
+/**
+ * Whether an application of this template category is a database. The one place that decides it: the role of its links
+ * (a database lists the applications that use it) and the application detail (`isDatabase`) both ask here.
+ */
+export const isDatabaseCategory = (category: string | undefined): boolean => category === APP_DATABASE_TEMPLATE_CATEGORY;
+
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED = new Set<string>(["deleting", "delete_failed"]);
 
@@ -77,7 +83,7 @@ export class AppStackLinksService {
     const described = await this.#describe(db, stack.organizationId, [stack.id, ...all.flatMap((row) => [row.consumerStackId, row.providerStackId])]);
     const self = described.get(stack.id);
     if (self === undefined) throw appNotFound();
-    const isDatabase = self.category === APP_DATABASE_TEMPLATE_CATEGORY;
+    const isDatabase = isDatabaseCategory(self.category);
     const rows = all.filter((row) => (isDatabase ? row.providerStackId : row.consumerStackId) === stack.id);
 
     const connections = new Map<string, AppStackLinkConnectionDto | null>();
@@ -119,10 +125,10 @@ export class AppStackLinksService {
     const database = await getAppStack(db, { organizationId: stack.organizationId, stackId: input.databaseStackId });
     if (database === null) throw appNotFound();
     const described = await this.#describe(db, stack.organizationId, [stack.id, database.id]);
-    if (described.get(stack.id)?.category === APP_DATABASE_TEMPLATE_CATEGORY) {
+    if (isDatabaseCategory(described.get(stack.id)?.category)) {
       throw refusal("stackId", "database_as_application", "A database cannot be connected to another database.");
     }
-    if (described.get(database.id)?.category !== APP_DATABASE_TEMPLATE_CATEGORY) {
+    if (!isDatabaseCategory(described.get(database.id)?.category)) {
       throw refusal("databaseStackId", "not_a_database", "This application is not a database.");
     }
     if ((await this.#connection(db, database)) === null) {
