@@ -949,9 +949,11 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    there, so the executor counts it as done and logs no `terminal_kill_failed`.
 7. **What is recorded.** `admin.terminal.open` and one `admin.terminal.close` per session, on the application, with the
    component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code.
-   Nothing typed and nothing printed is stored or logged anywhere. The sessions and their audit rows:
+   Nothing typed and nothing printed is stored or logged anywhere. An audit row names its session by `sessionRef`, the
+   first 16 hex characters of the SHA-256 of the session's id, never by the id itself; the first query prints that
+   reference beside each session, so that the rows of one session can be found. The sessions and their audit rows:
    ```bash
-   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, user_id, stack_id, component_key, opened_at, closed_at, close_reason from admin_terminal_sessions where stack_id is not null order by opened_at desc limit 20"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 16) as session_ref, user_id, stack_id, component_key, opened_at, closed_at, close_reason from admin_terminal_sessions where stack_id is not null order by opened_at desc limit 20"
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, actor_id, target_id, details from audit_events where target_type = 'app_stack' and action like 'admin.terminal.%' order by timestamp desc limit 20"
    ```
 8. **After the executor was restarted.** Nothing to do. The open sessions end as `executor_gone`, and at its start the
