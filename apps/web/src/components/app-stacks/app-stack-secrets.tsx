@@ -11,6 +11,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/shared/local-time";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,7 +44,6 @@ export function AppStackSecrets({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const row = secrets.find((s) => s.key === editing);
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 
   if (secrets.length === 0) return null;
 
@@ -99,7 +99,7 @@ export function AppStackSecrets({
               {(s.version !== null || s.setAt) && (
                 <p className="flex flex-wrap gap-x-3 text-muted-foreground">
                   {s.version !== null && <span>{format(m.apps.catalog.version, { n: s.version })}</span>}
-                  {s.setAt && <time dateTime={s.setAt}>{date.format(new Date(s.setAt))}</time>}
+                  {s.setAt && <LocalTime iso={s.setAt} locale={locale} />}
                 </p>
               )}
             </div>

@@ -14,6 +14,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LocalTime, useTimeText } from "@/components/shared/local-time";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -106,13 +107,14 @@ export function AppStackBackups({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // After the state above: the hook order, and so the slots a test presets, stay as they were.
+  const timeText = useTimeText(locale);
 
   if (backups === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;
   // Nothing to list and nothing to offer: one sentence says why.
   if (backups.unavailableReason !== null && backups.backups.length === 0) return <p className={muted}>{t.unavailable[backups.unavailableReason]}</p>;
 
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
-  const when = (iso: string) => <time dateTime={iso}>{date.format(new Date(iso))}</time>;
+  const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
   const offer = { actions, busy: held, status, stale };
   const block = appStackBackupBlock(m, backups, "stack.backup", offer);
   const restoreBlock = appStackBackupBlock(m, backups, "stack.restore", offer);
@@ -184,7 +186,7 @@ export function AppStackBackups({
       </div>
       {goBack && (
         <Alert variant="warning" role="status">
-          <AlertDescription>{format(t.restoreFailedNote, { date: date.format(new Date(goBack.startedAt)) })}</AlertDescription>
+          <AlertDescription>{format(t.restoreFailedNote, { date: timeText(goBack.startedAt) })}</AlertDescription>
         </Alert>
       )}
       {backups.backups.length === 0 ? (
@@ -209,7 +211,7 @@ export function AppStackBackups({
                       className="ml-auto"
                       disabled={restoreBlock !== null}
                       aria-describedby={restoreBlock !== null ? "app-backup-block" : undefined}
-                      aria-label={format(t.restoreNamed, { date: date.format(new Date(b.startedAt)) })}
+                      aria-label={format(t.restoreNamed, { date: timeText(b.startedAt) })}
                       onClick={() => show(b.id)}
                     >
                       {t.restore}
@@ -262,7 +264,7 @@ export function AppStackBackups({
             <form onSubmit={restore} className="space-y-4">
               <DialogHeader>
                 <DialogTitle>{t.restoreTitle}</DialogTitle>
-                <DialogDescription>{format(t.restoreBody, { date: date.format(new Date(source.startedAt)) })}</DialogDescription>
+                <DialogDescription>{format(t.restoreBody, { date: timeText(source.startedAt) })}</DialogDescription>
               </DialogHeader>
               <p className={muted}>{t.restoreFailNote}</p>
               <div className="space-y-2">

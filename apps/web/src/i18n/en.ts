@@ -3540,6 +3540,7 @@ x-hp-ingress:
       notFound: "Component not found.",
       error: "The logs could not be read.",
       busy: "Too many reads in a row: try again shortly.",
+      zone: "Times are shown in {zone}.",
     },
     tasks: {
       intro: "What this application can do on request: run a task now or choose when it runs by itself.",

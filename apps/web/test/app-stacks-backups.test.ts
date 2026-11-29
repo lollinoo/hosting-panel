@@ -123,8 +123,17 @@ const props = (over: Partial<Parameters<typeof AppStackBackups>[0]> = {}): Param
 const decode = (s: string) => s.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 const html = (node: ReactNode, m: Messages = en) =>
   decode(renderToStaticMarkup(createElement(I18nProvider, { locale: m === en ? "en" : "it", messages: m, children: node })));
+/** What the server (and the browser's first render) shows for a time: UTC, with the zone's name (#108). */
 const dateOf = (m: Messages, iso: string) =>
-  new Intl.DateTimeFormat(m === en ? "en" : "it", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+  new Intl.DateTimeFormat(m === en ? "en" : "it", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+    timeZone: "UTC",
+  }).format(new Date(iso));
 
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
 /** Calls the component once with stand-in hooks; `state` presets useState slots by index: 0 creating, 1 restoring, 2 typed, 3 busy, 4 error. */
@@ -139,6 +148,7 @@ function callHooks<P>(C: (p: P) => ReactNode, p: P, m: Messages = en, state: Rec
       return [k in state ? state[k] : v, (x: unknown) => void sets.push([k, x])];
     },
     useRef: (v: unknown) => ({ current: v }),
+    useEffect: () => undefined,
     useContext: () => ctx,
   };
   try {

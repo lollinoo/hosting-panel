@@ -598,6 +598,25 @@ describe("sections", () => {
   });
 });
 
+describe("times on the server (#108)", () => {
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: every time the server renders is in UTC and says so, so the browser's first render reads the same", (locale, m) => {
+    const secrets = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
+    const pages = [
+      html(AppStackHistory({ deployments: DEPLOYMENTS, m, locale }), m),
+      html(AppStackComponents({ components: DETAIL.components, m, locale }), m),
+      html(createElement(AppStackSecrets, secrets), m),
+    ];
+    for (const h of pages) {
+      const times = [...h.matchAll(/<time dateTime="([^"]*)">([^<]*)<\/time>/g)];
+      expect(times.length).toBeGreaterThan(0);
+      for (const [, , text] of times) expect(text).toMatch(/\bUTC\b/);
+    }
+  });
+});
+
 describe("private values", () => {
   const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
 
@@ -824,6 +843,30 @@ describe("logs", () => {
     { at: NOW, stream: "stdout" as const, text: "older line" },
     { at: null, stream: "stderr" as const, text: "<script>alert(1)</script>" },
   ];
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: the lines keep their own time format and the zone's name is said once, not on every line (#108)", (locale, m) => {
+    const dated = [
+      { at: NOW, stream: "stdout" as const, text: "one" },
+      { at: "2026-11-22T10:00:05.000Z", stream: "stdout" as const, text: "two" },
+      { at: "2026-11-22T10:00:09.000Z", stream: "stderr" as const, text: "three" },
+    ];
+    const zone = new Intl.DateTimeFormat(locale, { timeZoneName: "short" })
+      .formatToParts(new Date(NOW))
+      .find((p) => p.type === "timeZoneName")!.value;
+    const h = html(callHooks(AppStackLogs, props, m, { 1: dated }).out, m);
+    const note = format(m.apps.logs.zone, { zone });
+    expect(h.split(note)).toHaveLength(2);
+    // each line is still the short date and the medium time, with no zone name of its own
+    const own = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" }).format(new Date(NOW));
+    expect(h).toContain(`<time dateTime="${NOW}">${own}</time>`);
+    expect(h.split(`${own} ${zone}`)).toHaveLength(1);
+    // no line, or no line with a time: nothing to say about a zone
+    expect(html(callHooks(AppStackLogs, props, m, { 1: [] }).out, m)).not.toContain(note);
+    expect(html(callHooks(AppStackLogs, props, m, { 1: [{ at: null, stream: "stdout" as const, text: "x" }] }).out, m)).not.toContain(note);
+  });
 
   it("loads the chosen component's newest lines first through the logs route", async () => {
     const fetchMock = vi.fn(async () => respond(200, { data: { componentKey: "web", lines } }));

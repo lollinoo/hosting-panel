@@ -3569,6 +3569,7 @@ x-hp-ingress:
       notFound: "Componente non trovato.",
       error: "Impossibile leggere i registri.",
       busy: "Troppe letture ravvicinate: riprova tra poco.",
+      zone: "Gli orari sono nel fuso {zone}.",
     },
     tasks: {
       intro: "Operazioni previste da questa applicazione: puoi eseguirle subito o scegliere quando partono da sole.",

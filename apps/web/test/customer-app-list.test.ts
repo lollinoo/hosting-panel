@@ -101,7 +101,8 @@ describe("the list of both kinds", () => {
     expect(r[0]![3]).toBe("blog.example.test");
     expect(r[1]![3]).toBe("notes.example.test");
     expect(r[2]![3]).toBe(DASH);
-    expect(r[0]![4]).toBe(`<time dateTime="${NOW}">${new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(NOW))}</time>`);
+    // The server cannot know the reader's zone: it prints UTC and says so, and the browser replaces it after mount.
+    expect(r[0]![4]).toBe(`<time dateTime="${NOW}">Nov 22, 2026, 10:00 AM UTC</time>`);
   });
 
   it.each([
