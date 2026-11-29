@@ -6908,9 +6908,11 @@ paths:
       description: >-
         For a database (an application whose template has category `database`): where a connected application
         reaches it, and the applications connected to it. For any other application: the databases it is connected
-        to, and the customer's databases it can still be connected to that the caller may read and update. Nothing
-        here is reserved: the address works only from a connected application, and no password is ever part of a
-        link. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        to, and the customer's databases it can still be connected to that the caller may read and update (those the
+        caller may read, when the caller may not update the application itself, as for a suspended customer: a connect
+        is then refused with its own reason). At most 50 are offered, from the first 500 of the customer's databases
+        by name. Nothing here is reserved: the address works only from a connected application, and no password is
+        ever part of a link. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -6990,9 +6992,11 @@ paths:
       summary: Disconnect an application from a database (app.update on both; audited as app.stack.link.remove)
       description: >-
         `stackId` is either side of the link, and the caller needs `app.update` on both applications: a denial on
-        the other one is a 403 and nothing is marked. The link is listed as `removing` until the database is detached from the
-        private network of the application, then it is gone; nothing is restarted. No Idempotency-Key. Returns 422
-        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+        the other one is a 403 and nothing is marked, except for a link that is already `removing` and a link whose
+        other application is deleted, which are not asked about and answer 200 as before. The link is listed as
+        `removing` until the database is detached from the private network of the application, then it is gone;
+        nothing is restarted. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
+        the capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/AppStackIdParam"

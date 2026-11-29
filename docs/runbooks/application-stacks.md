@@ -829,7 +829,9 @@ approval.
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
-   the link, and the list offers only the databases the person may read and update. A link joins two
+   the link, and the list offers only the databases the person may read and update (the ones they may read, for a
+   person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
+   refused with its reason), at most 50 of the first 500 of the customer's databases by name. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
