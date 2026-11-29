@@ -212,8 +212,8 @@ function logStamp(part: Buffer): [number, string | null] {
 }
 
 /** demuxDockerLogStream (docker-logs.ts), but the frames Docker split a line into are joined as bytes (each part without
- *  its own timestamp) and the whole line is masked before its 2 000-character cut; when the read limit cut the stream,
- *  the lines still waiting for their end are dropped, so no piece of a value comes back (S5-M1). */
+ *  its own timestamp) and the whole line is cleaned and masked before its 2 000-character cut; when the read limit cut
+ *  the stream, the lines still waiting for their end are dropped, so no piece of a value comes back (S5-M1). */
 function maskedLogLines(body: Buffer, values: readonly string[]): ServiceLogLine[] {
   const entries: LogEntry[] = [];
   const open = new Map<ServiceLogLine["stream"], LogEntry>();

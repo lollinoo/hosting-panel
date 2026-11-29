@@ -196,6 +196,50 @@ describe("maskAppStackLogLines", () => {
     expect(maskAppStackLogLines([line("plain text")], [])).toEqual([line("plain text")]);
   });
 
+  describe("cleaning (#229)", () => {
+    const readable = "arabic مرحبا hebrew שלום accents èéü 👨\u200D👩\tcol";
+
+    it("cleans each line first: a value printed with a direction or control character inside is still masked", () => {
+      const value = "Sup3rS3cret-value";
+      const lines = [
+        line("key=Sup3rS3\u202Ecret-value ok"),
+        line("key=Sup3r\u0007S3cret-value ok"),
+        line("key=\u2066Sup3rS3cret-value\u2069 ok"),
+        line("GET /evil\u202Etxt.exe 200\u0007 \u2066x\u2069\tend"),
+        line(readable),
+      ];
+      expect(maskAppStackLogLines(lines, [value])).toEqual([
+        line("key=[REDACTED] ok"),
+        line("key=[REDACTED] ok"),
+        line("key=[REDACTED] ok"),
+        line("GET /eviltxt.exe 200 x\tend"),
+        line(readable),
+      ]);
+    });
+
+    it("masks the cleaned form of a value that itself holds such a character, and its raw form", () => {
+      const lines = [line("a=pass\u202Eword-9981 b"), line("a=password-9981 b"), line("a=pa\u200Essword-9981 b"), line("a=tok\u0007en-77x b"), line("a=token-77x b")];
+      expect(maskAppStackLogLines(lines, ["pass\u202Eword-9981", "tok\u0007en-77x"])).toEqual([
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+      ]);
+    });
+
+    it("masks each line of a multi-line value that holds such a character", () => {
+      const pem = "-----BEGIN TEST KEY-----\nMIIBOg\u202EIBAAJBAKj34\nend";
+      const lines = [line("-----BEGIN TEST KEY-----"), line("key MIIBOgIBAAJBAKj34 read"), line("key MIIBOg\u202EIBAAJBAKj34 read"), line("end")];
+      expect(maskAppStackLogLines(lines, [pem])).toEqual([line("[REDACTED]"), line("key [REDACTED] read"), line("key [REDACTED] read"), line("end")]);
+    });
+
+    it("leaves a line without such a character, and the other fields of a line, as they were", () => {
+      const stamped = { at: "2026-11-22T00:00:00Z", stream: "stderr" as const, text: readable };
+      expect(maskAppStackLogLines([stamped, line("plain text")], ["unrelated-value"])).toEqual([stamped, line("plain text")]);
+    });
+  });
+
   it.each([8_000, 16_000])("masks 2 MiB of %i-character access lines against a crafted value in linear time", (urlLength) => {
     const value = `${"a".repeat(4_000)}b${"a".repeat(4_000)}`;
     const text = `GET /${"a".repeat(urlLength)} HTTP/1.1`;
