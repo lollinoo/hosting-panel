@@ -3,6 +3,9 @@ name: devflow PR checks
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+    # Start only when the PR changes at least one file ('**' matches every path, dotfiles included): the draft PR
+    # that scripts/devflow/start.sh opens holds only an empty commit, and checking it again costs ~30 runner minutes.
+    paths: ['**']
 
 concurrency:
   group: devflow-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'title' || 'code' }}
