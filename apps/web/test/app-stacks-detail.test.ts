@@ -1465,6 +1465,31 @@ describe("databases", () => {
     expect(h).toContain(en.apps.links.addressTitle);
   });
 
+  it("issue #269: the backup section is told about linked databases from the links the page already read, with no other request", async () => {
+    const NOTE = {
+      en: "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
+      it: "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
+    } as const;
+    const read = async (detail: unknown, links: unknown) => {
+      answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: links });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return els(tree).find((e) => e.type === AppStackBackups)!.props.linkedDatabases;
+    };
+    expect(await read(DETAIL, ok(LINKS))).toBe(true);
+    expect(await read(DETAIL, ok({ ...LINKS, links: [] }))).toBe(false);
+    expect(await read(DETAIL, fail(500, "INTERNAL_ERROR"))).toBe(false);
+    expect(await read({ ...DETAIL, isDatabase: true }, ok(DATABASE_LINKS))).toBe(false);
+    for (const [l, m] of [["en", en], ["it", itMsgs]] as const) {
+      loc.value = l;
+      answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok(LINKS) });
+      expect(await page()).toContain(NOTE[l]);
+      answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok({ ...LINKS, links: [] }) });
+      expect(await page(), m.apps.detail.section.backups).not.toContain(NOTE[l]);
+    }
+    // The links were read already for their own section: the page asks nothing more for this.
+    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(reads().filter((p) => p === UP).length);
+  });
+
   it("the private values and the backups are told what the application is, even when its links could not be read (#179, #192)", async () => {
     const read = async (detail: unknown, links: unknown) => {
       answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: links });

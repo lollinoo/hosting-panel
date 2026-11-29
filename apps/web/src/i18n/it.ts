@@ -3447,6 +3447,8 @@ x-hp-ingress:
     },
     backups: {
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
+      linkedDatabases:
+        "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
       // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
       stopNoteDatabase:

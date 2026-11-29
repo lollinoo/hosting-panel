@@ -46,6 +46,7 @@ import {
   AppStackBackups,
   appStackBackupBlock,
   canConfirmRestore,
+  hasLinkedDatabases,
 } from "@/components/app-stacks/app-stack-backups";
 
 const NOW = "2026-11-22T10:00:00.000Z";
@@ -716,5 +717,60 @@ describe("backups of a database (issue #192)", () => {
     expect(en.apps.backups.stopNote).toBe("During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.");
     expect(en.apps.backups.createBody).toContain("its web addresses do not answer");
     expect(itMsgs.apps.backups.stopNote).toBe("Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.");
+  });
+});
+
+describe("backups of an application that uses databases (issue #269)", () => {
+  // A backup holds the application's own volumes only (ADR-0038 K1): a linked database is an application of its own
+  // (ADR-0039), with its own backups, so the section says where that data is saved and restored.
+  const NOTE = {
+    en: "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
+    it: "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
+  } as const;
+  const dialog = (m: Messages, over: Parameters<typeof props>[0] = {}) =>
+    run({ backups: list(GOOD, PARTIAL), ...over }, m, { 1: PARTIAL.id }).markup;
+
+  it.each(locales)("%s: with a linked database the intro and the restore dialog say its data are not in the backups", (l, m) => {
+    const t = m.apps.backups;
+    const intro = run({ linkedDatabases: true }, m).markup;
+    expect(intro).toContain(t.intro);
+    expect(intro).toContain(NOTE[l]);
+    const restore = dialog(m, { linkedDatabases: true });
+    expect(restore).toContain(format(t.restoreBody, { date: dateOf(m, PARTIAL.startedAt) }));
+    expect(restore).toContain(NOTE[l]);
+    // The intro and the restore dialog show it once each: the creation dialog does not repeat it.
+    expect(count(restore, NOTE[l])).toBe(2);
+    expect(count(run({ linkedDatabases: true }, m, { 0: true }).markup, NOTE[l])).toBe(1);
+    expect(t.intro).not.toContain(NOTE[l]);
+  });
+
+  it.each(locales)("%s: with no linked database, the section and the dialog do not say it", (l, m) => {
+    for (const over of [{}, { linkedDatabases: false }]) {
+      expect(run(over, m).markup).not.toContain(NOTE[l]);
+      expect(dialog(m, over)).not.toContain(NOTE[l]);
+    }
+  });
+
+  it.each(locales)("%s: a database application's own page never says it", (l, m) => {
+    const section = run({ database: true, linkedDatabases: true }, m).markup;
+    expect(section).not.toContain(NOTE[l]);
+    expect(dialog(m, { database: true, linkedDatabases: true })).not.toContain(NOTE[l]);
+    expect(run({ database: true }, m).markup).not.toContain(NOTE[l]);
+  });
+
+  it("the key holds the sentence in both languages", () => {
+    expect(en.apps.backups.linkedDatabases).toBe(NOTE.en);
+    expect(itMsgs.apps.backups.linkedDatabases).toBe(NOTE.it);
+  });
+
+  it("the page asks for the sentence only when the links it already read name a database the application uses", () => {
+    const link = { id: "slnk_1", state: "active", createdAt: NOW, databaseStackId: "stk_db1", databaseName: "orders-db", databaseKind: "Database MariaDB", applicationStackId: "stk_a1", applicationName: NAME, connection: null } as const;
+    const links = (role: "application" | "database", n: number) => ({ stackId: "stk_a1", role, connection: null, links: Array.from({ length: n }, () => link), candidates: [], limit: 4 });
+    expect(hasLinkedDatabases(null)).toBe(false);
+    expect(hasLinkedDatabases(links("application", 0))).toBe(false);
+    expect(hasLinkedDatabases(links("application", 1))).toBe(true);
+    expect(hasLinkedDatabases({ ...links("application", 1), links: [{ ...link, state: "removing" }] })).toBe(true);
+    // A database lists the applications that use it: those are not databases it uses.
+    expect(hasLinkedDatabases(links("database", 2))).toBe(false);
   });
 });

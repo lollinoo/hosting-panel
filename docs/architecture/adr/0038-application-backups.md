@@ -24,7 +24,7 @@ I vincoli sono quelli di `HARNESS.md` e di `ADR-0035`:
 
 ### K1 — Che cosa contiene un backup
 
-Un backup contiene tutti i volumi di dati dell'applicazione, in un solo snapshot per copia. Ogni volume è montato in sola lettura in `/data/<volumeKey>` e `restic` salva `/data`. Non contiene immagini, configurazione, indirizzi web o segreti dell'applicazione: quelli stanno nel database del pannello e nel suo backup. La riga del backup ricorda l'elenco dei volumi (`volume_keys`), fissato al momento della richiesta, e la revisione dell'applicazione. Un'applicazione senza volumi di dati non ha nulla da salvare e la richiesta è rifiutata.
+Un backup contiene tutti i volumi di dati dell'applicazione, in un solo snapshot per copia. Ogni volume è montato in sola lettura in `/data/<volumeKey>` e `restic` salva `/data`. Non contiene immagini, configurazione, indirizzi web o segreti dell'applicazione: quelli stanno nel database del pannello e nel suo backup. La riga del backup ricorda l'elenco dei volumi (`volume_keys`), fissato al momento della richiesta, e la revisione dell'applicazione. Un'applicazione senza volumi di dati non ha nulla da salvare e la richiesta è rifiutata. Non contiene i dati dei database che l'applicazione usa tramite un collegamento (`ADR-0039`): un database collegato è un'applicazione a sé, con i suoi volumi e i suoi backup, e si salva e si ripristina dalla sua pagina; la sezione dei backup dell'applicazione lo dice (nel testo introduttivo e nella finestra del ripristino) quando ha almeno un database collegato. Un database che è un componente del modello dell'applicazione ha il suo volume tra quelli dell'applicazione e sta nel backup.
 
 ### K2 — L'applicazione è ferma durante la copia
 

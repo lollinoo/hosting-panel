@@ -3419,6 +3419,9 @@ x-hp-ingress:
     },
     backups: {
       intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
+      // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
+      linkedDatabases:
+        "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
       // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
       stopNoteDatabase:
