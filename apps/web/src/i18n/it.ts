@@ -3671,6 +3671,7 @@ x-hp-ingress:
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
+      limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
         none: "Nessun certificato",

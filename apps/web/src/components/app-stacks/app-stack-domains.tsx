@@ -75,7 +75,12 @@ export function AppStackDomains({
     const sent = await keyedSend(keys.current, csrfToken, name, method, url, body);
     setBusy(false);
     if (!sent.ok) {
-      setError(appStackRefusalText(m, sent.code, sent.reason));
+      // The plan's sentence for this reason speaks of applications and resources: here the limit is of addresses, and fixed.
+      setError(
+        sent.reason === "STACK_QUOTA_EXCEEDED"
+          ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
+          : appStackRefusalText(m, sent.code, sent.reason),
+      );
       return null;
     }
     const answer = (sent.data ?? {}) as { data?: unknown; applies?: unknown };

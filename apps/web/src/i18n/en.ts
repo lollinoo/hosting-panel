@@ -3642,6 +3642,7 @@ x-hp-ingress:
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
       removingHint: "It stays reserved to this application until it stops answering.",
+      limitReached: "An application can have at most {max} web addresses.",
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
         none: "No certificate",

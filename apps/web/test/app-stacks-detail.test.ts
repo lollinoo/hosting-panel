@@ -1187,6 +1187,25 @@ describe("web addresses", () => {
     expect(router.refresh).not.toHaveBeenCalled();
   });
 
+  it("the limit of addresses has its own sentence with the number, not the plan's; the other refusals keep their reason (#222)", async () => {
+    // A stale page still offers the form at 8 addresses: the API refuses the ninth as a fixed limit of the application.
+    const limit = "An application can have at most 8 web addresses.";
+    for (const [refusal, text] of [
+      [{ code: "VALIDATION_ERROR", reason: "STACK_QUOTA_EXCEEDED" }, limit],
+      [{ code: "DOMAIN_CONFLICT" }, en.apps.codes.DOMAIN_CONFLICT],
+      [{ code: "RESOURCE_LOCKED", reason: "deploying" }, format(en.apps.reasons.status, { status: en.apps.status.deploying })],
+    ] as const) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+      const { out, sets } = callHooks(AppStackDomains, props(), en, { 1: "ninth.example.test" });
+      await submit(out);
+      expect(sets, refusal.code).toContainEqual([4, text]);
+    }
+    expect(format(en.apps.domains.limitReached, { max: 8 })).toBe(limit);
+    expect(limit).not.toBe(en.apps.reasons.STACK_QUOTA_EXCEEDED);
+    expect(format(itMsgs.apps.domains.limitReached, { max: 8 })).toBe("Un'applicazione può avere al massimo 8 indirizzi web.");
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
   it("an address being removed reads so, with no button, and leaves its place in the limit (issue #112)", () => {
     const going: AppStackDomainDto = { ...SECOND, id: "sdom_9", hostname: "old.example.test", removing: true };
     const { out } = callHooks(AppStackDomains, props({ initial: [DOMAIN, going] }));
