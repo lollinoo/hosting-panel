@@ -880,8 +880,12 @@ approval.
    (`sudo journalctl -u hp-docker-executor`).
 6. **Deleting.** A database that an application still uses cannot be deleted, and cannot move to a template version
    that is not linkable (more than one component, or no single port): the panel answers `database_in_use`. Disconnect
-   it from every application first. Deleting an application removes its links; the executor detaches the databases
-   from its private network before it removes that network, and the databases keep running.
+   it from every application first. Deleting an application marks its links `removing`: the rows stay, and still
+   count towards the database's limit, until the next pass confirms the detach (about a minute; a delete that failed
+   before the detach leaves them for that pass). A `removing` link of an application being deleted does not hold its
+   database back from a delete, but it does from a move to a version that is not linkable (every row counts there, even
+   that of an application already deleted): try again after the pass. The executor also detaches the databases from the
+   private network before it removes that network, and the databases keep running.
 7. **Never run `docker network connect` or `docker network disconnect` on a stack's container by hand.** The panel
    does not notice: its state stays as it was until the next pass for that database (a link created or removed, a
    start of the database or of one of its applications), which puts the server back to what the rows say.
