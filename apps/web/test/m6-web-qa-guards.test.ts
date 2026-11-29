@@ -214,7 +214,10 @@ function bodyChecked(args: string): boolean {
     } else if (")]}".includes(c)) {
       open.pop();
     } else if (open.length === 1 && open[0]!.char === "{" && open[0]!.argument && !/[\w$.]/.test(args[i - 1] ?? "")) {
-      if (/^body\s*:(?!\s*undefined\b)/.test(args.slice(i))) return true;
+      // `body: undefined`, or `undefined` as a branch of the value (`m === "PATCH" ? check : undefined`), checks nothing
+      // for some method.
+      const value = /^body\s*:([^,}]*)/.exec(args.slice(i))?.[1];
+      if (value !== undefined && !/(?:^|[?:])\s*undefined\b/.test(value)) return true;
     }
   }
   return false;
@@ -337,6 +340,7 @@ describe("M6 web guards: every BFF route that forwards a mutating call checks it
     // No check at all.
     expect(bodyChecked(call("{ timeoutMs: 20_000 }"))).toBe(false);
     expect(bodyChecked(call("{ body: undefined }"))).toBe(false);
+    expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b).success : undefined }'))).toBe(false);
     expect(bodyChecked(call('{ headers: { body: "x" } }'))).toBe(false);
   });
 });
