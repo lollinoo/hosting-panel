@@ -95,7 +95,7 @@ I backup di un'applicazione cancellata non spariscono con lei: restano sulle des
 
 Nessun permesso nuovo. Creare un backup e ripristinare chiedono `app.control`, l'elenco chiede `app.read`: li hanno l'amministratore dell'hosting e il proprietario del cliente. Una visita di assistenza non ha permessi sulle applicazioni e quindi non può fare né l'uno né l'altro.
 
-Un cliente può avviare al massimo sei tra backup e ripristini per applicazione ogni ora; oltre, `QUOTA_EXCEEDED` con l'ora da cui riprovare. Il limite non vale per l'amministratore.
+Un cliente può avviare al massimo sei tra backup e ripristini per applicazione ogni ora; oltre, `QUOTA_EXCEEDED` con l'ora da cui riprovare. Il limite non vale per l'amministratore del server (`infrastructure_admin`), le cui azioni non sono nemmeno contate; un amministratore dell'hosting che agisce sulla route di un cliente è limitato e contato come il cliente, come per i siti (`ADR-0022` E11).
 
 ### K9 — Dati
 
