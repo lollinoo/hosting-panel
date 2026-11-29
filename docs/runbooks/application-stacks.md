@@ -767,7 +767,9 @@ approval.
    destination did not answer the executor's own check, or restic refused its key or found no repository on the first
    volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
    the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
-   disabled or archived, so what lets the other copy be used is that the first one fails to open.
+   disabled or archived, so what lets the other copy be used is that the first one fails to open. When the first
+   destination is down and the other copy is not enough, restore again once the first destination answers again: a new
+   restore reads the first copy again, since a failed restore does not change the status of a copy.
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest
