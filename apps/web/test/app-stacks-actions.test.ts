@@ -1016,6 +1016,28 @@ describe("AppStackDelete", () => {
     expect(button(out, t.confirmWithData)!.props.disabled).toBe(false);
   });
 
+  // #267: the copies of the data in the application's backups outlive the volumes until they expire (ADR-0038 K7), so the
+  // warning about the data being gone for good is followed by a sentence on them, and only when the box is ticked.
+  const BACKUPS_NOTE = {
+    en: "Copies of this application's data in its backups stay on the server's backup storage until they expire, then they are removed; they cannot be restored from the panel.",
+    it: "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup del server fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
+  } as const;
+
+  it.each(locales)("issue #267: with the data box ticked the dialog says its backups keep copies until they expire (%s)", (l, m) => {
+    const { out } = callHooks(AppStackDelete, props(), m, { 0: true, 1: "team-notes", 2: true });
+    const markup = html(out);
+    expect(markup).toContain(m.apps.delete.destroyWarning);
+    expect(markup).toContain(BACKUPS_NOTE[l]);
+    // The warning comes first and the sentence on the backups follows it.
+    expect(markup.indexOf(BACKUPS_NOTE[l])).toBeGreaterThan(markup.indexOf(m.apps.delete.destroyWarning));
+  });
+
+  it.each(locales)("issue #267: with the box unticked the dialog says neither the warning nor the backups sentence (%s)", (l, m) => {
+    const markup = html(callHooks(AppStackDelete, props(), m, { 0: true, 1: "team-notes" }).out);
+    expect(markup).not.toContain(m.apps.delete.destroyWarning);
+    expect(markup).not.toContain(BACKUPS_NOTE[l]);
+  });
+
   it("without stored data there is no data checkbox", () => {
     const markup = html(callHooks(AppStackDelete, props(false), en, { 0: true }).out);
     expect(markup).not.toContain("app-delete-data");

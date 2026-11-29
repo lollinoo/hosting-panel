@@ -3577,6 +3577,8 @@ x-hp-ingress:
       destroyData: "Elimina anche i dati dell'applicazione",
       keepNote: "Se non selezioni questa casella i dati restano conservati.",
       destroyWarning: "I dati saranno eliminati definitivamente e non si potranno recuperare.",
+      destroyBackupsNote:
+        "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup del server fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
       confirm: "Elimina l'applicazione",
       confirmWithData: "Elimina applicazione e dati",
       deleting: "Eliminazione…",

@@ -3548,6 +3548,8 @@ x-hp-ingress:
       destroyData: "Also delete the application's data",
       keepNote: "If you leave this box unticked the data is kept.",
       destroyWarning: "The data will be deleted for good and cannot be recovered.",
+      destroyBackupsNote:
+        "Copies of this application's data in its backups stay on the server's backup storage until they expire, then they are removed; they cannot be restored from the panel.",
       confirm: "Delete the application",
       confirmWithData: "Delete application and data",
       deleting: "Deleting…",
