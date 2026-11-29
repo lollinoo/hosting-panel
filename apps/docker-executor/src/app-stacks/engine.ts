@@ -663,6 +663,8 @@ export class AppStackEngine implements StackExecutorPort {
         published: routes.length > 0,
         hostnames: [...new Set(routes.flatMap((route) => route.hosts.map((host) => host.hostname)))].sort(),
       },
+      // What is read may be half done: the recovery of an operation waits instead of judging it. Taking no lock.
+      changing: this.busy.has(req.stackId) || this.linking.has(req.stackId),
     };
   }
 

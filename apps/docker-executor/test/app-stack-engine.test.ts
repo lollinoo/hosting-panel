@@ -1766,6 +1766,27 @@ describe("busy lock", () => {
     await expect(h.engine.prepareAppStack({ plan })).resolves.toBeDefined();
   });
 
+  it("a status read says the stack is being changed while a change holds it, and not before or after (issue #97)", async () => {
+    const h = await setup();
+    await deployed(h);
+    const plan = appStackTestPlan();
+    await expect(h.engine.getAppStackStatus(REF)).resolves.toMatchObject({ changing: false });
+    const held = h.fake.hold(/^GET \/networks\/hp_appnet_/);
+    const change = h.engine.prepareAppStack({ plan });
+    const during = await h.engine.getAppStackStatus(REF);
+    expect(during.changing).toBe(true);
+    expect(AppStackStatusIpcResultSchema.parse(during)).toEqual(during);
+    // The read took no lock and changed nothing it reports, and the Engine's own ids stay out of the answer.
+    expect(h.engine.isChanging(ID)).toBe(true);
+    for (const container of h.fake.containers.values()) expect(JSON.stringify(during)).not.toContain(container.Id);
+    held.release();
+    await change;
+    const after = await h.engine.getAppStackStatus(REF);
+    expect(after.changing).toBe(false);
+    expect(h.engine.isChanging(ID)).toBe(false);
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toBeDefined();
+  });
+
   it("is released after a failure", async () => {
     const h = await setup();
     h.fake.failNext(/^GET \/networks/, 500);
