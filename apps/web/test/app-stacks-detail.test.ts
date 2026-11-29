@@ -109,6 +109,7 @@ const DETAIL: AppStackDetailDto = {
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
   isDatabase: false,
+  can: { update: true, control: true },
   revisionNumber: 3,
   installed: null,
   components: [
@@ -660,7 +661,7 @@ describe("times on the server (#108)", () => {
     ["en", en],
     ["it", itMsgs],
   ] as const)("%s: every time the server renders is in UTC and says so, so the browser's first render reads the same", (locale, m) => {
-    const secrets = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
+    const secrets = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters, canUpdate: true };
     const pages = [
       html(AppStackHistory({ deployments: DEPLOYMENTS, m, locale }), m),
       html(AppStackComponents({ components: DETAIL.components, m, locale }), m),
@@ -675,7 +676,7 @@ describe("times on the server (#108)", () => {
 });
 
 describe("private values", () => {
-  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
+  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters, canUpdate: true };
 
   it("rows say set or not set, offer Replace or Set, and never render a value", () => {
     const h = html(createElement(AppStackSecrets, props));
@@ -686,6 +687,21 @@ describe("private values", () => {
     expect(h).toContain(`<time dateTime="${NOW}">`);
     expect(h).not.toContain(PLANTED);
     expect(h).not.toMatch(/type="password"/);
+  });
+
+  it("a caller who may not update the application reads which values are set and has no button, field or form to change one (#217)", () => {
+    // The replace dialog is open in the state given: a caller without the right must not get it either.
+    const read = callHooks(AppStackSecrets, { ...props, canUpdate: false }, en, { 0: "ADMIN_PASSWORD" }).out;
+    expect(els(read).filter((e) => e.type === Button)).toHaveLength(0);
+    expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
+    expect(byId(read, "app-secret-value")).toBeUndefined();
+    const h = html(read);
+    for (const t of [en.apps.secrets.title, en.apps.secrets.set, en.apps.secrets.unset, en.apps.secrets.required, "Admin password", `<time dateTime="${NOW}">`]) expect(h).toContain(t);
+    for (const t of [en.apps.secrets.replace, "aria-label"]) expect(h).not.toContain(t);
+    // The right to update brings them back, one per row.
+    const allowed = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" }).out;
+    expect(els(allowed).filter((e) => e.type === Button).length).toBeGreaterThan(DETAIL.secretParameters.length);
+    expect(byId(allowed, "app-secret-value")).toBeDefined();
   });
 
   it.each([
@@ -1088,9 +1104,28 @@ describe("web addresses", () => {
     ingress: INGRESS,
     pathTargets: INGRESS,
     pending: false,
+    canUpdate: true,
     ...over,
   });
   const SECOND: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", componentKey: "admin", port: 9000, status: "pending", certificateStatus: "requested", certificateExpiresAt: null };
+
+  it("a caller who may not update the application reads its addresses and has no way to add, change or remove one (#217)", () => {
+    // The options and the removal are open in the state given: a caller without the right must not get them either.
+    const read = callHooks(AppStackDomains, props({ canUpdate: false, initial: [DOMAIN, SECOND] }), en, { 5: "sdom_1", 6: "sdom_2" }).out;
+    expect(els(read).filter((e) => e.type === Button)).toHaveLength(0);
+    expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
+    expect(els(read).find((e) => e.type === AppStackDomainOptions)).toBeUndefined();
+    expect(byId(read, "app-domain-hostname")).toBeUndefined();
+    const h = html(read);
+    for (const t of ["notes.example.test", "notes2.example.test", en.apps.domains.status.active, en.apps.domains.hint]) expect(h).toContain(t);
+    for (const t of [en.apps.domains.add, en.apps.domains.remove, en.apps.domains.options.open, en.apps.domains.removeTitle]) expect(h).not.toContain(t);
+    // The right to update brings them back.
+    const allowed = callHooks(AppStackDomains, props({ initial: [DOMAIN, SECOND] }), en, { 6: "sdom_2" }).out;
+    // One per address; the destructive one is the confirmation inside the dialog.
+    expect(buttons(allowed, en.apps.domains.remove).filter((b) => b.props.variant !== "destructive")).toHaveLength(2);
+    expect(byId(allowed, "app-domain-hostname")).toBeDefined();
+    expect(els(allowed).find((e) => e.type === AppStackDomainOptions)).toBeDefined();
+  });
 
   it("rows show the address, its target, its status and certificate in words; the add form has its labels and hint", () => {
     const h = html(callHooks(AppStackDomains, props()).out);
@@ -1182,7 +1217,7 @@ describe("web addresses", () => {
 });
 
 describe("databases", () => {
-  const props = (over: Record<string, unknown> = {}) => ({ orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS, ...over });
+  const props = (over: Record<string, unknown> = {}) => ({ orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS, canUpdate: true, ...over });
   // The button of a row; the destructive one is the confirmation inside the dialog.
   const rowButtons = (tree: unknown) => buttons(tree, en.apps.links.disconnect).filter((b) => b.props.variant !== "destructive");
   const quota = format(en.apps.links.limitReached, { databases: 4, applications: 8 });
@@ -1201,6 +1236,36 @@ describe("databases", () => {
       expect(h).not.toContain(absent);
     }
     expect(h).not.toMatch(/hp_app|hp_appnet|sha256|password/i);
+  });
+
+  it("a caller who may not update the application reads its databases and has no way to connect or disconnect one (#217)", () => {
+    // The disconnect dialog is open in the state given: a caller without the right must not get it either.
+    for (const [side, over] of [
+      ["an application", {}],
+      ["a database", { stackId: "stk_db1", initial: DATABASE_LINKS }],
+    ] as const) {
+      const read = callHooks(AppStackLinks, props({ ...over, canUpdate: false }), en, { 4: "slnk_1" }).out;
+      expect(els(read).filter((e) => e.type === Button), side).toHaveLength(0);
+      expect(els(read).filter((e) => e.type === "form"), side).toHaveLength(0);
+      expect(byId(read, "app-link-database"), side).toBeUndefined();
+      const h = html(read);
+      for (const t of ["stk-db1-0123456789abcdef0123456789", "3306", en.apps.links.state.active]) expect(h, side).toContain(t);
+      for (const t of [en.apps.links.disconnect, en.apps.links.disconnectTitle, en.apps.links.connect, en.apps.links.choose]) expect(h, side).not.toContain(t);
+    }
+    // What the application reads stays: the databases it uses, where each is reached, and the hint of how.
+    const app = html(callHooks(AppStackLinks, props({ canUpdate: false })).out);
+    for (const t of ["orders-db", "Database MariaDB", en.apps.links.connectHint]) expect(app).toContain(t);
+    expect(app).not.toContain(format(en.apps.links.candidate, { name: "cache", kind: "Archivio Valkey" }));
+    // Nothing to connect to is not told either: it explains a form this caller does not have, and links to the catalog.
+    const alone = html(callHooks(AppStackLinks, props({ canUpdate: false, initial: { ...LINKS, candidates: [] } })).out);
+    expect(alone).not.toContain(en.apps.links.noCandidates);
+    const full = html(callHooks(AppStackLinks, props({ canUpdate: false, initial: { ...LINKS, links: [1, 2, 3, 4].map((n) => ({ ...LINK, id: `slnk_${n}`, databaseStackId: `stk_db${n}` })) } })).out);
+    expect(full).not.toContain(en.apps.links.limit.replace("{n}", "4"));
+    // The right to update brings the buttons and the form back.
+    const allowed = callHooks(AppStackLinks, props(), en, { 4: "slnk_1" }).out;
+    expect(buttons(allowed, en.apps.links.disconnect)).toHaveLength(2);
+    expect(buttons(allowed, en.apps.links.connect)).toHaveLength(1);
+    expect(byId(allowed, "app-link-database")).toBeDefined();
   });
 
   it("a database shows where it is reached and the applications that use it, and has no connect form", () => {
@@ -1439,6 +1504,7 @@ describe("address options (ADR-0037)", () => {
     ingress: INGRESS,
     pathTargets: INGRESS,
     pending: false,
+    canUpdate: true,
     ...over,
   });
   const dialogProps = (over: Record<string, unknown> = {}) => ({
@@ -1853,7 +1919,7 @@ describe("scheduled tasks", () => {
       outputTruncated: false,
     },
   ];
-  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS, run: { allowed: true, reason: null } as AppStackTasksDto["run"] };
+  const props = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: TASKS, run: { allowed: true, reason: null } as AppStackTasksDto["run"], canControl: true };
   const local = (hour: number, locale: string) => {
     const d = new Date();
     d.setUTCHours(hour, 0, 0, 0);
@@ -1870,6 +1936,24 @@ describe("scheduled tasks", () => {
     expect(h).toContain(en.apps.tasks.runNow);
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: [], run: { allowed: true, reason: null } }) });
     expect(h2s(await page())).not.toContain(s.tasks);
+  });
+
+  it("the page tells each panel what the caller may do, from the detail: update for the values, the databases and the addresses, control for the tasks (#217)", async () => {
+    const read = async (can: { update: boolean; control: boolean }) => {
+      answer({ [UP]: ok({ ...DETAIL, can }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/tasks`]: ok({ tasks: TASKS, run: { allowed: true, reason: null } }) });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      const of = (type: unknown) => els(tree).find((e) => e.type === type)!.props;
+      return {
+        tasks: of(AppStackTasks).canControl,
+        secrets: of(AppStackSecrets).canUpdate,
+        links: of(AppStackLinks).canUpdate,
+        domains: of(AppStackDomains).canUpdate,
+      };
+    };
+    expect(await read({ update: true, control: true })).toEqual({ tasks: true, secrets: true, links: true, domains: true });
+    expect(await read({ update: true, control: false })).toEqual({ tasks: false, secrets: true, links: true, domains: true });
+    expect(await read({ update: false, control: true })).toEqual({ tasks: true, secrets: false, links: false, domains: false });
+    expect(await read({ update: false, control: false })).toEqual({ tasks: false, secrets: false, links: false, domains: false });
   });
 
   it.each([
@@ -1952,6 +2036,29 @@ describe("scheduled tasks", () => {
     expect(buttons(callHooks(AppStackTasks, props).out, en.apps.tasks.runNow)).toHaveLength(2);
     // The component the task belongs to is not named to the customer.
     expect(h).not.toMatch(/cache|exit|srun_/);
+  });
+
+  it("a caller who may not control the application reads its tasks and has no button or form to run or schedule one (#217)", () => {
+    // The schedule form is open in the state given, and the run is off for a reason: a caller without the right gets neither.
+    const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
+    const read = callHooks(AppStackTasks, { ...props, canControl: false, run: { allowed: false, reason: "busy" as const } }, en, editing).out;
+    expect(buttons(read, en.apps.tasks.runNow)).toHaveLength(0);
+    expect(buttons(read, en.apps.tasks.schedule.change)).toHaveLength(0);
+    expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
+    expect(byId(read, "app-task-save-frequency")).toBeUndefined();
+    const h = html(read);
+    expect(h).not.toContain(en.apps.tasks.runOff.busy);
+    // What it shows to read stays: the tasks, their schedule, the next and the last run, and the list of runs.
+    expect(h).toMatch(/<h3[^>]*>Save now<\/h3>/);
+    expect(h).toContain(appStackTaskScheduleText(en, TASKS[0]!.schedule, "en"));
+    expect(h).toContain(en.apps.tasks.next.split("{date}")[0]!);
+    expect(h).toContain(en.apps.tasks.status.failed);
+    expect(buttons(read, en.apps.tasks.runs.show)).toHaveLength(2);
+    // The right to control brings them back.
+    const allowed = callHooks(AppStackTasks, props, en, editing).out;
+    expect(buttons(allowed, en.apps.tasks.runNow)).toHaveLength(2);
+    expect(buttons(allowed, en.apps.tasks.schedule.change)).toHaveLength(2);
+    expect(byId(allowed, "app-task-save-frequency")).toBeDefined();
   });
 
   it("«Run now» is off, with the reason the run route would give, when a run cannot be asked now (issue #156)", async () => {

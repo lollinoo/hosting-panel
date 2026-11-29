@@ -30,6 +30,7 @@ export function AppStackDomains({
   ingress,
   pathTargets,
   pending,
+  canUpdate,
 }: {
   orgId: string;
   stackId: string;
@@ -38,6 +39,8 @@ export function AppStackDomains({
   ingress: AppStackDetailDto["ingress"];
   pathTargets: AppStackDetailDto["pathTargets"];
   pending: boolean;
+  /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and no address is added, changed or removed. */
+  canUpdate: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.domains;
@@ -149,7 +152,7 @@ export function AppStackDomains({
                   </div>
                 )}
               </div>
-              {!d.removing && (
+              {canUpdate && !d.removing && (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -170,7 +173,7 @@ export function AppStackDomains({
           ))}
         </ul>
       )}
-      {ingress.length > 0 && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
+      {canUpdate && ingress.length > 0 && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
         <form onSubmit={add} className="flex flex-wrap items-end gap-2">
           <div className="min-w-64 flex-1 space-y-1">
             <Label htmlFor="app-domain-hostname">{m.apps.list.col.address}</Label>
@@ -219,7 +222,7 @@ export function AppStackDomains({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {edited && (
+      {canUpdate && edited && (
         <AppStackDomainOptions
           key={edited.id}
           domain={edited}
@@ -231,22 +234,24 @@ export function AppStackDomains({
           onClose={() => setEditing(null)}
         />
       )}
-      <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t.removeTitle}</DialogTitle>
-            <DialogDescription>{format(t.removeBody, { hostname: confirming?.hostname ?? "" })}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
-              {m.apps.actions.cancel}
-            </Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => confirming && remove(confirming.id)}>
-              {t.remove}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {canUpdate && (
+        <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t.removeTitle}</DialogTitle>
+              <DialogDescription>{format(t.removeBody, { hostname: confirming?.hostname ?? "" })}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
+                {m.apps.actions.cancel}
+              </Button>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => confirming && remove(confirming.id)}>
+                {t.remove}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

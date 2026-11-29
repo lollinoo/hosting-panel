@@ -223,6 +223,7 @@ const DETAIL: AppStackDetailDto = {
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
   isDatabase: false,
+  can: { update: true, control: true },
   revisionNumber: 3,
   components: [
     { key: "web", health: "healthy", healthObservedAt: NOW, dependsOn: ["cache"], ingress: true, cpuMilli: 500, memoryBytes: String(256 * MIB) },
@@ -475,8 +476,8 @@ const wizard = (m: Messages, state: Record<number, unknown>, entry: CustomerAppT
 /** A create sent whose answer never came. */
 const SENT_CREATE = { templateVersionId: "atv_notes_2", name: "my-notes", parameters: [], domains: [], deploy: false };
 const deleteProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", stackName: "team-notes", hasData: true };
-const secretsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
-const domainsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: DOMAINS, ingress: DETAIL.ingress, pathTargets: DETAIL.pathTargets, pending: false };
+const secretsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters, canUpdate: true };
+const domainsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: DOMAINS, ingress: DETAIL.ingress, pathTargets: DETAIL.pathTargets, pending: false, canUpdate: true };
 const optionsProps = { domain: DOMAIN, rows: DOMAINS, ingress: DETAIL.ingress, busy: false, error: null as string | null, onSave: async () => undefined, onClose: () => undefined };
 const LINK: AppStackLinkDto = {
   id: "slnk_1",
@@ -498,7 +499,7 @@ const LINKS: AppStackLinksDto = {
   limit: 4,
 };
 const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8 };
-const linksProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS as AppStackLinksDto | null };
+const linksProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS as AppStackLinksDto | null, canUpdate: true };
 const backupsProps = {
   orgId: ORG,
   stackId: "stk_a1",

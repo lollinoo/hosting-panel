@@ -54,11 +54,14 @@ export function AppStackLinks({
   stackId,
   csrfToken,
   initial,
+  canUpdate,
 }: {
   orgId: string;
   stackId: string;
   csrfToken: string;
   initial: AppStackLinksDto | null;
+  /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and nothing is connected or disconnected. */
+  canUpdate: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.links;
@@ -138,7 +141,7 @@ export function AppStackLinks({
             )}
             <Badge variant={tone(l.state)}>{t.state[l.state]}</Badge>
           </div>
-          {l.state !== "removing" && (
+          {canUpdate && l.state !== "removing" && (
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(l.id)}>
               {t.disconnect}
             </Button>
@@ -172,7 +175,7 @@ export function AppStackLinks({
       ) : (
         <>
           {links.length === 0 ? <p className="text-sm text-muted-foreground">{t.none}</p> : rows}
-          {links.length >= data.limit ? (
+          {!canUpdate ? null : links.length >= data.limit ? (
             <p className="text-sm text-muted-foreground">{format(t.limit, { n: data.limit })}</p>
           ) : candidates.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -216,24 +219,26 @@ export function AppStackLinks({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t.disconnectTitle}</DialogTitle>
-            <DialogDescription>
-              {format(t.disconnectBody, { application: confirming?.applicationName ?? "", database: confirming?.databaseName ?? "" })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
-              {m.apps.actions.cancel}
-            </Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => confirming && disconnect(confirming.id)}>
-              {t.disconnect}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {canUpdate && (
+        <Dialog open={confirming !== undefined} onOpenChange={(o) => !o && !busy && setRemoving(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t.disconnectTitle}</DialogTitle>
+              <DialogDescription>
+                {format(t.disconnectBody, { application: confirming?.applicationName ?? "", database: confirming?.databaseName ?? "" })}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
+                {m.apps.actions.cancel}
+              </Button>
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => confirming && disconnect(confirming.id)}>
+                {t.disconnect}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

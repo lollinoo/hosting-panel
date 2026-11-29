@@ -125,20 +125,20 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       </Section>
       {tasks !== null && tasks.tasks.length > 0 && (
         <Section id="tasks" title={d.section.tasks}>
-          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} />
+          <AppStackTasks {...ids} initial={tasks.tasks} run={tasks.run} canControl={s.can.control} />
         </Section>
       )}
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
         {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
             would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
-        <AppStackSecrets {...ids} secrets={s.secretParameters} database={s.isDatabase && s.status !== "draft"} />
+        <AppStackSecrets {...ids} secrets={s.secretParameters} canUpdate={s.can.update} database={s.isDatabase && s.status !== "draft"} />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
-        <AppStackLinks {...ids} initial={links} />
+        <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
       </Section>
       <Section id="domains" title={d.section.domains}>
-        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} />
+        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} canUpdate={s.can.update} />
       </Section>
       <Section id="data" title={d.section.data}>
         <AppStackData volumes={s.volumes} m={m} />

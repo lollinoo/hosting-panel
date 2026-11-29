@@ -26,12 +26,15 @@ export function AppStackSecrets({
   stackId,
   csrfToken,
   secrets,
+  canUpdate,
   database = false,
 }: {
   orgId: string;
   stackId: string;
   csrfToken: string;
   secrets: AppStackDetailDto["secretParameters"];
+  /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and no value can be replaced. */
+  canUpdate: boolean;
   /** The application is a database (`isDatabase` of its detail): it keeps the password it was created with, whatever is stored here. */
   database?: boolean;
 }) {
@@ -106,9 +109,11 @@ export function AppStackSecrets({
                 </p>
               )}
             </div>
-            <Button type="button" variant="outline" size="sm" aria-label={format(t.replaceNamed, { label: s.label })} onClick={() => open(s.key)}>
-              {s.isSet ? t.replace : t.setNow}
-            </Button>
+            {canUpdate && (
+              <Button type="button" variant="outline" size="sm" aria-label={format(t.replaceNamed, { label: s.label })} onClick={() => open(s.key)}>
+                {s.isSet ? t.replace : t.setNow}
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -117,57 +122,59 @@ export function AppStackSecrets({
           {notice}
         </p>
       )}
-      <Dialog open={row !== undefined} onOpenChange={(o) => !o && !busy && setEditing(null)}>
-        <DialogContent>
-          {row && (
-            <form onSubmit={submit} className="space-y-4">
-              <DialogHeader>
-                <DialogTitle>{format(t.replaceNamed, { label: row.label })}</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-2">
-                <Label htmlFor="app-secret-value">{format(t.newValue, { label: row.label })}</Label>
-                <Input
-                  id="app-secret-value"
-                  ref={inputRef}
-                  type="password"
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  maxLength={SetAppStackSecretInputSchema.shape.value.maxLength ?? undefined}
-                  readOnly={busy}
-                  aria-describedby={database ? "app-secret-value-note app-secret-database-note" : "app-secret-value-note"}
-                  aria-invalid={fieldError !== null || undefined}
-                />
-                <p id="app-secret-value-note" className="text-sm text-muted-foreground">
-                  {t.writeOnly}
-                </p>
-                {database && (
-                  <p id="app-secret-database-note" className="text-sm text-muted-foreground">
-                    {t.databaseNote}
+      {canUpdate && (
+        <Dialog open={row !== undefined} onOpenChange={(o) => !o && !busy && setEditing(null)}>
+          <DialogContent>
+            {row && (
+              <form onSubmit={submit} className="space-y-4">
+                <DialogHeader>
+                  <DialogTitle>{format(t.replaceNamed, { label: row.label })}</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-2">
+                  <Label htmlFor="app-secret-value">{format(t.newValue, { label: row.label })}</Label>
+                  <Input
+                    id="app-secret-value"
+                    ref={inputRef}
+                    type="password"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    maxLength={SetAppStackSecretInputSchema.shape.value.maxLength ?? undefined}
+                    readOnly={busy}
+                    aria-describedby={database ? "app-secret-value-note app-secret-database-note" : "app-secret-value-note"}
+                    aria-invalid={fieldError !== null || undefined}
+                  />
+                  <p id="app-secret-value-note" className="text-sm text-muted-foreground">
+                    {t.writeOnly}
                   </p>
+                  {database && (
+                    <p id="app-secret-database-note" className="text-sm text-muted-foreground">
+                      {t.databaseNote}
+                    </p>
+                  )}
+                  {fieldError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {fieldError}
+                    </p>
+                  )}
+                </div>
+                {error && (
+                  <Alert variant="destructive" role="alert">
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
                 )}
-                {fieldError && (
-                  <p role="alert" className="text-sm text-destructive">
-                    {fieldError}
-                  </p>
-                )}
-              </div>
-              {error && (
-                <Alert variant="destructive" role="alert">
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              )}
-              <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
-                  {m.apps.actions.cancel}
-                </Button>
-                <Button type="submit" disabled={busy}>
-                  {busy ? t.saving : t.save}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+                <DialogFooter>
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => setEditing(null)}>
+                    {m.apps.actions.cancel}
+                  </Button>
+                  <Button type="submit" disabled={busy}>
+                    {busy ? t.saving : t.save}
+                  </Button>
+                </DialogFooter>
+              </form>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
