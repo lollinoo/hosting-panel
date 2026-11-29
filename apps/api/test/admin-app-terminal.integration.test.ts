@@ -308,7 +308,9 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
   it("shows neither direction nor control characters in a log line, to the administrator or to the customer, and still masks a token that holds one", async () => {
     const at = "2026-11-23T10:00:00.000Z";
     const readable = "arabic مرحبا hebrew שלום accents èéü 👨\u200D👩\tcol";
-    sim.appStacks.setAppStackComponentLogs(cacheId, "web", [
+    // The raw lines go to the API as they are: the simulator would clean them first, as the executor does, and the
+    // assertions would then pass without the API's own cleaning.
+    vi.spyOn(sim, "getAppStackComponentLogs").mockResolvedValue([
       { at, stream: "stdout", text: "GET /evil\u202Etxt.exe 200\u0007 \u2066hidden\u2069\u001b[31m\tend" },
       { at, stream: "stdout", text: readable },
       { at, stream: "stderr", text: "upstream sent Authorization: Bearer abc.DEF\u202E-123_sentinel" },
