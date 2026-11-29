@@ -6,6 +6,7 @@ import {
   APP_STACK_SECRET_DIR,
   APP_STACK_SECRET_MIN_LENGTH,
   appStackDisplayText,
+  appStackDisplayValue,
   appStackSecretFilePath,
 } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "@hosting-panel/executor-contracts";
@@ -221,7 +222,7 @@ export function appStackLogMaskValues(
   }
   // maskAppStackLogLines skips a shorter value, which the lines would then show as it is: a line is cleaned first, so the
   // cleaned form of a value counts too.
-  if (values.some((value) => appStackCleanLogValue(value).length < APP_STACK_LOG_MASK_MIN_LENGTH)) throw unmaskable();
+  if (values.some((value) => appStackDisplayValue(value).length < APP_STACK_LOG_MASK_MIN_LENGTH)) throw unmaskable();
   return values;
 }
 
@@ -275,14 +276,6 @@ function buildAutomaton(needles: readonly string[]): Automaton {
   return automaton;
 }
 
-/** A value as a cleaned line shows it: each of its lines cleaned as the log lines are, its line breaks as they were. */
-function appStackCleanLogValue(value: string): string {
-  return value
-    .split(/(\r?\n)/)
-    .map((part, index) => (index % 2 === 0 ? appStackDisplayText(part) : part))
-    .join("");
-}
-
 /** A value as written, and as a URL (percent-encoded) or a form (a space as +) writes it, when that differs. */
 function appStackLogValueForms(value: string): string[] {
   let encoded: string;
@@ -307,7 +300,7 @@ export function maskAppStackLogLines(lines: readonly ServiceLogLine[], values: r
   const needles = [
     ...new Set(
       values
-        .flatMap((value) => [value, appStackCleanLogValue(value)])
+        .flatMap((value) => [value, appStackDisplayValue(value)])
         .flatMap(appStackLogValueForms)
         .flatMap((value) => [value, ...value.split(/\r?\n/)]),
     ),

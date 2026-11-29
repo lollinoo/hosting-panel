@@ -425,6 +425,36 @@ describe("app API input schemas", () => {
     for (const [kind, { min }] of Object.entries(APP_SECRET_GENERATE_BOUNDS)) expect(min, kind).toBeGreaterThanOrEqual(APP_STACK_SECRET_MIN_LENGTH);
   });
 
+  it("a new secret value counts the characters a log line shows: hidden ones do not make it long enough (#229)", () => {
+    // The log reader cleans each line before it masks, and refuses a read when a value's cleaned form is shorter than the
+    // minimum: a new value of that kind would hide the component's logs for good.
+    const hidden = ["\u202E".repeat(5) + "ab", "\u0085".repeat(6), "Zq9\u2066\u2067\u2068"];
+    const set = (value: string) => SetAppStackSecretInputSchema.safeParse({ parameterKey: "app_secret", value });
+    const upgrade = (value: string) =>
+      UpgradeAppStackInputSchema.safeParse({ templateVersionId: "atv_demo_2", planHash: HASH, secrets: [{ parameterKey: "app_secret", value }] });
+    for (const value of hidden) {
+      expect(value.length, "long enough as counted raw").toBeGreaterThanOrEqual(APP_STACK_SECRET_MIN_LENGTH);
+      // The issue the API maps to `value_too_short`: the same one a value that is plainly short gets, at the same path.
+      const refused = set(value);
+      expect(refused.success, value).toBe(false);
+      expect(refused.error?.issues).toHaveLength(1);
+      expect(refused.error?.issues[0]).toMatchObject({ path: ["value"], code: "too_small" });
+      expect(JSON.stringify(refused.error?.issues)).not.toContain(value);
+      const refusedUpgrade = upgrade(value);
+      expect(refusedUpgrade.success, value).toBe(false);
+      expect(refusedUpgrade.error?.issues).toHaveLength(1);
+      expect(refusedUpgrade.error?.issues[0]).toMatchObject({ path: ["secrets", 0, "value"], code: "too_small" });
+    }
+    // Six ordinary characters with a joiner inside, and a value whose line break stays in a cleaned line, are long enough.
+    for (const value of ["Zq9ab\u200Dc", "Zq9\nabc", "\u202EZq9abc\u202C"]) {
+      expect(set(value).success, value).toBe(true);
+      expect(upgrade(value).success, value).toBe(true);
+    }
+    // A stored value is read as before: the executor's schema of the values sent at a start is not held to the rule.
+    expect(AppStackSecretFileContentSchema.safeParse({ parameterKey: "app_secret", version: 1, content: hidden[0]! }).success).toBe(true);
+    expect(SetAppStackSecretInputSchema.shape.value.maxLength).toBe(AppStackSecretFileContentSchema.shape.content.maxLength);
+  });
+
   it("a secret value never carries the mark of a platform process: an image may put the file's content in its environment", () => {
     // ADR-0041: an entry script that reads X_FILE into X would give every process of the component a terminal's mark.
     const parse = (value: string) => SetAppStackSecretInputSchema.safeParse({ parameterKey: "app_secret", value });

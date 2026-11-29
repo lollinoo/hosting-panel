@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { APP_STACK_SECRET_MIN_LENGTH } from "@hosting-panel/contracts";
+import { APP_STACK_SECRET_MIN_LENGTH, SetAppStackSecretInputSchema, UpgradeAppStackInputSchema } from "@hosting-panel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APP_STACK_LOG_MASK,
@@ -12,6 +12,7 @@ import {
   readAppStackComponentSecretValues,
   writeAppStackComponentSecrets,
 } from "../src/app-stacks/index.js";
+import { appStackLogMaskValues } from "../src/app-stacks/secrets.js";
 
 const ID = "stk_0123456789abcdef";
 
@@ -238,6 +239,37 @@ describe("maskAppStackLogLines", () => {
       const stamped = { at: "2026-11-22T00:00:00Z", stream: "stderr" as const, text: readable };
       expect(maskAppStackLogLines([stamped, line("plain text")], ["unrelated-value"])).toEqual([stamped, line("plain text")]);
     });
+  });
+
+  it("a new private value is accepted by the panel exactly when the log reader can mask it, hidden characters included (#229)", () => {
+    const values = [
+      "Zq9abc",
+      "Zq9ab",
+      "\u202E".repeat(5) + "ab",
+      "\u0085".repeat(6),
+      "Zq9\u2066\u2067\u2068",
+      "Zq9ab\u200Dc",
+      "Zq9\nabc",
+      "\u202EZq9abc\u202C",
+      "ab\r\ncd\u202E",
+      "\u202E\n\u202E\n\u202E\n",
+    ];
+    for (const value of values) {
+      const panel =
+        SetAppStackSecretInputSchema.safeParse({ parameterKey: "app_secret", value }).success &&
+        UpgradeAppStackInputSchema.safeParse({
+          templateVersionId: "atv_demo_2",
+          planHash: "a".repeat(64),
+          secrets: [{ parameterKey: "app_secret", value }],
+        }).success;
+      let reader = true;
+      try {
+        appStackLogMaskValues("web", { labels: {}, env: [] }, [value]);
+      } catch {
+        reader = false;
+      }
+      expect(panel, JSON.stringify(value)).toBe(reader);
+    }
   });
 
   it.each([8_000, 16_000])("masks 2 MiB of %i-character access lines against a crafted value in linear time", (urlLength) => {

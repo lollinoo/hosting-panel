@@ -14,3 +14,15 @@ const NOT_SHOWN = /[^\P{Cc}\t]|[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]|\p
 export function appStackDisplayText(text: string): string {
   return text.replace(NOT_SHOWN, "");
 }
+
+/**
+ * A private value as a cleaned log line shows it: each of its lines cleaned, its line breaks as they were. The log
+ * reader masks this form too, and refuses a read when it is shorter than the minimum of a private value, so a new
+ * value is measured by it.
+ */
+export function appStackDisplayValue(value: string): string {
+  return value
+    .split(/(\r?\n)/)
+    .map((part, index) => (index % 2 === 0 ? appStackDisplayText(part) : part))
+    .join("");
+}

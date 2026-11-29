@@ -265,6 +265,11 @@ describe("an upgrade to a version that adds a required private value (issue #89)
     expectRefusal(short, 400, { field: "secrets.mail_password", reason: "value_too_short" });
     expect(short.body.error.message).toBe(`This value is too short: at least ${String(APP_STACK_SECRET_MIN_LENGTH)} characters.`);
     expect(short.raw).not.toContain("Zq9ab");
+    // Long enough as counted raw, shorter once the characters a log line does not show are taken out (#229).
+    const unshown = await withValues([{ parameterKey: "mail_password", value: "\u202E".repeat(5) + "ab" }]);
+    expectRefusal(unshown, 400, { field: "secrets.mail_password", reason: "value_too_short" });
+    expect(unshown.body.error.message).toBe(short.body.error.message);
+    expect(unshown.raw).not.toContain("\u202E");
     // The environment limit of the extended format, with the reason the page explains and the bound it names.
     const long = await withValues([{ parameterKey: "mail_password", value: "x".repeat(APP_STACK_SECRET_ENV_LIMITS.secretBytes + 1) }]);
     expectRefusal(long, 400, { field: "secrets.mail_password", reason: "value_too_long", limit: "environment" });

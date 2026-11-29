@@ -927,7 +927,8 @@ needed, and a support visit gives none of this.
       host reboot (procedure 8), or after an installation or an update that stopped before the component started.
       The customer (or a hosting administrator of the organisation) presses **Riavvia**, which writes the files
       again; for a stopped installation, fix its cause and **Reinstalla**.
-   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters. It was set
+   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters, not counting the characters a log line
+      does not show. It was set
       before this rule (a new one is refused, and a generated one has at least 8); the application still starts with
       it. The customer replaces it in **Valori riservati** with one of at least 6 characters, then presses
       **Reinstalla**. The panel does not say which value is the short one.
