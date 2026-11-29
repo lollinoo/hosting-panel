@@ -321,7 +321,9 @@ function jobBodyProblem(name, body) {
   const labels = body.Labels ?? {};
   const [, , kind, key] = name.match(JOB_NAME) ?? [];
   const stackId = labels[BACKUP_OF_LABEL];
-  if (kind === undefined || (kind === "rs" || kind === "ls") !== (key !== undefined)) return "job name";
+  if (kind === undefined || (kind === "rs" || kind === "ls") !== (key !== undefined) || (kind === "ls" && !/^[0-9]+$/.test(key))) {
+    return "job name";
+  }
   if (body.Image !== RESTIC_IMAGE) return "image";
   if (body.User !== "0:0") return "user";
   if (hardeningProblem(h) !== null) return hardeningProblem(h);
@@ -769,6 +771,8 @@ async function main() {
         ["POST", jobName("rs_data"), job("rs_data", { Mounts: repoMount({ ReadOnly: false }) })],
         ["POST", jobName("rs_data"), job("rs_data", { CapAdd: [...RESTORE_CAPS, "SYS_ADMIN"] })],
         ["POST", jobName("rs_nope"), job("rs_nope")],
+        ["POST", jobName("ls_data"), job("ls_data")],
+        ["POST", jobName("ls_0"), job("ls_0", { CapAdd: COPY_CAPS })],
       ];
       const allowed = cases.filter(([method, url, body]) => judge(method, url, body).kind !== "deny");
       assert(allowed.length === 0, "judge() denies every foreign or unsafe request", allowed.map(([method, url, body]) => `${method} ${url} ${body.slice(0, 160)}`).join(" | "));
