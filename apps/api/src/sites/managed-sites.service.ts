@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+  BackupSiteIdleSchema,
   BUILT_IN_VERSION_BY_MODULE,
   PHP_VERSION_PARAMETER_KEY,
   renderSiteTemplate,
@@ -120,6 +121,10 @@ export interface TemplateVersionChange {
 
 const refusal = (message: string, reason: string, field?: string): ControlPlaneError =>
   new ControlPlaneError("VALIDATION_ERROR", message, { details: [{ ...(field ? { field } : {}), message, reason }] });
+
+/** A delete refused because something still holds the site: 409 with the reason the screens put into words. */
+const lockedDelete = (message: string, reason: "restore_settling" | "backup_running"): ControlPlaneError =>
+  new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason }] });
 
 /** The transaction has rolled back cleanly: a template that cannot render for these values is a refusal, not a crash. */
 const renderRefusal = (err: unknown): unknown =>
@@ -712,6 +717,7 @@ export class ManagedSitesService {
         },
       );
     }
+    await this.#assertSiteIdle(siteId, organizationId, idempotencyKey);
     return this.dbClient.db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
       const enqueued = await enqueueOperationTransactional(t, {
@@ -1027,6 +1033,53 @@ export class ManagedSitesService {
       : [];
     if (!current) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
     return current;
+  }
+
+  /**
+   * Asks the executor whether anything holds the site, before a delete is queued (#221). The delete drops the site's
+   * databases and its file access first and only then asks the executor to forget the site, which it refuses while a job
+   * of the site runs or a restore of it has not ended: that left a site without databases but still listed. So the
+   * refusal is made here, at the request, and nothing is queued or dropped.
+   *
+   * Only a plain "idle" lets the delete go on. A busy site is a 409 with the reason; no answer, an error or an answer of
+   * another shape is the same "not available right now" as the logs, because an unknown is never taken for idle.
+   * Without an executor runtime (the disabled executor) nothing can hold a site and the delete cannot run either: the
+   * first thing it does, the database drop, fails, so it is queued as it always was and the question is not asked.
+   * A retry of a delete already accepted under its key is answered by the enqueue with that operation, so it is not asked
+   * again (the answer may have changed, and the accepted request must not turn into a refusal).
+   * The question and the enqueue are two steps: a restore that starts between them is still caught by the executor's own
+   * refusal when the delete runs, which stays. A restore's own request is refused while a delete of the site is active:
+   * both take the lock `site:<id>`.
+   */
+  async #assertSiteIdle(siteId: string, organizationId: string, idempotencyKey?: string): Promise<void> {
+    if (!this.executor.isRuntimeAvailable) return;
+    if (idempotencyKey) {
+      const [previous] = await this.dbClient.db
+        .select({ id: operations.id })
+        .from(operations)
+        .where(and(eq(operations.organizationId, organizationId), eq(operations.idempotencyKey, idempotencyKey)))
+        .limit(1);
+      if (previous) return;
+    }
+    let answer: unknown;
+    try {
+      answer = await this.executor.backups({ action: "siteIdle", siteId });
+    } catch {
+      // What the executor said never reaches the caller (ADR 0026 2.3).
+      answer = undefined;
+    }
+    const idle = BackupSiteIdleSchema.safeParse(answer);
+    if (idle.success) {
+      if (idle.data.busy === null) return;
+      if (idle.data.busy === "restore") {
+        throw lockedDelete("A restore of this site is still finishing. Try again in a few minutes.", "restore_settling");
+      }
+      throw lockedDelete("A backup of this site is running. Try again when it has finished.", "backup_running");
+    }
+    throw new ControlPlaneError(
+      "DOCKER_ENGINE_UNAVAILABLE",
+      "The site cannot be deleted right now. Try again in a few minutes.",
+    );
   }
 
   /** The id of the service.deploy already accepted under this key for this service, if any. */
