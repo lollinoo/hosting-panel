@@ -151,9 +151,15 @@ async function startShell(
       (err: unknown) => err instanceof ExecutorCodedError && err.code === "NOT_FOUND",
     );
   let over = false; // the stream ended, or the manager asked for the end
+  let early: Promise<boolean> | null = null; // the clean-up the stream's end started, taken once by `shell.kill`
   const ended = (): void => {
     if (over) return;
     over = true;
+    // At once, not after the settle second: a program left in the background must not outlive an executor that dies in
+    // that second. What is left is the few ms before the exec exists. A clean-up exec still running when the executor
+    // dies is listed in the container's ExecIDs, so the start pass finds it (expected Docker behaviour, not proven).
+    // Its result does not count when the container went away: that end asks for no clean-up (`kill` is false then).
+    early = kill();
     // Gone, stopped or started again means the container went away; otherwise the shell itself ended.
     void new Promise((settle) => setTimeout(settle, TERMINAL_END_SETTLE_MS))
       .then(() => inspect(target, containerId, kind.inspectFailed))
@@ -173,7 +179,9 @@ async function startShell(
       },
       kill: async () => {
         over = true;
-        const worked = await kill();
+        const first = early; // the end's own clean-up answers once; a later call starts a new one
+        early = null;
+        const worked = await (first ?? kill());
         socket.destroy();
         return worked;
       },

@@ -51,7 +51,7 @@ import {
   appStacks,
   appTemplates,
   appTemplateVersions,
-  countAppStacksByOrganization,
+  countListedAppStacks,
   createAppStackTransactional,
   enqueueAppStackOperationTransactional,
   eq,
@@ -328,12 +328,25 @@ export class AppStacksService {
     });
   }
 
-  public async list(organizationId: string, page: PaginationParams): Promise<Paged<AppStackSummaryDto>> {
+  /** The ids of the organisation's live applications: what the list asks the permission engine about (issue #215). */
+  public async liveIds(organizationId: string): Promise<{ id: string }[]> {
+    return this.dbClient.db
+      .select({ id: appStacks.id })
+      .from(appStacks)
+      .where(and(eq(appStacks.organizationId, organizationId), isNull(appStacks.deletedAt)));
+  }
+
+  /**
+   * `refused`: the applications the caller is denied `app.read` on. They are not in the rows, the total or the paging, and a
+   * cursor naming one is an unknown cursor (an empty page). The customer's limit counts them all (`countLiveAppStacks`).
+   */
+  public async list(organizationId: string, page: PaginationParams, refused: readonly string[]): Promise<Paged<AppStackSummaryDto>> {
     const db = this.dbClient.db;
-    const total = (await countAppStacksByOrganization(db, [organizationId])).get(organizationId) ?? 0;
-    const after = page.cursor === undefined ? undefined : await getAppStack(db, { organizationId, stackId: page.cursor });
+    const total = await countListedAppStacks(db, { organizationId, excludeIds: refused });
+    const after =
+      page.cursor === undefined ? undefined : refused.includes(page.cursor) ? null : await getAppStack(db, { organizationId, stackId: page.cursor });
     if (after === null) return { data: [], total, page: EMPTY_PAGE };
-    const rows = await listAppStacks(db, { organizationId, limit: page.limit + 1, after });
+    const rows = await listAppStacks(db, { organizationId, limit: page.limit + 1, after, excludeIds: refused });
     const kept = rows.slice(0, page.limit);
     if (kept.length === 0) return { data: [], total, page: EMPTY_PAGE };
     const stackIds = kept.map((s) => s.id);

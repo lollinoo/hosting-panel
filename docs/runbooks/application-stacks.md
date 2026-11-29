@@ -824,7 +824,10 @@ approval.
    on the destination, outside the panel.
 9. **The backup or the restore reads «Da verificare».** Procedure 2 applies: the panel reads the state of the
    application and of the job from the executor and settles the action; it never sends a copy or a restore twice. A
-   job the executor no longer knows (it restarted) is closed as interrupted. The action also reads so when the panel
+   job the executor no longer knows (it restarted) is closed as interrupted. While the executor reports that it is
+   still changing the application (withdrawing its addresses or stopping its components), what it lists may be half
+   done: the panel decides nothing, leaves the action «Da verificare» with its lock and reads again at the next pass,
+   and that wait does not count towards the 30 minutes of procedure 2. The action also reads so when the panel
    lost track of a job the executor had accepted (no answer, an answer the panel could not read, or the database
    failed while the job ran): until the job's end is read, the application keeps its lock and nothing can start it,
    because the job may still be reading or writing its data.
@@ -1000,7 +1003,8 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    customer's **Riavvia**.
 9. **Known limits.** A process that deliberately leaves the session and removes the session's mark from its own
    environment survives the end of the session; a background program can also survive when the executor dies within
-   one second after a shell ended by itself. Either stays inside the component's limits, and nobody is connected to
+   a few milliseconds after a shell ended by itself (the clean-up starts at once, before the executor decides which end
+   it was, and covers a death after that). Either stays inside the component's limits, and nobody is connected to
    it: the customer's **Riavvia** on the application ends it. After a downgrade to the previous release, a shell left
    in a component is not cleaned by the old executor (it cleans sites only): **Riavvia** ends it as well.
 10. **A value that holds a platform mark.** No value of an application (a setting, a private value, a template's text

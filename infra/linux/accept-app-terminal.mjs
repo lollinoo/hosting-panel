@@ -286,6 +286,8 @@ const ownExecs = new Set();
 /** The raw streams being piped: [client, engine]. */
 const streams = new Set();
 const execSeen = { shell: 0, kill: 0 };
+/** The exec starts the Engine answered with anything but 101 (an exec racing the stop of its container). */
+let refusedStarts = 0;
 const DENIED = JSON.stringify({ message: "gate: denied" });
 const isOwn = (ref) => ours(ref) || ownIds.has(ref);
 const deny = (why) => ({ kind: "deny", why });
@@ -382,7 +384,59 @@ function ownOnly(listPath, text) {
   return data.filter((x) => ours(String(listPath === "/networks" ? x.Name : x.Names?.[0])));
 }
 
-/** The raw stream of an exec: only POST /exec/<an exec the gate saw created>/start, piped both ways, half-close kept. */
+/** The most the gate reads of an Engine answer while it looks for the end of its header block. */
+const ENGINE_HEAD_LIMIT = 65536;
+
+/** The status and the header lines of an Engine answer, once its header block is complete in `buf`; null before that. */
+function parseAnswerHead(buf) {
+  const end = buf.indexOf("\r\n\r\n");
+  if (end < 0) return null;
+  const lines = buf.subarray(0, end).toString("latin1").split("\r\n");
+  return { status: Number(/^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(lines[0])?.[1] ?? 0), lines, bodyStart: end + 4 };
+}
+
+/** Where the body of an answer ends in `buf`: the index after it, -1 while it is incomplete, Infinity when it runs to the close. */
+function answerBodyEnd(buf, { status, lines, bodyStart }) {
+  if (status < 200 || status === 204 || status === 304) return bodyStart;
+  const field = (name) => lines.slice(1).find((l) => l.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim();
+  if (/chunked/i.test(field("transfer-encoding") ?? "")) {
+    let at = bodyStart;
+    for (;;) {
+      const eol = buf.indexOf("\r\n", at);
+      if (eol < 0) return -1;
+      const size = Number.parseInt(buf.subarray(at, eol).toString("latin1").split(";")[0], 16);
+      if (Number.isNaN(size)) return Infinity;
+      if (size > 0) {
+        at = eol + 2 + size + 2;
+        if (buf.length < at) return -1;
+        continue;
+      }
+      // The last chunk: trailer lines, then an empty line.
+      for (let line = eol + 2; ; ) {
+        const next = buf.indexOf("\r\n", line);
+        if (next < 0) return -1;
+        if (next === line) return next + 2;
+        line = next + 2;
+      }
+    }
+  }
+  const length = field("content-length");
+  if (length === undefined || !/^\d+$/.test(length)) return Infinity;
+  return buf.length >= bodyStart + Number(length) ? bodyStart + Number(length) : -1;
+}
+
+/** A refusal as the client gets it: its own header and body, marked `Connection: close` so that no socket is kept for another request. */
+function closingAnswer(buf, { lines, bodyStart }) {
+  const kept = lines.filter((l, i) => i === 0 || !/^(connection|keep-alive|proxy-connection):/i.test(l));
+  return Buffer.concat([Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), buf.subarray(bodyStart)]);
+}
+
+/**
+ * The raw stream of an exec: only POST /exec/<an exec the gate saw created>/start, piped both ways, half-close kept, once
+ * the Engine has answered 101. Any other answer (an exec of a container that just stopped is 404 or 409) is relayed whole,
+ * then the client socket ends and the Engine's is destroyed: the executor's client keeps a socket after an ordinary answer
+ * and would send its next request on it, past judge().
+ */
 function onUpgrade(req, socket, head) {
   const m = req.method === "POST" ? pathOf(req.url ?? "/").match(/^\/exec\/([0-9a-f]+)\/start$/) : null;
   if (m === null || !ownExecs.has(m[1])) {
@@ -403,12 +457,58 @@ function onUpgrade(req, socket, head) {
   socket.on("error", drop);
   up.on("error", drop);
   socket.on("close", drop); // the client is gone: nothing more can reach it
+  // What the Engine has sent until its answer is known; `refusal` is the head of an answer that is not a 101.
+  let answer = Buffer.alloc(0);
+  let refusal = null;
+  let relayed = false;
+  let streaming = false;
+  const relay = (bytes) => {
+    if (relayed) return;
+    relayed = true;
+    socket.unpipe(up);
+    socket.end(closingAnswer(bytes, refusal));
+    up.destroy();
+  };
+  const onAnswer = (chunk) => {
+    answer = Buffer.concat([answer, chunk]);
+    if (refusal === null) {
+      const parsed = parseAnswerHead(answer);
+      if (parsed === null) {
+        if (answer.length > ENGINE_HEAD_LIMIT) drop();
+        return;
+      }
+      if (parsed.status === 101) {
+        up.off("data", onAnswer);
+        streaming = true;
+        socket.write(answer);
+        up.pipe(socket);
+        return;
+      }
+      if (parsed.status === 0) {
+        refusedStarts += 1;
+        gateLog.push(`${req.method} ${req.url} -> upgrade refused unreadable`);
+        drop();
+        return;
+      }
+      refusal = parsed;
+      refusedStarts += 1;
+      gateLog.push(`${req.method} ${req.url} -> upgrade refused ${String(parsed.status)}`);
+      socket.unpipe(up); // the client sends nothing more to the Engine
+    }
+    const end = answerBodyEnd(answer, refusal);
+    if (end !== -1 && end !== Infinity) relay(answer.subarray(0, end));
+  };
+  up.on("data", onAnswer);
   up.on("close", () => socket.end()); // the Engine is done: let the client read what is left
+  // Its end before a stream began: a refusal whose body runs to the close is complete now; no answer at all is cut off.
+  up.on("end", () => {
+    if (refusal !== null) relay(answer);
+    else if (!streaming) drop();
+  });
   let headerText = `${req.method} ${req.url} HTTP/1.1\r\n`;
   for (let i = 0; i < req.rawHeaders.length; i += 2) headerText += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
   up.write(`${headerText}\r\n`);
   if (head.length > 0) up.write(head);
-  up.pipe(socket);
   // Node gives the body of a request that asks for a stream to the request object, not to the socket: it goes to the
   // Engine first, and only then what the client sends on the stream.
   if (head.length >= Number(req.headers["content-length"] ?? 0)) {
@@ -416,7 +516,9 @@ function onUpgrade(req, socket, head) {
     return;
   }
   req.on("data", (c) => up.write(c));
-  req.on("end", () => socket.pipe(up));
+  req.on("end", () => {
+    if (refusal === null) socket.pipe(up);
+  });
   req.on("error", drop);
 }
 
@@ -1216,6 +1318,7 @@ async function main() {
       info(
         `gate saw ${gateLog.length} request(s): ${String(execSeen.shell)} shells (${String(endedWithContainer)} ended with their container), ${String(execSeen.kill)} clean-ups, ${String(piped)} raw streams, ${gateDenied.length} denied`,
       );
+      info(`the Engine refused ${String(refusedStarts)} exec starts`);
     });
   } finally {
     await cleanup();

@@ -41,6 +41,14 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
+import {
+  BACKUP_RESTORE_FETCH_TIMEOUT_MS,
+  BACKUP_RESTORE_FILES_TIMEOUT_MS,
+  BACKUP_RESTORE_FINISH_TIMEOUT_MS,
+  BACKUP_RESTORE_PREPARE_TIMEOUT_MS,
+  BACKUP_RESTORE_SWITCH_TIMEOUT_MS,
+  PULL_TIMEOUT_MS,
+} from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
@@ -66,12 +74,28 @@ export const BACKUP_LEASE_MS = 120_000;
 export const BACKUP_POLL_MS = 5_000;
 export const BACKUP_POLL_GIVE_UP_MS = 120_000;
 /**
- * R120: past the summed executor limits of a backup (backup-jobs.ts repo+dump+upload+forget ≈ 3h31m) and of a
- * restore (backup-runner.ts 3 image pulls 12m + volume owner 1h + restore-jobs.ts fetch 2h + prepare 1h + switch 2m
- * + files 1m + finish 30m = 4h45m; a failed path with both undos ≤ 4h25m). A restore also runs finish (30m) once per
- * same-site undo_incomplete leftover, so from 3 leftovers it can pass this and turns unknown (R120 c accepts it).
+ * R120: past the summed executor limits of a backup (backup-jobs.ts repo+dump+upload+forget ≈ 3h31m). A restore has
+ * its own, longer deadline: SITE_RESTORE_POLL_DEADLINE_MS.
  */
 export const BACKUP_POLL_DEADLINE_MS = 6 * 3_600_000;
+/**
+ * R120 for a restore: the sum of the executor limits when every step takes its whole limit (3 image pulls, the
+ * volume owner step and prepare under the prepare limit, the dumps and the files fetched, the gate and the switch
+ * under the switch limit, files, finish = 6h47m), plus one hour, up to a whole hour. The clean-up of a same-site
+ * undo_incomplete leftover is not in it: the executor answers the restore's result before it (issue #236).
+ */
+const HOUR_MS = 3_600_000;
+export const SITE_RESTORE_POLL_DEADLINE_MS =
+  Math.ceil(
+    (3 * PULL_TIMEOUT_MS +
+      2 * BACKUP_RESTORE_PREPARE_TIMEOUT_MS +
+      2 * BACKUP_RESTORE_FETCH_TIMEOUT_MS +
+      2 * BACKUP_RESTORE_SWITCH_TIMEOUT_MS +
+      BACKUP_RESTORE_FILES_TIMEOUT_MS +
+      BACKUP_RESTORE_FINISH_TIMEOUT_MS +
+      HOUR_MS) /
+      HOUR_MS,
+  ) * HOUR_MS;
 export const SITE_BACKUPS_INTERRUPTED = "This backup was interrupted before it finished.";
 /**
  * The executor runs two backup jobs at a time for the whole server: the nightly clean-ups of applications and the
@@ -170,6 +194,7 @@ export class SiteBackupsApplier {
   public pollMs = BACKUP_POLL_MS;
   public pollGiveUpMs = BACKUP_POLL_GIVE_UP_MS;
   public pollDeadlineMs = BACKUP_POLL_DEADLINE_MS;
+  public restoreDeadlineMs = SITE_RESTORE_POLL_DEADLINE_MS;
   public busyRetryMs = BACKUP_BUSY_RETRY_MS;
   public busyWaitMs = BACKUP_BUSY_WAIT_MS;
   /** The wait the nightly backups of the sites and the panel copy share, and the run (its date) it belongs to. */
@@ -828,6 +853,7 @@ export class SiteBackupsApplier {
     operationId: string,
     jobId: string,
     initial: BackupJobStatus,
+    deadlineMs: number = this.pollDeadlineMs,
   ): Promise<BackupJobStatus> {
     let statusRes = initial;
     let pollErrorSinceMs: number | null = null;
@@ -859,7 +885,7 @@ export class SiteBackupsApplier {
           await this.#delay(1);
         }
       }
-      if (statusRes.state === "running" && Date.now() - startedMs >= this.pollDeadlineMs) {
+      if (statusRes.state === "running" && Date.now() - startedMs >= deadlineMs) {
         throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Backup job is still running past the poll deadline");
       }
     }
@@ -868,14 +894,18 @@ export class SiteBackupsApplier {
   }
 
   /** @internal R120: true when the operation (or `since`, when a later copy started after it) began longer ago than the poll deadline. */
-  public async isPastPollDeadline(operationId: string, since?: Date): Promise<boolean> {
+  public async isPastPollDeadline(
+    operationId: string,
+    since?: Date,
+    deadlineMs: number = this.pollDeadlineMs,
+  ): Promise<boolean> {
     const [row] = await this.dbClient.db
       .select({ startedAt: operations.startedAt, submittedAt: operations.submittedAt })
       .from(operations)
       .where(eq(operations.id, operationId))
       .limit(1);
     const from = since ?? row?.startedAt ?? row?.submittedAt;
-    return from !== undefined && Date.now() - from.getTime() > this.pollDeadlineMs;
+    return from !== undefined && Date.now() - from.getTime() > deadlineMs;
   }
 
   /** @internal */

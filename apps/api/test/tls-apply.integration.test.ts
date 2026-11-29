@@ -482,6 +482,107 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       expect((await app.tlsPublish.converge()).status).toBe("idle");
     });
 
+    /** The executor serves the first publish and the answer never arrives (the case the converge tick has to repair). */
+    function loseTheAnswerOfThePublish(): () => void {
+      const original = sim.manualTls.bind(sim);
+      let armed = true;
+      sim.manualTls = (async (req: Parameters<typeof original>[0]) => {
+        const answer = await original(req);
+        if (armed && req.action === "publish") {
+          armed = false;
+          throw Object.assign(new Error("socket hang up"), { ambiguousOutcome: true });
+        }
+        return answer;
+      }) as typeof sim.manualTls;
+      return () => {
+        sim.manualTls = original;
+      };
+    }
+
+    it("a move back to the automatic certificate whose publish was served and its answer lost: recovery raises the desired generation; the tick republishes, the SNI check refuses the stored set while the automatic certificate is in the way", async () => {
+      const { versionId } = await activeCert(["hotel.it"]);
+      // The proxy issues the automatic certificate as soon as the manual one is gone, and keeps it.
+      sim.issueCertificate("hotel.it", new Date(Date.now() + 60 * DAY).toISOString());
+      const restore = loseTheAnswerOfThePublish();
+      const id = (await domainRow("hotel.it")).id;
+      const res = await call("POST", `/v1/organizations/${orgA}/managed-sites/${siteA}/domains/${id}/tls`, { mode: "acme" });
+      expect(res.status).toBe(202);
+      await drain();
+
+      // The proxy now serves the set without the manual certificate, the panel still shows the manual one, and the
+      // change names no version, so nothing is left `applying`.
+      expect((await tlsOps())[0]).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: versionId });
+      expect((await inventory()).entries).toEqual([]);
+      const before = await state();
+      expect(before.desiredGeneration).toBe(before.confirmedGeneration);
+
+      restore();
+      const callsBefore = sim.manualTlsCalls.length;
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect(sim.manualTlsCalls.length).toBe(callsBefore); // recovery itself sends nothing
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await state()).desiredGeneration).toBe(before.desiredGeneration + 1);
+
+      // The pass is no longer idle: it publishes the stored set again, the SNI check refuses it (the automatic
+      // certificate has the same key as the manual one), and every later pass stays unconverged until an apply succeeds.
+      const publishesBefore = sent("publish");
+      for (let pass = 0; pass < 2; pass += 1) {
+        expect(await app.tlsPublish.converge()).toEqual({ status: "unconverged", outcome: "acme_eviction_required" });
+      }
+      expect(sent("publish")).toBe(publishesBefore + 2);
+      const after = await state();
+      expect(after.confirmedGeneration).toBeLessThan(after.desiredGeneration);
+      expect((await inventory()).entries).toEqual([]);
+      expect((await inventory()).acme).toHaveLength(1);
+      expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+    });
+
+    it("a move to a manual version already active for another domain whose publish was served and its answer lost: the tick publishes the stored set again, because it still passes the SNI checks", async () => {
+      // `wide` covers the apex and every sibling, `exact` only www, and an exact name beats a wildcard for www.
+      const wide = await importCert(["hotel.it", "*.hotel.it"]);
+      await assign(wide.versionId, ["hotel.it", "www.hotel.it"]);
+      const exact = await importCert(["www.hotel.it"]);
+      await assign(exact.versionId, ["www.hotel.it"]);
+      const stored = [
+        { versionId: wide.versionId, assignedHosts: ["hotel.it"] },
+        { versionId: exact.versionId, assignedHosts: ["www.hotel.it"] },
+      ];
+      const byVersion = (a: { versionId: string }, b: { versionId: string }) => a.versionId.localeCompare(b.versionId);
+      const entries = async () => (await inventory()).entries.map(({ versionId, assignedHosts }) => ({ versionId, assignedHosts })).sort(byVersion);
+      expect(await entries()).toEqual([...stored].sort(byVersion));
+
+      // `wide` is already active for the apex: the move of www to it names no version still to apply.
+      const restore = loseTheAnswerOfThePublish();
+      await assign(wide.versionId, ["www.hotel.it"]);
+
+      // The proxy serves `wide` for both names, the panel still has www on `exact`, and no version is `applying`.
+      expect((await tlsOps())[0]).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await domainRow("www.hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: exact.versionId });
+      expect(await versionRow(wide.versionId)).toMatchObject({ status: "active" });
+      expect(await versionRow(exact.versionId)).toMatchObject({ status: "active" });
+      expect(await entries()).toEqual([{ versionId: wide.versionId, assignedHosts: ["hotel.it", "www.hotel.it"] }]);
+      const before = await state();
+      expect(before.desiredGeneration).toBe(before.confirmedGeneration);
+
+      restore();
+      const callsBefore = sim.manualTlsCalls.length;
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect(sim.manualTlsCalls.length).toBe(callsBefore); // recovery itself sends nothing
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await state()).desiredGeneration).toBe(before.desiredGeneration + 1);
+
+      // The stored set passes the SNI checks (every routed host is assigned, `exact` beats `wide` for www): published again.
+      const publishesBefore = sent("publish");
+      expect(await app.tlsPublish.converge()).toEqual({ status: "converged" });
+      expect(sent("publish")).toBe(publishesBefore + 1);
+      expect(await entries()).toEqual([...stored].sort(byVersion));
+      expect(await domainRow("www.hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: exact.versionId });
+      const after = await state();
+      expect(after.confirmedGeneration).toBeGreaterThanOrEqual(after.desiredGeneration);
+      expect((await app.tlsPublish.converge()).status).toBe("idle");
+    });
+
     it("an answer lost while the routes switch: the next reconcile republishes the routes, because the applied hash no longer vouches for them", async () => {
       const original = sim.applySiteRoutes.bind(sim);
       let fail = true;

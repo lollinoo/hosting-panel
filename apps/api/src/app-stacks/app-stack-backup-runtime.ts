@@ -61,6 +61,7 @@ import {
   APP_STACK_STEP_RUNNING_TEXT,
   APP_STACK_STEP_SKIPPED_TEXT,
   APP_STACK_UNCERTAIN_TEXT,
+  type ObservedAppStack,
 } from "./app-stack-runtime-policy.js";
 import { parkAppStackOperationUnknown } from "./app-stack-settle.js";
 
@@ -304,17 +305,21 @@ export class AppStackBackupRuntime {
         });
         return "settled";
       }
+      let read: ObservedAppStack;
       try {
-        const read = await port.getAppStackStatus(scope);
-        observed = {
-          active: read.components.some((c) => c.state === "running" || c.state === "restarting"),
-          published: read.routes.published,
-        };
+        read = await port.getAppStackStatus(scope);
       } catch (err) {
         await parkAppStackOperationUnknown(db, op, null);
         return unread(err);
       }
       reads?.answered(op.id);
+      // The executor is still changing the application, so what was read may be half done: the operation stays parked
+      // and a later pass judges what the change left (as the recovery of the other actions does).
+      if (read.changing === true) return "pending";
+      observed = {
+        active: read.components.some((c) => c.state === "running" || c.state === "restarting"),
+        published: read.routes.published,
+      };
     }
 
     const aggregate = backup ? await settleAppStackBackupAggregate(db, backup.id) : null;

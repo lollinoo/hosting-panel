@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A long site restore is not cut short, certificates are published again after a lost answer, terminal programs end at once and more fixes (2026-11-29)
+*hosting-panel v0.17.12*
+
+**Bug Fixes & Stability**
+- **backups**: A long site restore is not cut short, certificates are published again after a lost answer, terminal programs end at once and more fixes
+
+---
+
 ### A restore tries the second copy, a site delete waits for a restore, database links and more fixes (2026-11-29)
 *hosting-panel v0.17.11*
 

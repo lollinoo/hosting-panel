@@ -18,6 +18,7 @@ import {
   and,
   appendAuditEvent,
   asc,
+  bumpTlsDesiredGeneration,
   claimPendingOutboxEvents,
   completeOutboxEvent,
   eq,
@@ -1080,8 +1081,10 @@ export class OutboxWorkerService {
           await this.#convergeUnknownToFailed(op, SITE_DOMAINS_INTERRUPTED);
           convergedFailed += 1;
         } else if (op.kind === "site.tls.apply") {
-          // Read-only: nothing is replayed. The converge tick republishes the stored certificate set.
-          await this.#convergeUnknownToFailed(op, SITE_TLS_INTERRUPTED);
+          // Read-only: nothing is replayed. A lost answer may have been served, and a change that names no version still
+          // to apply leaves the converge pass idle: raising the desired generation makes the next pass try to publish the
+          // stored set again, which the executor accepts only if it still passes the SNI checks (otherwise `unconverged`).
+          await this.#convergeUnknownToFailed(op, SITE_TLS_INTERRUPTED, false, async (tx) => void (await bumpTlsDesiredGeneration(tx)));
           convergedFailed += 1;
         } else if (op.kind === "site.files.archive" || op.kind === "site.files.extract") {
           // File archive/extract operations never leave the site degraded and are never blindly replayed.
@@ -1320,6 +1323,8 @@ export class OutboxWorkerService {
     op: typeof operations.$inferSelect,
     reasonMessage: string,
     stopNotDone = false,
+    // Runs in the same transaction, after the operation is failed.
+    write?: (tx: HostingPanelDatabase) => Promise<void>,
   ): Promise<void> {
     const db = this.dbClient.db;
     const sanitizedReason = redactSensitiveString(reasonMessage);
@@ -1333,11 +1338,13 @@ export class OutboxWorkerService {
         errorMessage: sanitizedReason,
       });
       // The container still runs after a Stop left in doubt: it is wanted running again (R196 1.1).
-      if (!stopNotDone) return;
-      await t
-        .update(serviceInstances)
-        .set({ desiredStatus: "running", updatedAt: new Date() })
-        .where(eq(serviceInstances.id, op.resourceId));
+      if (stopNotDone) {
+        await t
+          .update(serviceInstances)
+          .set({ desiredStatus: "running", updatedAt: new Date() })
+          .where(eq(serviceInstances.id, op.resourceId));
+      }
+      await write?.(t);
     });
 
     await this.#settleAssociatedOutboxEvents(op.id, "failed", sanitizedReason);
