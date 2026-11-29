@@ -26,7 +26,7 @@ import {
   type AppStackVolumeStatus,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, exists, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
@@ -926,6 +926,77 @@ export async function repairOrphanedAppStackStatusesTransactional(db: HostingPan
       .returning({ id: appStacks.id });
     return repaired.length;
   });
+}
+
+export interface AppStackPanelRestoreTakeBack {
+  /** Applications whose target went back to the revision the interrupted request replaced. */
+  readonly takenBack: number;
+  /** Marked deployments that changed nothing: the address guard of restoreReplacedRevision, or the stack moved on since. */
+  readonly kept: number;
+  /** Applications whose take-back failed: they keep their mark, so the next start tries again. Code only, never a message. */
+  readonly failed: readonly { readonly stackId: string; readonly code: string }[];
+}
+
+const PANEL_RESTORED_PROBLEM = "PANEL_RESTORED";
+
+/** The code of a failure for a log line: the first well-formed `code` of the error or its causes, else INTERNAL_ERROR. */
+function failureCode(error: unknown): string {
+  for (let cause = error, depth = 0; cause !== null && typeof cause === "object" && depth < 4; depth += 1) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(code)) return code;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return "INTERNAL_ERROR";
+}
+
+/**
+ * Start-up take-back of what infra/linux/hp-restore-panel.sql only marked (issue #131): an upgrade or a rollback in flight
+ * when the panel copy was made had already written its target (desired revision, template version, parameters, component
+ * rows, quota), and the new server runs none of it. Each deployment marked PANEL_RESTORED is taken back through
+ * restoreReplacedRevision and its problem becomes OPERATION_INTERRUPTED, the code every other interrupted request has; one
+ * transaction per application, so a failure on one leaves it marked (the next start retries) and stops no other.
+ * Nothing is taken back unless the stack is still failed and the marked deployment is its newest: a later request owns the
+ * target. A deployment whose address guard refuses is kept as it is; only its mark is rewritten. Oldest first per stack.
+ */
+export async function takeBackAppStacksOfPanelRestoreTransactional(db: HostingPanelDatabase): Promise<AppStackPanelRestoreTakeBack> {
+  const marked = await db
+    .select({ id: appStackDeployments.id, stackId: appStackDeployments.stackId, organizationId: appStackDeployments.organizationId })
+    .from(appStackDeployments)
+    .where(eq(appStackDeployments.problem, PANEL_RESTORED_PROBLEM))
+    .orderBy(asc(appStackDeployments.stackId), asc(appStackDeployments.startedAt), asc(appStackDeployments.id));
+  let takenBack = 0;
+  let kept = 0;
+  const failed: { stackId: string; code: string }[] = [];
+  for (const mark of marked) {
+    try {
+      const outcome = await db.transaction(async (tx) => {
+        const stack = await lockStack(tx, { organizationId: mark.organizationId, stackId: mark.stackId }, false);
+        const [deployment] = await tx.select().from(appStackDeployments).where(eq(appStackDeployments.id, mark.id));
+        if (!deployment || deployment.problem !== PANEL_RESTORED_PROBLEM) return "gone" as const;
+        const [later] = await tx
+          .select({ id: appStackDeployments.id })
+          .from(appStackDeployments)
+          .where(and(eq(appStackDeployments.stackId, stack.id), gt(appStackDeployments.startedAt, deployment.startedAt)))
+          .limit(1);
+        const now = new Date();
+        const restored =
+          stack.deletedAt === null && stack.status === "failed" && !later ? await restoreReplacedRevision(tx, stack, deployment, now) : null;
+        if (restored) {
+          await tx
+            .update(appStacks)
+            .set({ desiredRevisionId: restored.id, templateVersionId: restored.templateVersionId, updatedAt: now })
+            .where(eq(appStacks.id, stack.id));
+        }
+        await tx.update(appStackDeployments).set({ problem: "OPERATION_INTERRUPTED" }).where(eq(appStackDeployments.id, deployment.id));
+        return restored ? ("takenBack" as const) : ("kept" as const);
+      });
+      if (outcome === "takenBack") takenBack += 1;
+      else if (outcome === "kept") kept += 1;
+    } catch (error) {
+      failed.push({ stackId: mark.stackId, code: failureCode(error) });
+    }
+  }
+  return { takenBack, kept, failed };
 }
 
 /** The organisation's active Dedicated allocation (oldest first). */
