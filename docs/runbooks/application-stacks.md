@@ -869,9 +869,10 @@ approval.
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a
    person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
    refused with its reason), at most 50, by name. The search reads the customer's databases 500 at a time, up to 5,000
-   in all, and checks at most 500 of them for an address; a database the person may not use takes no place in it, one
-   that cannot take a link does. Past those bounds (more than 5,000 databases sorting first, or more than 500 that
-   cannot take a link) a database is not listed, and the list can be short or empty. A link joins two
+   in all, and checks at most 500 of them for an address. A database the person may not use counts toward the 5,000
+   but takes no check and no place in the list; one that cannot take a link takes a check. A database with 5,000
+   others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
+   be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
