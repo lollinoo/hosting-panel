@@ -793,8 +793,8 @@ approval.
    the sites' ones and with their key: on a local destination the folder `stacks/<stackId>` under that destination's
    folder (`/var/lib/hosting-panel/local-repos/<targetId>` unless `HP_BACKUP_LOCAL_ROOT` says otherwise), on S3 the
    same path under the destination's location. Never write, move or delete there by hand. The page
-   **Amministrazione › Backup** counts these copies with the others of a destination, and a destination that holds one
-   cannot be deleted. The one exception: deleting a destination drops the failed copies that never had a snapshot (an
+   **Amministrazione › Backup** counts these copies with the others of a destination, except the failed ones without a
+   snapshot, and a destination that holds one cannot be deleted. The one exception: deleting a destination drops the failed copies that never had a snapshot (an
    unreachable destination could never clear them); what such a job may have written stays on the destination,
    outside the panel.
 9. **The backup or the restore reads «Da verificare».** Procedure 2 applies: the panel reads the state of the
