@@ -176,8 +176,9 @@ describe("notifications BFF", () => {
 
   it("a save waits 20 s for the address to be looked up, a test 45 s, the rest the usual time", async () => {
     fetchUpstream.mockResolvedValue(ok({}));
-    await adminPut(req("PUT"), admin("webhook"));
-    await orgPut(req("PUT"), org("webhook"));
+    const save = { enabled: true, groups: ["availability"] };
+    await adminPut(req("PUT", {}, save), admin("webhook"));
+    await orgPut(req("PUT", {}, save), org("webhook"));
     await adminTest(req("POST"), admin("webhook"));
     await orgTest(req("POST"), org("webhook"));
     await adminGet(req("GET"));
@@ -196,6 +197,58 @@ describe("notifications BFF", () => {
       orgTest(req("POST"), org("webhook", "a/b")),
     ]);
     expect(answers.map((r) => r.status)).toEqual([400, 400, 400, 400, 400, 400, 400]);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("a save for a channel of no known kind, or with a body the API would refuse, is a 400 and nothing goes upstream", async () => {
+    const good = { enabled: true, groups: ["availability"] };
+    const refused: [string, unknown][] = [
+      ["sms", good],
+      ["webhook", { enabled: true }],
+      ["webhook", { ...good, surprise: 1 }],
+      ["telegram", good],
+      ["email", [good]],
+    ];
+    for (const [channel, body] of refused) {
+      for (const res of [await adminPut(req("PUT", {}, body), admin(channel)), await orgPut(req("PUT", {}, body), org(channel))]) {
+        expect(res.status, `${channel} ${JSON.stringify(body)}`).toBe(400);
+        expect((await res.json()).error.code).toBe("VALIDATION_ERROR");
+      }
+    }
+    expect((await adminPut(req("PUT", {}, undefined), admin("webhook"))).status).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("a save is checked against the schema of its audience: the server's email has recipients, a customer's has none", async () => {
+    fetchUpstream.mockResolvedValue(ok({}));
+    const withRecipients = { enabled: true, groups: ["availability"], recipients: ["ops@example.org"] };
+    expect((await adminPut(req("PUT", {}, withRecipients), admin("email"))).status).toBe(200);
+    expect((await orgPut(req("PUT", {}, withRecipients), org("email"))).status).toBe(400);
+    expect((await orgPut(req("PUT", {}, { enabled: true, groups: ["availability"] }), org("email"))).status).toBe(200);
+    expect(fetchUpstream).toHaveBeenCalledTimes(2);
+  });
+
+  it("a test message takes no body: none, or {}, still reaches the API; a body with a key does not", async () => {
+    fetchUpstream.mockResolvedValue(ok({}));
+    // What the page sends: a POST with no body at all.
+    const bare = () =>
+      new Request("http://localhost:3000/x", {
+        method: "POST",
+        headers: { Host: "localhost:3000", Origin: "http://localhost:3000", "X-CSRF-Token": "csrf" },
+      });
+    expect((await adminTest(bare(), admin("webhook"))).status).toBe(200);
+    expect((await orgTest(bare(), org("webhook"))).status).toBe(200);
+    expect((await adminTest(req("POST", {}, {}), admin("webhook"))).status).toBe(200);
+    expect((await orgTest(req("POST", {}, {}), org("webhook"))).status).toBe(200);
+    expect(fetchUpstream.mock.calls.map(([p]) => p)).toEqual([
+      `${ADMIN}/channels/webhook/test`,
+      `${OF_ORG}/channels/webhook/test`,
+      `${ADMIN}/channels/webhook/test`,
+      `${OF_ORG}/channels/webhook/test`,
+    ]);
+    fetchUpstream.mockClear();
+    expect((await adminTest(req("POST", {}, { to: "x@example.org" }), admin("webhook"))).status).toBe(400);
+    expect((await orgTest(req("POST", {}, { to: "x@example.org" }), org("webhook"))).status).toBe(400);
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 

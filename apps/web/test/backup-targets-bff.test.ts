@@ -90,7 +90,7 @@ const cases: Case[] = [
     idempotency: "none",
     badBodies: [{}, { id: OTHER }, { kind: "local" }, { root: "/srv/x" }, { archived: false }],
   },
-  { name: "target delete", handler: targetRoute.DELETE as unknown as Handler, method: "DELETE", params: T, path: `v1/admin/backup-targets/${TARGET}`, timeoutMs: 20_000, idempotency: "none", status: 204 },
+  { name: "target delete", handler: targetRoute.DELETE as unknown as Handler, method: "DELETE", params: T, path: `v1/admin/backup-targets/${TARGET}`, timeoutMs: 20_000, idempotency: "none", status: 204, badBodies: [{ force: true }, { name: "x" }, { path: "/x" }, ["x"]] },
   { name: "target test", handler: testRoute.POST as unknown as Handler, method: "POST", params: T, path: `v1/admin/backup-targets/${TARGET}/test`, body: {}, timeoutMs: 45_000, idempotency: "admin", badBodies: [{ force: true }, { path: "/x" }] },
   { name: "target initialize", handler: initRoute.POST as unknown as Handler, method: "POST", params: T, path: `v1/admin/backup-targets/${TARGET}/initialize`, body: {}, timeoutMs: 45_000, idempotency: "admin", badBodies: [{ force: true }, { path: "/x" }] },
   { name: "default policy get", handler: policyRoute.GET as unknown as Handler, method: "GET", params: { scope: "default" }, path: "v1/admin/backup-policies/default", timeoutMs: 20_000, idempotency: "none" },

@@ -10,7 +10,6 @@ import type {
   ServiceTemplateDto,
   AuditEventDto,
   OrganizationDetailDto,
-  ResourceQuotaDto,
   MemberDto,
   SiteSummaryDto,
   SiteDetailDto,
@@ -174,10 +173,6 @@ export async function fetchServerOrgSites(orgId: string): Promise<SiteSummaryDto
 
 export async function fetchServerOrgSite(orgId: string, siteId: string): Promise<ServerResult<SiteDetailDto>> {
   return serverGet<SiteDetailDto>(`v1/organizations/${orgId}/sites/${siteId}`);
-}
-
-export async function fetchServerOrgQuotas(orgId: string): Promise<ResourceQuotaDto | null> {
-  return orNull(await serverGet<ResourceQuotaDto>(`v1/organizations/${orgId}/quotas`));
 }
 
 export async function fetchServerOrgMembers(orgId: string): Promise<MemberDto[]> {

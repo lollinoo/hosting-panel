@@ -346,6 +346,8 @@ function isSameOrigin(req: Request, reqUrl: URL): boolean {
   try {
     const parsedOrigin = new URL(origin);
     if (parsedOrigin.origin === "null") return false;
+    // Plain http on the panel's own host name is a weaker origin; the scheme is the request's, as in bff-guard.
+    if (parsedOrigin.protocol !== reqUrl.protocol) return false;
     originHost = parsedOrigin.host.toLowerCase();
   } catch {
     return false;
