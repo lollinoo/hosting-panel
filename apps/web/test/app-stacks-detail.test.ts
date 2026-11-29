@@ -3,6 +3,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_STACK_BUSY_STATUSES,
   UpdateAppStackDomainInputSchema,
   type AppStackBackupsDto,
   type AppStackDeploymentDto,
@@ -486,6 +487,31 @@ describe("detail page", () => {
     // With what is installed being the current version, there is nothing to say.
     answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
     expect(await page()).not.toContain(format(en.apps.detail.notInstalledLine, { version: 2, release: 3 }));
+  });
+
+  it("the line about a version that was not installed follows the status, not the open operation (#205)", async () => {
+    const line = format(en.apps.detail.notInstalledLine, { version: 2, release: 3 });
+    const after = { ...DETAIL, installed: { revisionNumber: 1, templateVersionNumber: 1 } };
+    const shows = async (overrides: Partial<AppStackDetailDto>) => {
+      answer({ [UP]: ok({ ...after, ...overrides }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+      return (await page()).includes(line);
+    };
+    loc.value = "en";
+    // A run of a task, a backup or a restore holds an operation and changes no version: the line stays.
+    expect(await shows({ status: "running", activeOperationId: "op_task" })).toBe(true);
+    expect(await shows({ status: "degraded", activeOperationId: "op_backup" })).toBe(true);
+    expect(await shows({ status: "stopped", activeOperationId: "op_restore" })).toBe(true);
+    expect(await shows({ status: "failed", activeOperationId: null })).toBe(true);
+    // A change in progress hides it, whichever status it is in, and with the operation not named as well.
+    for (const status of APP_STACK_BUSY_STATUSES) {
+      expect(await shows({ status, activeOperationId: "op_change" }), status).toBe(false);
+      expect(await shows({ status, activeOperationId: null }), `${status} without an operation`).toBe(false);
+    }
+    // A change whose outcome is in doubt keeps the stack in `unknown`, with the operation still open.
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: "op_change" })).toBe(false);
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: null })).toBe(false);
+    // `unknown` only because the components could not be read lately: no change, so the line stays.
+    expect(await shows({ status: "unknown", outcomeUnknown: false, activeOperationId: null })).toBe(true);
   });
 
   it("an operation in progress is followed on the page", async () => {

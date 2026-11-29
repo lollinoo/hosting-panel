@@ -1,3 +1,4 @@
+import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
@@ -66,6 +67,8 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
   const shown = s.installed ?? { templateVersionNumber: s.templateVersionNumber, revisionNumber: s.revisionNumber };
   // `unknown` only because the components could not be read lately: the stored status is another (issue #106).
   const stale = s.status === "unknown" && !s.outcomeUnknown;
+  // A change is going on: the status says so, or an operation of it is in doubt (it parks the status in `unknown`).
+  const changing = s.outcomeUnknown || (APP_STACK_BUSY_STATUSES as readonly string[]).includes(s.status);
 
   return (
     <div className="space-y-8">
@@ -78,7 +81,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         </div>
         <p className="text-sm text-muted-foreground">{format(d.versionLine, { name: s.templateName, n: shown.templateVersionNumber })}</p>
         {shown.revisionNumber !== null && <p className="text-sm text-muted-foreground">{format(d.releaseLine, { n: shown.revisionNumber })}</p>}
-        {s.installed && s.activeOperationId === null && s.revisionNumber !== null && (
+        {/* Hidden while a change runs (a busy status, or `unknown` with its outcome in doubt), not while a task, a backup or a
+            restore holds an operation: those change no version (issue #205). */}
+        {s.installed && !changing && s.revisionNumber !== null && (
           <p className="text-sm">{format(d.notInstalledLine, { version: s.templateVersionNumber, release: s.revisionNumber })}</p>
         )}
         {/* «To be verified» is an operation in doubt only when the stored status says so; otherwise a reading went stale. */}
