@@ -482,6 +482,83 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       expect((await app.tlsPublish.converge()).status).toBe("idle");
     });
 
+    /** The executor serves the first publish and the answer never arrives (the case the converge tick has to repair). */
+    function loseTheAnswerOfThePublish(): () => void {
+      const original = sim.manualTls.bind(sim);
+      let armed = true;
+      sim.manualTls = (async (req: Parameters<typeof original>[0]) => {
+        const answer = await original(req);
+        if (armed && req.action === "publish") {
+          armed = false;
+          throw Object.assign(new Error("socket hang up"), { ambiguousOutcome: true });
+        }
+        return answer;
+      }) as typeof sim.manualTls;
+      return () => {
+        sim.manualTls = original;
+      };
+    }
+
+    it("a move back to the automatic certificate whose publish was served and its answer lost: recovery raises the desired generation and the tick publishes the stored set again", async () => {
+      const { versionId } = await activeCert(["hotel.it"]);
+      sim.issueCertificate("hotel.it", new Date(Date.now() + 60 * DAY).toISOString());
+      const restore = loseTheAnswerOfThePublish();
+      const id = (await domainRow("hotel.it")).id;
+      const res = await call("POST", `/v1/organizations/${orgA}/managed-sites/${siteA}/domains/${id}/tls`, { mode: "acme" });
+      expect(res.status).toBe(202);
+      await drain();
+
+      // The proxy now serves the set without the manual certificate, the panel still shows the manual one, and the
+      // change names no version, so nothing is left `applying`.
+      expect((await tlsOps())[0]).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "manual", manualCertificateVersionId: versionId });
+      expect((await inventory()).entries).toEqual([]);
+      const before = await state();
+      expect(before.desiredGeneration).toBe(before.confirmedGeneration);
+
+      restore();
+      sim.removeCertificate("hotel.it"); // stood in for the answer of the proxy while the manual certificate was gone
+      const callsBefore = sim.manualTlsCalls.length;
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect(sim.manualTlsCalls.length).toBe(callsBefore); // recovery itself sends nothing
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect((await state()).desiredGeneration).toBe(before.desiredGeneration + 1);
+
+      expect((await app.tlsPublish.converge()).status).toBe("converged");
+      expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it"] }]);
+      const after = await state();
+      expect(after.confirmedGeneration).toBeGreaterThanOrEqual(after.desiredGeneration);
+      expect((await app.tlsPublish.converge()).status).toBe("idle");
+    });
+
+    it("a move to a manual version already active for another domain whose publish was served and its answer lost: the tick publishes the stored set again", async () => {
+      const { versionId } = await importCert(["hotel.it", "www.hotel.it"]);
+      // The proxy has no route for the second name yet, so the certificate may serve the first one alone for now.
+      const routed = sim.appliedRoutes.get(siteA)!;
+      sim.appliedRoutes.set(siteA, { ...routed, hosts: routed.hosts.filter((h) => h.hostname !== "www.hotel.it") });
+      await dbClient.db.update(domains).set({ status: "pending" }).where(eq(domains.hostname, "www.hotel.it"));
+      await assign(versionId, ["hotel.it"]);
+      expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+      await dbClient.db.update(domains).set({ status: "active" }).where(eq(domains.hostname, "www.hotel.it"));
+      const restore = loseTheAnswerOfThePublish();
+      await assign(versionId, ["www.hotel.it"]);
+
+      // The proxy serves the version for both names, the panel knows only the first, and the version was never `applying`.
+      expect((await tlsOps())[0]).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+      expect(await domainRow("www.hotel.it")).toMatchObject({ certMode: "acme", manualCertificateVersionId: null });
+      expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+      expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it", "www.hotel.it"] }]);
+
+      restore();
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+
+      expect((await app.tlsPublish.converge()).status).toBe("converged");
+      expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it"] }]);
+      expect(await versionRow(versionId)).toMatchObject({ status: "active" });
+      expect((await app.tlsPublish.converge()).status).toBe("idle");
+    });
+
     it("an answer lost while the routes switch: the next reconcile republishes the routes, because the applied hash no longer vouches for them", async () => {
       const original = sim.applySiteRoutes.bind(sim);
       let fail = true;
