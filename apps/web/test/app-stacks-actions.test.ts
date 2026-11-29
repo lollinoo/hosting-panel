@@ -523,6 +523,18 @@ describe("upgrade and rollback plan dialog", () => {
     expect(button(out, en.apps.upgrade.confirm)!.props.disabled).toBe(true);
   });
 
+  it.each(locales)("a stale token at the opening of the review reads as a page to reload, and a plain refusal as no permission (#249, %s)", async (_l, m) => {
+    const stale = { code: "PERMISSION_DENIED", details: [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }] };
+    for (const [error, want] of [[stale, m.errors.csrfStale], [{ code: "PERMISSION_DENIED" }, m.errors.PERMISSION_DENIED]] as const) {
+      const fetchMock = vi.fn(async () => respond(403, { error }));
+      vi.stubGlobal("fetch", fetchMock);
+      const { effects, sets } = run(openDialog("upgrade", m).d, m);
+      effects.forEach((f) => f());
+      await vi.waitFor(() => expect(sets).toContainEqual([1, want]));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it.each(locales)("an address still being removed in the way reads as a wait, on the plan and on the confirm (issue #112, %s)", async (_l, m) => {
     const removing = { code: "RESOURCE_LOCKED", details: [{ field: "domains", reason: "address_removing" }] };
     vi.stubGlobal("fetch", vi.fn(async () => respond(409, { error: removing })));

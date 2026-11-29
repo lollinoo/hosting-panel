@@ -910,6 +910,24 @@ describe("rendering and accessibility", () => {
     }
   });
 
+  it("a stale token reads as a page to reload in every scope, before the protected text (#249)", () => {
+    const stale = [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }];
+    for (const m of [en, itMsgs]) {
+      for (const scope of ["files", "upload", "zip"] as const) {
+        expect(fileErrorText(m, "PERMISSION_DENIED", scope, stale), scope).toBe(m.errors.csrfStale);
+        expect(
+          mutationErrorFromResponse(m, 403, { error: { code: "PERMISSION_DENIED", details: stale } }, scope),
+          `${scope} through the response`,
+        ).toBe(m.errors.csrfStale);
+      }
+      // The stale reason belongs to PERMISSION_DENIED only, and the other refusals keep their words.
+      expect(fileErrorText(m, "VALIDATION_ERROR", "zip", stale)).toBe(m.site.files.errors.zipValidation);
+      expect(fileErrorText(m, "PERMISSION_DENIED", "zip", [{ reason: "protected" }])).toBe(m.site.files.errors.PERMISSION_DENIED);
+      expect(fileErrorText(m, "PERMISSION_DENIED", "zip")).toBe(m.site.files.errors.PERMISSION_DENIED);
+      expect(fileErrorText(m, "PERMISSION_DENIED", "upload")).toBe(m.errors.PERMISSION_DENIED);
+    }
+  });
+
   it("renders site-not-ready state without toolbar and exposes designed empty-folder copy", async () => {
     for (const m of [en, itMsgs]) {
       const notReadyHtml = renderToStaticMarkup(wrap(m, createElement(FilesNotReady))).replaceAll("&#x27;", "'");
