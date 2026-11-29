@@ -1082,7 +1082,8 @@ export class OutboxWorkerService {
           convergedFailed += 1;
         } else if (op.kind === "site.tls.apply") {
           // Read-only: nothing is replayed. A lost answer may have been served, and a change that names no version still
-          // to apply leaves the converge pass idle: raising the desired generation makes it republish the stored set.
+          // to apply leaves the converge pass idle: raising the desired generation makes the next pass try to publish the
+          // stored set again, which the executor accepts only if it still passes the SNI checks (otherwise `unconverged`).
           await this.#convergeUnknownToFailed(op, SITE_TLS_INTERRUPTED, false, async (tx) => void (await bumpTlsDesiredGeneration(tx)));
           convergedFailed += 1;
         } else if (op.kind === "site.files.archive" || op.kind === "site.files.extract") {

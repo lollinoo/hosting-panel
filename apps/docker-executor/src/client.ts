@@ -303,12 +303,12 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
 
 /**
  * The manual certificates' call (#202). A put or a publish whose answer is lost may have been made: the apply parks as
- * unknown and its recovery fails it at once, with no read. The converge tick then publishes the stored set (compare-and-set
- * on the executor's own generation, which it reads again) and ends the version, but only when something makes it dirty: a
- * version the apply left `applying`, or a desired generation above the confirmed one (`#converge`, tls-publish.service.ts).
- * An apply whose changes carry no such version (only versions already active, or none: back to the automatic certificate)
- * leaves the converge idle until the next start of the API, whose first pass compares the executor's set with the
- * database's and publishes the database's. Until then the executor may serve a set the database does not record.
+ * unknown and its recovery fails it at once, with no read, and raises the desired generation in the same transaction. The
+ * converge tick then tries to publish the stored set (compare-and-set on the executor's own generation, which it reads
+ * again) and ends the version, because something makes it dirty: a version the apply left `applying`, or the desired
+ * generation above the confirmed one (`#converge`, tls-publish.service.ts). The executor accepts the stored set only if it
+ * still passes the SNI checks; otherwise every pass answers `unconverged` until an apply succeeds. Until a pass publishes it
+ * the executor may serve a set the database does not record.
  */
 const MANUAL_TLS_ANSWER_CLASS: Readonly<Record<ManualTlsRequest["action"], UnreadableAnswerClass>> = {
   putVersion: "change",
