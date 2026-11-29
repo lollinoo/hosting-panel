@@ -338,7 +338,7 @@ export class AppStacksService {
 
   /**
    * `refused`: the applications the caller is denied `app.read` on. They are not in the rows, the total or the paging, and a
-   * cursor naming one is an unknown cursor (an empty page). The customer's limit counts them all (`countAppStacksByOrganization`).
+   * cursor naming one is an unknown cursor (an empty page). The customer's limit counts them all (`countLiveAppStacks`).
    */
   public async list(organizationId: string, page: PaginationParams, refused: readonly string[]): Promise<Paged<AppStackSummaryDto>> {
     const db = this.dbClient.db;

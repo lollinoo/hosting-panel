@@ -1040,7 +1040,7 @@ const listedWhere = (organizationId: string, excludeIds: readonly string[] | und
     excludeIds !== undefined && excludeIds.length > 0 ? notInArray(appStacks.id, [...excludeIds]) : undefined,
   );
 
-/** How many applications that list shows. The customer's limit reads `countAppStacksByOrganization`, which counts them all. */
+/** How many applications that list shows. The customer's limit reads `countLiveAppStacks`, which counts them all. */
 export async function countListedAppStacks(
   db: DatabaseExecutor,
   input: { organizationId: string; excludeIds?: readonly string[] },
