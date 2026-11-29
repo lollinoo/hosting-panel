@@ -267,8 +267,9 @@ export class HostsController {
       executorDaemon?.status === "online" &&
       executorDaemon.telemetrySnapshot["dockerEngineReachable"] !== false;
 
+    // The page keeps its heartbeats when the host agent cannot be read, whatever the reason.
     const rawTelemetry = this.hostAgent.isRuntimeAvailable
-      ? await this.hostAgent.getHostTelemetry(hostId)
+      ? await this.hostAgent.getHostTelemetry(hostId).catch(() => null)
       : null;
 
     const telemetry: HostTelemetryDto | null = rawTelemetry

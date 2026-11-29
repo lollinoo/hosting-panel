@@ -39,6 +39,7 @@ import {
   SignedDockerExecutorIpcClient,
 } from "@hosting-panel/docker-executor";
 import {
+  HostAgentIpcClientError,
   HostAgentIpcServer,
   InMemoryHostSimulatorAdapter,
 } from "@hosting-panel/host-agent";
@@ -654,6 +655,29 @@ describe("Control-Plane /v1 API Phase 2 Runtime, Outbox, Signed UDS IPC, Secrets
     });
     expect(adminById.status).toBe(200);
     expect(adminById.body.data.id).toBe(operationId);
+  });
+
+  it("3c. a host agent that cannot be read leaves the host page its heartbeats and no telemetry", async () => {
+    await app.driftReconciler.reconcileAllOnce();
+    const hostPath = `/v1/hosts/${DEMO_IDS.hosts.acme}/telemetry`;
+    for (const failure of [
+      new HostAgentIpcClientError("UNAUTHENTICATED", 401, "signature rejected"),
+      new Error("connect ECONNREFUSED"),
+    ]) {
+      const read = vi.spyOn(app.hostAgent, "getHostTelemetry").mockRejectedValueOnce(failure);
+      const res = await requestJson<{ data: { telemetry: HostTelemetryDto | null; daemons: HostDaemonHeartbeatDto[] } }>(hostPath, {
+        token: tokens["usr_infra"],
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      read.mockRestore();
+      expect(res.status).toBe(200);
+      expect(res.body.data.telemetry).toBeNull();
+      expect(res.body.data.daemons.map((d) => d.component).sort()).toEqual(["docker_executor", "host_agent"]);
+      expect(res.rawText).not.toMatch(/signature|ECONNREFUSED/);
+    }
+    // Once the agent answers again, the telemetry is back.
+    const again = await requestJson<{ data: { telemetry: HostTelemetryDto | null } }>(hostPath, { token: tokens["usr_infra"] });
+    expect(again.body.data.telemetry).not.toBeNull();
   });
 
   it("4. AC-F2-05 & AC-F2-06: Write-only encrypted secrets, 202 lifecycle, idempotency, lock contention, 0400 secret files & Traefik ingress", async () => {
