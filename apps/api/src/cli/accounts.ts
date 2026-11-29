@@ -82,6 +82,16 @@ function parseHostIpv6(value: string): string {
   return new URL(`http://[${value}]/`).hostname.slice(1, -1);
 }
 
+/** The machine's own totals, as the host row records them. */
+async function readHostCapacity(): Promise<{ totalCpuMilli: number; totalMemoryBytes: string; totalStorageBytes: string }> {
+  const fs = await statfs("/");
+  return {
+    totalCpuMilli: os.cpus().length * 1000,
+    totalMemoryBytes: String(os.totalmem()),
+    totalStorageBytes: String(fs.blocks * fs.bsize),
+  };
+}
+
 /**
  * `hostIpv4Kind`: "given" (typed by the administrator, the default) records the IPv4; "default" (what the installer
  * kept or detected) records it only when there is no host row yet.
@@ -138,10 +148,36 @@ export async function setupInstallation(
         },
       });
     }
+    // A resized server: the row follows the machine, so new customers get its real size. A customer's own
+    // maxima (resource_quotas) are never touched (ADR-0035 section 2.9).
+    const capacity = await readHostCapacity();
+    if (
+      host.totalCpuMilli !== capacity.totalCpuMilli ||
+      host.totalMemoryBytes !== capacity.totalMemoryBytes ||
+      host.totalStorageBytes !== capacity.totalStorageBytes
+    ) {
+      await db.update(hosts).set(capacity).where(eq(hosts.id, host.id));
+      await appendAuditEvent(db, {
+        actorId: null,
+        actorType: "system",
+        organizationId: null,
+        action: "host.capacity.change",
+        targetType: "host",
+        targetId: host.id,
+        details: {
+          from: {
+            totalCpuMilli: host.totalCpuMilli,
+            totalMemoryBytes: host.totalMemoryBytes,
+            totalStorageBytes: host.totalStorageBytes,
+          },
+          to: capacity,
+        },
+      });
+    }
     return { installationId: inst.id, hostId: host.id, recordedIpv4: ipv4 };
   }
 
-  const fs = await statfs("/");
+  const capacity = await readHostCapacity();
   const installationId = inst?.id ?? `pin_${randomUUID()}`;
   const hostId = `hst_${randomUUID()}`;
   if (!inst) {
@@ -155,9 +191,7 @@ export async function setupInstallation(
     ipv4Address: inputIpv4,
     ipv6Address: ipv6 ?? null,
     hostingMode: "dedicated",
-    totalCpuMilli: os.cpus().length * 1000,
-    totalMemoryBytes: String(os.totalmem()),
-    totalStorageBytes: String(fs.blocks * fs.bsize),
+    ...capacity,
   });
   await audit(db, "accounts.setup", "platform_installation", installationId);
   return { installationId, hostId, recordedIpv4: inputIpv4 };
