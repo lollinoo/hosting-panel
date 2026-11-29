@@ -933,6 +933,45 @@ describe("recoverAppStackOperation (RT4)", () => {
     expect(await unconfirmedAudits(del)).toHaveLength(0);
   });
 
+  it("(18) #97: a status read that says the executor is changing the stack is waited for, however long, and judged once it says not", async () => {
+    const { stackId, write } = await create();
+    fake.failNext("createAppStackComponents", "ambiguous");
+    await parked(write);
+    const reads = new RecoveryReadBound(() => clock.now());
+    const state = { changing: true };
+    const port = Object.assign(Object.create(fake) as object, {
+      getAppStackStatus: async (req: Parameters<FakeStackExecutor["getAppStackStatus"]>[0]) => ({
+        ...(await fake.getAppStackStatus(req)),
+        changing: state.changing,
+      }),
+    });
+    const fault = { err: coded("INTERNAL_ERROR") as unknown };
+    // A read that failed 20 minutes ago counts towards the bound; an answer, whatever it says, ends that count.
+    expect(await recoverBounded(write, flaky(fault), reads)).toBe("pending");
+    expect(reads.size).toBe(1);
+    await clock.sleep(20 * MINUTE);
+    const before = { deployment: await deploymentOf(write), stack: await stackOf(stackId), operation: await opOf(write) };
+
+    for (let minute = 0; minute <= 31; minute += 1) {
+      expect(await recoverBounded(write, port, reads), `minute ${String(minute)}`).toBe("pending");
+      await clock.sleep(MINUTE);
+    }
+
+    expect(reads.size).toBe(0);
+    expect({ deployment: await deploymentOf(write), stack: await stackOf(stackId), operation: await opOf(write) }).toEqual(before);
+    expect(before.operation.status).toBe("unknown");
+    expect(await unconfirmedAudits(write)).toHaveLength(0);
+    // The count started again: one failed read right after is not 30 minutes of failures.
+    expect(await recoverBounded(write, flaky(fault), reads)).toBe("pending");
+    expect((await opOf(write)).status).toBe("unknown");
+    expect(await unconfirmedAudits(write)).toHaveLength(0);
+
+    state.changing = false;
+    expect(await recoverBounded(write, port, reads)).toBe("settled");
+    await expectInterrupted(write);
+    expect(reads.size).toBe(0);
+  });
+
   it("(7) no mutating call: every recovery above went through a port that throws on all but the two reads", () => {
     const seen = new Set(recoveryCalls);
     const guarded = readOnly(FakeStackExecutor.create());
