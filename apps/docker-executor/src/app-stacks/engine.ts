@@ -84,7 +84,7 @@ export type AppStackDockerRequest = (
   method: "GET" | "POST" | "DELETE",
   endpointPath: string,
   body?: unknown,
-  options?: { readonly timeoutMs?: number; readonly maxBodyBytes?: number },
+  options?: { readonly timeoutMs?: number; readonly totalTimeoutMs?: number; readonly maxBodyBytes?: number },
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface AppStackRouteStore {
@@ -352,6 +352,8 @@ export class AppStackEngine implements StackExecutorPort {
         }
         const res = await this.deps.request("POST", `/images/create?fromImage=${enc(image)}`, undefined, {
           timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+          // A pull that keeps sending progress would never end by the idle limit alone.
+          totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
         });
         // The Engine answers 200 even when the pull fails; the error is a JSON line in the stream.
         const failed =

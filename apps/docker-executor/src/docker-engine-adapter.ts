@@ -1056,7 +1056,7 @@ export const REMOVAL_IN_PROGRESS_WAIT_MS = 5_000;
 /** Pause between checks while that removal finishes. */
 export const REMOVAL_IN_PROGRESS_POLL_MS = 100;
 
-class DockerSocketHttpClient {
+export class DockerSocketHttpClient {
   public readonly socketPath: string;
   private readonly apiPrefix: string;
   private readonly timeoutMs: number;
@@ -1080,13 +1080,21 @@ class DockerSocketHttpClient {
     method: string,
     endpointPath: string,
     jsonBody?: unknown,
-    options?: { readonly timeoutMs?: number; readonly apiPrefix?: string; readonly maxBodyBytes?: number },
+    options?: {
+      readonly timeoutMs?: number;
+      /** The whole request, unlike `timeoutMs` (no data for that long): an answer that keeps streaming ends here too. */
+      readonly totalTimeoutMs?: number;
+      readonly apiPrefix?: string;
+      readonly maxBodyBytes?: number;
+    },
   ): Promise<DockerHttpResponse> {
+    const startedAt = Date.now();
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+    const totalTimeoutMs = options?.totalTimeoutMs;
     const maxBodyBytes = options?.maxBodyBytes ?? Infinity;
     if (options?.apiPrefix !== undefined) {
       // A pinned version must fail on an older engine, never fall back and drop the new fields.
-      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, maxBodyBytes);
+      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes);
     }
     const primaryPrefix = this.useUnversionedFallback ? "" : this.apiPrefix;
     const response = await this.rawRequest(
@@ -1094,6 +1102,7 @@ class DockerSocketHttpClient {
       `${primaryPrefix}${endpointPath}`,
       jsonBody,
       timeoutMs,
+      totalTimeoutMs,
       maxBodyBytes,
     );
 
@@ -1110,7 +1119,9 @@ class DockerSocketHttpClient {
         text.includes("too new") ||
         text.includes("too old")
       ) {
-        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, maxBodyBytes);
+        // The time the first try took is spent: a pull ends after its total limit, whichever prefix answered.
+        const left = totalTimeoutMs === undefined ? undefined : Math.max(1, totalTimeoutMs - (Date.now() - startedAt));
+        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes);
         if (fallbackResponse.statusCode < 500 && fallbackResponse.statusCode !== 404) {
           this.useUnversionedFallback = true;
           return fallbackResponse;
@@ -1126,6 +1137,7 @@ class DockerSocketHttpClient {
     fullPath: string,
     jsonBody: unknown,
     timeoutMs: number,
+    totalTimeoutMs: number | undefined,
     maxBodyBytes: number,
   ): Promise<DockerHttpResponse> {
     const serializedBody =
@@ -1140,7 +1152,17 @@ class DockerSocketHttpClient {
       headers["Content-Length"] = serializedBody.length;
     }
 
-    return new Promise<DockerHttpResponse>((resolve, reject) => {
+    return new Promise<DockerHttpResponse>((resolveAnswer, rejectAnswer) => {
+      let totalTimer: ReturnType<typeof setTimeout> | undefined;
+      // Every end of the request, an answer or any failure, clears the timer of the total limit.
+      const resolve = (answer: DockerHttpResponse) => {
+        clearTimeout(totalTimer);
+        resolveAnswer(answer);
+      };
+      const reject = (err: ExecutorCodedError) => {
+        clearTimeout(totalTimer);
+        rejectAnswer(err);
+      };
       const req = http.request(
         {
           socketPath: this.socketPath,
@@ -1163,7 +1185,7 @@ class DockerSocketHttpClient {
         },
       );
 
-      req.on("timeout", () => {
+      const timedOut = () => {
         req.destroy();
         reject(
           new ExecutorCodedError(
@@ -1171,7 +1193,9 @@ class DockerSocketHttpClient {
             "DOCKER_ENGINE_UNAVAILABLE",
           ),
         );
-      });
+      };
+      req.on("timeout", timedOut);
+      if (totalTimeoutMs !== undefined) totalTimer = setTimeout(timedOut, totalTimeoutMs);
 
       req.on("error", () => {
         reject(
@@ -3786,7 +3810,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       "POST",
       `/images/create?fromImage=${encodeURIComponent(image)}`,
       undefined,
-      { timeoutMs: PULL_TIMEOUT_MS },
+      { timeoutMs: PULL_TIMEOUT_MS, totalTimeoutMs: PULL_TIMEOUT_MS },
     );
     if (pullRes.statusCode !== 200) {
       throw new ExecutorCodedError(

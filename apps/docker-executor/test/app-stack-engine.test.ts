@@ -192,8 +192,10 @@ describe("pullAppStackImage (5.8)", () => {
     h.fake.pullable.add(IMAGE);
     await expect(h.engine.pullAppStackImage({ plan, image: IMAGE })).resolves.toEqual({ image: IMAGE, pulled: true });
     expect(h.fake.log).toEqual([inspect, pull, inspect]);
+    // The idle limit alone never ends a pull that keeps sending progress: the total limit does (issue #97).
     expect(h.request).toHaveBeenCalledWith("POST", `/images/create?fromImage=${enc(IMAGE)}`, undefined, {
       timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+      totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
     });
     expect(APP_STACK_PULL_ENGINE_TIMEOUT_MS).toBe(240_000);
   });
