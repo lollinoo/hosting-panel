@@ -115,6 +115,16 @@ describe("site management UI", () => {
     expect(itMsgs.site.delete.backupRunning).not.toBe(en.site.delete.backupRunning);
   });
 
+  it("a delete the panel could not check says nothing was deleted, not the generic error (#221)", () => {
+    expect(deleteErrorMessage(en, "DOCKER_ENGINE_UNAVAILABLE")).toBe(en.site.delete.unavailable);
+    expect(deleteErrorMessage(itMsgs, "DOCKER_ENGINE_UNAVAILABLE")).toBe(itMsgs.site.delete.unavailable);
+    expect(en.site.delete.unavailable).toBe(
+      "The panel cannot check right now whether a backup task of this site is running, so the site was not deleted. Try again in a few minutes.",
+    );
+    expect(itMsgs.site.delete.unavailable).not.toBe(en.site.delete.unavailable);
+    for (const m of [en, itMsgs]) expect(deleteErrorMessage(m, "DOCKER_ENGINE_UNAVAILABLE")).not.toBe(m.errors.generic);
+  });
+
   it("a delete refusal without one of those reasons keeps the text of its code", () => {
     for (const m of [en, itMsgs]) {
       expect(deleteErrorMessage(m, "RESOURCE_LOCKED")).toBe(m.errors.RESOURCE_LOCKED);

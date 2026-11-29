@@ -425,6 +425,8 @@ export const it = {
       deleting: "Eliminazione...",
       restoreSettling: "Un ripristino di questo sito si sta ancora concludendo. Riprova tra qualche minuto.",
       backupRunning: "Un'attività di backup di questo sito è in corso. Riprova quando sarà terminata.",
+      unavailable:
+        "Al momento il pannello non può verificare se un'attività di backup di questo sito è in corso, quindi il sito non è stato eliminato. Riprova tra qualche minuto.",
     },
     logs: {
       visits: "Visite",
