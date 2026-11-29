@@ -392,7 +392,11 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     // runtime, the executor, the IPC requests, the domains and links) reads with the whole one.
     expect(usersOf("StoredStackPlanSchema")).toEqual(["api/src/app-stacks/app-stacks.service.ts", "contracts/src/app-templates/plan.ts"]);
     expect([...stacksService.matchAll(/StoredStackPlanSchema\.safeParse\(/g)]).toHaveLength(3);
-    expect([...stacksService.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(2);
+    // The whole rule is read three times: by the list, by the way back that `detail` offers
+    // (`restorable`, which skips a revision the way back would refuse, so the offer is never a dead button, issue #246) and
+    // by `#rollbackCandidate` itself.
+    expect([...stacksService.matchAll(/ApprovedStackPlanSchema\.safeParse\(/g)]).toHaveLength(3);
+    expect(stacksService).toMatch(/const restorable = \(plan: unknown\): boolean => \{\s*const parsed = ApprovedStackPlanSchema\.safeParse\(plan\);/);
     const method = (from: string, to?: string): string => stacksService.slice(stacksService.indexOf(from), to === undefined ? undefined : stacksService.indexOf(to));
     expect(method("async #desired(", "async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
     expect(method("async #appliedPlan(")).toMatch(/StoredStackPlanSchema\.safeParse\(revision\.plan\)/);
