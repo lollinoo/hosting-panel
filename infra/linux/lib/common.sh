@@ -30,7 +30,7 @@ _hp_features_psql() { # <password> <query>
   PGPASSWORD="$1" psql -X -qtA -v ON_ERROR_STOP=1 -h 127.0.0.1 -U hosting_panel -d hosting_panel -c "$2"
 }
 panel_features_in_use() { # <api.env>: prints the in-use gated feature names, one per line
-  local pw applied out
+  local pw applied out held
   [[ "$(env_value "$1" DATABASE_URL)" =~ ^postgresql://hosting_panel:([A-Za-z0-9._~-]+)@127\.0\.0\.1:5432/hosting_panel$ ]] || return 1
   pw="${BASH_REMATCH[1]}"
   applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql')")" || return 1
@@ -39,7 +39,14 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0022_backup_targets_and_copies.sql' <<<"${applied}"; then
-    out="$(_hp_features_psql "${pw}" "select 'backup-targets' where exists (select 1 from public.backup_targets where not legacy_settings and archived_at is null)")" || return 1
+    # A destination that is not the legacy one counts while it is live, and also when archived while a copy on it
+    # can still be restored (status succeeded: the panel's own test for a copy it can read; a gone copy turns
+    # missing). The older release cannot reach that copy. Copies of applications exist from 0027 on.
+    held="exists (select 1 from public.site_backup_copies c where c.target_id = t.id and c.status = 'succeeded') or exists (select 1 from public.panel_backup_copies c where c.target_id = t.id and c.status = 'succeeded')"
+    if grep -qx '0027_app_stack_backups.sql' <<<"${applied}"; then
+      held+=" or exists (select 1 from public.app_stack_backup_copies c where c.target_id = t.id and c.status = 'succeeded')"
+    fi
+    out="$(_hp_features_psql "${pw}" "select 'backup-targets' where exists (select 1 from public.backup_targets t where not t.legacy_settings and (t.archived_at is null or ${held}))")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0024_site_templates.sql' <<<"${applied}"; then
