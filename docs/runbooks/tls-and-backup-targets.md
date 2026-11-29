@@ -288,8 +288,9 @@ the 30-minute count starts again when `hp-api` restarts (a known limit). The sit
    executor refuses a new restore of that site with the problem `earlier_restore_unsettled` (the site is not touched), because
    its next start would run the old undo over the new restore. A note at `switched` does not block a new restore; if it stays so
    after a restart, remove by hand that job's `hp_r*` database schemas and the `.hp_rs_<H>` folder in the site's files. A deleted
-   site needs no manual step for such a note: its delete drops the schemas, or the next start of the executor does (a note marked
-   `siteDeleted` stays only while the database is out of reach).
+   site needs no manual step for such a note: its delete drops the schemas, or a later start of the executor does (a note marked
+   `siteDeleted` stays until a start drops them; the delete logs `restore_schema_drop_failed` with the job id, and each start
+   that fails again logs `restore_cleanup_retry_failed`).
 2. **Then** open the site. If it shows a maintenance page, a database connection error or unexpected content, restore the wanted
    copy again from **Backup**: it starts from the beginning and writes the database password and the address back. A restore
    that ended `undo_incomplete` is cured the same way, and an administrator's restore skips the customer's limit.
