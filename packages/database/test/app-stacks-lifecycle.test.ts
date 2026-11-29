@@ -845,6 +845,25 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(3);
   });
 
+  it("the removing link of an application whose delete has settled still counts for a version with several parts (ADR-0039)", async () => {
+    const one = { components: ["db"], ingress: [] };
+    const database = await ready((await create(orgA, { ...one, expose: [3306] })).stack.id);
+    const app = await ready((await create()).stack.id);
+    await createAppStackLinkTransactional(db(), { organizationId: orgA, consumerStackId: app.id, providerStackId: database.id, createdBy: null });
+    await enqueue(app, "stack.delete");
+    // The delete settles before the links pass has detached the database: the row is `removing` and its application is gone.
+    await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, app.id));
+    const [removing] = await listAppStackLinksOfProvider(db(), database.id);
+    expect(removing?.state).toBe("removing");
+    await expect(enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).rejects.toMatchObject({
+      code: "DATABASE_IN_USE",
+    });
+    // The links pass is the only thing that deletes the row, and with several parts it could not.
+    await settleAppStackLinks(db(), { providerStackId: database.id, active: [], pending: [], removed: [removing!.id] });
+    expect(await listAppStackLinksOfProvider(db(), database.id)).toEqual([]);
+    expect((await enqueue(await ready(database.id), "stack.upgrade", { plan: { components: ["db", "admin"], ingress: [] } })).revision?.revisionNumber).toBe(2);
+  });
+
   it("deleting an application marks its own links removing and leaves the links of the others (ADR-0039)", async () => {
     const database = await ready((await create()).stack.id);
     const [leaving, staying] = [await ready((await create()).stack.id), await ready((await create()).stack.id)];

@@ -242,9 +242,10 @@ async function insertRevision(
 const LEAVING_STATUSES: readonly AppStackStatus[] = ["deleting", "delete_failed", "deleted"];
 
 /**
- * A link, in any state, to an application that is not deleted (ADR-0039). With `ignoreLeaving`, not the `removing` link
- * of an application whose delete is queued or failed: the delete marked it and the links pass detaches it, so the
- * database can go. Without it, that row counts too: it waits for the pass, and what it waits for is not gone yet.
+ * Whether a link of the database is left (ADR-0039). With `ignoreLeaving`, only one of an application that is not deleted
+ * and not a `removing` one of an application being deleted: the delete marked it and the links pass detaches it, so the
+ * database can go. Without it, every row counts, whatever its application: the row waits for the links pass, and the one
+ * of an application whose delete has settled is gone from sight but still holds one of the eight places.
  */
 async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string, options: { ignoreLeaving: boolean }): Promise<boolean> {
   const [used] = await tx
@@ -254,8 +255,9 @@ async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string
     .where(
       and(
         eq(appStackLinks.providerStackId, providerStackId),
-        isNull(appStacks.deletedAt),
-        options.ignoreLeaving ? or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])) : undefined,
+        options.ignoreLeaving
+          ? and(isNull(appStacks.deletedAt), or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])))
+          : undefined,
       ),
     )
     .limit(1);
@@ -631,7 +633,8 @@ export async function enqueueAppStackOperationTransactional(
       }
       // ADR-0039: a database that applications use stays one component listening on one port. With more, the executor
       // could attach nothing and a disconnection could never be confirmed. Every row counts, a `removing` one of an
-      // application being deleted too: the links pass has not detached it yet, and after this version it could not.
+      // application being deleted or already deleted too: the links pass has not detached it yet, and after this version
+      // it could not.
       const parts = planList(next.plan, "components");
       const linkable = parts.length === 1 && Array.isArray(parts[0]!.expose) && parts[0]!.expose.length === 1;
       if (!linkable && (await usedByAnApplication(tx, stack.id, { ignoreLeaving: false }))) {
