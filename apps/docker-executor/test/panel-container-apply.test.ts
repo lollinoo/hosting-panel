@@ -5,6 +5,7 @@ import {
   MAIL_RELAY_IMAGE,
   PHPMYADMIN_IMAGE,
   PINNED_PANEL_CONTAINERS,
+  SFTP_IMAGE,
   SHARED_MARIADB_IMAGE,
   signIpcRequest,
   type IpcSigningKey,
@@ -20,6 +21,8 @@ import {
   SHARED_DB_CONFIG_SHA256_LABEL,
   SignedDockerExecutorIpcClient,
 } from "../src/index.js";
+import { DockerSocketHttpClient, PANEL_APPLY_PULL_TOTAL_MS } from "../src/docker-engine-adapter.js";
+import { writeSftpState } from "../src/sftp-platform.js";
 import { type MockDockerContainerRecord, startMockDockerDaemon } from "./mock-docker-daemon.js";
 
 const KEY = { keyId: "hmac-v1", algorithm: "hmac-sha256", secret: "0123456789abcdef0123456789abcdef-m5d-apply" } as const;
@@ -140,6 +143,100 @@ describe("applyPanelContainerPin on the fake daemon", () => {
       expect(ensures[c]).toHaveBeenCalledTimes(1);
     }
     expect(ensures.phpmyadmin).toHaveBeenCalledWith({ ifPresent: true });
+  });
+});
+
+describe("the pull of an Applica (issue #97)", () => {
+  /** Every container exists on an older image, and the Engine has none of the pinned ones: each apply must pull. */
+  async function setupPulling() {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "hp-apply-pull-"));
+    cleanup.push(() => rm(tmp, { recursive: true, force: true }));
+    const mockDaemon = await startMockDockerDaemon({ pullBody: '{"status":"Pulling"}\n' });
+    cleanup.push(() => mockDaemon.close());
+    await mkdir(path.join(tmp, "db"), { recursive: true });
+    await writeFile(path.join(tmp, "db.key"), "k".repeat(64));
+    await mkdir(path.join(tmp, "sftp"), { mode: 0o700 });
+    await writeSftpState(path.join(tmp, "sftp"), [
+      { username: "s1a2b3c4d_web", passwordHash: "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1", siteId: "site_a", serviceInstanceId: "svc_a" },
+    ]);
+    mockDaemon.volumeLabels.set("hp_vol_svc_a_html", { "io.hostingpanel.site_id": "site_a" });
+    for (const name of ["hp_ingress_proxy", "hp_mariadb", "hp_phpmyadmin", "hp_sftp"]) {
+      mockDaemon.containers.set(name, record(name, OLD));
+    }
+    // The SFTP state folder must belong to the executor and the database folder must not: two uids, one daemon.
+    const adapterOf = (executorUid: number) =>
+      new DockerEngineSocketAdapter({
+        dockerSocketPath: mockDaemon.socketPath,
+        secretsRootDir: path.join(tmp, "secrets"),
+        ingressRootDir: path.join(tmp, "ingress"),
+        mailRelaySecretDir: path.join(tmp, "mail"),
+        sftpStateDir: path.join(tmp, "sftp"),
+        sharedDbDataDir: path.join(tmp, "db"),
+        sharedDbRootKeyFile: path.join(tmp, "db.key"),
+        phpMyAdminConfigDir: path.join(tmp, "pma"),
+        executorUid,
+        traefikImage: TRAEFIK,
+      });
+    const ownUid = process.getuid?.() ?? 1000;
+    const adapter = adapterOf(ownUid + 1);
+    const sftpAdapter = adapterOf(ownUid);
+    const original = DockerSocketHttpClient.prototype.request;
+    const request = vi.spyOn(DockerSocketHttpClient.prototype, "request");
+    /** The pulls started since the last call, as [image, options]. */
+    const pulls = () => {
+      const seen = request.mock.calls
+        .filter(([, endpointPath]) => endpointPath.includes("/images/create"))
+        .map(([, endpointPath, , options]) => [decodeURIComponent(endpointPath.split("fromImage=")[1] ?? ""), options] as const);
+      request.mockClear();
+      return seen;
+    };
+    return { adapter, sftpAdapter, pulls, request, original };
+  }
+
+  it("gives the pinned image of the component it applies 840 s in all, and keeps 240 s without data", async () => {
+    const { adapter, sftpAdapter, pulls } = await setupPulling();
+    const pinned = { ingress_proxy: TRAEFIK, shared_database: SHARED_MARIADB_IMAGE, phpmyadmin: PHPMYADMIN_IMAGE, sftp: SFTP_IMAGE } as const;
+    for (const component of PINNED_PANEL_CONTAINERS) {
+      pulls();
+      await (component === "sftp" ? sftpAdapter : adapter).applyPanelContainerPin(component);
+      expect(pulls(), component).toEqual([[pinned[component], { timeoutMs: 240_000, totalTimeoutMs: 840_000 }]]);
+    }
+    // The API waits 900 s for the call: the pull gets that minus a minute for the recreate.
+    expect(PANEL_APPLY_PULL_TOTAL_MS).toBe(840_000);
+  });
+
+  it("leaves a pull of the same image by anything else at 240 s while an apply waits on its own pull", async () => {
+    const { adapter, pulls, request, original } = await setupPulling();
+    pulls();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let atPull: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => (atPull = resolve));
+    let held = false;
+    // Holds the apply's own pull of the database image; the executor's prewarm pulls the same image meanwhile.
+    request.mockImplementation(function (this: DockerSocketHttpClient, ...args: Parameters<DockerSocketHttpClient["request"]>) {
+      if (!held && args[1].includes("/images/create") && decodeURIComponent(args[1]).includes(SHARED_MARIADB_IMAGE)) {
+        held = true;
+        atPull();
+        return gate.then(() => original.apply(this, args));
+      }
+      return original.apply(this, args);
+    });
+    const apply = adapter.applyPanelContainerPin("shared_database");
+    await reached;
+    await adapter.prewarmSiteImages();
+    release();
+    await apply;
+    const totals = pulls().filter(([image]) => image === SHARED_MARIADB_IMAGE).map(([, options]) => options?.totalTimeoutMs);
+    expect(totals).toEqual([840_000, 240_000]);
+  });
+
+  it("is back to 240 s for the ensure that runs at the executor's start once an apply is over", async () => {
+    const { adapter, pulls } = await setupPulling();
+    await adapter.applyPanelContainerPin("shared_database");
+    pulls();
+    await adapter.ensurePhpMyAdmin();
+    expect(pulls()).toEqual([[PHPMYADMIN_IMAGE, { timeoutMs: 240_000, totalTimeoutMs: 240_000 }]]);
   });
 });
 

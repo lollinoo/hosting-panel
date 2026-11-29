@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import http from "node:http";
@@ -1051,6 +1052,8 @@ interface DockerHttpResponse {
 }
 
 const PULL_TIMEOUT_MS = 240_000;
+/** Total time «Applica» gives the pull of its component's pinned image: the API's 900 s for the call, minus 60 s to recreate. */
+export const PANEL_APPLY_PULL_TOTAL_MS = 840_000;
 /** Longest wait for a concurrent removal of the same container to finish. */
 export const REMOVAL_IN_PROGRESS_WAIT_MS = 5_000;
 /** Pause between checks while that removal finishes. */
@@ -1327,6 +1330,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
+  /** The pinned image an «Applica» pulls; scoped to its own async chain, so no other pull of that image is affected. */
+  private readonly panelApplyPin = new AsyncLocalStorage<string>();
   private readonly manualTlsStore: ManualTlsStore;
   /** Manual publishes run strictly one after the other (the cold path stops the proxy). */
   private manualTlsQueue: Promise<unknown> = Promise.resolve();
@@ -3557,12 +3562,14 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     if (!(await this.inspectContainerByNameOrId(this.panelContainerName(component)))) {
       throw new ExecutorCodedError("Panel container not found", "NOT_FOUND");
     }
-    await {
+    // The ensure keeps its own pull, serialisation and checks: only the total time of that one pull is longer.
+    const ensure: Record<PinnedPanelContainer, () => Promise<unknown>> = {
       ingress_proxy: () => this.ensureIngressProxy(),
       shared_database: () => this.ensureSharedDatabase(),
       phpmyadmin: () => this.ensurePhpMyAdmin({ ifPresent: true }),
       sftp: () => this.ensureSftpFromState(),
-    }[component]();
+    };
+    await this.panelApplyPin.run(this.panelContainerPin(component), ensure[component]);
     return (await this.getPanelContainers()).find((row) => row.component === component)!;
   }
 
@@ -3810,7 +3817,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       "POST",
       `/images/create?fromImage=${encodeURIComponent(image)}`,
       undefined,
-      { timeoutMs: PULL_TIMEOUT_MS, totalTimeoutMs: PULL_TIMEOUT_MS },
+      {
+        timeoutMs: PULL_TIMEOUT_MS,
+        totalTimeoutMs: this.panelApplyPin.getStore() === image ? PANEL_APPLY_PULL_TOTAL_MS : PULL_TIMEOUT_MS,
+      },
     );
     if (pullRes.statusCode !== 200) {
       throw new ExecutorCodedError(
