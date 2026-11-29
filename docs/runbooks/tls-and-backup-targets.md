@@ -293,11 +293,12 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
    refusal (fail closed). To go back without forcing: return the domains to Let's Encrypt, archive the non-legacy
    destinations and delete those sites or re-create them on built-in WordPress version 1 (a site can only move to a newer
    version of its own template, never to another template or back); or keep the current release. Archiving is enough only
-   for a destination that holds no copy that can be restored. An archived destination that still holds one keeps blocking,
-   because the older release cannot reach that copy and the panel has no action that removes the backups of an archived
-   destination: they leave with the nightly clean-up when their retention period is over (a site that still exists keeps
-   its newest good copies whatever their age), and the destination itself can be deleted only once no copy of any status is left. So either wait
-   for that, keep the current release, or go ahead knowingly, accepting that the copies on that destination stay
+   for a destination that holds no copy that can be restored. An archived destination that still holds one keeps
+   blocking, because the older release cannot reach that copy and nothing in the panel removes it: there is no route to delete one backup, the panel's own backups are never removed, a
+   site that still exists keeps its newest good copies whatever their age, and the destination itself cannot be deleted
+   (409) while any copy refers to it. Only the backups of a deleted site or of a deleted application leave, with the
+   nightly clean-up, once the retention period is over. So waiting does not unblock the downgrade while such copies
+   remain: keep the current release, or go ahead knowingly, accepting that the copies on that destination stay
    unreachable for the older release until you upgrade again:
    ```bash
    sudo hp-update --version <older> --allow-downgrade --allow-feature-loss
