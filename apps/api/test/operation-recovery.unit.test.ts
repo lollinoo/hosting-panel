@@ -227,7 +227,7 @@ describe("operation settling and recovery (D15, D16)", () => {
     expect(next.operation.status).toBe("queued");
   });
 
-  it("a host operation whose answer is lost keeps the cleaned error text: only the administrator reads it", async () => {
+  it("a host operation whose answer is lost keeps the cleaned error text, as before", async () => {
     const said = "The host-agent answer was lost after the command was sent";
     const hostAgent = {
       isRuntimeAvailable: true,
