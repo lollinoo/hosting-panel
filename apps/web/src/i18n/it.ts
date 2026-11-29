@@ -423,6 +423,8 @@ export const it = {
       cancel: "Annulla",
       confirm: "Elimina l'applicazione",
       deleting: "Eliminazione...",
+      restoreSettling: "Un ripristino di questo sito si sta ancora concludendo. Riprova tra qualche minuto.",
+      backupRunning: "Un backup di questo sito è in corso. Riprova quando sarà terminato.",
     },
     logs: {
       visits: "Visite",

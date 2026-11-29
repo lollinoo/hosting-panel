@@ -422,6 +422,8 @@ export const en: Messages = {
       cancel: "Cancel",
       confirm: "Delete application",
       deleting: "Deleting...",
+      restoreSettling: "A restore of this site is still finishing. Try again in a few minutes.",
+      backupRunning: "A backup of this site is running. Try again when it has finished.",
     },
     logs: {
       visits: "Visits",
