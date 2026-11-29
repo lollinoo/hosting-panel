@@ -1,5 +1,6 @@
 import { ErrorCodeSchema, type ErrorCode } from "@hosting-panel/contracts";
 import { appendAuditEvent, eq, operations, transitionOperation, type HostingPanelDatabase } from "@hosting-panel/database";
+import { isUnreadableChangeAnswer } from "@hosting-panel/docker-executor";
 
 /**
  * How long the recovery of an `unknown` operation may keep failing to read the executor's answer before the panel
@@ -20,7 +21,8 @@ export const RECOVERY_UNCONFIRMED_AUDIT_ACTION = "operation.recovered.unconfirme
  * Failures that waiting can cure, so they never count towards the bound: the executor cannot be reached or Docker is
  * down; the request left and no answer came back (for a read, the client gives OPERATION_AMBIGUOUS only when the
  * connection died or timed out after the request was written, never for an answer that arrived); the executor says
- * the resource is busy.
+ * the resource is busy. The one OPERATION_AMBIGUOUS that is not a wait is the answer to a change that arrived and
+ * could not be read (issue #199): the executor is there and answers, so waiting does not cure it.
  */
 const HONEST_WAITS: ReadonlySet<string> = new Set<ErrorCode>(["DOCKER_ENGINE_UNAVAILABLE", "OPERATION_AMBIGUOUS", "RESOURCE_LOCKED"]);
 
@@ -30,6 +32,7 @@ function codeOf(err: unknown): unknown {
 
 /** True when a failed recovery read is an honest wait; every other failure counts towards the bound. */
 export function isHonestRecoveryWait(err: unknown): boolean {
+  if (isUnreadableChangeAnswer(err)) return false;
   const code = codeOf(err);
   return typeof code === "string" && HONEST_WAITS.has(code);
 }
@@ -38,15 +41,20 @@ export function isHonestRecoveryWait(err: unknown): boolean {
 export type RecoveryReadFailure = "unreadable_answer" | "error_code" | "unexpected_error";
 
 export function recoveryReadFailure(err: unknown): RecoveryReadFailure {
+  if (isUnreadableChangeAnswer(err)) return "unreadable_answer";
   if (err instanceof Error && err.name === "ZodError") return "unreadable_answer";
   if (ErrorCodeSchema.safeParse(codeOf(err)).success) return "error_code";
   return "unexpected_error";
 }
 
-/** Why a recovery gives up: what the audit row of the closing records. */
+/**
+ * Why a recovery gives up: what the audit row of the closing records. `past_deadline` is for a recovery that was
+ * never refused anything: the executor keeps giving the job as running, or an honest wait lasts past the operation's
+ * own deadline (issue #199); `minutesWaited` is then that deadline.
+ */
 export interface RecoveryGiveUp {
   readonly minutesWaited: number;
-  readonly failure: RecoveryReadFailure;
+  readonly failure: RecoveryReadFailure | "past_deadline";
 }
 
 /**

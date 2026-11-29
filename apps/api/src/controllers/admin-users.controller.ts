@@ -5,11 +5,13 @@ import {
   CreateCustomerAccountInputSchema,
   PLATFORM_OPS_ORG_ID,
   UpdateOrganizationAppStackLimitInputSchema,
+  UpdateOrganizationResourceLimitsInputSchema,
   UpdateOrganizationSiteLimitInputSchema,
   type AdminUserDto,
   type CreateAdministratorResultDto,
   type ErrorCode,
   type OrganizationAppStackLimitDto,
+  type OrganizationResourceLimitsDto,
   type OrganizationSiteLimitDto,
 } from "@hosting-panel/contracts";
 import {
@@ -21,6 +23,7 @@ import {
   memberships,
   organizations,
   updateOrganizationAppStackLimitTransactional,
+  updateOrganizationResourceLimitsTransactional,
   updateOrganizationSiteLimitTransactional,
   users,
   type DatabaseClient,
@@ -208,6 +211,51 @@ export class AdminUsersController {
     });
     return {
       data: { organizationId: orgId, maxAppStacks: changed.maxAppStacks, usedAppStacks: changed.usedAppStacks },
+    };
+  }
+
+  /** Sets the processor and memory maxima of the customer's quota row; a maximum below the use refuses only new charges. */
+  @Patch("organizations/:orgId/resource-limits")
+  public async updateResourceLimits(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: OrganizationResourceLimitsDto }> {
+    const auth = await requireServerAdmin(this.authz, req, orgId, "organization");
+    const { maxCpuMilli, maxMemoryBytes } = UpdateOrganizationResourceLimitsInputSchema.parse(raw ?? {});
+    if (orgId === PLATFORM_OPS_ORG_ID) throw new ControlPlaneError("NOT_FOUND", "Customer not found.");
+    const changed = await this.dbClient.db.transaction(async (tx) => {
+      const result = await updateOrganizationResourceLimitsTransactional(tx as unknown as HostingPanelDatabase, {
+        organizationId: orgId,
+        maxCpuMilli,
+        maxMemoryBytes,
+      });
+      if (!result) throw new ControlPlaneError("NOT_FOUND", "Customer not found.");
+      await this.authz.recordAudit(
+        auth,
+        req,
+        {
+          organizationId: orgId,
+          action: "admin.customer.resource_limits",
+          targetType: "organization",
+          targetId: orgId,
+          details: {
+            from: { maxCpuMilli: result.previousMaxCpuMilli, maxMemoryBytes: result.previousMaxMemoryBytes },
+            to: { maxCpuMilli: result.maxCpuMilli, maxMemoryBytes: result.maxMemoryBytes },
+          },
+        },
+        tx,
+      );
+      return result;
+    });
+    return {
+      data: {
+        organizationId: orgId,
+        maxCpuMilli: changed.maxCpuMilli,
+        maxMemoryBytes: changed.maxMemoryBytes,
+        usedCpuMilli: changed.usedCpuMilli,
+        usedMemoryBytes: changed.usedMemoryBytes,
+      },
     };
   }
 

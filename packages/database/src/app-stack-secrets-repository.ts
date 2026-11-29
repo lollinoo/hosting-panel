@@ -83,7 +83,14 @@ export async function setAppStackSecretTransactional(
     const recent = await tx
       .select({ at: appStackSecrets.createdAt })
       .from(appStackSecrets)
-      .where(and(eq(appStackSecrets.stackId, input.stackId), gt(appStackSecrets.createdAt, sql`now() - interval '1 hour'`)))
+      .where(
+        and(
+          eq(appStackSecrets.stackId, input.stackId),
+          // What the platform generated is not the customer's: only the values the customer sets use the places.
+          eq(appStackSecrets.generated, false),
+          gt(appStackSecrets.createdAt, sql`now() - interval '1 hour'`),
+        ),
+      )
       .orderBy(desc(appStackSecrets.createdAt))
       .limit(APP_STACK_SECRET_VERSIONS_PER_HOUR);
     if (recent.length >= APP_STACK_SECRET_VERSIONS_PER_HOUR) {
@@ -122,8 +129,10 @@ export async function setAppStackSecretTransactional(
 /**
  * Version 1 of secrets the platform generated (ADR-0036), or of the values an upgrade request carries (issue #89), in
  * the caller's transaction: the one that creates the stack or queues the revision that first needs them. A key that
- * already has a version 1 keeps it. No hourly limit applies (a key gets one such row in its life), but the rows count
- * in the customer's rolling hour like any other version. Returns the metadata of the rows it inserted.
+ * already has a version 1 keeps it. No hourly limit applies when they are stored (a key gets one such row in its
+ * life). `generated` says whose values they are: the rows of generated values never count in the customer's rolling
+ * hour, those of the values the customer typed count like any other version. The mark stays in the table: no answer
+ * carries it. Returns the metadata of the rows it inserted.
  */
 export async function insertGeneratedAppStackSecrets(
   tx: DatabaseExecutor,
@@ -133,6 +142,7 @@ export async function insertGeneratedAppStackSecrets(
     readonly masterKey: string | Buffer | Uint8Array;
     readonly keyVersion?: string;
     readonly values: readonly { readonly parameterKey: string; readonly value: string }[];
+    readonly generated: boolean;
   },
 ): Promise<AppStackSecretMetadata[]> {
   if (input.values.length === 0) return [];
@@ -175,6 +185,7 @@ export async function insertGeneratedAppStackSecrets(
           ivBase64: envelope.ivBase64,
           authTagBase64: envelope.authTagBase64,
           keyVersion: envelope.keyVersion,
+          generated: input.generated,
         };
       }),
     )

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   APP_TEMPLATE_LIMITS,
   type ComposeImportDto,
@@ -90,6 +90,8 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<ComposeImportDto | null>(null);
+  // Whether the editor holds a source that differs from the draft; it tells us, and a ref needs no render.
+  const edited = useRef(false);
 
   // A report describes the file it was made for: an edit drops it.
   function edit(next: string) {
@@ -136,7 +138,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
           </section>
         )}
         <div>
-          <Button type="button" variant="outline" onClick={() => setAnswer(null)}>
+          <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(t.editor.discard)) setAnswer(null); }}>
             {i.again}
           </Button>
         </div>
@@ -144,7 +146,15 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
           <h2 id="compose-import-draft" className="text-lg font-semibold">
             {i.draft}
           </h2>
-          <AppTemplateEditor csrfToken={csrfToken} target={{ kind: "create" }} initialSource={answer.source} initialResult={answer.validation} />
+          <AppTemplateEditor
+            csrfToken={csrfToken}
+            target={{ kind: "create" }}
+            initialSource={answer.source}
+            initialResult={answer.validation}
+            onDirtyChange={(dirty) => {
+              edited.current = dirty;
+            }}
+          />
         </section>
       </div>
     );

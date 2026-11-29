@@ -7,7 +7,7 @@ import type { OperationKind } from "../operations.js";
 import { APP_TEMPLATE_LIMITS, AppStackKeySchema } from "./limits.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { AppStackRefIpcRequestSchema } from "./stack-ipc.js";
-import type { AppStackStatus } from "./stack-status.js";
+import { APP_STACK_BUSY_STATUSES, type AppStackStatus } from "./stack-status.js";
 import { appStackTaskArgvProblem } from "./text.js";
 
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
@@ -30,6 +30,20 @@ export function appStackTaskQueueKey(stackId: string): string {
 
 /** A run can be asked only while the application is in one of these (and no other work of it is queued or running). */
 export const APP_STACK_TASK_RUNNABLE_STATUSES = ["running", "degraded"] as const satisfies readonly AppStackStatus[];
+
+/**
+ * Why a run is refused now, or null when the request would queue it. The one table of the request transaction and of the
+ * tasks list: `locked` is an operation queued or running under the application's lock or under the lane's (any run of
+ * the application waiting or running, or another action of it), then the stored status says `busy` (a change is going
+ * on) or `not_running` (stopped, failed, or never installed: no applied revision).
+ * It sits here, and not beside `appStackEnqueueRefusal`, because stack-operations.ts is imported by stack-ipc.ts, which
+ * this file imports. What only the request knows (the revision it was made against) stays with the request.
+ */
+export function appStackTaskRunRefusal(stored: AppStackStatus, appliedRevisionId: string | null, locked: boolean): "busy" | "not_running" | null {
+  if (locked || (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(stored)) return "busy";
+  if (!(APP_STACK_TASK_RUNNABLE_STATUSES as readonly AppStackStatus[]).includes(stored) || appliedRevisionId === null) return "not_running";
+  return null;
+}
 
 export const APP_STACK_TASK_LIMITS = Object.freeze({
   /** UTF-8 bytes of what a run printed, as kept in the row of the run. */
@@ -310,8 +324,20 @@ export const AppStackTaskDtoSchema = z.object({
   lastRun: AppStackTaskRunSummaryDtoSchema.nullable(),
 });
 export type AppStackTaskDto = z.infer<typeof AppStackTaskDtoSchema>;
+export const APP_STACK_TASK_RUN_REASONS = ["busy", "not_running", "unavailable", "forbidden"] as const;
+export type AppStackTaskRunReason = (typeof APP_STACK_TASK_RUN_REASONS)[number];
+/**
+ * Whether a run can be asked now, for every task of the list: the answer the run route would give (nothing is stored).
+ * `busy` and `not_running` are its 409 refusals, `unavailable` its 422 (the server has no task calls) and `forbidden` its
+ * 403 (the caller holds `app.read` and not `app.control`).
+ */
+export const AppStackTaskRunStateSchema = z
+  .object({ allowed: z.boolean(), reason: z.enum(APP_STACK_TASK_RUN_REASONS).nullable() })
+  .strict()
+  .refine((state) => state.allowed === (state.reason === null), "A run is allowed exactly when there is no reason against it.");
+export type AppStackTaskRunState = z.infer<typeof AppStackTaskRunStateSchema>;
 /** The tasks of the installed version, in the order of the template; empty when it declares none. */
-export const AppStackTasksDtoSchema = z.object({ tasks: z.array(AppStackTaskDtoSchema).max(APP_TEMPLATE_LIMITS.tasks) });
+export const AppStackTasksDtoSchema = z.object({ tasks: z.array(AppStackTaskDtoSchema).max(APP_TEMPLATE_LIMITS.tasks), run: AppStackTaskRunStateSchema });
 export type AppStackTasksDto = z.infer<typeof AppStackTasksDtoSchema>;
 
 /** Body of the schedule route: the schedule itself. */

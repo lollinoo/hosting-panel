@@ -3,7 +3,7 @@ import { siteTemplateValueProblem, type SiteTemplateValueProblem } from "../site
 import { APP_TEMPLATE_ISSUE_REASON, sortAppTemplateIssues, type AppTemplateIssue, type AppTemplateIssueCode } from "./issues.js";
 import { APP_TEMPLATE_LIMITS, AppTemplateParameterKeySchema } from "./limits.js";
 import type { AppTemplateParameter, AppTemplateSpec } from "./spec.js";
-import { appStackTextProblem } from "./text.js";
+import { appStackStoredTextProblem, appStackTextProblem, type AppStackTextProblem } from "./text.js";
 
 export const AppTemplateParameterValueSchema = z.union([z.string().max(APP_TEMPLATE_LIMITS.stringValue), z.number().int(), z.boolean()]);
 export type AppTemplateParameterValue = z.infer<typeof AppTemplateParameterValueSchema>;
@@ -42,12 +42,28 @@ const SITE_PROBLEM_CODES: Record<SiteTemplateValueProblem, AppTemplateValueProbl
 
 /** The one value rule: defaults in the validator, given values here. A secret has no inline value. */
 export function appTemplateValueProblem(parameter: AppTemplateParameter, value: unknown): AppTemplateValueProblem | null {
+  return valueProblem(parameter, value, appStackTextProblem);
+}
+
+/**
+ * The same rule with a string read as a stored one is (appStackStoredTextProblem, ADR-0036 §8.4): the default of a
+ * parameter of a template version stored before the address rule grew. It shows such a version and decides nothing.
+ */
+export function appTemplateStoredValueProblem(parameter: AppTemplateParameter, value: unknown): AppTemplateValueProblem | null {
+  return valueProblem(parameter, value, appStackStoredTextProblem);
+}
+
+function valueProblem(
+  parameter: AppTemplateParameter,
+  value: unknown,
+  textProblemOf: (text: string) => AppStackTextProblem | null,
+): AppTemplateValueProblem | null {
   if (parameter.type === "secret") return "PARAM_VALUE_SECRET";
   const problem = siteTemplateValueProblem(parameter, value);
   if (problem !== null) return SITE_PROBLEM_CODES[problem];
   if (parameter.type === "integer" && Math.abs(value as number) > APP_TEMPLATE_LIMITS.integerBound) return "PARAM_VALUE_OUT_OF_RANGE";
   if (parameter.type === "string") {
-    const textProblem = appStackTextProblem(value as string);
+    const textProblem = textProblemOf(value as string);
     if (textProblem === "control_character") return "PARAM_VALUE_INVALID_CHARACTERS";
     if (textProblem !== null) return "PARAM_VALUE_FORBIDDEN_CONTENT";
   }

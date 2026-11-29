@@ -563,6 +563,7 @@ erDiagram
         text organization_id FK "con stack_id"
         integer version ">= 1; una rotazione e una versione nuova"
         text ciphertext_base64 "AES-256-GCM, AAD legata a organizzazione, stack, parametro e versione"
+        boolean generated "generato dalla piattaforma: non conta nel limite orario dei salvataggi del cliente; default false (0034)"
     }
 
     app_stack_revisions {
@@ -898,3 +899,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0033 (`0033_app_stack_domain_removal.sql`, `ADR-0037`, issue #112, additiva)**:
   - Colonna nulla `app_stack_domains.removal_requested_at`: un indirizzo tolto mentre un file di route dell'applicazione è pubblicato resta, e tiene il nome attraverso i trigger della `0025`, finché non è registrata la pubblicazione riuscita di un file senza di esso; allora la riga è cancellata.
   - Nessun backfill: le righe esistenti restano `NULL` (nessuna è in rimozione). La release precedente, dopo un rollback automatico, legge un indirizzo segnato come vivo e lo pubblica di nuovo.
+- **Versione 0034 (`0034_app_stack_secrets_generated.sql`, `ADR-0035`, issue #50, additiva)**:
+  - Colonna `app_stack_secrets.generated BOOLEAN NOT NULL DEFAULT false`: vera per un valore che la piattaforma ha generato (alla creazione di uno stack o a un upgrade che porta un parametro generato). Il conteggio del limite orario del cliente (`APP_STACK_SECRET_VERSIONS_PER_HOUR`) salta le righe con `generated = true`; un valore scritto dal cliente conta, anche quello portato da un upgrade. La colonna non esce in nessuna risposta, audit o log.
+  - Nessun backfill (le righe sono immutabili): le righe esistenti hanno `false` e restano contate per al più un'ora. La release precedente, dopo un rollback automatico, scrive righe senza nominare la colonna e il valore di partenza le tratta come valori ordinari.

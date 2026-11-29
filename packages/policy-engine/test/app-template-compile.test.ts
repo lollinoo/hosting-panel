@@ -286,6 +286,38 @@ describe("customer values (§5)", () => {
   });
 });
 
+describe("an address in a value (issue #110)", () => {
+  const withAddress = edit(withParameters(stringParameter("upstream", "cache")), "value: cache", 'value: "${upstream}"');
+  const ADDRESSES = ["redis://cache:6379?client=me@host", "postgres://app@db:5432?x=a@b", "https://user@host:8443?to=ops@example.com", "http://host:80#x@y"];
+
+  it.each(ADDRESSES)("a customer value %j, whose query holds an '@' and no credentials, lands whole in a plan the plan schema parses", (value) => {
+    const plan = planOf({ source: withAddress, parameters: [{ key: "upstream", value }] });
+    expect(plan.components[1]?.environment).toContainEqual({ name: "CACHE_HOST", value });
+    expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(true);
+    expect(verifyAppStackPlanHash(plan)).toBe(true);
+  });
+
+  it.each(ADDRESSES)("a template that writes %j in a value compiles to a plan the plan schema parses", (value) => {
+    const plan = planOf({ source: edit(SOURCE, "value: cache", `value: "${value}"`) });
+    expect(plan.components[1]?.environment).toContainEqual({ name: "CACHE_HOST", value });
+    expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(true);
+  });
+
+  it.each(["ssh://git@host:repo?ref=a@b", "smtp://me@example.org:password@mail:587", "http://a@b:80@c", "redis://u:pa?ss@host"])(
+    "refuses a customer value %j that holds credentials, whatever its user looks like",
+    (value) => {
+      const issues = issuesOf({ source: withAddress, parameters: [{ key: "upstream", value }] });
+      expect(issues.map(({ path, reason }) => ({ path, reason }))).toEqual([{ path: "parameters.upstream", reason: "STACK_PARAMETER_INVALID" }]);
+      expect(JSON.stringify(issues)).not.toContain("password@mail");
+    },
+  );
+
+  it.each(["ssh://git@host:repo?ref=a@b", "smtp://me@example.org:password@mail:587"])("refuses a template that writes %j in a value", (value) => {
+    const result = compileAppStackPlan(input({ source: edit(SOURCE, "value: cache", `value: "${value}"`) }), options);
+    expect(result.ok).toBe(false);
+  });
+});
+
 describe("secrets", () => {
   it("refuses a required secret without a version", () => {
     expect(summary(issuesOf({ secretVersions: new Map() }))).toEqual([

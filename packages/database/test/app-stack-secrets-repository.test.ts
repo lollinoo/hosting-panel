@@ -210,8 +210,8 @@ describe("@hosting-panel/database - app stack secrets repository", () => {
   });
 
   describe("values the platform generates (ADR-0036)", () => {
-    const generate = (stackId: string, values: { parameterKey: string; value: string }[], organizationId = "org_a") =>
-      insertGeneratedAppStackSecrets(db(), { organizationId, stackId, masterKey: KEY, values });
+    const generate = (stackId: string, values: { parameterKey: string; value: string }[], organizationId = "org_a", generated = true) =>
+      insertGeneratedAppStackSecrets(db(), { organizationId, stackId, masterKey: KEY, values, generated });
     const stored = async (stackId: string) =>
       (await db().select().from(appStackSecrets).where(eq(appStackSecrets.stackId, stackId)))
         .map((r) => `${r.parameterKey}:${String(r.version)}`)
@@ -288,20 +288,43 @@ describe("@hosting-panel/database - app stack secrets repository", () => {
       expect(await generate("stk_missing", [])).toEqual([]);
     });
 
-    it("is not held by the hourly limit of the customer's own values, and its rows count in it afterwards", async () => {
+    const some = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => ({ parameterKey: `${prefix}_${String(i)}`, value: `value-${prefix}-${String(i)}` }));
+
+    it("is not held by the hourly limit of the customer's own values", async () => {
       const full = await newStack();
       for (let i = 1; i <= 10; i += 1) await set(full, "api_key", `v${String(i)}`);
       expect(await codeOf(set(full, "api_key", "eleventh"))).toBe("RATE_LIMITED");
       expect((await generate(full, [{ parameterKey: "session_key", value: "made" }])).map((m) => m.parameterKey)).toEqual(["session_key"]);
+      expect((await generate(full, [{ parameterKey: "typed_key", value: "typed" }], "org_a", false)).map((m) => m.parameterKey)).toEqual(["typed_key"]);
+    });
 
-      const fresh = await newStack();
-      await generate(
-        fresh,
-        Array.from({ length: 8 }, (_, i) => ({ parameterKey: `generated_${String(i)}`, value: `value-${String(i)}` })),
-      );
-      expect(await set(fresh, "typed", "ninth")).toMatchObject({ version: 1 });
-      expect(await set(fresh, "typed", "tenth")).toMatchObject({ version: 2 });
-      expect(await codeOf(set(fresh, "typed", "eleventh"))).toBe("RATE_LIMITED");
+    it("leaves the customer all ten places in the hour: what the platform generated is not counted", async () => {
+      const stackId = await newStack();
+      await generate(stackId, some(8, "generated"));
+      for (let i = 1; i <= 10; i += 1) expect(await set(stackId, "typed", `value-${String(i)}`), `save ${String(i)}`).toMatchObject({ version: i });
+      expect(await codeOf(set(stackId, "typed", "eleventh"))).toBe("RATE_LIMITED");
+      expect(await stored(stackId)).toHaveLength(18);
+    });
+
+    it("counts the values the customer typed in an upgrade like any other value the customer sets", async () => {
+      const stackId = await newStack();
+      await generate(stackId, some(8, "typed_in_upgrade"), "org_a", false);
+      await generate(stackId, some(8, "generated"));
+      expect(await set(stackId, "api_key", "ninth")).toMatchObject({ version: 1 });
+      expect(await set(stackId, "api_key", "tenth")).toMatchObject({ version: 2 });
+      expect(await codeOf(set(stackId, "api_key", "eleventh"))).toBe("RATE_LIMITED");
+    });
+
+    it("marks a row only when the platform generated its value, and the mark is in no answer", async () => {
+      const stackId = await newStack();
+      const [made] = await generate(stackId, [{ parameterKey: "session_key", value: "made" }]);
+      const [typed] = await generate(stackId, [{ parameterKey: "mail_password", value: "typed" }], "org_a", false);
+      const saved = await set(stackId, "api_key", "saved");
+      for (const answer of [made!, typed!, saved]) expect(Object.keys(answer).sort()).toEqual(["parameterKey", "rotatedAt", "version"]);
+      expect(Object.keys((await listAppStackSecretMetadata(db(), { organizationId: "org_a", stackId }))[0]!).sort()).toEqual(["parameterKey", "rotatedAt", "version"]);
+      const rows = await db().select().from(appStackSecrets).where(eq(appStackSecrets.stackId, stackId));
+      expect(Object.fromEntries(rows.map((r) => [r.parameterKey, r.generated]))).toEqual({ session_key: true, mail_password: false, api_key: false });
     });
 
     it("rolls back with the transaction it is part of", async () => {
@@ -309,7 +332,7 @@ describe("@hosting-panel/database - app stack secrets repository", () => {
       const failure = new Error("the caller failed after storing");
       await expect(
         db().transaction(async (tx) => {
-          await insertGeneratedAppStackSecrets(tx, { organizationId: "org_a", stackId, masterKey: KEY, values: [{ parameterKey: "db_password", value: "x" }] });
+          await insertGeneratedAppStackSecrets(tx, { organizationId: "org_a", stackId, masterKey: KEY, values: [{ parameterKey: "db_password", value: "x" }], generated: true });
           throw failure;
         }),
       ).rejects.toBe(failure);

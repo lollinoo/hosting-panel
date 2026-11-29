@@ -19,7 +19,6 @@ import {
 } from "@hosting-panel/authz";
 import {
   APP_FEATURES_OFF,
-  APP_STACK_RESOURCE_TYPE,
   findSiteType,
   siteTypeKeyOf,
   CreateInvitationInputSchema,
@@ -74,7 +73,6 @@ import {
   listEncryptedSecretsMetadata,
   membershipRoles,
   memberships,
-  not,
   observedStates,
   operationSteps,
   operations,
@@ -104,6 +102,7 @@ import { validateDeclarativeServiceInput } from "@hosting-panel/policy-engine";
 import type { FastifyRequest } from "fastify";
 import { APP_FEATURE_GATE_TOKEN, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
+import { readableOperations } from "../auth/operation-read-rules.js";
 import {
   ControlPlaneError,
   paginateItems,
@@ -1597,27 +1596,26 @@ export class OrganizationsController {
     });
 
     const { cursor, limit } = parsePaginationQuery(rawQuery);
-    // The operations of an application are read with app.read, as the application itself (ADR-0035):
-    // without it they are left out of the page, of the total and as a cursor, which then is an unknown cursor.
-    const hideApps = !this.authzService.allowsOrgPermission(auth, orgId, "app.read");
-    const visible = and(
-      eq(operations.organizationId, orgId),
-      hideApps ? not(eq(operations.resourceType, APP_STACK_RESOURCE_TYPE)) : undefined,
-    );
+    // Which operations the caller reads (issue #198, ADR-0025): the rule of each type of resource, in one condition used by
+    // the rows, the total and the cursor's row, so the three agree. A cursor naming a row the caller does not read is an
+    // unknown cursor, an empty page.
+    const readable = await readableOperations(this.dbClient.db, this.authzService, auth, orgId);
     const [{ total } = { total: 0 }] = await this.dbClient.db
       .select({ total: sql<number>`count(*)::int` })
       .from(operations)
-      .where(visible);
+      .where(readable);
     // Keyset over (submitted_at, id), the cursor row read in SQL as admin-audit does; an unknown cursor gives an empty page.
+    const cursorRow = this.dbClient.db
+      .select({ submittedAt: operations.submittedAt, id: operations.id })
+      .from(operations)
+      .where(and(eq(operations.id, cursor ?? ""), readable));
     const rows = await this.dbClient.db
       .select()
       .from(operations)
       .where(
         and(
-          visible,
-          cursor
-            ? sql`(${operations.submittedAt}, ${operations.id}) < (SELECT o.submitted_at, o.id FROM operations o WHERE o.id = ${cursor} AND o.organization_id = ${orgId}${hideApps ? sql` AND o.resource_type <> ${APP_STACK_RESOURCE_TYPE}` : sql``})`
-            : undefined,
+          readable,
+          cursor ? sql`(${operations.submittedAt}, ${operations.id}) < (${cursorRow})` : undefined,
         ),
       )
       .orderBy(desc(operations.submittedAt), desc(operations.id))
@@ -1670,11 +1668,14 @@ export class OrganizationsController {
       targetId: opId,
       resource: { id: op.id, organizationId: op.organizationId },
     });
-    // Without app.read an operation of an application is answered as one that does not exist (ADR-0035).
-    if (
-      op.resourceType === APP_STACK_RESOURCE_TYPE &&
-      !this.authzService.allowsOrgPermission(auth, orgId, "app.read")
-    ) {
+    // An operation the caller does not read is answered as one that does not exist (ADR-0035, issue #198): the rule is the
+    // list's, read on this one row.
+    const readable = await readableOperations(this.dbClient.db, this.authzService, auth, orgId);
+    const [seen] = await this.dbClient.db
+      .select({ id: operations.id })
+      .from(operations)
+      .where(and(eq(operations.id, op.id), readable));
+    if (!seen) {
       throw new ControlPlaneError("NOT_FOUND", `Operation '${opId}' not found.`);
     }
 
