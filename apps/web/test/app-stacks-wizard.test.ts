@@ -159,6 +159,12 @@ const calls = () =>
 const accepted = (status: number) => ({ status, body: { data: { stackId: "stk_a1", operationId: status === 202 ? "op_1" : null }, links: {} } });
 const secretSaved = (key: string) => ({ status: 200, body: { data: { key, isSet: true, version: 1, setAt: NOW } } });
 const refusal = (status: number, code: string, details: { field?: string; reason?: string }[] = []) => ({ status, body: { error: { code, message: "x", details } } });
+/** What the BFF guard answers to a token that is not the session's any more, and the sentence each language gives it. */
+const staleToken = refusal(403, "PERMISSION_DENIED", [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }]);
+const RELOAD = {
+  en: "This page is out of date after a new sign-in. Reload it to continue.",
+  it: "Questa pagina non è più aggiornata dopo un nuovo accesso. Ricaricala per continuare.",
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -515,6 +521,36 @@ describe("AppWizard install", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("a create, a private value and a deploy refused for a token left over from an earlier sign-in say to reload the page, not that there is no permission (issue #180, %s)", async (l, m) => {
+    answer({ [BASE]: [staleToken, accepted(201)], [`${BASE}/stk_a1/secrets`]: [staleToken], [`${BASE}/stk_a1/deploy`]: [staleToken] });
+    const created = wizard({ ...ready, 3: [] }, {}, NO_SECRETS, m);
+    await click(created.tree, m.apps.wizard.install);
+    expect(created.sets).toContainEqual([6, RELOAD[l]]);
+    expect(router.push).not.toHaveBeenCalled();
+
+    const secret = wizard(ready, { 0: secretsRef({ admin_password: PLANTED }) }, ENTRY, m);
+    await click(secret.tree, m.apps.wizard.install);
+    expect(secret.sets).toContainEqual([5, { "param:admin_password": RELOAD[l] }]);
+
+    const deploy = wizard({ ...ready, 0: "install", 3: [], 6: "x", 8: "stk_a1" }, {}, ENTRY, m);
+    await click(deploy.tree, m.apps.wizard.retry);
+    expect(deploy.sets).toContainEqual([6, RELOAD[l]]);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("a refusal for lack of permission, with no reason or another one, still says so", async () => {
+    answer({ [BASE]: [refusal(403, "PERMISSION_DENIED"), refusal(403, "PERMISSION_DENIED", [{ field: "x", reason: "protected" }])] });
+    for (const m of [en, itMsgs]) {
+      const { tree, sets } = wizard({ ...ready, 3: [] }, {}, NO_SECRETS, m);
+      await click(tree, m.apps.wizard.install);
+      expect(sets).toContainEqual([6, m.errors.PERMISSION_DENIED]);
+      expect(sets.some(([, v]) => v === RELOAD.en || v === RELOAD.it)).toBe(false);
+    }
+  });
+
   it("keeps the create key after a lost reply or a 5xx, renews it after a 4xx", async () => {
     const keys = { current: {} as Record<string, string> };
     answer({ [BASE]: ["network", refusal(503, "UPSTREAM_UNAVAILABLE"), refusal(409, "ALREADY_EXISTS", [{ field: "name", reason: "name_taken" }]), accepted(202)] });
@@ -860,8 +896,9 @@ describe("AppWizard when the create's outcome is unknown", () => {
   });
 
   it.each<[string, Answer, string]>([
-    // A new sign-in in another tab leaves this page with a token of no use: the same answer, it cannot be told apart.
     ["a role taken away (403)", refusal(403, "PERMISSION_DENIED"), en.errors.PERMISSION_DENIED],
+    // A new sign-in in another tab leaves this page with a token of no use: the guard says so, and the page says to reload.
+    ["a token left over from an earlier sign-in (403)", staleToken, RELOAD.en],
     // Signed out, every Retry here is refused: the sentence says to sign in again and look at the list.
     ["the session ended (401)", refusal(401, "UNAUTHENTICATED"), t.createSignedOut],
     ["a 401 whose body is not JSON", notJson(401), t.createSignedOut],

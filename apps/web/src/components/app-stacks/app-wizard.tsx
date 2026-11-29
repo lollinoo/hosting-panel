@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { appStackRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
@@ -108,6 +109,8 @@ async function post(
     // A success whose body is lost names nothing the page can go on with: the key stays so a retry replays it.
     const known = (res.ok && data !== null) || settles(res.status, data);
     if (known) delete keys[name];
+    // The guard's refusal of a token left over from an earlier sign-in reads as its own code, as in keyedSend.
+    if (refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason) === CSRF_STALE_CODE) data!.error!.code = CSRF_STALE_CODE;
     return { ok: res.ok, known, status: res.status, data };
   } catch {
     return { ok: false, known: false, status: 0, data: null };
