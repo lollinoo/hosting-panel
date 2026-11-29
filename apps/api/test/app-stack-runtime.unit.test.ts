@@ -41,6 +41,7 @@ import {
 import { Phase1DisabledDockerExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { computeAppStackComponentHash, computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
 import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
@@ -600,6 +601,81 @@ describe("AppStackRuntime (RT3)", () => {
       expect(fake.stack(stackId).components.get("web")!.componentHash).toBe(computeAppStackComponentHash(rev.plan as ApprovedStackPlan, "web"));
       expect(await stepsOf(rollback)).toEqual(done("stack.rollback"));
       expect((await stackOf(stackId)).appliedRevisionId).toBe(back.revisionId);
+    });
+  });
+
+  describe("a failed upgrade that removed a component has the links read again (#154, ADR-0039)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+
+    /** A runtime with a links applier that only records, and what was true at each `apply` call. */
+    function withLinks(write: AppStackWriteResult) {
+      const atCall: { providerStackId: string; deployment: string; operation: string; stack: string; removed: boolean }[] = [];
+      const links = {
+        rollout: vi.fn(async () => undefined),
+        apply: vi.fn(async (providerStackId: string) => {
+          atCall.push({
+            providerStackId,
+            deployment: (await deploymentOf(write)).status,
+            operation: (await opOf(write.operation!.id)).status,
+            stack: (await stackOf(write.stack.id)).status,
+            removed: trace().includes("removeAppStackComponents"),
+          });
+        }),
+      };
+      return { links, atCall, rt: new AppStackRuntime(dbClient, fake, config, clock, links as unknown as AppStackLinksApplier) };
+    }
+
+    it("an upgrade that fails after create and removes the new component calls apply for that application once, after the deployment has failed", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, atCall, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(upgrade, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(trace().filter((c) => c === "removeAppStackComponents")).toHaveLength(1);
+      // The rollout of the start step is the applier's own; the call this fix adds is the one for the stack.
+      expect(links.rollout).toHaveBeenCalledTimes(1);
+      expect(links.apply).toHaveBeenCalledTimes(1);
+      expect(atCall).toEqual([{ providerStackId: stackId, deployment: "failed", operation: "failed", stack: "failed", removed: true }]);
+    });
+
+    it("a clean-up whose removal the executor refuses still has the links read again: the answer says what is on the server", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, atCall, rt } = withLinks(upgrade);
+      fake.failNext("startAppStackComponent", "definite");
+      fake.failNext("removeAppStackComponents", "definite");
+
+      expectFailure(await run(upgrade, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect([...fake.stack(stackId).components.keys()].sort()).toEqual(["cache", "web"]);
+      expect(links.apply).toHaveBeenCalledTimes(1);
+      expect(atCall).toEqual([{ providerStackId: stackId, deployment: "failed", operation: "failed", stack: "failed", removed: true }]);
+    });
+
+    it("a first deploy that fails keeps its containers and does not read the links again", async () => {
+      const created = await create([CACHE, WEB]);
+      const { links, rt } = withLinks(created.write);
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(created.write, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect((await stackOf(created.stackId)).status).toBe("failed");
+      expect(links.apply).not.toHaveBeenCalled();
+    });
+
+    it("an upgrade that fails before create touched nothing and does not read the links again", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      const { links, rt } = withLinks(upgrade);
+      fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
+
+      expectFailure(await run(upgrade, rt), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect(links.apply).not.toHaveBeenCalled();
     });
   });
 

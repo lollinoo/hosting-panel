@@ -591,7 +591,12 @@ describe("routing options of an application address over HTTP (ADR-0037)", () =>
       const res = await patch(stackId, id, { ...OFF, compression: true });
       expect(res.status, res.raw).toBe(200);
       expect(res.body.applies).toBe("shortly");
-      expect((await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${id}`)).status).toBe(200);
+      // Nothing is recorded as published here (issue #113), so the change queued the panel's route refresh with it and
+      // the application is held: a removal goes to another application, which has its own waiting run.
+      expect((await stackRow(stackId)).status).toBe("updating");
+      const other = await installed("running", true);
+      await taskRun(other.stackId, false);
+      expect((await h.call(h.a.token, "DELETE", `${base(h.a, other.stackId)}/${other.id}`)).status).toBe(200);
     });
 
     it("while a run of a task executes, a change or a removal the route file must take now waits for it: a 409 to try again that says why, never a 500 (ADR-0042)", async () => {

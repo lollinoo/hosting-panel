@@ -82,7 +82,7 @@ const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
 const TARGET = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
 const TEST_NAME = /^hp_bk_test_[0-9a-f]{16}$/;
-const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs)(?:_([a-z][a-z0-9-]*))?$/;
+const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs|ls)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
 const newJobId = () => `op_${hex}${randomBytes(12).toString("hex")}`;
 
 // ---- plan: one component, two data volumes, no address (so no edge network) ----
@@ -321,7 +321,9 @@ function jobBodyProblem(name, body) {
   const labels = body.Labels ?? {};
   const [, , kind, key] = name.match(JOB_NAME) ?? [];
   const stackId = labels[BACKUP_OF_LABEL];
-  if (kind === undefined || (kind === "rs") !== (key !== undefined)) return "job name";
+  if (kind === undefined || (kind === "rs" || kind === "ls") !== (key !== undefined) || (kind === "ls" && !/^[0-9]+$/.test(key))) {
+    return "job name";
+  }
   if (body.Image !== RESTIC_IMAGE) return "image";
   if (body.User !== "0:0") return "user";
   if (hardeningProblem(h) !== null) return hardeningProblem(h);
@@ -605,7 +607,14 @@ async function main() {
   const bk = (req) => call("backups", req);
   const startReq = (jobId) => ({ action: "stackStart", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET });
   const restoreReq = (jobId, snapshotId) => ({ action: "stackRestore", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET, snapshotId });
-  const forgetReq = (jobId, stackId, snapshotIds) => ({ action: "stackForget", jobId, stackId, target: TARGET, snapshotIds });
+  const forgetReq = (jobId, stackId, snapshotIds, jobIds) => ({
+    action: "stackForget",
+    jobId,
+    stackId,
+    target: TARGET,
+    ...(snapshotIds === undefined ? {} : { snapshotIds }),
+    ...(jobIds === undefined ? {} : { jobIds }),
+  });
   const settled = (jobId) =>
     until(`job ${jobId} settles`, 180_000, async () => {
       const s = await bk({ action: "status", jobId });
@@ -686,7 +695,7 @@ async function main() {
       // The well-formed bodies pass: every denial below is due to the one thing each case changes.
       const good = [
         ["POST", `/v1.45/containers/create?name=${APP}`, component()],
-        ...["repo", "up", "drop", "forget", "rs_data", "rs_media"].map((kind) => ["POST", jobName(kind), job(kind)]),
+        ...["repo", "up", "drop", "forget", "ls_0", "rs_data", "rs_media"].map((kind) => ["POST", jobName(kind), job(kind)]),
       ].filter(([method, url, body]) => judge(method, url, body).kind !== "forward");
       assert(good.length === 0, "judge() forwards the well-formed creates of this run", good.map(([, url]) => url).join(" | "));
       assert(judge("POST", createTest, test()).kind === "deny", "a destination test nobody asked for is denied", "forwarded");
@@ -762,6 +771,8 @@ async function main() {
         ["POST", jobName("rs_data"), job("rs_data", { Mounts: repoMount({ ReadOnly: false }) })],
         ["POST", jobName("rs_data"), job("rs_data", { CapAdd: [...RESTORE_CAPS, "SYS_ADMIN"] })],
         ["POST", jobName("rs_nope"), job("rs_nope")],
+        ["POST", jobName("ls_data"), job("ls_data")],
+        ["POST", jobName("ls_0"), job("ls_0", { CapAdd: COPY_CAPS })],
       ];
       const allowed = cases.filter(([method, url, body]) => judge(method, url, body).kind !== "deny");
       assert(allowed.length === 0, "judge() denies every foreign or unsafe request", allowed.map(([method, url, body]) => `${method} ${url} ${body.slice(0, 160)}`).join(" | "));
@@ -1044,17 +1055,35 @@ async function main() {
       assert(closed !== null, "a file of another owner is still closed to the application", "readable");
     });
 
+    await step("forget-by-job-id-finds-nothing-where-no-snapshot-has-the-tag", async () => {
+      assert(backup !== null, "a backup exists", "none");
+      const before = JSON.parse(await resticRead("snapshots", ["snapshots", "--no-lock", "--json"])) ?? [];
+      const jobId = `${newJobId()}-forget`;
+      const unknownJob = newJobId();
+      await bk(forgetReq(jobId, A, undefined, [unknownJob]));
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.failure === null, "a job that made no snapshot leaves nothing to forget: done", JSON.stringify(done));
+      const jobs = createdOf(jobId);
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_ls_0`]), "the repository step, then the listing, and no forget", jobs.map((c) => c.name).join(","));
+      assert(same(jobs[1].body.Cmd, ["snapshots", "-q", "--tag", unknownJob, "--json"]), "the listing names one tag", jobs[1].body.Cmd.join(" "));
+      assert(jobs.every((c) => c.body.HostConfig.CapAdd === undefined && c.body.HostConfig.Binds.every(isSecretBind)), "no capability and no volume for a listing", "found");
+      const after = JSON.parse(await resticRead("snapshots", ["snapshots", "--no-lock", "--json"])) ?? [];
+      assert(same(after.map((x) => x.id), before.map((x) => x.id)), "no snapshot was touched", JSON.stringify(after).slice(0, 200));
+    });
+
     await step("forget-removes-the-snapshot", async () => {
       assert(backup !== null, "a backup exists", "none");
       const jobId = `${newJobId()}-forget`;
-      const snapshotIds = [backup.snapshotId, ...(safetySnapshotId === null ? [] : [safetySnapshotId])];
-      await bk(forgetReq(jobId, A, snapshotIds));
+      // The safety backup is named by its snapshot id; the first backup, as a copy that lost its id, by its job's tag.
+      const snapshotIds = safetySnapshotId === null ? undefined : [safetySnapshotId];
+      await bk(forgetReq(jobId, A, snapshotIds, [backup.jobId]));
       const done = await settled(jobId);
       assert(done.state === "succeeded" && done.failure === null, "the forget succeeded, with the application running", JSON.stringify(done));
       const jobs = createdOf(jobId);
-      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_forget`]), "the repository step, then the forget", jobs.map((c) => c.name).join(","));
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_ls_0`, `hp_bk_${jobId}_forget`]), "the repository step, the listing, then the forget", jobs.map((c) => c.name).join(","));
       assert(jobs.every((c) => c.body.HostConfig.CapAdd === undefined && c.body.HostConfig.Binds.every(isSecretBind)), "no capability and no volume for a forget", "found");
-      assert(same(jobs[1].body.Cmd, ["forget", "--prune", ...snapshotIds]), "the snapshots are forgotten and their data removed", jobs[1].body.Cmd.join(" "));
+      assert(same(jobs[1].body.Cmd, ["snapshots", "-q", "--tag", backup.jobId, "--json"]), "the listing names the tag of the job", jobs[1].body.Cmd.join(" "));
+      assert(same(jobs[2].body.Cmd, ["forget", "--prune", ...(snapshotIds ?? []), backup.snapshotId]), "the snapshots are forgotten and their data removed", jobs[2].body.Cmd.join(" "));
       const snapshots = JSON.parse(await resticRead("snapshots", ["snapshots", "--no-lock", "--json"])) ?? [];
       assert(snapshots.length === 0, "restic, run apart from the adapter, lists no snapshot", JSON.stringify(snapshots).slice(0, 200));
     });

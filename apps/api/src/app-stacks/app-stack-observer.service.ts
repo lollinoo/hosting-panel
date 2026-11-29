@@ -68,6 +68,7 @@ import {
   appStackRoutesHash,
   appStackRoutesHealthOnly,
   appStackRoutesPending,
+  appStackRoutesUnrecorded,
 } from "./app-stack-runtime-policy.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
@@ -181,7 +182,7 @@ export class AppStackObserverService {
     const every = await listAppStackDomains(tx, { ...ref, includeRemoving: true });
     const domains = every.filter((row) => row.removalRequestedAt === null);
     // An address being removed frees its host name only with a route file published without it (issue #112).
-    if (!appStackRoutesPending({ ...stack, domains }) && domains.length === every.length) return false;
+    if (!appStackRoutesPending({ ...stack, domains }) && !appStackRoutesUnrecorded({ ...stack, domains }) && domains.length === every.length) return false;
     await this.#enqueueRefresh(tx, { ...ref, appliedRevisionId: stack.appliedRevisionId });
     this.#routesQueuedAt.set(stack.id, { at: now.getTime(), addresses: appStackAddressesHash(domains, null) });
     return true;
@@ -501,7 +502,10 @@ export class AppStackObserverService {
     const queued = this.#routesQueuedAt.get(stack.stackId);
     // Changed since the last refresh was queued or, when none was queued since the API started, since the last
     // successful publication (the stored fingerprint).
-    const changed = queued !== undefined ? queued.addresses !== addresses : appStackRoutesPending({ ...stack, domains: routes.domains });
+    const changed =
+      queued !== undefined
+        ? queued.addresses !== addresses
+        : appStackRoutesPending({ ...stack, domains: routes.domains }) || appStackRoutesUnrecorded({ ...stack, domains: routes.domains });
     // A change of the options is the customer's own request, made once, and changed addresses are not a retry of the
     // refresh that failed: neither waits out the pause after a failed action.
     if (
@@ -525,7 +529,10 @@ export class AppStackObserverService {
         ),
       );
     const { entries } = appStackRoutePlan({ ...routes, include: new Set(healthy.map((c) => c.componentKey)) });
-    if (!removing && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
+    // Routes published before the fingerprint existed (issue #113) match the addresses but do not record them: they are
+    // refreshed once more, only to store it. The refresh that stores it ends the case, so this cannot repeat.
+    const fingerprintUnknown = stack.appliedRoutesHash !== null && stack.appliedAddressesHash === null;
+    if (!removing && !fingerprintUnknown && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
     // A flapping target is refreshed at most every five minutes; a change of the addresses (one removed) or of their
     // options never waits (a new path to a target the published routes leave out would otherwise read as a health change).
     if (

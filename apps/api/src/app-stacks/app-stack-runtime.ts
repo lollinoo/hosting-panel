@@ -549,7 +549,11 @@ export class AppStackRuntime {
       const health = (observed ? appStackHealthRows(plan, observed, "final") : ctx.lastHealth)?.map((h) =>
         removed.includes(h.componentKey) ? { ...h, health: "missing" as const } : h,
       );
-      return settle({ stackStatus: "failed" }, health);
+      await settle({ stackStatus: "failed" }, health);
+      // The start step attached this version's container to its links (`active`) and the clean-up took it away, or tried to:
+      // the server is asked again what it holds (ADR-0039). The operation is already closed, so a slow call holds neither its
+      // lease nor the application's lock; the call never throws.
+      if (cleanup.length > 0) await this.#links.apply(ctx.ref.stackId);
     });
   }
 

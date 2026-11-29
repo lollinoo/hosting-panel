@@ -1,11 +1,17 @@
 import {
+  appStackComponents,
+  appStackDeployments,
+  appStackParameters,
+  appStackRevisions,
   appStacks,
   appTemplates,
   appTemplateVersions,
   asc,
   DEMO_IDS,
+  eq,
   inArray,
   newAppEntityId,
+  operations,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -121,6 +127,90 @@ describe("application stack boot tasks (RT8)", () => {
       expect(Object.fromEntries(rows.map((r) => [r.id, r.status]))).toEqual({ [busy]: "failed", [settled]: "running" });
     } finally {
       await app.close();
+    }
+  });
+
+  it("takes back an upgrade the panel restore marked to the revision it replaced, and rewrites the mark (issue #131)", async () => {
+    const stackId = newAppEntityId("stk");
+    const owner = { stackId, organizationId: DEMO_IDS.organizations.acme };
+    await db().insert(appStacks).values({
+      id: stackId,
+      organizationId: owner.organizationId,
+      hostAllocationId: DEMO_IDS.allocations.acme,
+      templateId: "atpl_mariadb",
+      templateVersionId: "atv_mariadb_2",
+      name: stackId,
+      status: "failed",
+    });
+    const revision = (id: string, number: number, templateVersionId: string, keys: string[], value: string) => ({
+      id,
+      ...owner,
+      revisionNumber: number,
+      templateVersionId,
+      plan: { components: keys.map((key) => ({ key })), ingress: [] },
+      planHash: String(number).repeat(64),
+      parameters: [{ key: "cache_size", value }],
+      componentCount: keys.length,
+      cpuMilli: 250 * keys.length,
+      memoryBytes: 134217728 * keys.length,
+    });
+    const [replaced, upgrade] = [newAppEntityId("srev"), newAppEntityId("srev")];
+    await db().insert(appStackRevisions).values([
+      revision(replaced, 1, "atv_mariadb_1", ["web"], "small"),
+      revision(upgrade, 2, "atv_mariadb_2", ["web", "worker"], "large"),
+    ]);
+    await db().update(appStacks).set({ desiredRevisionId: upgrade, appliedRevisionId: replaced }).where(eq(appStacks.id, stackId));
+    await db().insert(appStackParameters).values({ ...owner, parameterKey: "cache_size", publicValue: "large" });
+    await db().insert(appStackComponents).values([
+      { ...owner, componentKey: "web", appliedRevisionId: replaced },
+      { ...owner, componentKey: "worker" },
+    ]);
+    const [operation] = await db()
+      .insert(operations)
+      .values({
+        id: newAppEntityId("sdep"),
+        organizationId: owner.organizationId,
+        kind: "stack.upgrade",
+        status: "failed",
+        resourceType: "stack",
+        resourceId: stackId,
+        lockKey: `stack:${stackId}`,
+        errorCode: "OPERATION_INTERRUPTED",
+      })
+      .returning();
+    const deploymentId = newAppEntityId("sdep");
+    await db().insert(appStackDeployments).values({
+      id: deploymentId,
+      ...owner,
+      operationId: operation!.id,
+      revisionId: upgrade,
+      replacedRevisionId: replaced,
+      status: "failed",
+      problem: "PANEL_RESTORED",
+      endedAt: new Date(),
+    });
+
+    const app = await boot();
+    try {
+      const [stack] = await db().select().from(appStacks).where(eq(appStacks.id, stackId));
+      expect(stack).toMatchObject({ desiredRevisionId: replaced, appliedRevisionId: replaced, templateVersionId: "atv_mariadb_1", status: "failed" });
+      expect((await db().select().from(appStackParameters).where(eq(appStackParameters.stackId, stackId))).map((p) => [p.parameterKey, p.publicValue])).toEqual([
+        ["cache_size", "small"],
+      ]);
+      expect((await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => c.componentKey)).toEqual(["web"]);
+      expect((await db().select().from(appStackDeployments).where(eq(appStackDeployments.id, deploymentId)))[0]).toMatchObject({
+        status: "failed",
+        problem: "OPERATION_INTERRUPTED",
+      });
+    } finally {
+      await app.close();
+    }
+    // A second start finds nothing marked and changes nothing.
+    const again = await boot();
+    try {
+      expect((await db().select().from(appStacks).where(eq(appStacks.id, stackId)))[0]).toMatchObject({ desiredRevisionId: replaced });
+    } finally {
+      await again.close();
     }
   });
 

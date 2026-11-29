@@ -26,7 +26,7 @@ import {
   type AppStackVolumeStatus,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, exists, inArray, isNull, lt, lte, max, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
@@ -237,13 +237,28 @@ async function insertRevision(
   return row!;
 }
 
-/** A link, in any state, to an application that is not deleted (ADR-0039). */
-async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string): Promise<boolean> {
+/** What a delete leaves an application in, until it is gone. */
+const LEAVING_STATUSES: readonly AppStackStatus[] = ["deleting", "delete_failed", "deleted"];
+
+/**
+ * Whether a link of the database is left (ADR-0039). With `ignoreLeaving`, only one of an application that is not deleted
+ * and not a `removing` one of an application being deleted: the delete marked it and the links pass detaches it, so the
+ * database can go. Without it, every row counts, whatever its application: the row waits for the links pass, and the one
+ * of an application whose delete has settled is gone from sight but still holds one of the eight places.
+ */
+async function usedByAnApplication(tx: DatabaseExecutor, providerStackId: string, options: { ignoreLeaving: boolean }): Promise<boolean> {
   const [used] = await tx
     .select({ id: appStackLinks.id })
     .from(appStackLinks)
     .innerJoin(appStacks, eq(appStacks.id, appStackLinks.consumerStackId))
-    .where(and(eq(appStackLinks.providerStackId, providerStackId), isNull(appStacks.deletedAt)))
+    .where(
+      and(
+        eq(appStackLinks.providerStackId, providerStackId),
+        options.ignoreLeaving
+          ? and(isNull(appStacks.deletedAt), or(ne(appStackLinks.state, "removing"), notInArray(appStacks.status, [...LEAVING_STATUSES])))
+          : undefined,
+      ),
+    )
     .limit(1);
   return used !== undefined;
 }
@@ -616,10 +631,12 @@ export async function enqueueAppStackOperationTransactional(
         throw new AppStackRepositoryError("ADDRESS_REMOVING", "A web address this version no longer serves is still being removed.");
       }
       // ADR-0039: a database that applications use stays one component listening on one port. With more, the executor
-      // could attach nothing and a disconnection could never be confirmed.
+      // could attach nothing and a disconnection could never be confirmed. Every row counts, a `removing` one of an
+      // application being deleted or already deleted too: the links pass has not detached it yet, and after this version
+      // it could not.
       const parts = planList(next.plan, "components");
       const linkable = parts.length === 1 && Array.isArray(parts[0]!.expose) && parts[0]!.expose.length === 1;
-      if (!linkable && (await usedByAnApplication(tx, stack.id))) {
+      if (!linkable && (await usedByAnApplication(tx, stack.id, { ignoreLeaving: false }))) {
         throw new AppStackRepositoryError("DATABASE_IN_USE", "Applications still use this database. Disconnect them first.");
       }
 
@@ -641,13 +658,15 @@ export async function enqueueAppStackOperationTransactional(
       });
     }
     if (input.kind === "stack.delete") {
-      // ADR-0039, under the stack row lock a link insert takes too: a database goes only once no application uses it;
-      // an application takes its own links with it (the executor detaches the databases before it removes the network).
-      // A link whose application is already deleted (a previous release deleted it during a rollback) holds nothing back.
-      if (await usedByAnApplication(tx, stack.id)) {
+      // ADR-0039, under the stack row lock a link insert takes too: a database goes only once no application uses it.
+      // A link whose application is already deleted (a previous release deleted it during a rollback), or is being
+      // deleted, holds nothing back. The links of the application being deleted stay as `removing` until the links
+      // pass has the database detached: the delete may fail before it detaches them, and they count towards the limit.
+      if (await usedByAnApplication(tx, stack.id, { ignoreLeaving: true })) {
         throw new AppStackRepositoryError("DATABASE_IN_USE", "Applications still use this database. Disconnect them first.");
       }
-      await tx.delete(appStackLinks).where(or(eq(appStackLinks.consumerStackId, stack.id), eq(appStackLinks.providerStackId, stack.id)));
+      await tx.delete(appStackLinks).where(eq(appStackLinks.providerStackId, stack.id));
+      await tx.update(appStackLinks).set({ state: "removing", updatedAt: now }).where(eq(appStackLinks.consumerStackId, stack.id));
       await tx
         .update(appStackVolumes)
         .set({ retentionPolicy: input.destroyData ? "destroy" : "retain", updatedAt: now })
@@ -896,8 +915,12 @@ export async function setAppStackVolumeStatusTransactional(
  * Boot repair: a busy stack with no active operation on its lock key → `failed` (`deleting` → `delete_failed`,
  * `stopping` → `unknown`: only moves the transition table allows); a queued/running deployment whose operation is no
  * longer active → `failed`, problem OPERATION_INTERRUPTED. Returns the number of stacks repaired.
+ * `olderThan` (the worker's pass, while the API runs): only stacks last written before it. The NOT EXISTS reads the
+ * statement's snapshot, so an operation enqueued meanwhile is not seen by it; the stack row it rewrote is, with a fresh
+ * `updated_at`, because every enqueue writes that column in the transaction that inserts the operation. The deployments
+ * need no bound: an operation settles in the transaction that settles its deployment.
  */
-export async function repairOrphanedAppStackStatusesTransactional(db: HostingPanelDatabase): Promise<number> {
+export async function repairOrphanedAppStackStatusesTransactional(db: HostingPanelDatabase, olderThan?: Date): Promise<number> {
   const active = [...ACTIVE_OPERATION_LOCK_STATUSES];
   return db.transaction(async (tx) => {
     const now = new Date();
@@ -919,12 +942,84 @@ export async function repairOrphanedAppStackStatusesTransactional(db: HostingPan
       .where(
         and(
           inArray(appStacks.status, [...APP_STACK_BUSY_STATUSES]),
+          olderThan === undefined ? undefined : lt(appStacks.updatedAt, olderThan),
           sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${operations.lockKey} = 'stack:' || ${appStacks.id} AND ${inArray(operations.status, active)})`,
         ),
       )
       .returning({ id: appStacks.id });
     return repaired.length;
   });
+}
+
+export interface AppStackPanelRestoreTakeBack {
+  /** Applications whose target went back to the revision the interrupted request replaced. */
+  readonly takenBack: number;
+  /** Marked deployments that changed nothing: the address guard of restoreReplacedRevision, or the stack moved on since. */
+  readonly kept: number;
+  /** Applications whose take-back failed: they keep their mark, so the next start tries again. Code only, never a message. */
+  readonly failed: readonly { readonly stackId: string; readonly code: string }[];
+}
+
+const PANEL_RESTORED_PROBLEM = "PANEL_RESTORED";
+
+/** The code of a failure for a log line: the first well-formed `code` of the error or its causes, else INTERNAL_ERROR. */
+function failureCode(error: unknown): string {
+  for (let cause = error, depth = 0; cause !== null && typeof cause === "object" && depth < 4; depth += 1) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(code)) return code;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return "INTERNAL_ERROR";
+}
+
+/**
+ * Start-up take-back of what infra/linux/hp-restore-panel.sql only marked (issue #131): an upgrade or a rollback in flight
+ * when the panel copy was made had already written its target (desired revision, template version, parameters, component
+ * rows, quota), and the new server runs none of it. Each deployment marked PANEL_RESTORED is taken back through
+ * restoreReplacedRevision and its problem becomes OPERATION_INTERRUPTED, the code every other interrupted request has; one
+ * transaction per application, so a failure on one leaves it marked (the next start retries) and stops no other.
+ * Nothing is taken back unless the stack is still failed and the marked deployment is its newest: a later request owns the
+ * target. A deployment whose address guard refuses is kept as it is; only its mark is rewritten. Oldest first per stack.
+ */
+export async function takeBackAppStacksOfPanelRestoreTransactional(db: HostingPanelDatabase): Promise<AppStackPanelRestoreTakeBack> {
+  const marked = await db
+    .select({ id: appStackDeployments.id, stackId: appStackDeployments.stackId, organizationId: appStackDeployments.organizationId })
+    .from(appStackDeployments)
+    .where(eq(appStackDeployments.problem, PANEL_RESTORED_PROBLEM))
+    .orderBy(asc(appStackDeployments.stackId), asc(appStackDeployments.startedAt), asc(appStackDeployments.id));
+  let takenBack = 0;
+  let kept = 0;
+  const failed: { stackId: string; code: string }[] = [];
+  for (const mark of marked) {
+    try {
+      const outcome = await db.transaction(async (tx) => {
+        const stack = await lockStack(tx, { organizationId: mark.organizationId, stackId: mark.stackId }, false);
+        const [deployment] = await tx.select().from(appStackDeployments).where(eq(appStackDeployments.id, mark.id));
+        if (!deployment || deployment.problem !== PANEL_RESTORED_PROBLEM) return "gone" as const;
+        const [later] = await tx
+          .select({ id: appStackDeployments.id })
+          .from(appStackDeployments)
+          .where(and(eq(appStackDeployments.stackId, stack.id), gt(appStackDeployments.startedAt, deployment.startedAt)))
+          .limit(1);
+        const now = new Date();
+        const restored =
+          stack.deletedAt === null && stack.status === "failed" && !later ? await restoreReplacedRevision(tx, stack, deployment, now) : null;
+        if (restored) {
+          await tx
+            .update(appStacks)
+            .set({ desiredRevisionId: restored.id, templateVersionId: restored.templateVersionId, updatedAt: now })
+            .where(eq(appStacks.id, stack.id));
+        }
+        await tx.update(appStackDeployments).set({ problem: "OPERATION_INTERRUPTED" }).where(eq(appStackDeployments.id, deployment.id));
+        return restored ? ("takenBack" as const) : ("kept" as const);
+      });
+      if (outcome === "takenBack") takenBack += 1;
+      else if (outcome === "kept") kept += 1;
+    } catch (error) {
+      failed.push({ stackId: mark.stackId, code: failureCode(error) });
+    }
+  }
+  return { takenBack, kept, failed };
 }
 
 const liveStackWhere = (input: StackScope) =>

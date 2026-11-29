@@ -84,7 +84,7 @@ export type AppStackDockerRequest = (
   method: "GET" | "POST" | "DELETE",
   endpointPath: string,
   body?: unknown,
-  options?: { readonly timeoutMs?: number; readonly maxBodyBytes?: number },
+  options?: { readonly timeoutMs?: number; readonly totalTimeoutMs?: number; readonly maxBodyBytes?: number },
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface AppStackRouteStore {
@@ -352,6 +352,8 @@ export class AppStackEngine implements StackExecutorPort {
         }
         const res = await this.deps.request("POST", `/images/create?fromImage=${enc(image)}`, undefined, {
           timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+          // A pull that keeps sending progress would never end by the idle limit alone.
+          totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
         });
         // The Engine answers 200 even when the pull fails; the error is a JSON line in the stream.
         const failed =
@@ -646,6 +648,8 @@ export class AppStackEngine implements StackExecutorPort {
   }
 
   public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+    // Sampled before the reads too: a change that ends while they run leaves a listing taken in the middle of it.
+    const heldBefore = this.busy.has(req.stackId) || this.linking.has(req.stackId);
     const listed = await this.listAll(req);
     const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c)));
     const routes = await this.deps.routes.read(req.stackId);
@@ -661,6 +665,8 @@ export class AppStackEngine implements StackExecutorPort {
         published: routes.length > 0,
         hostnames: [...new Set(routes.flatMap((route) => route.hosts.map((host) => host.hostname)))].sort(),
       },
+      // What is read may be half done: the recovery of an operation waits instead of judging it. Taking no lock.
+      changing: heldBefore || this.busy.has(req.stackId) || this.linking.has(req.stackId),
     };
   }
 

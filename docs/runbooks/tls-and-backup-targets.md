@@ -113,7 +113,10 @@ HTTP.
 What persists: `/var/lib/hosting-panel/ingress/dynamic/manual-certs/<versionId>/{fullchain,privkey}.pem` (directory 0700,
 files 0400, owner `hp-executor`), the top-level manifest `/var/lib/hosting-panel/ingress/dynamic/hp-manual-certificates.yml`
 (file references only, no PEM) and `/var/lib/hosting-panel/ingress/manual-tls-state.json` (generation, last verified set).
-The proxy keeps serving with the API and the database down, and `hp-update` never recreates the proxy.
+The proxy keeps serving with the API and the database down. Certificate work and an ordinary `hp-update` never recreate the
+proxy; an update recreates it only when the release changes the proxy's own start configuration, as the update that brings the
+300 s request read limit does, once, and again if that update rolls back: the sites do not answer for a few seconds each time.
+`acme.json` and the certificate directories are not touched, and the new proxy mounts the same files.
 
 1. After `hp-update` or a reboot nothing needs doing: the executor regenerates the manifest from its inventory at start, and
    the API reads the executor's inventory, re-sends any missing version (the key is decrypted from the database and travels
@@ -299,21 +302,34 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
 
 1. Update: `sudo hp-update` (or `--version <v>` / `--archive <file>`). Run `sudo hp-update --dry-run` first to see the plan.
    Migrations 0021, 0022 and 0024 (site templates) are additive: no column is dropped or retyped and every new column is nullable or has a default.
-   The proxy is **not** recreated; nothing for TLS needs doing, and the executor unit gains one `Environment=` line and the
-   bootstrap one directory (plus `/var/lib/hosting-panel/site-php` for the per-site PHP settings of ADR 0033).
+   The proxy is recreated only when the release changes its own start configuration, which the update that brings the 300 s
+   request read limit does, once, and again if the update rolls back: the sites do not answer for a few seconds each time.
+   `acme.json` is not touched and the new proxy mounts the same files, so nothing for TLS needs doing. The executor unit
+   gains one `Environment=` line and the bootstrap one directory (plus `/var/lib/hosting-panel/site-php` for the per-site
+   PHP settings of ADR 0033).
 2. **Automatic rollback** (health window 90 s) stays unconditional: it happens before any data of the new features can exist.
    The older release keeps working because the new code still writes `site_backups.snapshot_id` and `size_bytes` for the
    primary copy.
 3. **Downgrade chosen by the operator** (`hp-update --version <older> --allow-downgrade`): `hp-update` refuses with **exit
    code 8** when the target release does not list the feature in its `RELEASE.json` (`features`: `manual-tls`,
    `backup-targets`, `site-templates`) and the database already uses it: a domain with `cert_mode = 'manual'`, a backup
-   destination that is not the legacy S3 one and not archived, or a site whose `template_version_id` is neither empty nor the
+   destination that is not the legacy S3 one and is not archived, or is archived but still holds a copy that can be restored
+   (a site, panel or application backup copy with status `succeeded`; copies that are `missing`, `failed`, `running` or
+   `unknown` do not count), or a site whose `template_version_id` is neither empty nor the
    built-in WordPress version `stv_wordpress_1` (ADR 0033: a site on a custom template or on a newer version of the built-in
    one; sites created before migration 0024 and sites on built-in version 1 do not count). A `psql` error also counts as a
    refusal (fail closed). To go back without forcing: return the domains to Let's Encrypt, archive the non-legacy
-   destinations (archived destinations keep their copies on disk) and delete those sites or re-create them on built-in
-   WordPress version 1 (a site can only move to a newer version of its own template, never to another template or back);
-   or keep the current release. To go ahead knowingly:
+   destinations and delete those sites or re-create them on built-in WordPress version 1 (a site can only move to a newer
+   version of its own template, never to another template or back); or keep the current release. Archiving is enough only
+   for a destination that holds no copy that can be restored. An archived destination that still holds one keeps
+   blocking, because the older release cannot reach that copy. The nightly clean-up still removes the copies past the
+   retention period: all of a deleted site or application, those of a live application once newer backups replace them,
+   and those of a live site except its newest good ones on that destination. So waiting can clear a destination that
+   holds only such copies. It never clears a panel backup or those newest site copies, there is no route to delete one
+   backup, and the destination itself cannot be deleted (409) while a site, panel or application copy refers to it, except
+   a failed application copy of an ended backup that never had a snapshot (it goes with the destination). In that case
+   keep the current release, or go ahead knowingly, accepting that the copies on that destination stay unreachable for the
+   older release until you upgrade again:
    ```bash
    sudo hp-update --version <older> --allow-downgrade --allow-feature-loss
    ```
@@ -324,6 +340,13 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
    built-in image); it still serves imported certificates (the files and the manifest
    stay) but cannot rotate or remove them; it does not see local copies; and its change of S3 endpoint empties
    `site_backups` again. Local repositories and snapshots are untouched on disk.
+
+   If the older release changes the S3 path of the settings, no backup data is lost: its backups, and `hp-restore-panel`,
+   read the repository itself, not the panel's rows. After you upgrade again, the panel keeps the rows of the panel's own
+   backups made before the downgrade, and until the next panel backup of the new release the Backups page and the
+   `panel_backup_failed` alert show the outcome recorded before the downgrade, so they can hide a failure the older
+   release recorded. The panel backup runs only at night, after the sites' backups, and there is no button to start it
+   earlier: after upgrading again, read the result of the next night's panel backup on the Backups page the next morning.
 5. Panel copies written by an older release are re-attached on the next API start (boot repair).
 6. Exit codes of `hp-update` otherwise: `0` updated, `1` generic error, `2` downgrade refused or bad arguments, `4` checksum,
    `6` rolled back, `7` rollback failed, `8` downgrade refused because it would lose a feature in use.

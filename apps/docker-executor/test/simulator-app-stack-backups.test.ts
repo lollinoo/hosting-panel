@@ -146,6 +146,40 @@ describe("simulated jobs of application backups", () => {
     expect(await status(sim, OP(6, "-forget"))).toMatchObject({ state: "succeeded" });
   });
 
+  it("forgets the snapshots a job made by the job id, as the tag of the real repository does, even after a restart", async () => {
+    const sim = new SimulatedBackups();
+    const first = await copied(sim, OP(1));
+    const second = await copied(sim, OP(2));
+    const onLocal = await copied(sim, OP(1, "-t2"), { target: LOCAL });
+    const other = await copied(sim, OP(4), { stackId: OTHER_STACK });
+    // The executor forgot the copies it made (a restart): the repository still holds their snapshots.
+    sim.simulateRestart();
+    expect(await status(sim, OP(1))).toMatchObject({ state: "unknown" });
+
+    const forget = (jobId: string, jobIds: string[], extra: Record<string, unknown> = {}) =>
+      sim.handle({ action: "stackForget", jobId, stackId: STACK, target: S3, jobIds, ...extra } as BackupsIpcRequest);
+    await forget(OP(5, "-forget"), [OP(1)]);
+    expect(await status(sim, OP(5, "-forget"))).toMatchObject({ state: "succeeded", failure: null });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([second]);
+    // The job id selects its own tag in its own repository: another target, another application and another copy stay.
+    expect(sim.appStackSnapshots(STACK, LOCAL)).toEqual([onLocal]);
+    expect(sim.appStackSnapshots(OTHER_STACK)).toEqual([other]);
+
+    // Asked together, the ids and the jobs both go; a job that made nothing is not an error.
+    await forget(OP(6, "-forget"), [OP(2), OP(3)], { snapshotIds: [first] });
+    expect(await status(sim, OP(6, "-forget"))).toMatchObject({ state: "succeeded" });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([]);
+  });
+
+  it("keeps the snapshots of a forget by job id that failed", async () => {
+    const sim = new SimulatedBackups();
+    const first = await copied(sim, OP(1));
+    sim.failNext("unreachable");
+    await sim.handle({ action: "stackForget", jobId: OP(5, "-forget"), stackId: STACK, target: S3, jobIds: [OP(1)] } as BackupsIpcRequest);
+    expect(await status(sim, OP(5, "-forget"))).toMatchObject({ state: "failed", failure: "unreachable" });
+    expect(sim.appStackSnapshots(STACK, S3)).toEqual([first]);
+  });
+
   it("fails the next job with failNext(problem) and every job on an unmounted local destination", async () => {
     const sim = new SimulatedBackups();
     sim.failNext("no_space");
@@ -162,6 +196,44 @@ describe("simulated jobs of application backups", () => {
     await sim.handle(copyReq(OP(4), { target: DEAD_LOCAL }));
     expect(await status(sim, OP(4))).toMatchObject({ state: "failed", failure: "local_target_unmounted" });
     expect(sim.appStackSnapshots(STACK, DEAD_LOCAL)).toEqual([]);
+  });
+
+  it("marks a write-back that wrote nothing: when the test says so and on an unmounted local destination, never a copy or a missing snapshot", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(2));
+    await copied(sim, OP(3));
+    await copied(sim, OP(4));
+    await copied(sim, OP(5));
+
+    sim.failNext("wrong_key", { wroteNothing: true });
+    await sim.handle(restoreReq(OP(2, "-apply"), snapshotId));
+    const marked = await status(sim, OP(2, "-apply"));
+    expect(marked).toEqual({ jobId: OP(2, "-apply"), state: "failed", failure: "wrong_key", snapshot: null, wroteNothing: true });
+    expect(() => BACKUPS_RESULT_SCHEMAS.status.parse(marked)).not.toThrow();
+
+    // Only what the test queued with the mark has it: the same class without it is a failure that may have written.
+    sim.failNext("wrong_key");
+    await sim.handle(restoreReq(OP(3, "-apply"), snapshotId));
+    await expect(status(sim, OP(3, "-apply"))).resolves.not.toHaveProperty("wroteNothing");
+
+    // The destination is checked before restic runs, as the real runner does before its first container.
+    await sim.handle(restoreReq(OP(4, "-apply"), snapshotId, { target: DEAD_LOCAL }));
+    await expect(status(sim, OP(4, "-apply"))).resolves.toMatchObject({ state: "failed", failure: "local_target_unmounted", wroteNothing: true });
+
+    // A snapshot the repository does not hold fails inside restic, after it opened the repository: not proof of anything.
+    await sim.handle(restoreReq(OP(5, "-apply"), "f".repeat(64)));
+    const missing = await status(sim, OP(5, "-apply"));
+    expect(missing).toMatchObject({ state: "failed", failure: "other" });
+    expect(missing).not.toHaveProperty("wroteNothing");
+
+    // The mark belongs to a write-back: a copy or a removal queued with it never carries it.
+    sim.failNext("no_space", { wroteNothing: true });
+    await sim.handle(copyReq(OP(6)));
+    const copy = await status(sim, OP(6));
+    expect(copy).toMatchObject({ state: "failed", failure: "no_space" });
+    expect(copy).not.toHaveProperty("wroteNothing");
+    await sim.handle(copyReq(OP(7), { target: DEAD_LOCAL }));
+    await expect(status(sim, OP(7))).resolves.not.toHaveProperty("wroteNothing");
   });
 
   it("runs one job at a time for an application and answers a request sent twice with the same job", async () => {

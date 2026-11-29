@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import http from "node:http";
@@ -1052,12 +1053,14 @@ interface DockerHttpResponse {
 
 /** Longest wait for the engine to pull one image: the API sums it into the deadline of a site restore. */
 export const PULL_TIMEOUT_MS = 240_000;
+/** How long after its start an «Applica» may still be pulling its image: the API's 900 s for the call, minus 60 s to recreate. */
+export const PANEL_APPLY_PULL_TOTAL_MS = 840_000;
 /** Longest wait for a concurrent removal of the same container to finish. */
 export const REMOVAL_IN_PROGRESS_WAIT_MS = 5_000;
 /** Pause between checks while that removal finishes. */
 export const REMOVAL_IN_PROGRESS_POLL_MS = 100;
 
-class DockerSocketHttpClient {
+export class DockerSocketHttpClient {
   public readonly socketPath: string;
   private readonly apiPrefix: string;
   private readonly timeoutMs: number;
@@ -1081,13 +1084,21 @@ class DockerSocketHttpClient {
     method: string,
     endpointPath: string,
     jsonBody?: unknown,
-    options?: { readonly timeoutMs?: number; readonly apiPrefix?: string; readonly maxBodyBytes?: number },
+    options?: {
+      readonly timeoutMs?: number;
+      /** The whole request, unlike `timeoutMs` (no data for that long): an answer that keeps streaming ends here too. */
+      readonly totalTimeoutMs?: number;
+      readonly apiPrefix?: string;
+      readonly maxBodyBytes?: number;
+    },
   ): Promise<DockerHttpResponse> {
+    const startedAt = Date.now();
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+    const totalTimeoutMs = options?.totalTimeoutMs;
     const maxBodyBytes = options?.maxBodyBytes ?? Infinity;
     if (options?.apiPrefix !== undefined) {
       // A pinned version must fail on an older engine, never fall back and drop the new fields.
-      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, maxBodyBytes);
+      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes);
     }
     const primaryPrefix = this.useUnversionedFallback ? "" : this.apiPrefix;
     const response = await this.rawRequest(
@@ -1095,6 +1106,7 @@ class DockerSocketHttpClient {
       `${primaryPrefix}${endpointPath}`,
       jsonBody,
       timeoutMs,
+      totalTimeoutMs,
       maxBodyBytes,
     );
 
@@ -1111,7 +1123,9 @@ class DockerSocketHttpClient {
         text.includes("too new") ||
         text.includes("too old")
       ) {
-        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, maxBodyBytes);
+        // The time the first try took is spent: a pull ends after its total limit, whichever prefix answered.
+        const left = totalTimeoutMs === undefined ? undefined : Math.max(1, totalTimeoutMs - (Date.now() - startedAt));
+        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes);
         if (fallbackResponse.statusCode < 500 && fallbackResponse.statusCode !== 404) {
           this.useUnversionedFallback = true;
           return fallbackResponse;
@@ -1127,6 +1141,7 @@ class DockerSocketHttpClient {
     fullPath: string,
     jsonBody: unknown,
     timeoutMs: number,
+    totalTimeoutMs: number | undefined,
     maxBodyBytes: number,
   ): Promise<DockerHttpResponse> {
     const serializedBody =
@@ -1141,7 +1156,17 @@ class DockerSocketHttpClient {
       headers["Content-Length"] = serializedBody.length;
     }
 
-    return new Promise<DockerHttpResponse>((resolve, reject) => {
+    return new Promise<DockerHttpResponse>((resolveAnswer, rejectAnswer) => {
+      let totalTimer: ReturnType<typeof setTimeout> | undefined;
+      // Every end of the request, an answer or any failure, clears the timer of the total limit.
+      const resolve = (answer: DockerHttpResponse) => {
+        clearTimeout(totalTimer);
+        resolveAnswer(answer);
+      };
+      const reject = (err: ExecutorCodedError) => {
+        clearTimeout(totalTimer);
+        rejectAnswer(err);
+      };
       const req = http.request(
         {
           socketPath: this.socketPath,
@@ -1164,7 +1189,7 @@ class DockerSocketHttpClient {
         },
       );
 
-      req.on("timeout", () => {
+      const timedOut = () => {
         req.destroy();
         reject(
           new ExecutorCodedError(
@@ -1172,7 +1197,9 @@ class DockerSocketHttpClient {
             "DOCKER_ENGINE_UNAVAILABLE",
           ),
         );
-      });
+      };
+      req.on("timeout", timedOut);
+      if (totalTimeoutMs !== undefined) totalTimer = setTimeout(timedOut, totalTimeoutMs);
 
       req.on("error", () => {
         reject(
@@ -1304,6 +1331,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
+  /**
+   * The pinned image an «Applica» pulls and the time its pull must end by (the apply's start plus 840 s, so a wait in a
+   * queue or for a restart comes off the pull). Scoped to the apply's own async chain: no other pull is affected.
+   */
+  private readonly panelApplyPull = new AsyncLocalStorage<{ readonly image: string; readonly deadlineMs: number }>();
   private readonly manualTlsStore: ManualTlsStore;
   /** Manual publishes run strictly one after the other (the cold path stops the proxy). */
   private manualTlsQueue: Promise<unknown> = Promise.resolve();
@@ -3528,18 +3560,24 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   /** Re-ensures one existing pinned panel container through its shipped ensure, which recreates it on an image change. */
   public async applyPanelContainerPin(component: PinnedPanelContainer): Promise<PanelContainerStatus> {
+    const startedAt = Date.now();
     if (!(PINNED_PANEL_CONTAINERS as readonly string[]).includes(component)) {
       throw new ExecutorCodedError("Invalid panel apply request", "VALIDATION_ERROR");
     }
     if (!(await this.inspectContainerByNameOrId(this.panelContainerName(component)))) {
       throw new ExecutorCodedError("Panel container not found", "NOT_FOUND");
     }
-    await {
+    // The ensure keeps its own pull, serialisation and checks: only the time limit of that one pull is different.
+    const ensure: Record<PinnedPanelContainer, () => Promise<unknown>> = {
       ingress_proxy: () => this.ensureIngressProxy(),
       shared_database: () => this.ensureSharedDatabase(),
       phpmyadmin: () => this.ensurePhpMyAdmin({ ifPresent: true }),
       sftp: () => this.ensureSftpFromState(),
-    }[component]();
+    };
+    await this.panelApplyPull.run(
+      { image: this.panelContainerPin(component), deadlineMs: startedAt + PANEL_APPLY_PULL_TOTAL_MS },
+      ensure[component],
+    );
     return (await this.getPanelContainers()).find((row) => row.component === component)!;
   }
 
@@ -3783,11 +3821,20 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       return;
     }
 
+    let totalTimeoutMs = PULL_TIMEOUT_MS;
+    const applying = this.panelApplyPull.getStore();
+    if (applying?.image === image) {
+      totalTimeoutMs = applying.deadlineMs - Date.now();
+      if (totalTimeoutMs <= 0) {
+        // The same error as a pull that ran out of time; the container is not touched.
+        throw new ExecutorCodedError("Docker Engine socket request timed out", "DOCKER_ENGINE_UNAVAILABLE");
+      }
+    }
     const pullRes = await this.dockerClient.request(
       "POST",
       `/images/create?fromImage=${encodeURIComponent(image)}`,
       undefined,
-      { timeoutMs: PULL_TIMEOUT_MS },
+      { timeoutMs: PULL_TIMEOUT_MS, totalTimeoutMs },
     );
     if (pullRes.statusCode !== 200) {
       throw new ExecutorCodedError(

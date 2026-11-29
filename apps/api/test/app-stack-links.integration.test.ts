@@ -525,7 +525,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(linked(database.stackId)).toEqual([app.stackId]);
   }, 60_000);
 
-  it("a database in use is not deleted; deleting the application takes its links with it", async () => {
+  it("a database in use is not deleted; deleting the application takes its links with it once the server has detached them", async () => {
     const { database, app } = await pair();
     const staying = await application(true);
     expect((await connect(staying.stackId, database.stackId)).status).toBe(201);
@@ -538,10 +538,17 @@ describe("private links between a database and an application (ADR-0039)", () =>
 
     const deleted = await del(app.stackId, app.name);
     expect(deleted.status, deleted.raw).toBe(202);
-    // The row goes with the request; the server detaches the database before it removes the private network.
-    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: staying.stackId })]);
+    // The row stays as `removing` with the request; the server detaches the database before it removes the private network.
+    expect((await read(database.stackId)).body.data.links).toEqual([
+      expect.objectContaining({ applicationStackId: app.stackId, state: "removing" }),
+      expect.objectContaining({ applicationStackId: staying.stackId, state: "active" }),
+    ]);
     await drain(app.stackId);
     expect(linked(database.stackId)).toEqual([staying.stackId]);
+    // Once the application is gone its row is not shown; the next pass takes it away.
+    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: staying.stackId })]);
+    await observer.reconcileOnce();
+    expect((await linkRows()).filter((row) => row.providerStackId === database.stackId).map((row) => row.consumerStackId)).toEqual([staying.stackId]);
     const changes = networkChanges(app.stackId);
     expect(changes.lastIndexOf("network_disconnect")).toBeLessThan(changes.lastIndexOf("network_remove"));
     expect(changes).toContain("network_disconnect");
@@ -557,6 +564,27 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(sim.appStacks.getAppStackSnapshot(database.stackId)).toBeNull();
     expect(((await read(staying.stackId)).body.data.candidates as Json[]).map((c) => c.stackId)).not.toContain(database.stackId);
   }, 90_000);
+
+  it("a delete that fails before the detach leaves its link disconnecting, and the next links pass detaches the database", async () => {
+    const { database, app } = await pair();
+    sim.appStacks.failNextAppStackStep("stop", "engine_unavailable");
+    expect((await del(app.stackId, app.name)).status).toBe(202);
+    await drain(app.stackId);
+    expect((await stackRow(app.stackId)).status).toBe("delete_failed");
+    // Nothing was detached: the database is still on the application's network, and the panel still shows the link.
+    expect(linked(database.stackId)).toEqual([app.stackId]);
+    expect((await read(database.stackId)).body.data.links).toEqual([expect.objectContaining({ applicationStackId: app.stackId, state: "removing" })]);
+
+    const mutationsBefore = sim.appStacks.appStackMutations.length;
+    await observer.reconcileOnce();
+    expect(linked(database.stackId)).toEqual([]);
+    expect((await linkRows()).filter((row) => row.providerStackId === database.stackId)).toEqual([]);
+    expect((await read(database.stackId)).body.data.links).toEqual([]);
+    // Only the attachment changed: no container of either application was created, started or restarted.
+    expect(sim.appStacks.appStackMutations.slice(mutationsBefore).map((m) => m.kind)).toEqual(["network_disconnect"]);
+    expect((await stackRow(app.stackId)).status).toBe("delete_failed");
+    expect((await stackRow(database.stackId)).status).toBe("running");
+  }, 60_000);
 
   it("a database in use is not moved to a version with more than one port", async () => {
     const { templateId, versionId } = await h.publish(VALKEY.source);

@@ -559,6 +559,39 @@ describe("admin health and alerts", () => {
       expect(await failed()).toEqual([]);
     });
 
+    it("raises no backup alert for a site of no known type, which no later backup can clear", async () => {
+      await start();
+      const { siteId } = await createSite();
+      const [template] = await dbClient.db.select().from(sites).where(eq(sites.id, siteId));
+      const untypedSite = async (n: string) => {
+        const id = `site_untyped_${n}`;
+        await dbClient.db.insert(sites).values({ ...template!, id, name: `Untyped ${n}`, slug: `untyped-${n}`, siteType: null });
+        return id;
+      };
+      const failedOne = await untypedSite("failed");
+      const partialOne = await untypedSite("partial");
+      const at = new Date(Date.now() - 30 * MIN);
+      const row = (id: string, site: string, status: "succeeded" | "partial" | "failed", extra: Partial<typeof siteBackups.$inferInsert> = {}) =>
+        ({ id, siteId: site, kind: "manual" as const, status, startedAt: at, finishedAt: at, ...extra });
+      const restore = { restoreStatus: "failed" as const, restoreProblem: "undo_incomplete" as const, restoredAt: at };
+      await dbClient.db.insert(siteBackups).values([
+        row("bk_typed_failed", siteId, "failed", restore),
+        row("bk_untyped_failed", failedOne, "failed", restore),
+        row("bk_untyped_partial", partialOne, "partial"),
+      ]);
+      const backupAlerts = async () => (await both()).alerts.filter((a) => ["backup_failed", "backup_partial", "restore_undo_incomplete"].includes(a.kind));
+      expect((await backupAlerts()).map((a) => [a.kind, a.subject]).sort()).toEqual([
+        ["backup_failed", siteId],
+        ["restore_undo_incomplete", "bk_typed_failed"],
+      ]);
+      await dbClient.db.update(sites).set({ siteType: "wordpress" }).where(eq(sites.id, partialOne));
+      expect((await backupAlerts()).map((a) => [a.kind, a.subject]).sort()).toEqual([
+        ["backup_failed", siteId],
+        ["backup_partial", partialOne],
+        ["restore_undo_incomplete", "bk_typed_failed"],
+      ]);
+    });
+
     describe("backup targets and panel copies", () => {
       const GIB = 1024 ** 3;
       const ago = (ms: number) => new Date(Date.now() - ms);

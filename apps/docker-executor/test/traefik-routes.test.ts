@@ -5,6 +5,7 @@ import path from "node:path";
 import type { SiteHostRoute } from "@hosting-panel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  INGRESS_READ_TIMEOUT_SECONDS,
   MANUAL_CERTIFICATES_FILE_NAME,
   MANUAL_CERTS_DIR_NAME,
   MANUAL_TLS_STATE_FILE,
@@ -302,6 +303,36 @@ describe("proxy and static config", () => {
     expect(
       acmeStorageFileName({ ...PANEL, acmeStaging: true, acmeCaServer: "https://ca.test/dir" }),
     ).toBe("acme-custom.json");
+  });
+
+  it("both entry points read a request for up to 300 s and keep the proxy's other time limits", () => {
+    const block = [
+      "entryPoints:",
+      "  web:",
+      '    address: ":80"',
+      "    transport:",
+      "      respondingTimeouts:",
+      "        readTimeout: 300s",
+      "  websecure:",
+      '    address: ":443"',
+      "    transport:",
+      "      respondingTimeouts:",
+      "        readTimeout: 300s",
+    ].join("\n");
+    const variants = {
+      "no panel": buildTraefikStaticYaml(null),
+      production: buildTraefikStaticYaml(PANEL),
+      staging: buildTraefikStaticYaml({ ...PANEL, acmeStaging: true }),
+      "DNS provider": buildTraefikStaticYaml(PANEL, DNS),
+    };
+    for (const [name, yaml] of Object.entries(variants)) {
+      const start = yaml.indexOf("entryPoints:\n");
+      expect(yaml.slice(start, yaml.indexOf("\n\n", start)), name).toBe(block);
+      // The answer stays unbounded and the idle time stays at the proxy's default.
+      expect(yaml, name).not.toContain("writeTimeout");
+      expect(yaml, name).not.toContain("idleTimeout");
+    }
+    expect(INGRESS_READ_TIMEOUT_SECONDS).toBe(300);
   });
 
   it("custom CA adds caCertificates and is refused unless https", () => {

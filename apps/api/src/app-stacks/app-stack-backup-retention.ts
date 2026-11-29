@@ -90,24 +90,28 @@ export async function listAppStackPruneCandidates(db: DatabaseExecutor, now: Dat
 
 /**
  * Queues the clean-up of one application's backups. It belongs to the platform, like the clean-up of a deleted site,
- * so it also works once the application is gone; the platform organisation must exist. False = the application is
- * busy (a backup or a restore holds its lock): the next night asks again.
+ * so it also works once the application is gone; the platform organisation must exist. With a key, a request the key
+ * already names (whatever became of it) is not queued again. False = nothing new was queued: the application is busy
+ * (a backup or a restore holds its lock) or the key's request exists; the next night asks again.
  */
-export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string): Promise<boolean> {
+export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string, idempotencyKey?: string): Promise<boolean> {
   try {
+    let queued = false;
     await tx.transaction(async (sp) => {
-      await enqueueOperationTransactional(sp as unknown as HostingPanelDatabase, {
+      const result = await enqueueOperationTransactional(sp as unknown as HostingPanelDatabase, {
         organizationId: PLATFORM_OPS_ORG_ID,
         kind: "stack.prune",
         resourceType: APP_STACK_RESOURCE_TYPE,
         resourceId: stackId,
+        idempotencyKey,
         lockKey: appStackLockKey(stackId),
         leaseDurationMs: APP_STACK_STEP_LEASE_MS,
         steps: appStackBackupOperationSteps("stack.prune"),
         outboxPayload: { stackId, backupId: null, sourceBackupId: null },
       });
+      queued = !result.idempotentReplay;
     });
-    return true;
+    return queued;
   } catch (err: unknown) {
     if (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "RESOURCE_LOCKED") return false;
     throw err;

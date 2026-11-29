@@ -235,6 +235,17 @@ describe("SimulatedAppStacks refusals", () => {
     expect((await sim.prepareAppStack({ plan })).volumes).toEqual([{ volumeKey: "data", created: false }]);
   });
 
+  it("a status read says the stack is being changed while a change runs, and not before or after (issue #97)", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    expect((await sim.getAppStackStatus(ref)).changing).toBe(false);
+    const change = sim.stopAppStack(ref);
+    const during = AppStackStatusIpcResultSchema.parse(await sim.getAppStackStatus(ref));
+    expect(during.changing).toBe(true);
+    await change;
+    expect((await sim.getAppStackStatus(ref)).changing).toBe(false);
+  });
+
   it("refuses every method while the engine is unreachable", async () => {
     const sim = simulator();
     sim.setEngineReachable(false);

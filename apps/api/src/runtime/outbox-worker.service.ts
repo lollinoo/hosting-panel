@@ -34,6 +34,7 @@ import {
   rebindDockerResourceTransactional,
   recordObservedStateReconciliationTransactional,
   renewOperationLease,
+  repairOrphanedAppStackStatusesTransactional,
   serviceInstances,
   settleOperation,
   sites,
@@ -74,11 +75,16 @@ import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
 import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
+import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
 import { RECOVERY_UNCONFIRMED_TEXT, RecoveryReadBound, closeUnconfirmedOperation } from "./recovery-read-bound.js";
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
 const DEPLOY_LEASE_MS = 6 * 60_000;
+// The recovery pass repairs an application left busy with nothing in flight (issue #94): only one nobody wrote for this
+// long, so a request being served right now is never taken for one, and no more often than the interval.
+const STACK_REPAIR_AGE_MS = 5 * 60_000;
+const STACK_REPAIR_INTERVAL_MS = 60_000;
 const SITE_ACTION_FAILED = "This action did not finish. Try again in a few minutes.";
 const SITE_STEP_TEXT: Readonly<Record<string, string>> = {
   validate_spec: "Request checked",
@@ -138,7 +144,7 @@ export interface UnknownRecoveryResult {
   readonly recoveryErrors?: readonly RecoveryError[];
 }
 
-type RecoveryError = { readonly kind: string; readonly operationId: string; readonly errorCode: ErrorCode };
+type RecoveryError = { readonly kind: string; readonly operationId: string | null; readonly errorCode: ErrorCode };
 
 function extractErrorCode(err: unknown, fallback: ErrorCode = "INTERNAL_ERROR"): ErrorCode {
   if (
@@ -171,6 +177,8 @@ export class OutboxWorkerService {
   readonly #stopping = new AbortController(); // tells a running host-job follow to let go (R201 1.1)
   #pollTimer: NodeJS.Timeout | null = null;
   #activeRecoveryPromise: Promise<UnknownRecoveryResult> | null = null;
+  /** When the recovery pass last repaired the applications left busy, on the pass's own clock. */
+  #lastStackRepairAt: number | null = null;
   readonly #mainLane: OutboxLaneState = {
     filter: {
       excludeKinds: [
@@ -562,10 +570,13 @@ export class OutboxWorkerService {
         !isTerminalOperationStatus(latestOp.status) &&
         canTransitionOperation(latestOp.status, "unknown")
       ) {
-        await this.#markRunningStepsUnknown(op.id, sanitizedMessage);
+        // The executor's own sentence names its process: the members of the customer read steps and operation, the
+        // administrator reads the outbox row and the audit row below.
+        const shownMessage = siteOp ? APP_STACK_UNCERTAIN_TEXT : sanitizedMessage;
+        await this.#markRunningStepsUnknown(op.id, shownMessage);
         await transitionOperation(db, op.id, "unknown", {
           errorCode: "OPERATION_AMBIGUOUS",
-          errorMessage: sanitizedMessage,
+          errorMessage: shownMessage,
           leaseExpiresAt: null,
         });
         // Park outbox event without automatic mutating replay (TH-08 / AC-F2-07)
@@ -1038,6 +1049,18 @@ export class OutboxWorkerService {
 
     const newlyMarked = await markExpiredOperationsUnknownTransactional(db, now);
 
+    const recoveryErrors: RecoveryError[] = [];
+    if (this.#lastStackRepairAt === null || now.getTime() - this.#lastStackRepairAt >= STACK_REPAIR_INTERVAL_MS) {
+      // Set before the call: a repair that fails waits its minute too.
+      this.#lastStackRepairAt = now.getTime();
+      try {
+        await repairOrphanedAppStackStatusesTransactional(db, new Date(now.getTime() - STACK_REPAIR_AGE_MS));
+      } catch (err) {
+        // Never stops the pass: the operations below are still recovered.
+        recoveryErrors.push({ kind: "stack.repair", operationId: null, errorCode: extractErrorCode(err) });
+      }
+    }
+
     const unknownOps = await db
       .select()
       .from(operations)
@@ -1049,7 +1072,6 @@ export class OutboxWorkerService {
 
     let convergedSucceeded = 0;
     let convergedFailed = 0;
-    const recoveryErrors: RecoveryError[] = [];
 
     for (const op of unknownOps) {
       try {

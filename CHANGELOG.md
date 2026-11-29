@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Application backup jobs, uploads that are not cut, the installer and more fixes (2026-11-29)
+*hosting-panel v0.17.10*
+
+**Bug Fixes & Stability**
+- **backups**: Application backup jobs, uploads that are not cut, the installer and more fixes
+
+---
+
 ### Recoveries that end, grants on one site or application, the template pages and more fixes (2026-11-29)
 *hosting-panel v0.17.9*
 

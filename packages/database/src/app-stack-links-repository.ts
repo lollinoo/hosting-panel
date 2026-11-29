@@ -150,8 +150,9 @@ export function listAppStackLinksOfProvider(db: DatabaseExecutor, providerStackI
 }
 
 /**
- * A link whose application is deleted is one to disconnect. The delete of an application removes its links itself; this
- * is for the one a previous release deleted while it ran on this schema after a rollback. Returns how many it marked.
+ * A link whose application is deleted is one to disconnect. The delete of an application marks its links `removing`
+ * itself; this is for the one a previous release left when it deleted the application while it ran on this schema
+ * after a rollback. Returns how many it marked.
  */
 export async function releaseAppStackLinksOfDeletedApplications(db: DatabaseExecutor, providerStackId: string): Promise<number> {
   const rows = await db
