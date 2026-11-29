@@ -1052,7 +1052,7 @@ interface DockerHttpResponse {
 }
 
 const PULL_TIMEOUT_MS = 240_000;
-/** Total time «Applica» gives the pull of its component's pinned image: the API's 900 s for the call, minus 60 s to recreate. */
+/** How long after its start an «Applica» may still be pulling its image: the API's 900 s for the call, minus 60 s to recreate. */
 export const PANEL_APPLY_PULL_TOTAL_MS = 840_000;
 /** Longest wait for a concurrent removal of the same container to finish. */
 export const REMOVAL_IN_PROGRESS_WAIT_MS = 5_000;
@@ -1330,8 +1330,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
-  /** The pinned image an «Applica» pulls; scoped to its own async chain, so no other pull of that image is affected. */
-  private readonly panelApplyPin = new AsyncLocalStorage<string>();
+  /**
+   * The pinned image an «Applica» pulls and the time its pull must end by (the apply's start plus 840 s, so a wait in a
+   * queue or for a restart comes off the pull). Scoped to the apply's own async chain: no other pull is affected.
+   */
+  private readonly panelApplyPull = new AsyncLocalStorage<{ readonly image: string; readonly deadlineMs: number }>();
   private readonly manualTlsStore: ManualTlsStore;
   /** Manual publishes run strictly one after the other (the cold path stops the proxy). */
   private manualTlsQueue: Promise<unknown> = Promise.resolve();
@@ -3556,20 +3559,24 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   /** Re-ensures one existing pinned panel container through its shipped ensure, which recreates it on an image change. */
   public async applyPanelContainerPin(component: PinnedPanelContainer): Promise<PanelContainerStatus> {
+    const startedAt = Date.now();
     if (!(PINNED_PANEL_CONTAINERS as readonly string[]).includes(component)) {
       throw new ExecutorCodedError("Invalid panel apply request", "VALIDATION_ERROR");
     }
     if (!(await this.inspectContainerByNameOrId(this.panelContainerName(component)))) {
       throw new ExecutorCodedError("Panel container not found", "NOT_FOUND");
     }
-    // The ensure keeps its own pull, serialisation and checks: only the total time of that one pull is longer.
+    // The ensure keeps its own pull, serialisation and checks: only the time limit of that one pull is different.
     const ensure: Record<PinnedPanelContainer, () => Promise<unknown>> = {
       ingress_proxy: () => this.ensureIngressProxy(),
       shared_database: () => this.ensureSharedDatabase(),
       phpmyadmin: () => this.ensurePhpMyAdmin({ ifPresent: true }),
       sftp: () => this.ensureSftpFromState(),
     };
-    await this.panelApplyPin.run(this.panelContainerPin(component), ensure[component]);
+    await this.panelApplyPull.run(
+      { image: this.panelContainerPin(component), deadlineMs: startedAt + PANEL_APPLY_PULL_TOTAL_MS },
+      ensure[component],
+    );
     return (await this.getPanelContainers()).find((row) => row.component === component)!;
   }
 
@@ -3813,14 +3820,20 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       return;
     }
 
+    let totalTimeoutMs = PULL_TIMEOUT_MS;
+    const applying = this.panelApplyPull.getStore();
+    if (applying?.image === image) {
+      totalTimeoutMs = applying.deadlineMs - Date.now();
+      if (totalTimeoutMs <= 0) {
+        // The same error as a pull that ran out of time; the container is not touched.
+        throw new ExecutorCodedError("Docker Engine socket request timed out", "DOCKER_ENGINE_UNAVAILABLE");
+      }
+    }
     const pullRes = await this.dockerClient.request(
       "POST",
       `/images/create?fromImage=${encodeURIComponent(image)}`,
       undefined,
-      {
-        timeoutMs: PULL_TIMEOUT_MS,
-        totalTimeoutMs: this.panelApplyPin.getStore() === image ? PANEL_APPLY_PULL_TOTAL_MS : PULL_TIMEOUT_MS,
-      },
+      { timeoutMs: PULL_TIMEOUT_MS, totalTimeoutMs },
     );
     if (pullRes.statusCode !== 200) {
       throw new ExecutorCodedError(

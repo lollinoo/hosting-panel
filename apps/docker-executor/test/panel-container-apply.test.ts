@@ -147,6 +147,15 @@ describe("applyPanelContainerPin on the fake daemon", () => {
 });
 
 describe("the pull of an Applica (issue #97)", () => {
+  /** The total of an apply's pull is the time left of its 840 s, so a little of it is gone when the pull starts. */
+  const expectTotalLeft = (options: { readonly timeoutMs?: number; readonly totalTimeoutMs?: number } | undefined, wantedMs: number) => {
+    expect(options?.timeoutMs).toBe(240_000);
+    expect(options?.totalTimeoutMs).toBeLessThanOrEqual(wantedMs);
+    expect(options?.totalTimeoutMs).toBeGreaterThan(wantedMs - 10_000);
+  };
+  const isInspectOf = (args: Parameters<DockerSocketHttpClient["request"]>, image: string) =>
+    args[0] === "GET" && args[1] === `/images/${encodeURIComponent(image)}/json`;
+
   /** Every container exists on an older image, and the Engine has none of the pinned ones: each apply must pull. */
   async function setupPulling() {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "hp-apply-pull-"));
@@ -180,6 +189,13 @@ describe("the pull of an Applica (issue #97)", () => {
     const ownUid = process.getuid?.() ?? 1000;
     const adapter = adapterOf(ownUid + 1);
     const sftpAdapter = adapterOf(ownUid);
+    // A clock the test can push forward, as the wait behind an SFTP change does; it still runs on its own.
+    let skewMs = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + skewMs);
+    const advanceClock = (ms: number) => {
+      skewMs += ms;
+    };
     const original = DockerSocketHttpClient.prototype.request;
     const request = vi.spyOn(DockerSocketHttpClient.prototype, "request");
     /** The pulls started since the last call, as [image, options]. */
@@ -190,7 +206,7 @@ describe("the pull of an Applica (issue #97)", () => {
       request.mockClear();
       return seen;
     };
-    return { adapter, sftpAdapter, pulls, request, original };
+    return { adapter, sftpAdapter, mockDaemon, pulls, request, original, advanceClock };
   }
 
   it("gives the pinned image of the component it applies 840 s in all, and keeps 240 s without data", async () => {
@@ -199,7 +215,10 @@ describe("the pull of an Applica (issue #97)", () => {
     for (const component of PINNED_PANEL_CONTAINERS) {
       pulls();
       await (component === "sftp" ? sftpAdapter : adapter).applyPanelContainerPin(component);
-      expect(pulls(), component).toEqual([[pinned[component], { timeoutMs: 240_000, totalTimeoutMs: 840_000 }]]);
+      const [pull, ...others] = pulls();
+      expect(others, component).toEqual([]);
+      expect(pull?.[0], component).toBe(pinned[component]);
+      expectTotalLeft(pull?.[1], 840_000);
     }
     // The API waits 900 s for the call: the pull gets that minus a minute for the recreate.
     expect(PANEL_APPLY_PULL_TOTAL_MS).toBe(840_000);
@@ -228,15 +247,57 @@ describe("the pull of an Applica (issue #97)", () => {
     release();
     await apply;
     const totals = pulls().filter(([image]) => image === SHARED_MARIADB_IMAGE).map(([, options]) => options?.totalTimeoutMs);
-    expect(totals).toEqual([840_000, 240_000]);
+    expect(totals).toHaveLength(2);
+    expect(totals[0]).toBeGreaterThan(830_000);
+    expect(totals[1]).toBe(240_000);
   });
 
-  it("is back to 240 s for the ensure that runs at the executor's start once an apply is over", async () => {
-    const { adapter, pulls } = await setupPulling();
+  it("gives the pull only the time left of the 840 s counted from the start of the apply, not 840 s from the pull", async () => {
+    const { adapter, pulls, request, original, advanceClock } = await setupPulling();
+    pulls();
+    let waited = false;
+    // The apply has waited 100 s (behind an SFTP change, or for a restart) when it reaches the image.
+    request.mockImplementation(function (this: DockerSocketHttpClient, ...args: Parameters<DockerSocketHttpClient["request"]>) {
+      if (!waited && isInspectOf(args, SHARED_MARIADB_IMAGE)) {
+        waited = true;
+        advanceClock(100_000);
+      }
+      return original.apply(this, args);
+    });
+    await adapter.applyPanelContainerPin("shared_database");
+    const [pull, ...others] = pulls();
+    expect(others).toEqual([]);
+    expect(pull?.[0]).toBe(SHARED_MARIADB_IMAGE);
+    expectTotalLeft(pull?.[1], 740_000);
+  });
+
+  it("fails as a pull that ran out of time does, without starting the pull, when the 840 s are gone", async () => {
+    const { adapter, mockDaemon, pulls, request, original, advanceClock } = await setupPulling();
+    pulls();
+    request.mockImplementation(function (this: DockerSocketHttpClient, ...args: Parameters<DockerSocketHttpClient["request"]>) {
+      if (isInspectOf(args, SHARED_MARIADB_IMAGE)) advanceClock(PANEL_APPLY_PULL_TOTAL_MS);
+      return original.apply(this, args);
+    });
+    await expect(adapter.applyPanelContainerPin("shared_database")).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+      message: "Docker Engine socket request timed out",
+    });
+    expect(pulls()).toEqual([]);
+    // Nothing was recreated: the container is the one it was.
+    expect([...mockDaemon.containers.values()].find((c) => c.name === "hp_mariadb")?.image).toBe(OLD);
+  });
+
+  it("is back to 240 s for a pull of the same image once the apply is over", async () => {
+    const { adapter, pulls, request, original } = await setupPulling();
     await adapter.applyPanelContainerPin("shared_database");
     pulls();
-    await adapter.ensurePhpMyAdmin();
-    expect(pulls()).toEqual([[PHPMYADMIN_IMAGE, { timeoutMs: 240_000, totalTimeoutMs: 240_000 }]]);
+    // The Engine has lost the image again, as when the executor starts after an image prune.
+    request.mockImplementation(function (this: DockerSocketHttpClient, ...args: Parameters<DockerSocketHttpClient["request"]>) {
+      if (isInspectOf(args, SHARED_MARIADB_IMAGE)) return Promise.resolve({ statusCode: 404, body: Buffer.from("{}") });
+      return original.apply(this, args);
+    });
+    await adapter.ensureSharedDatabase();
+    expect(pulls()).toEqual([[SHARED_MARIADB_IMAGE, { timeoutMs: 240_000, totalTimeoutMs: 240_000 }]]);
   });
 });
 
