@@ -326,9 +326,10 @@ Every refusal leaves the previous state intact: a failed backup never deletes ol
    retention period: all of a deleted site or application, those of a live application once newer backups replace them,
    and those of a live site except its newest good ones on that destination. So waiting can clear a destination that
    holds only such copies. It never clears a panel backup or those newest site copies, there is no route to delete one
-   backup, and the destination itself cannot be deleted (409) while any copy refers to it. In that case keep the current
-   release, or go ahead knowingly, accepting that the copies on that destination stay unreachable for the older release
-   until you upgrade again:
+   backup, and the destination itself cannot be deleted (409) while a site, panel or application copy refers to it, except
+   a failed application copy of an ended backup that never had a snapshot (it goes with the destination). In that case
+   keep the current release, or go ahead knowingly, accepting that the copies on that destination stay unreachable for the
+   older release until you upgrade again:
    ```bash
    sudo hp-update --version <older> --allow-downgrade --allow-feature-loss
    ```
