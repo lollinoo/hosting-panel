@@ -899,6 +899,17 @@ describe("Backups over signed loopback IPC (127.0.0.1:0) and simulator", () => {
     expect(capturedLogs.join("\n")).not.toContain(leakProbe);
   });
 
+  it("round-trips siteIdle, which answers whether a job of the site runs and refuses an unknown key", async () => {
+    const { simulator, client, rawPost } = await createLoopbackHarness();
+    expect(await client.backups({ action: "siteIdle", siteId: "site_a" })).toEqual({ busy: null });
+    simulator.backupState.holdJobs();
+    await client.backups({ action: "start", jobId: JOB_1, siteId: "site_a", serviceInstanceId: "svc_a", target: VALID_TARGET });
+    expect(BACKUPS_RESULT_SCHEMAS.siteIdle.parse(await client.backups({ action: "siteIdle", siteId: "site_a" }))).toEqual({ busy: "job" });
+    expect(await client.backups({ action: "siteIdle", siteId: "site_b" })).toEqual({ busy: null });
+    const refused = await rawPost("/v1/backups", { action: "siteIdle", siteId: "site_a", serviceInstanceId: "svc_a" });
+    expect(refused.status).toBe(400);
+  });
+
   it("answers NOT_SUPPORTED from Phase1DisabledDockerExecutor over loopback IPC", async () => {
     const server = new DockerExecutorIpcServer({
       executor: new Phase1DisabledDockerExecutor(),
