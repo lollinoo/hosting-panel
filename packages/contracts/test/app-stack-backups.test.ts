@@ -189,6 +189,23 @@ describe("application backups: executor requests", () => {
     expect(ok({ ...forget, jobIds, tag: "x" })).toBe(false);
   });
 
+  it("a restore may carry a second source, checked like the first, and nothing else", () => {
+    const second = { snapshotId: "cd".repeat(32), target: { kind: "local", targetId: `bkt_${"fedcba9876543210".repeat(2)}` } };
+    expect(ok({ ...restore, fallback: second })).toBe(true);
+    expect(ok({ ...restore, fallback: undefined })).toBe(true);
+    expect(ok({ ...restore, fallback: { ...second, snapshotId: "latest" } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, snapshotId: undefined } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, target: undefined } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, target: { kind: "local", targetId: "../x" } } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, target: { endpoint: "ftp://x" } } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, volumeKeys: ["data"] } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, jobId: `${OP}-apply` } })).toBe(false);
+    expect(ok({ ...restore, fallback: { ...second, repository: "/srv/other" } })).toBe(false);
+    expect(ok({ ...restore, fallback: [second] })).toBe(false);
+    expect(ok({ ...start, fallback: second })).toBe(false);
+    expect(ok({ ...forget, fallback: second })).toBe(false);
+  });
+
   it("the job id pattern gains only the apply suffix", () => {
     expect(BACKUP_JOB_ID_PATTERN.test(`${OP}-apply`)).toBe(true);
     for (const id of [`${OP}-restore`, `${OP}-archive`, `${OP}-apply-t2`, `${OP}-applyx`, `${OP}-t2-apply`]) {

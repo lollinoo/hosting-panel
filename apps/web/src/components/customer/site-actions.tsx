@@ -10,9 +10,10 @@ import { Label } from "@/components/ui/label";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { errorMessage } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { deleteErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
-type Sent = { ok: true; operationId: string } | { ok: false; code: string };
+type Sent = { ok: true; operationId: string } | { ok: false; code: string; reason?: string };
 type Outcome = { tone: "ok" | "error"; text: string };
 
 export function SiteActions({
@@ -66,7 +67,7 @@ export function SiteActions({
         return { ok: true, operationId: data.data.operationId };
       }
       if (renewKeyAfter(res.status)) delete keys.current[name];
-      return { ok: false, code: data?.error?.code ?? "" };
+      return { ok: false, code: data?.error?.code ?? "", reason: data?.error?.details?.[0]?.reason };
     } catch {
       return { ok: false, code: "" };
     }
@@ -109,7 +110,7 @@ export function SiteActions({
 
   async function confirmDelete(confirmName: string): Promise<string | null> {
     const sent = await send(`delete:${confirmName}`, "DELETE", base, { confirmName });
-    if (!sent.ok) return errorMessage(m, sent.code);
+    if (!sent.ok) return deleteErrorMessage(m, sent.code, sent.reason);
     router.push("/apps");
     return null;
   }

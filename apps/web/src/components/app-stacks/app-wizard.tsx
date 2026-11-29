@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { appStackRefusalText, formatCpu, formatMemory } from "./app-stack-view";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
@@ -108,6 +109,8 @@ async function post(
     // A success whose body is lost names nothing the page can go on with: the key stays so a retry replays it.
     const known = (res.ok && data !== null) || settles(res.status, data);
     if (known) delete keys[name];
+    // The guard's refusal of a token left over from an earlier sign-in reads as its own code, as in keyedSend.
+    if (refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason) === CSRF_STALE_CODE) data!.error!.code = CSRF_STALE_CODE;
     return { ok: res.ok, known, status: res.status, data };
   } catch {
     return { ok: false, known: false, status: 0, data: null };
@@ -232,8 +235,10 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         const code = r.data?.error?.code;
         // A 4xx here is about the session, the access or the pace, not the create: its own sentence when the panel has one.
         const own = code && !UNKNOWN_CODES.has(code) && renewKeyAfter(r.status) ? appStackRefusalText(m, code, r.data?.error?.details?.[0]?.reason) : null;
+        // A stale token says to reload, which drops the kept key: «trying again from this page is safe» no longer holds, the list is where to look.
+        const shown = code === CSRF_STALE_CODE && own ? t.createStaleUnknown : own;
         // Signed out, every Retry here is refused: the list, after signing in again, is where to look.
-        setError(r.status === 401 ? t.createSignedOut : own && own !== m.errors.generic ? own : t.createUnknown);
+        setError(r.status === 401 ? t.createSignedOut : shown && shown !== m.errors.generic ? shown : t.createUnknown);
         setBusy(false);
         return;
       }

@@ -295,6 +295,8 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   // A lost answer parks the nightly panel copy; its recovery only reads (`status`), bounded by #183 and the deadline (#202).
   panelStart: "change",
   siteState: "read",
+  // Asked before a site's delete is queued (#221): a failed read is an ordinary error and the API then queues nothing.
+  siteIdle: "read",
   // The backup jobs of an application (ADR-0038).
   stackStart: "change",
   stackRestore: "change",

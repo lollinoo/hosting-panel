@@ -236,6 +236,105 @@ describe("simulated jobs of application backups", () => {
     await expect(status(sim, OP(7))).resolves.not.toHaveProperty("wroteNothing");
   });
 
+  it("goes on to the second source of a write-back only when the first failed with the mark, inside the same job", async () => {
+    const sim = new SimulatedBackups();
+    // The same backup on two destinations: two snapshots, one on each repository.
+    const onS3 = await copied(sim, OP(1));
+    const onLocal = await copied(sim, OP(2), { target: LOCAL });
+    await copied(sim, OP(3));
+    const second = { snapshotId: onLocal, target: LOCAL } as const;
+    const restores = () => sim.appStackJobs().filter((job) => job.action === "stackRestore");
+
+    // failNext keeps its meaning for a job without a second source: the failure ends it.
+    sim.failNext("wrong_key", { wroteNothing: true });
+    await sim.handle(restoreReq(OP(3, "-apply"), onS3));
+    await expect(status(sim, OP(3, "-apply"))).resolves.toEqual({
+      jobId: OP(3, "-apply"),
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+
+    // The first source fails with the mark: the second one restores, and the job is the same job.
+    await copied(sim, OP(4));
+    sim.failNext("wrong_key", { wroteNothing: true });
+    const started = await sim.handle(restoreReq(OP(4, "-apply"), onS3, { fallback: second }));
+    expect(started).toEqual({ jobId: OP(4, "-apply"), state: "running", failure: null, snapshot: null });
+    await expect(status(sim, OP(4, "-apply"))).resolves.toEqual({ jobId: OP(4, "-apply"), state: "succeeded", failure: null, snapshot: null });
+
+    // The first source is an unmounted destination: it is refused before restic, with the mark, and the second one restores.
+    await copied(sim, OP(5));
+    await sim.handle(restoreReq(OP(5, "-apply"), onLocal, { target: DEAD_LOCAL, fallback: { snapshotId: onS3, target: S3 } }));
+    await expect(status(sim, OP(5, "-apply"))).resolves.toMatchObject({ state: "succeeded", failure: null });
+
+    // Without the mark the first failure may have written: no second source, the failure is the job's end.
+    await copied(sim, OP(6));
+    sim.failNext("wrong_key");
+    await sim.handle(restoreReq(OP(6, "-apply"), onS3, { fallback: second }));
+    const unmarked = await status(sim, OP(6, "-apply"));
+    expect(unmarked).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(unmarked).not.toHaveProperty("wroteNothing");
+
+    // A snapshot the first repository does not hold fails inside restic, unmarked: the second source is not tried either.
+    await copied(sim, OP(7));
+    await sim.handle(restoreReq(OP(7, "-apply"), "f".repeat(64), { fallback: second }));
+    const missing = await status(sim, OP(7, "-apply"));
+    expect(missing).toMatchObject({ state: "failed", failure: "other" });
+    expect(missing).not.toHaveProperty("wroteNothing");
+
+    // Both sources fail with the mark: the job ends failed with the mark and the class of the second one.
+    await copied(sim, OP(8));
+    sim.failNext("wrong_key", { wroteNothing: true });
+    sim.failNext("unreachable", { wroteNothing: true });
+    await sim.handle(restoreReq(OP(8, "-apply"), onS3, { fallback: second }));
+    await expect(status(sim, OP(8, "-apply"))).resolves.toEqual({
+      jobId: OP(8, "-apply"),
+      state: "failed",
+      failure: "unreachable",
+      snapshot: null,
+      wroteNothing: true,
+    });
+
+    // The second source fails without the mark, or does not hold its snapshot: the job ends failed, without the mark.
+    await copied(sim, OP(9));
+    sim.failNext("wrong_key", { wroteNothing: true });
+    sim.failNext("no_space");
+    await sim.handle(restoreReq(OP(9, "-apply"), onS3, { fallback: second }));
+    const lateUnmarked = await status(sim, OP(9, "-apply"));
+    expect(lateUnmarked).toMatchObject({ state: "failed", failure: "no_space" });
+    expect(lateUnmarked).not.toHaveProperty("wroteNothing");
+    await copied(sim, OP(10));
+    sim.failNext("wrong_key", { wroteNothing: true });
+    await sim.handle(restoreReq(OP(10, "-apply"), onS3, { fallback: { snapshotId: "f".repeat(64), target: LOCAL } }));
+    const noSnapshot = await status(sim, OP(10, "-apply"));
+    expect(noSnapshot).toMatchObject({ state: "failed", failure: "other" });
+    expect(noSnapshot).not.toHaveProperty("wroteNothing");
+
+    // A restore that never failed leaves the queue alone and never reads its second source.
+    await copied(sim, OP(11));
+    await sim.handle(restoreReq(OP(11, "-apply"), onS3, { fallback: second }));
+    await expect(status(sim, OP(11, "-apply"))).resolves.toMatchObject({ state: "succeeded" });
+
+    // One entry per job: it says which source the job ended on, and a job without a second source says nothing more.
+    expect(restores().map((job) => [job.jobId, job.snapshotId, job.fallbackSnapshotId ?? null, job.usedFallback ?? false])).toEqual([
+      [OP(3, "-apply"), onS3, null, false],
+      [OP(4, "-apply"), onS3, onLocal, true],
+      [OP(5, "-apply"), onLocal, onS3, true],
+      [OP(6, "-apply"), onS3, onLocal, false],
+      [OP(7, "-apply"), "f".repeat(64), onLocal, false],
+      [OP(8, "-apply"), onS3, onLocal, true],
+      [OP(9, "-apply"), onS3, onLocal, true],
+      [OP(10, "-apply"), onS3, "f".repeat(64), true],
+      [OP(11, "-apply"), onS3, onLocal, false],
+    ]);
+    expect(restores()[0]).not.toHaveProperty("fallbackSnapshotId");
+    expect(restores()[0]).not.toHaveProperty("usedFallback");
+    // A request sent twice is the same job, with no second entry.
+    await sim.handle(restoreReq(OP(4, "-apply"), onS3, { fallback: second }));
+    expect(restores()).toHaveLength(9);
+  });
+
   it("runs one job at a time for an application and answers a request sent twice with the same job", async () => {
     const sim = new SimulatedBackups();
     sim.holdJobs();

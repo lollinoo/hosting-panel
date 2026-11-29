@@ -2447,3 +2447,69 @@ describe("BackupRunner restore while an earlier restore of the site was left at 
     await waitForSettled(ctx.runner, running);
   });
 });
+
+// Issue #221: the API asks, before it queues a site's delete, whether anything holds the site, so a delete is refused
+// at the request instead of after the site's databases were dropped. The answer comes from the two checks `forgetSite`
+// refuses by, and asking changes nothing.
+describe("BackupRunner siteIdle", () => {
+  const note = (jobId: string, siteId: string, stage: "prepare" | "switch" | "switched" | "ended"): Parameters<typeof writeRestoreNote>[1] =>
+    stage === "ended"
+      ? {
+          v: 1, jobId, siteId, serviceInstanceId: `svc_${siteId}`, stage,
+          state: "succeeded", failure: null, endedAt: new Date().toISOString(),
+        }
+      : { v: 1, jobId, siteId, serviceInstanceId: `svc_${siteId}`, stage };
+  const idle = (runner: BackupRunner, siteId: string) => runner.run({ action: "siteIdle", siteId });
+
+  it("answers restore for a note left unsettled, and forgetSite refuses the same site", async () => {
+    const ctx = await setupRestoreRunner();
+    for (const [n, stage] of [[400, "prepare"], [401, "switch"], [402, "switched"]] as const) {
+      const siteId = `site_${stage}`;
+      await writeRestoreNote(ctx.restoresDir, note(jobHex(n), siteId, stage));
+      expect(await idle(ctx.runner, siteId)).toEqual({ busy: "restore" });
+      await expect(ctx.runner.forgetSite(siteId)).rejects.toMatchObject({
+        code: "RESOURCE_LOCKED",
+        message: "Site has an unsettled restore operation",
+      });
+    }
+    // Asking wrote nothing, sent nothing to Docker and started nothing: the three notes are as they were.
+    expect((await readRestoreNote(ctx.restoresDir, jobHex(402)))?.stage).toBe("switched");
+    expect(ctx.harness.requests).toEqual([]);
+    expect(ctx.harness.createdSequence).toEqual([]);
+  });
+
+  it("answers job while a worker holds the lane of the site, and forgetSite refuses the same site", async () => {
+    const ctx = await setupRestoreRunner({ harnessOpts: { stages: { rs_fetch: { waitExitCode: "hang" } } } });
+    const running = jobHex(410);
+    await ctx.runner.run(restoreReq(running));
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: "job" });
+    expect(await idle(ctx.runner, "site2")).toEqual({ busy: null });
+    await expect(ctx.runner.forgetSite("site1")).rejects.toMatchObject({
+      code: "RESOURCE_LOCKED",
+      message: "A backup or restore job is already running for this site",
+    });
+    await waitUntil(() => ctx.harness.pendingWaitResolvers.has(`hp_bk_${running}_rs_fetch`));
+    ctx.harness.resolvePendingWait(`hp_bk_${running}_rs_fetch`, 0);
+    await waitForSettled(ctx.runner, running);
+    // The worker is done and its note ended: nothing holds the site any more.
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: null });
+  });
+
+  it("answers null for a site with no note, another site's note or only ended notes, and forgetSite goes through", async () => {
+    const ctx = await setupRestoreRunner();
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: null });
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(420), "site2", "switched"));
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(421), "site1", "ended"));
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: null });
+    expect(await idle(ctx.runner, "site2")).toEqual({ busy: "restore" });
+    await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+    expect(await readRestoreNote(ctx.restoresDir, jobHex(421))).toBeNull();
+    expect(await readRestoreNote(ctx.restoresDir, jobHex(420))).not.toBeNull();
+  });
+
+  it("refuses an unsafe site id", async () => {
+    const ctx = await setupRestoreRunner();
+    await expect(idle(ctx.runner, "../site1")).rejects.toMatchObject({ message: expect.stringContaining("siteId") });
+    expect(ctx.harness.requests).toEqual([]);
+  });
+});

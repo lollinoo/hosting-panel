@@ -1272,6 +1272,30 @@ describe("SimulatedBackups M3c site state, restore that creates the files, panel
     }
   });
 
+  it("answers siteIdle job while a job of that site runs and null once it ended, changing nothing", async () => {
+    const sim = new SimulatedBackups();
+    const idle = async (siteId: string) => {
+      const answer = await sim.handle({ action: "siteIdle", siteId });
+      expect(() => BACKUPS_RESULT_SCHEMAS.siteIdle.parse(answer)).not.toThrow();
+      return answer;
+    };
+    expect(await idle("site_m3c")).toEqual({ busy: null });
+
+    sim.holdJobs();
+    await sim.handle({ action: "start", jobId: JOB_1, siteId: "site_m3c", serviceInstanceId: "svc_site_m3c", target: VALID_TARGET });
+    expect(await idle("site_m3c")).toEqual({ busy: "job" });
+    expect(await idle("site_other")).toEqual({ busy: null });
+    // Asking again settles nothing and starts nothing.
+    expect(await idle("site_m3c")).toEqual({ busy: "job" });
+    expect((await sim.handle({ action: "status", jobId: JOB_1 })).state).toBe("running");
+
+    sim.finishHeld();
+    expect(await idle("site_m3c")).toEqual({ busy: null });
+    await expect(sim.handle({ action: "siteIdle", siteId: "site_m3c", extra: true } as unknown as BackupsIpcRequest)).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+    });
+  });
+
   it("restores as before when the files volume exists, with or without createVolume", async () => {
     const sim = new SimulatedBackups();
     const snap = await createSiteSnapshot(sim, JOB_1, "site_m3c");
