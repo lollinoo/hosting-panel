@@ -2,6 +2,7 @@ import { z } from "zod";
 import { DOMAIN_STATUSES } from "../resources.js";
 import { CERT_STATUSES } from "../site-domains.js";
 import { SiteDomainSchema } from "../site-runtime.js";
+import { appStackDisplayValue } from "./display-text.js";
 import { APP_STACK_HASH_PATTERN, APP_TEMPLATE_LIMITS, AppStackKeySchema, AppStackPortSchema, AppTemplateParameterKeySchema } from "./limits.js";
 import { AppTemplateParameterEntriesSchema, AppTemplateParameterValueSchema } from "./parameters.js";
 import { AppStackPlanIngressSchema } from "./plan.js";
@@ -87,11 +88,22 @@ export const PlanAppStackInputSchema = z
   .refine((p) => !(p.templateVersionId !== undefined && p.revisionId !== undefined), { message: "Choose a version or a revision." })
   .refine((p) => !(p.revisionId !== undefined && p.parameters !== undefined), { message: "A rollback keeps the settings of that revision." });
 export type PlanAppStackInput = z.infer<typeof PlanAppStackInputSchema>;
-/** A private value an upgrade brings (issue #89): the same rule as SetAppStackSecretInputSchema, write-only alike, long
- *  enough for the log reader to mask (BUG-43). */
-const UpgradeAppStackSecretSchema = z
-  .object({ parameterKey: AppTemplateParameterKeySchema, value: AppStackSecretFileContentSchema.shape.content.min(APP_STACK_SECRET_MIN_LENGTH) })
-  .strict();
+/**
+ * A new private value: the executor's rule, and long enough for the log reader to mask (BUG-43; a stored shorter one
+ * still starts). The reader cleans each line first and refuses a read when the cleaned form of a value is shorter than
+ * the minimum, so the characters a log line does not show are not counted. Both refusals are a `too_small` at the
+ * value, which the controller answers as `value_too_short`.
+ */
+const NewAppStackSecretValueSchema = AppStackSecretFileContentSchema.shape.content
+  .min(APP_STACK_SECRET_MIN_LENGTH)
+  .superRefine((value, ctx) => {
+    // A value too short as written is already refused by `min`: one issue each.
+    if (value.length >= APP_STACK_SECRET_MIN_LENGTH && appStackDisplayValue(value).length < APP_STACK_SECRET_MIN_LENGTH) {
+      ctx.addIssue({ code: "too_small", origin: "string", minimum: APP_STACK_SECRET_MIN_LENGTH, inclusive: true, input: value });
+    }
+  });
+/** A private value an upgrade brings (issue #89): the same rule as SetAppStackSecretInputSchema, write-only alike. */
+const UpgradeAppStackSecretSchema = z.object({ parameterKey: AppTemplateParameterKeySchema, value: NewAppStackSecretValueSchema }).strict();
 export const UpgradeAppStackInputSchema = z
   .object({
     templateVersionId: AppEntityIdSchema,
@@ -115,8 +127,7 @@ export type DeleteAppStackInput = z.infer<typeof DeleteAppStackInputSchema>;
 export const SetAppStackSecretInputSchema = z
   .object({
     parameterKey: AppTemplateParameterKeySchema,
-    // The executor's rule, and a new value long enough for the log reader to mask (a stored shorter one still starts).
-    value: AppStackSecretFileContentSchema.shape.content.min(APP_STACK_SECRET_MIN_LENGTH),
+    value: NewAppStackSecretValueSchema,
   })
   .strict();
 export type SetAppStackSecretInput = z.infer<typeof SetAppStackSecretInputSchema>;

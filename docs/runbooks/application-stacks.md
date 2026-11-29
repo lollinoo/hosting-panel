@@ -382,7 +382,8 @@ names only the key of a task, and the command is read from the template version 
    `app_task_output_withheld` with `code` `DOCKER_ENGINE_UNAVAILABLE`: a run printed something and none of it was kept,
    because the private values of the component could not be read to hide them (the page tells the customer so). The
    remedy is the one of procedure 13, step 5: **Riavvia** the application; if it comes back, the customer replaces the
-   private value shorter than 6 characters in **Valori riservati** and presses **Reinstalla**.
+   private value shorter than 6 characters (not counting the characters a log line does not show) in
+   **Valori riservati** and presses **Reinstalla**.
 7. **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
    `app-tasks` and a template version that declares tasks exists: an older release refuses the source of such a version
    and cannot show the applications that use it. Template versions are never deleted, so the only way back is
@@ -944,7 +945,8 @@ needed, and a support visit gives none of this.
       host reboot (procedure 8), or after an installation or an update that stopped before the component started.
       The customer (or a hosting administrator of the organisation) presses **Riavvia**, which writes the files
       again; for a stopped installation, fix its cause and **Reinstalla**.
-   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters. It was set
+   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters, not counting the characters a log line
+      does not show. It was set
       before this rule (a new one is refused, and a generated one has at least 8); the application still starts with
       it. The customer replaces it in **Valori riservati** with one of at least 6 characters, then presses
       **Reinstalla**. The panel does not say which value is the short one.

@@ -328,6 +328,37 @@ describe("runAppStackTask on the Docker Engine", () => {
     expect(JSON.stringify(result)).not.toContain(CANARY);
   });
 
+  it("cleans each line before it masks it: a value printed with a direction character inside is still masked (#229)", async () => {
+    const readable = "arabic مرحبا hebrew שלום èéü 👨\u200D👩\tcol";
+    const { adapter, secretsRootDir } = await setup({
+      command: () => ({
+        frames: [
+          [1, "key=CANARY-sec\u202Eret-7d41e9\n"],
+          [2, `again \u2066${CANARY}\u2069 here\u0007\n`],
+          [1, "GET /evil\u202Etxt.exe 200\n"],
+          [1, `${readable}\n`],
+        ],
+      }),
+    });
+    const dir = path.join(secretsRootDir, appStackSecretDirKey(STACK, "web"));
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "app_key"), CANARY);
+    const result = await adapter.runAppStackTask(request(1));
+    expect(result.output).toBe(`key=[REDACTED]\nagain [REDACTED] here\nGET /eviltxt.exe 200\n${readable}`);
+    expect(result.output).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/u);
+  });
+
+  it("masks a value that itself holds a direction character, as the command printed it, cleaned or split (#229)", async () => {
+    const { adapter, secretsRootDir } = await setup({
+      command: () => ({ frames: [[1, "raw=CANARY-sec\u202Eret-7d41e9\n"], [1, `cleaned=${CANARY}\n`], [1, "split=CANARY-s\u2066ecret-7d41e9\n"]] }),
+    });
+    const dir = path.join(secretsRootDir, appStackSecretDirKey(STACK, "web"));
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "app_key"), "CANARY-sec\u202Eret-7d41e9");
+    const result = await adapter.runAppStackTask(request(1));
+    expect(result.output).toBe("raw=[REDACTED]\ncleaned=[REDACTED]\nsplit=[REDACTED]");
+  });
+
   describe("when the private values of the component cannot be read (#188)", () => {
     /** The folder of the secret files of `web`, and the bind that gives the container one of them. */
     const folderOf = (root: string) => path.join(path.resolve(root), appStackSecretDirKey(STACK, "web"));

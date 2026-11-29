@@ -10,6 +10,7 @@ import {
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appStackAllowedActions,
+  appStackDisplayText,
   appStackLockKey,
   appStackPlanImageProblems,
   appStackTaskQueueKey,
@@ -629,7 +630,11 @@ export class AppStacksService {
       { db: this.dbClient.db, executor: this.executor, config: this.config, gate: this.logReads },
       { organizationId: stack.organizationId, stackId: stack.id, componentKey, tail },
     );
-    return { componentKey, lines: lines.map((l) => ({ at: l.at ?? null, stream: l.stream, text: redactSensitiveString(l.text) })) };
+    // Clean first, then mask: a direction or control character inside a token must not split what the masking matches.
+    return {
+      componentKey,
+      lines: lines.map((l) => ({ at: l.at ?? null, stream: l.stream, text: redactSensitiveString(appStackDisplayText(l.text)) })),
+    };
   }
 
   /** The last stored observation; no executor call (the runtime records observations). */

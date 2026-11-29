@@ -301,6 +301,14 @@ describe("what a run printed", () => {
     expect(AppStackTaskOutputSchema.safeParse(bound.output).success).toBe(true);
   });
 
+  it("removes the characters that set the direction of text, and keeps non-Latin text and joiners", () => {
+    const bound = boundAppStackTaskOutput(["a\u202Ebc", "\u2066x\u2069 y\u200Ez\u061C", "مرحبا שלום èü", "👨\u200D👩 ok\tcol"]);
+    expect(bound).toEqual({ output: "abc\nx yz\nمرحبا שלום èü\n👨\u200D👩 ok\tcol", truncated: false });
+    expect(AppStackTaskOutputSchema.safeParse(bound.output).success).toBe(true);
+    // The cut counts the cleaned line, not the characters that are not kept.
+    expect(boundAppStackTaskOutput(["x\u202E".repeat(1_500)])).toEqual({ output: "x".repeat(1_500), truncated: false });
+  });
+
   it("keeps the last 200 lines", () => {
     const lines = Array.from({ length: 450 }, (_, i) => `line ${String(i + 1)}`);
     const bound = boundAppStackTaskOutput(lines);

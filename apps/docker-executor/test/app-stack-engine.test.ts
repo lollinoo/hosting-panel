@@ -1423,6 +1423,52 @@ describe("getAppStackComponentLogs (5.17)", () => {
     expect(h.readLogs).not.toHaveBeenCalled();
   });
 
+  it("cleans each line before it masks it, and keeps a value masked that a hidden character was put inside (#229)", async () => {
+    const h = await setup();
+    await deployed(h);
+    // The component's own value holds a direction character: the line may show it raw, or already cleaned.
+    await writeAppStackComponentSecrets(h.root, ID, "worker", { shared_key: "pass\u202Eword-9981" });
+    const readable = "arabic مرحبا hebrew שלום èéü 👨\u200D👩\tcol";
+    logs(h).push(
+      { stream: "stdout", payload: `${AT} key=pass\u202Eword-9981 ok\n` },
+      { stream: "stdout", payload: `${AT} key=password-9981 ok\n` },
+      { stream: "stdout", payload: `${AT} key=pa\u2066ssword-9981 ok\n` },
+      { stream: "stderr", payload: `GET /evil\u202Etxt.exe 200\u0007\n` },
+      { stream: "stdout", payload: `${AT} ${readable}\n` },
+    );
+    expect(await read(h)).toEqual([
+      { at: AT, stream: "stdout", text: "key=[REDACTED] ok" },
+      { at: AT, stream: "stdout", text: "key=[REDACTED] ok" },
+      { at: AT, stream: "stdout", text: "key=[REDACTED] ok" },
+      { at: null, stream: "stderr", text: "GET /eviltxt.exe 200" },
+      { at: AT, stream: "stdout", text: readable },
+    ]);
+  });
+
+  it("masks the value of the component when the line printed it with a direction character inside", async () => {
+    const h = await setup();
+    await deployed(h);
+    logs(h).push({ stream: "stdout", payload: `${AT} key=${SECRET.slice(0, 7)}\u202E${SECRET.slice(7)} ok\n` });
+    expect((await read(h)).map((line) => line.text)).toEqual(["key=[REDACTED] ok"]);
+  });
+
+  it("masks a value of the component when only its cleaned form is six characters long", async () => {
+    const h = await setup();
+    await deployed(h);
+    await writeAppStackComponentSecrets(h.root, ID, "worker", { shared_key: "abc\u202E\u202Edef" });
+    logs(h).push({ stream: "stdout", payload: `${AT} key=abcdef\n` });
+    expect((await read(h)).map((line) => line.text)).toEqual(["key=[REDACTED]"]);
+  });
+
+  it("refuses a value whose cleaned form is shorter than six characters, which a cleaned line would show as it is (#229)", async () => {
+    const h = await setup();
+    await deployed(h);
+    await writeAppStackComponentSecrets(h.root, ID, "worker", { shared_key: "a\u202E\u202E\u202Ebcde" });
+    logs(h).push({ stream: "stdout", payload: `${AT} key=abcde\n` });
+    await expect(read(h)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE", message: "The logs of component worker cannot be masked" });
+    expect(h.fake.log.some((line) => line.includes("/logs?"))).toBe(false);
+  });
+
   it("masks a value that crosses the 2 000-character cut of its line", async () => {
     const h = await setup();
     await deployed(h);

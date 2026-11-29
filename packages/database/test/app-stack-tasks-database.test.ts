@@ -816,6 +816,15 @@ describe("@hosting-panel/database — tasks of applications", () => {
       expect(await getAppStackTaskRun(db(), { runId: cut })).toMatchObject({ output: "tail", outputTruncated: true });
       await settle("stk_tk_end");
     });
+
+    it("writes what a run printed without the characters that set the direction of text", async () => {
+      const runId = await queued();
+      const output = ["GET /evil\u202Etxt.exe 200", "\u2066hidden\u2069\tend", "مرحبا שלום 👨\u200D👩"].join("\n");
+      const end = { runId, status: "succeeded", problem: null, exitCode: 0, startedAt: null, endedAt: new Date(), outputTruncated: false } as const;
+      expect(await finishAppStackTaskRun(db(), { ...end, output })).toBe(true);
+      expect((await getAppStackTaskRun(db(), { runId }))?.output).toBe(["GET /eviltxt.exe 200", "hidden\tend", "مرحبا שלום 👨\u200D👩"].join("\n"));
+      await settle("stk_tk_end");
+    });
   });
 
   describe("the runs a customer sees", () => {
