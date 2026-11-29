@@ -3,6 +3,7 @@ import {
   DEFAULT_BACKUP_RETENTION_DAYS,
   MANUAL_BACKUPS_KEPT,
   isBackupAvailable,
+  siteTypeKeyOf,
   type BackupArchiveDto,
   type BackupKind,
   type BackupLastRestoreDto,
@@ -360,6 +361,19 @@ export class SiteBackupsService {
         "NOT_SUPPORTED",
         "Backups are only available on the linux-systemd runtime backend",
       );
+    }
+    // A site of no known type cannot be backed up: refuse it here, before a row, an operation or a quota charge exists,
+    // instead of accepting it and letting the applier fail it later. The routes already answer 404 first; this is the
+    // service's own guard.
+    const [typed] = await this.dbClient.db
+      .select({ siteType: sites.siteType })
+      .from(sites)
+      .where(eq(sites.id, site.id))
+      .limit(1);
+    if (!siteTypeKeyOf(typed?.siteType)) {
+      throw new ControlPlaneError("NOT_SUPPORTED", "This kind of site cannot be backed up.", {
+        details: [{ field: "siteId", reason: "site_type_not_backed_up", message: "site_type_not_backed_up" }],
+      });
     }
     // A named destination is checked inside the transaction; otherwise the site must have a usable one.
     if (
