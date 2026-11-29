@@ -1077,6 +1077,34 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
         expect(Object.keys(sent[0]!).sort()).toEqual(["action", "jobId", "organizationId", "snapshotId", "stackId", "target", "volumeKeys"]);
       });
 
+      it("the secret of the second copy's destination cannot be decrypted: the request carries the first copy alone, and the restore goes ahead", async () => {
+        const { stackId, source, copies, sent } = await twoCopies();
+        const [row] = await db().select().from(backupTargets).where(eq(backupTargets.id, remote));
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+        // The row goes bad after the safety backup has used it: the restore is the next to read it.
+        const seen = fake.backups.bind(fake);
+        Object.assign(fake, {
+          backups: async (req: BackupsIpcRequest) => {
+            const answer = await seen(req);
+            if (req.action === "stackStart" && req.jobId.endsWith("-t2")) {
+              await db().update(backupTargets).set({ s3SecretAuthTagBase64: Buffer.alloc(16).toString("base64") }).where(eq(backupTargets.id, remote));
+            }
+            return answer;
+          },
+        });
+        try {
+          expect(await apply(op)).toBeUndefined();
+          await expect(resolveDispatchTarget(db(), config.secretsMasterKey, remote)).rejects.toThrow();
+
+          expect(sent).toHaveLength(1);
+          expect(sent[0]).toMatchObject({ snapshotId: copies[0]!.snapshotId, target: { kind: "local", targetId: LOCAL } });
+          expect(sent[0]).not.toHaveProperty("fallback");
+          expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded", restoreProblem: null });
+        } finally {
+          await db().update(backupTargets).set({ s3SecretAuthTagBase64: row!.s3SecretAuthTagBase64 }).where(eq(backupTargets.id, remote));
+        }
+      });
+
       it("the second copy's destination no longer resolves: the request has no fallback key", async () => {
         // A destination the panel can no longer resolve is skipped, as the first one would be.
         const gone = (

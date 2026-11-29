@@ -541,7 +541,12 @@ export class AppStackBackupRuntime {
     for (const copy of (await listAppStackBackupCopies(db, [source.id])).get(source.id) ?? []) {
       if (sources.length === 2) break;
       if (copy.status !== "succeeded" || copy.snapshotId === null) continue;
-      const target = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
+      // A second copy is only a help: one whose secret cannot be read (a damaged row, a changed key) is left out, so a
+      // restore the first copy can serve still goes ahead. The first copy fails the restore, as it always did.
+      const target =
+        sources.length === 0
+          ? await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId)
+          : await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId).catch(() => null);
       if (target !== null) sources.push({ snapshotId: copy.snapshotId, target });
     }
     const [from, fallback] = sources;
