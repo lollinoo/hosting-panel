@@ -169,7 +169,9 @@ describe("add_apt_repo (install.sh), with its /etc/apt paths moved into a scratc
   it("names the update, not a missing package, when the update itself failed, and does not wait a second time", () => {
     const r = addRepo(["lock"], "5:28.0");
     expect(r.code).toBe(3);
-    expect(r.err).toContain("[ERROR] apt-get update failed (the package manager was busy, or the network)");
+    expect(r.err).toContain(
+      "[ERROR] apt-get update failed (the package manager was busy, the network, or this repository has nothing for this system yet); see the lines above, then rerun the installer.",
+    );
     expect(r.err).not.toContain("NO PACKAGE TEXT");
     expect(r.has(r.list)).toBe(false);
     expect(r.calls).toHaveLength(61);

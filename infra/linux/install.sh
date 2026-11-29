@@ -190,7 +190,7 @@ add_apt_repo() { # <keyring name> <key url> <list name> <repo line> <package> <m
       apt_get update -q >/dev/null 2>&1 || true
       die 3 "$6"
     fi
-    die 3 "apt-get update failed (the package manager was busy, or the network); see the lines above, then rerun the installer."
+    die 3 "apt-get update failed (the package manager was busy, the network, or this repository has nothing for this system yet); see the lines above, then rerun the installer."
   fi
 }
 
