@@ -392,7 +392,7 @@ describe("phpmyadmin-forwarder", () => {
       const cookie = await sealPmaCookie(TEST_KEY, makePayload(h.session!));
 
       const res = await h.forward(
-        makeForwardReq(`http://127.0.0.1:3000/phpmyadmin/${SITE_ID}/index.php`, {
+        makeForwardReq(`https://127.0.0.1:3000/phpmyadmin/${SITE_ID}/index.php`, {
           method: "POST",
           headers: {
             host: "127.0.0.1:3000",
@@ -407,6 +407,65 @@ describe("phpmyadmin-forwarder", () => {
       );
       expect(res.status).toBe(200);
       expect(h.pmaCalls).toHaveLength(1);
+    });
+
+    it("refuses a POST whose Origin is the panel's host on the other scheme (403) before the API and phpMyAdmin", async () => {
+      const h = createHarness();
+      const cookie = await sealPmaCookie(TEST_KEY, makePayload(h.session!));
+
+      const res = await h.forward(
+        makeForwardReq(`https://panel.example.test/phpmyadmin/${SITE_ID}/index.php`, {
+          method: "POST",
+          headers: {
+            host: "panel.example.test",
+            origin: "http://panel.example.test",
+            cookie: `${PMA_COOKIE_NAME}=${cookie}`,
+          },
+          body: "a=1",
+        }),
+        SITE_ID,
+        ["index.php"],
+      );
+      expect(res.status).toBe(403);
+      expect(h.apiCalls).toHaveLength(0);
+      expect(h.pmaCalls).toHaveLength(0);
+    });
+
+    it("accepts a POST whose Origin has the request's scheme and host, with and without X-Forwarded-Host", async () => {
+      const h = createHarness();
+      const cookie = await sealPmaCookie(TEST_KEY, makePayload(h.session!));
+
+      const direct = await h.forward(
+        makeForwardReq(`https://panel.example.test/phpmyadmin/${SITE_ID}/index.php`, {
+          method: "POST",
+          headers: {
+            host: "panel.example.test",
+            origin: "https://panel.example.test",
+            cookie: `${PMA_COOKIE_NAME}=${cookie}`,
+          },
+          body: "a=1",
+        }),
+        SITE_ID,
+        ["index.php"],
+      );
+      expect(direct.status).toBe(200);
+
+      const behindProxy = await h.forward(
+        makeForwardReq(`https://127.0.0.1:3000/phpmyadmin/${SITE_ID}/index.php`, {
+          method: "POST",
+          headers: {
+            host: "127.0.0.1:3000",
+            "x-forwarded-host": "panel.example.test",
+            origin: "https://panel.example.test",
+            cookie: `${PMA_COOKIE_NAME}=${cookie}`,
+          },
+          body: "a=1",
+        }),
+        SITE_ID,
+        ["index.php"],
+      );
+      expect(behindProxy.status).toBe(200);
+      expect(h.pmaCalls).toHaveLength(2);
     });
 
     it("refuses missing hp_pma cookie (303 tab on page load, 401 otherwise) without calling upstream", async () => {
@@ -831,7 +890,7 @@ describe("phpmyadmin-forwarder", () => {
 
       const res = await h.forward(
         makeForwardReq(
-          `http://panel.example.test/phpmyadmin/${SITE_ID}/index.php?route=/database/structure&db=wp_1`,
+          `https://panel.example.test/phpmyadmin/${SITE_ID}/index.php?route=/database/structure&db=wp_1`,
           {
             method: "POST",
             headers: {

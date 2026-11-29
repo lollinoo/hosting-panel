@@ -1,4 +1,5 @@
 import { validatePathSegments } from "@/lib/bff-guard";
+import { emptyBody } from "@/lib/bff-body";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
 export async function POST(
@@ -8,5 +9,7 @@ export async function POST(
   const { orgId, siteId, domainId } = await context.params;
   const segmentError = validatePathSegments({ orgId, siteId, domainId });
   if (segmentError) return segmentError;
-  return forwardToUpstream(req, `v1/organizations/${orgId}/managed-sites/${siteId}/domains/${domainId}/check`, "POST");
+  return forwardToUpstream(req, `v1/organizations/${orgId}/managed-sites/${siteId}/domains/${domainId}/check`, "POST", undefined, {
+    body: emptyBody,
+  });
 }

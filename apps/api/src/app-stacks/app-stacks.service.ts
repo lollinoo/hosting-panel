@@ -10,6 +10,7 @@ import {
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appStackAllowedActions,
+  appStackDisplayText,
   appStackLockKey,
   appStackPlanImageProblems,
   appStackTaskQueueKey,
@@ -115,6 +116,7 @@ import {
 } from "./app-stack-compile.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
+import { isDatabaseCategory } from "./app-stack-links-applier.js";
 import { addressRemovingInTheWay, customerIssuesError, mapAppStackError } from "./app-stack-errors.js";
 import { readAppStackComponentLogs } from "./app-stack-logs.js";
 import { shownComponentHealth } from "./app-stack-runtime-policy.js";
@@ -499,6 +501,9 @@ export class AppStacksService {
       allowedActions: appStackAllowedActions(stack.status, holder !== null, may),
       installed,
       platformWork,
+      isDatabase: isDatabaseCategory(template.category),
+      // The two permissions the page's buttons need beyond the lifecycle ones, asked as the routes' guards ask them.
+      can: { update: may("app.update"), control: may("app.control") },
       upgrade: latest ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
       // The kept values of the offered version are listed only when the route would accept them: its source, checked as today.
       // Only an application that stores a key its installed version lacks pays for the check (the source is at most 64 KiB).
@@ -527,6 +532,7 @@ export class AppStacksService {
         ...appTemplateHiddenSecretKeys(this.#displaySpec(version).parameters),
       ]),
     );
+    const labels = (version: AppTemplateVersionRow) => new Map(this.#displaySpec(version).parameters.map((p) => [p.key, p.label]));
     return {
       planHash: candidate.plan.planHash,
       fromRevisionId: desired?.revision.id ?? null,
@@ -540,6 +546,8 @@ export class AppStacksService {
         fromParameters: desired?.revision.parameters ?? [],
         toParameters: candidate.entries,
         hidden,
+        fromLabels: fromVersion ? labels(fromVersion) : undefined,
+        toLabels: labels(candidate.version),
       }),
       newSecrets: (candidate.ask ?? []).map(({ key, label }) => ({ key, label })),
     };
@@ -622,7 +630,11 @@ export class AppStacksService {
       { db: this.dbClient.db, executor: this.executor, config: this.config, gate: this.logReads },
       { organizationId: stack.organizationId, stackId: stack.id, componentKey, tail },
     );
-    return { componentKey, lines: lines.map((l) => ({ at: l.at ?? null, stream: l.stream, text: redactSensitiveString(l.text) })) };
+    // Clean first, then mask: a direction or control character inside a token must not split what the masking matches.
+    return {
+      componentKey,
+      lines: lines.map((l) => ({ at: l.at ?? null, stream: l.stream, text: redactSensitiveString(appStackDisplayText(l.text)) })),
+    };
   }
 
   /** The last stored observation; no executor call (the runtime records observations). */

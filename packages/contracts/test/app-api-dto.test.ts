@@ -148,7 +148,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false,
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -188,7 +188,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
       planHash: HASH, fromRevisionId: "astr_1", fromVersionNumber: 1, toTemplateVersionId: "atv_demo_2", toVersionNumber: 2, newRevision: true,
       components: [{ key: "app", change: "updated", restart: true }],
       volumes: [{ key: "data", change: "unchanged" }],
-      parameters: [{ key: "app_secret", change: "updated" }],
+      parameters: [{ key: "app_secret", label: "Application secret", change: "updated" }],
       newSecrets: [{ key: "app_secret", label: "Application secret" }],
       ingress: [{ componentKey: "app", port: 8080, change: "unchanged" }],
       downtime: true, dataRisk: false,
@@ -204,7 +204,7 @@ defaultVersionNumber installations componentCount hasIngress hasVolumes updatedA
 versionId created templateId source stacks organizationId organizationName status truncated cpuMilli memoryBytes volumeCount templates
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
-templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown revisionNumber health healthObservedAt dependsOn label
+templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown isDatabase revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
 change restart downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
@@ -214,6 +214,33 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     const parsed = schema.parse(sample);
     expect(findForbiddenPublicDtoKeys(parsed)).toEqual([]);
     expect(findPlaintextSecretKeys(parsed)).toEqual([]);
+  });
+
+  it("a parameter row of a plan diff names the parameter in words: a row with no label does not parse (#108)", () => {
+    const diff = SAMPLES.find(([name]) => name === "plan diff")![2] as { parameters: Record<string, unknown>[] };
+    expect(AppStackPlanDiffDtoSchema.safeParse(diff).success).toBe(true);
+    const bare = { ...diff, parameters: diff.parameters.map(({ label: _label, ...row }) => row) };
+    expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+  });
+
+  it("a detail says whether the application is a database, a boolean: one that does not say, or says it otherwise, does not parse (#108)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ isDatabase: false });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, isDatabase: true })).toMatchObject({ isDatabase: true });
+    const { isDatabase: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    expect(AppStackDetailDtoSchema.safeParse({ ...detail, isDatabase: "yes" }).success).toBe(false);
+  });
+
+  it("a detail says what the caller may change, two booleans: one that does not say, or says it otherwise, does not parse (#217)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ can: { update: true, control: false } });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, can: { update: false, control: true } })).toMatchObject({ can: { update: false, control: true } });
+    const { can: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    for (const can of [{ update: true }, { control: true }, { update: "yes", control: true }, { update: true, control: 1 }, null, true]) {
+      expect(AppStackDetailDtoSchema.safeParse({ ...detail, can }).success, JSON.stringify(can)).toBe(false);
+    }
   });
 
   it("the §5.3 key list has no forbidden key", () => {
@@ -423,6 +450,36 @@ describe("app API input schemas", () => {
     expect(SetAppStackSecretInputSchema.shape.value.maxLength).toBe(AppStackSecretFileContentSchema.shape.content.maxLength);
     // A generated value is never shorter either.
     for (const [kind, { min }] of Object.entries(APP_SECRET_GENERATE_BOUNDS)) expect(min, kind).toBeGreaterThanOrEqual(APP_STACK_SECRET_MIN_LENGTH);
+  });
+
+  it("a new secret value counts the characters a log line shows: hidden ones do not make it long enough (#229)", () => {
+    // The log reader cleans each line before it masks, and refuses a read when a value's cleaned form is shorter than the
+    // minimum: a new value of that kind would hide the component's logs for good.
+    const hidden = ["\u202E".repeat(5) + "ab", "\u0085".repeat(6), "Zq9\u2066\u2067\u2068"];
+    const set = (value: string) => SetAppStackSecretInputSchema.safeParse({ parameterKey: "app_secret", value });
+    const upgrade = (value: string) =>
+      UpgradeAppStackInputSchema.safeParse({ templateVersionId: "atv_demo_2", planHash: HASH, secrets: [{ parameterKey: "app_secret", value }] });
+    for (const value of hidden) {
+      expect(value.length, "long enough as counted raw").toBeGreaterThanOrEqual(APP_STACK_SECRET_MIN_LENGTH);
+      // The issue the API maps to `value_too_short`: the same one a value that is plainly short gets, at the same path.
+      const refused = set(value);
+      expect(refused.success, value).toBe(false);
+      expect(refused.error?.issues).toHaveLength(1);
+      expect(refused.error?.issues[0]).toMatchObject({ path: ["value"], code: "too_small" });
+      expect(JSON.stringify(refused.error?.issues)).not.toContain(value);
+      const refusedUpgrade = upgrade(value);
+      expect(refusedUpgrade.success, value).toBe(false);
+      expect(refusedUpgrade.error?.issues).toHaveLength(1);
+      expect(refusedUpgrade.error?.issues[0]).toMatchObject({ path: ["secrets", 0, "value"], code: "too_small" });
+    }
+    // Six ordinary characters with a joiner inside, and a value whose line break stays in a cleaned line, are long enough.
+    for (const value of ["Zq9ab\u200Dc", "Zq9\nabc", "\u202EZq9abc\u202C"]) {
+      expect(set(value).success, value).toBe(true);
+      expect(upgrade(value).success, value).toBe(true);
+    }
+    // A stored value is read as before: the executor's schema of the values sent at a start is not held to the rule.
+    expect(AppStackSecretFileContentSchema.safeParse({ parameterKey: "app_secret", version: 1, content: hidden[0]! }).success).toBe(true);
+    expect(SetAppStackSecretInputSchema.shape.value.maxLength).toBe(AppStackSecretFileContentSchema.shape.content.maxLength);
   });
 
   it("a secret value never carries the mark of a platform process: an image may put the file's content in its environment", () => {

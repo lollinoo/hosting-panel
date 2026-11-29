@@ -1,3 +1,4 @@
+import { AddSiteDomainInputSchema } from "@hosting-panel/contracts";
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
@@ -10,6 +11,7 @@ async function forward(req: Request, context: Ctx, method: "GET" | "POST") {
   // An address added with a certificate needs the key at the API; a plain address goes without one.
   return forwardToUpstream(req, `v1/organizations/${orgId}/managed-sites/${siteId}/domains`, method, undefined, {
     idempotencyKey: method === "POST",
+    body: (b) => AddSiteDomainInputSchema.safeParse(b).success,
   });
 }
 

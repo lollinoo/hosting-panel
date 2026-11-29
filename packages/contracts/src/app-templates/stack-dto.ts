@@ -2,6 +2,7 @@ import { z } from "zod";
 import { DOMAIN_STATUSES } from "../resources.js";
 import { CERT_STATUSES } from "../site-domains.js";
 import { SiteDomainSchema } from "../site-runtime.js";
+import { appStackDisplayValue } from "./display-text.js";
 import { APP_STACK_HASH_PATTERN, APP_TEMPLATE_LIMITS, AppStackKeySchema, AppStackPortSchema, AppTemplateParameterKeySchema } from "./limits.js";
 import { AppTemplateParameterEntriesSchema, AppTemplateParameterValueSchema } from "./parameters.js";
 import { AppStackPlanIngressSchema } from "./plan.js";
@@ -87,11 +88,22 @@ export const PlanAppStackInputSchema = z
   .refine((p) => !(p.templateVersionId !== undefined && p.revisionId !== undefined), { message: "Choose a version or a revision." })
   .refine((p) => !(p.revisionId !== undefined && p.parameters !== undefined), { message: "A rollback keeps the settings of that revision." });
 export type PlanAppStackInput = z.infer<typeof PlanAppStackInputSchema>;
-/** A private value an upgrade brings (issue #89): the same rule as SetAppStackSecretInputSchema, write-only alike, long
- *  enough for the log reader to mask (BUG-43). */
-const UpgradeAppStackSecretSchema = z
-  .object({ parameterKey: AppTemplateParameterKeySchema, value: AppStackSecretFileContentSchema.shape.content.min(APP_STACK_SECRET_MIN_LENGTH) })
-  .strict();
+/**
+ * A new private value: the executor's rule, and long enough for the log reader to mask (BUG-43; a stored shorter one
+ * still starts). The reader cleans each line first and refuses a read when the cleaned form of a value is shorter than
+ * the minimum, so the characters a log line does not show are not counted. Both refusals are a `too_small` at the
+ * value, which the controller answers as `value_too_short`.
+ */
+const NewAppStackSecretValueSchema = AppStackSecretFileContentSchema.shape.content
+  .min(APP_STACK_SECRET_MIN_LENGTH)
+  .superRefine((value, ctx) => {
+    // A value too short as written is already refused by `min`: one issue each.
+    if (value.length >= APP_STACK_SECRET_MIN_LENGTH && appStackDisplayValue(value).length < APP_STACK_SECRET_MIN_LENGTH) {
+      ctx.addIssue({ code: "too_small", origin: "string", minimum: APP_STACK_SECRET_MIN_LENGTH, inclusive: true, input: value });
+    }
+  });
+/** A private value an upgrade brings (issue #89): the same rule as SetAppStackSecretInputSchema, write-only alike. */
+const UpgradeAppStackSecretSchema = z.object({ parameterKey: AppTemplateParameterKeySchema, value: NewAppStackSecretValueSchema }).strict();
 export const UpgradeAppStackInputSchema = z
   .object({
     templateVersionId: AppEntityIdSchema,
@@ -115,8 +127,7 @@ export type DeleteAppStackInput = z.infer<typeof DeleteAppStackInputSchema>;
 export const SetAppStackSecretInputSchema = z
   .object({
     parameterKey: AppTemplateParameterKeySchema,
-    // The executor's rule, and a new value long enough for the log reader to mask (a stored shorter one still starts).
-    value: AppStackSecretFileContentSchema.shape.content.min(APP_STACK_SECRET_MIN_LENGTH),
+    value: NewAppStackSecretValueSchema,
   })
   .strict();
 export type SetAppStackSecretInput = z.infer<typeof SetAppStackSecretInputSchema>;
@@ -170,13 +181,18 @@ export type AppStackPlatformWork = (typeof APP_STACK_PLATFORM_WORK)[number];
 export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   templateVersionId: AppEntityIdSchema,
   createdAt: IsoDateTimeSchema,
-  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only
+  activeOperationId: OperationIdSchema.nullable(), // the customer's own operation only: it holds the application, or is a task run waiting for its turn without holding it (ADR-0042)
   platformWork: z.enum(APP_STACK_PLATFORM_WORK).nullable(), // the application is busy with work of the platform
   // what the stored status, the lock and this caller's permissions allow now (appStackAllowedActions); a request can
   // still be refused for a reason of its own; upgrade and rollback also need their target below; [] while an operation
   // holds the application
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
+  isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
+  // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
+  // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
+  // (`app.control`). The page offers no button its caller is refused; the routes stay the authority.
+  can: z.object({ update: z.boolean(), control: z.boolean() }),
   revisionNumber: z.number().int().positive().nullable(), // desired revision; null for a draft
   // desired plan order; a draft: spec services by key
   components: z.array(
@@ -261,7 +277,9 @@ export const AppStackPlanDiffDtoSchema = z.object({
   newRevision: z.boolean(), // false: deploy would redeploy the desired revision as is
   components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean() })),
   volumes: z.array(z.object({ key: AppStackKeySchema, change: Change })), // "removed" = no longer mounted, data kept
-  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, change: Change })), // names only, secrets included (not the ones the customer never sees)
+  // names only, secrets included (not the ones the customer never sees). `label` is the parameter's own label from the
+  // version being moved to (from the version the application has, for a removed one), the key when none names it.
+  parameters: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string(), change: Change })),
   // upgrade: the required private values the customer types that the new version brings and the application has none
   // of; the upgrade must carry them. Empty for a deploy and a rollback.
   newSecrets: z.array(z.object({ key: AppTemplateParameterKeySchema, label: z.string() })),

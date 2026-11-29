@@ -479,6 +479,8 @@ describe("the administrator sets the processor and memory maxima of a customer (
   });
 
   it("the admin list carries the maxima and the use of each customer, null for one with no quota row", async () => {
+    // The harness allocates customer B through the product, so it has a quota row: take it away to make a customer without one.
+    await h.dbClient.db.delete(resourceQuotas).where(eq(resourceQuotas.organizationId, h.b.orgId));
     const set = await setMaxima(h.a.orgId, { maxCpuMilli: 6000, maxMemoryBytes: 12_884_901_888 });
     expect(set.status).toBe(200);
     const used = await quota();

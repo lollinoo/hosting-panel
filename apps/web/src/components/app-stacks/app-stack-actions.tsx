@@ -340,16 +340,32 @@ function PlanDialog({
   );
 }
 
+type DiffChange = AppStackPlanDiffDto["components"][number]["change"];
+
+/**
+ * The addresses of the plan as the customer reads them: one row per component, with no port number, in the order the
+ * components first appear. A component whose routes changed in different ways is one row, updated.
+ */
+function planAddressRows(ingress: AppStackPlanDiffDto["ingress"]): { key: string; change: DiffChange }[] {
+  const byComponent = new Map<string, DiffChange>();
+  for (const route of ingress) {
+    const seen = byComponent.get(route.componentKey);
+    byComponent.set(route.componentKey, seen === undefined || seen === route.change ? route.change : "updated");
+  }
+  return [...byComponent].map(([key, change]) => ({ key, change }));
+}
+
 function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; mode: "upgrade" | "rollback" }) {
   const t = m.apps.upgrade;
-  const list = (title: string, rows: { key: string; change: keyof typeof t.change; note?: string }[]) =>
+  // `key` identifies a row; `text` is what it says when that is not the key (two settings may share a label, never a key).
+  const list = (title: string, rows: { key: string; text?: string; change: keyof typeof t.change; note?: string }[]) =>
     rows.length > 0 && (
       <div className="space-y-1">
         <h3 className="text-sm font-medium">{title}</h3>
         <ul className="space-y-1 text-sm">
           {rows.map((r) => (
             <li key={r.key} className="flex flex-wrap items-center gap-2">
-              <span className="font-mono">{r.key}</span>
+              <span className="font-mono">{r.text ?? r.key}</span>
               <Badge variant="outline">{t.change[r.change]}</Badge>
               {r.note && <span className="text-muted-foreground">{r.note}</span>}
             </li>
@@ -361,8 +377,9 @@ function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; m
     <div className="space-y-3">
       {list(t.componentsTitle, diff.components.map((c) => ({ key: c.key, change: c.change, note: c.restart ? t.restarts : undefined })))}
       {list(t.dataTitle, diff.volumes)}
-      {list(t.settingsTitle, diff.parameters)}
-      {list(t.addressesTitle, diff.ingress.map((i) => ({ key: `${i.componentKey}:${i.port}`, change: i.change })))}
+      {/* A setting is named by its label (the new version's), never by the key the template uses for it. */}
+      {list(t.settingsTitle, diff.parameters.map((p) => ({ key: p.key, text: p.label, change: p.change })))}
+      {list(t.addressesTitle, planAddressRows(diff.ingress))}
       {diff.downtime && (
         <Alert variant="warning" role="status">
           <AlertDescription>{t.downtime}</AlertDescription>

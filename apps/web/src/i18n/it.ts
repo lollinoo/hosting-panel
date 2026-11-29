@@ -3228,6 +3228,7 @@ x-hp-ingress:
       version: "{name}, versione {n}",
       noAddress: "Nessun indirizzo web",
       unhealthy: "{n} componenti da controllare",
+      unhealthyOne: "{n} componente da controllare",
       col: { name: "Nome", status: "Stato", version: "Tipo", address: "Indirizzo web", updated: "Aggiornata" },
       wordpress: "WordPress",
       partial: "Non siamo riusciti a caricare tutte le tue applicazioni. Ricarica la pagina tra un minuto; se il problema continua contatta il tuo amministratore.",
@@ -3239,6 +3240,7 @@ x-hp-ingress:
       empty: "Il catalogo è vuoto per ora.",
       noMatch: "Nessuna applicazione in questa categoria.",
       components: "{n} componenti",
+      componentsOne: "{n} componente",
       resources: "CPU {cpu} · Memoria {memory}",
       keepsData: "Conserva dati",
       noData: "Non conserva dati",
@@ -3381,6 +3383,8 @@ x-hp-ingress:
       notInstalledLine: "La versione {version} (rilascio n. {release}) non è stata installata.",
       draftBody: "L'applicazione non è ancora installata: imposta i valori riservati obbligatori e premi Installa.",
       unknownBody: "Non sappiamo ancora se l'ultima operazione è riuscita. Nessuna azione viene ripetuta da sola.",
+      unconfirmedBody:
+        "Non è stato possibile confermare l'esito e nessuna azione viene ripetuta da sola. Controlla l'applicazione, poi avviala, riavviala o fermala.",
       staleBody: "Il pannello non è riuscito a leggere di recente lo stato dell'applicazione: quello che questa pagina mostra potrebbe non essere aggiornato.",
       staleBadge: "Stato non aggiornato",
       platformWork: {
@@ -3405,6 +3409,7 @@ x-hp-ingress:
     },
     components: {
       summary: "{healthy} di {total} componenti funzionano",
+      summaryOne: "{healthy} di 1 componente funziona",
       lastCheck: "Ultimo controllo: {time}",
       neverChecked: "Mai controllato",
       dependsOn: "Dipende da: {list}",
@@ -3427,6 +3432,11 @@ x-hp-ingress:
       save: "Salva il valore",
       saving: "Salvataggio…",
       replaced: "Valore sostituito. Sarà usato alla prossima reinstallazione.",
+      // Un database conserva la password con cui è stato creato: «alla prossima reinstallazione» sarebbe falso (issue #179).
+      replacedDatabase:
+        "Valore sostituito. Il database conserva la password con cui è stato creato: il nuovo valore viene usato solo da un database creato di nuovo da vuoto.",
+      databaseNote:
+        "Un database conserva la password con cui è stato creato: un nuovo valore non cambia nulla in un database già esistente e viene usato solo da uno creato di nuovo da vuoto.",
     },
     data: {
       none: "Questa applicazione non conserva dati.",
@@ -3436,6 +3446,9 @@ x-hp-ingress:
     backups: {
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
+      // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
+      stopNoteDatabase:
+        "Durante la copia il database viene fermato e le applicazioni collegate non riescono a raggiungerlo; alla fine riparte da solo.",
       busy: "Non è possibile adesso: l'applicazione è occupata da un'altra operazione. Attendi che finisca.",
       notAllowed: "Al momento il tuo account non può creare o ripristinare i backup di questa applicazione.",
       keptNote:
@@ -3445,6 +3458,8 @@ x-hp-ingress:
       createTitle: "Creare un backup adesso?",
       createBody:
         "L'applicazione viene fermata per la durata della copia e i suoi indirizzi web non rispondono. Alla fine riparte da sola; se è già ferma, resta ferma.",
+      createBodyDatabase:
+        "Il database viene fermato per la durata della copia e le applicazioni collegate non riescono a raggiungerlo. Alla fine riparte da solo; se è già fermo, resta fermo.",
       createConfirm: "Crea il backup",
       starting: "Avvio…",
       unavailable: {
@@ -3462,6 +3477,8 @@ x-hp-ingress:
       restoreTitle: "Ripristinare questo backup?",
       restoreBody:
         "I dati dell'applicazione tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. L'applicazione viene fermata, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e la facciamo ripartire; se è già ferma, resta ferma. La versione del software non cambia.",
+      restoreBodyDatabase:
+        "I dati del database tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. Il database viene fermato, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e lo facciamo ripartire; se è già fermo, resta fermo. Finché non riparte, le applicazioni collegate non riescono a raggiungerlo. La versione del software non cambia.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",
@@ -3573,9 +3590,10 @@ x-hp-ingress:
       notFound: "Componente non trovato.",
       error: "Impossibile leggere i registri.",
       busy: "Troppe letture ravvicinate: riprova tra poco.",
+      zone: "Gli orari sono nel fuso {zone}.",
     },
     tasks: {
-      intro: "Operazioni previste da questa applicazione: puoi eseguirle subito o scegliere quando partono da sole.",
+      intro: "Operazioni previste da questa applicazione: si possono eseguire subito o programmare perché partano da sole.",
       runNow: "Esegui ora",
       runOff: {
         busy: "Un'altra azione su questa applicazione è in corso. Potrai eseguirla quando finisce.",
@@ -3653,6 +3671,7 @@ x-hp-ingress:
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
+      limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
         none: "Nessun certificato",
@@ -3673,6 +3692,8 @@ x-hp-ingress:
         redirectNoTarget: "Aggiungi un secondo indirizzo per poter reindirizzare questo.",
         protect: "Proteggi con password",
         protectHint: "Il browser chiede nome utente e password prima di mostrare l'applicazione.",
+        protectSelfCalls:
+          "Anche le chiamate dell'applicazione a questo indirizzo sono rifiutate: in WordPress gli articoli programmati e gli aggiornamenti automatici possono fermarsi.",
         username: "Nome utente",
         password: "Password",
         passwordNew: "Almeno 12 caratteri. Non verrà più mostrata.",
@@ -3734,7 +3755,7 @@ x-hp-ingress:
       disconnectBody: "{application} non raggiungerà più {database}. I dati del database restano.",
     },
     reasons: {
-      STACK_TEMPLATE_INVALID: "Questa applicazione del catalogo non è valida al momento. Riprova più tardi.",
+      STACK_TEMPLATE_INVALID: "Questa versione dell'applicazione non può essere installata. Chiedi all'amministratore del server.",
       STACK_TEMPLATE_UNPUBLISHED: "Questa applicazione o versione non è più offerta nel catalogo.",
       STACK_IMAGE_NOT_ALLOWED: "Il software di questa applicazione non è approvato su questo server.",
       STACK_QUOTA_EXCEEDED: "Hai raggiunto il limite di applicazioni o di risorse del tuo piano.",

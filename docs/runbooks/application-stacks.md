@@ -107,7 +107,13 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    systemctl status hp-docker-executor hp-api
    sudo journalctl -u hp-docker-executor -u hp-api --since "1 hour ago"
    ```
-   When the executor is back, the next pass settles it. `sudo systemctl restart hp-api` runs recovery at once.
+   When the executor is back, the next pass settles it. `sudo systemctl restart hp-api` runs recovery at once. A
+   recovery that throws leaves one line in the `hp-api` journal, `operation_recovery_failed` with the kind, the
+   operation id and the error code, and a pass that fails as a whole leaves `outbox_pass_failed` with the pass and the
+   code (never the text of the error). Each is written again when its code changes, a failed pass also after a pass
+   that worked, and both after the API restarts (`sudo journalctl -u hp-api | grep -E
+   'operation_recovery_failed|outbox_pass_failed'`). An executor that is down leaves no line: recovery waits for it
+   without failing.
 
    If instead the executor answers but its answer cannot be read, or the read fails in another way waiting does not
    cure, for 30 minutes in a row, recovery closes the operation itself (issue #183). It ends `failed` with
@@ -376,7 +382,8 @@ names only the key of a task, and the command is read from the template version 
    `app_task_output_withheld` with `code` `DOCKER_ENGINE_UNAVAILABLE`: a run printed something and none of it was kept,
    because the private values of the component could not be read to hide them (the page tells the customer so). The
    remedy is the one of procedure 13, step 5: **Riavvia** the application; if it comes back, the customer replaces the
-   private value shorter than 6 characters in **Valori riservati** and presses **Reinstalla**.
+   private value shorter than 6 characters (not counting the characters a log line does not show) in
+   **Valori riservati** and presses **Reinstalla**.
 7. **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
    `app-tasks` and a template version that declares tasks exists: an older release refuses the source of such a version
    and cannot show the applications that use it. Template versions are never deleted, so the only way back is
@@ -687,7 +694,8 @@ administrator's console has no such action, and nobody writes proxy configuratio
 3. **The password.** The panel keeps only a verifier of it (it starts with `$apr1$`), in the database row and in the
    route file; nobody can read the password back. A forgotten password is replaced from **Opzioni** with a new one of
    at least 12 characters. Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
-   verifier can be attacked offline. The application never receives the user name or the password.
+   verifier can be attacked offline. The application never receives the user name or the password. The protection also
+   refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, may stop.
 4. **The password travels in clear over HTTP** until the address has a usable certificate, and always on a server
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
@@ -903,6 +911,13 @@ approval.
 7. **Never run `docker network connect` or `docker network disconnect` on a stack's container by hand.** The panel
    does not notice: its state stays as it was until the next pass for that database (a link created or removed, a
    start of the database or of one of its applications), which puts the server back to what the rows say.
+8. **Replacing the password of a database that exists does not change it.** The images read their `*_PASSWORD_FILE`
+   files only when they initialise an empty data directory (the images' own documentation; not proven on real Docker
+   in this repository), and a reinstall keeps the data volume. So a new value in **Valori riservati** of a database
+   changes nothing in the database that is installed: it keeps the password it was created with, and the page says so
+   (message after a replacement and a note under the field). The new value is used only by a database created again
+   from empty. Changing the password of an existing database is not a feature of the panel, and the page does not
+   promise it.
 
 ## 13. Administrator: the page and the logs of a customer's application
 
@@ -930,7 +945,8 @@ needed, and a support visit gives none of this.
       host reboot (procedure 8), or after an installation or an update that stopped before the component started.
       The customer (or a hosting administrator of the organisation) presses **Riavvia**, which writes the files
       again; for a stopped installation, fix its cause and **Reinstalla**.
-   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters. It was set
+   2. Still refused after **Riavvia**: a private value of the component is shorter than 6 characters, not counting the characters a log line
+      does not show. It was set
       before this rule (a new one is refused, and a generated one has at least 8); the application still starts with
       it. The customer replaces it in **Valori riservati** with one of at least 6 characters, then presses
       **Reinstalla**. The panel does not say which value is the short one.
@@ -985,7 +1001,8 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    `/bin/sh` the engine refuses that clean-up too (`OCI runtime exec failed`, exit 127 or 126): no shell ever ran
    there, so the executor counts it as done and logs no `terminal_kill_failed`.
 7. **What is recorded.** `admin.terminal.open` and one `admin.terminal.close` per session, on the application, with the
-   component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code.
+   component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code that
+   reaches the API; a code that is not six digits is refused by the web (400) with no row.
    Nothing typed and nothing printed is stored or logged anywhere. An audit row written since this release names its
    session by `sessionRef`, the first 16 hex characters of the SHA-256 of the session's id, never by the id itself
    (rows written before keep `sessionId`); the first query prints that reference beside each session, so that the rows

@@ -12,6 +12,7 @@ import {
   type ErrorCode,
   type ErrorDetail,
 } from "@hosting-panel/contracts";
+import { HostAgentIpcClientError } from "@hosting-panel/host-agent";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 import {
@@ -21,6 +22,8 @@ import {
 } from "./control-plane.error.js";
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
+const DOCKER_ENGINE_UNAVAILABLE_MESSAGE = "The server could not do this right now. Try again in a few minutes.";
+const HOST_AGENT_UNAVAILABLE_MESSAGE = "The host agent did not answer. Check Health, then try again.";
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
@@ -65,6 +68,13 @@ export class ApiExceptionFilter implements ExceptionFilter {
       const errWithCode = exception as { code: ErrorCode; message?: string };
       code = errWithCode.code;
       message = sanitizePublicErrorMessage(errWithCode.message || `Error code: ${code}`);
+      if (code === "UNAUTHENTICATED") {
+        // Only the API raises a session refusal, as a ControlPlaneError. This one is a daemon refusing the API's own
+        // signature: the caller's session is fine, so the web must not read it as "sign in again".
+        const fromHostAgent = exception instanceof HostAgentIpcClientError;
+        code = fromHostAgent ? "HOST_AGENT_UNAVAILABLE" : "DOCKER_ENGINE_UNAVAILABLE";
+        message = fromHostAgent ? HOST_AGENT_UNAVAILABLE_MESSAGE : DOCKER_ENGINE_UNAVAILABLE_MESSAGE;
+      }
     } else if (exception instanceof ZodError) {
       code = "VALIDATION_ERROR";
       message = "Request validation failed.";

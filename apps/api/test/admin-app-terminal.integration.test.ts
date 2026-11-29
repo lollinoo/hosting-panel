@@ -305,6 +305,35 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(await audits("admin.app_stack.logs.read")).toHaveLength(2);
   });
 
+  it("shows neither direction nor control characters in a log line, to the administrator or to the customer, and still masks a token that holds one", async () => {
+    const at = "2026-11-23T10:00:00.000Z";
+    const readable = "arabic مرحبا hebrew שלום accents èéü 👨\u200D👩\tcol";
+    // The raw lines go to the API as they are: the simulator would clean them first, as the executor does, and the
+    // assertions would then pass without the API's own cleaning.
+    vi.spyOn(sim, "getAppStackComponentLogs").mockResolvedValue([
+      { at, stream: "stdout", text: "GET /evil\u202Etxt.exe 200\u0007 \u2066hidden\u2069\u001b[31m\tend" },
+      { at, stream: "stdout", text: readable },
+      { at, stream: "stderr", text: "upstream sent Authorization: Bearer abc.DEF\u202E-123_sentinel" },
+      { at, stream: "stderr", text: "key -----BEG\u2066IN PRIVATE KEY-----MIIEsentinelkey" },
+    ]);
+    const expected = [
+      "GET /eviltxt.exe 200 hidden[31m\tend",
+      readable,
+      "upstream sent Authorization: Bearer [REDACTED]",
+      "key [REDACTED_PEM]",
+    ];
+    const admin = await h.call(h.adminToken, "GET", logsPath(cacheId, "web", "?tail=50"));
+    expect(admin.status, admin.raw).toBe(200);
+    expect((admin.body.data.lines as Json[]).map((l) => l.text)).toEqual(expected);
+    const own = await h.call(h.a.token, "GET", `${stacksPath(`/${cacheId}`)}/components/web/logs?tail=50`);
+    expect(own.status, own.raw).toBe(200);
+    expect((own.body.data.lines as Json[]).map((l) => l.text)).toEqual(expected);
+    for (const raw of [admin.raw, own.raw]) {
+      expect(raw).not.toContain("-123_sentinel");
+      expect(raw).not.toContain("MIIEsentinelkey");
+    }
+  });
+
   it("refuses everyone but a server administrator: the owner, a collaborator, another customer and no session", async () => {
     const terminal = vi.spyOn(sim, "openAppStackTerminal");
     const logs = vi.spyOn(sim, "getAppStackComponentLogs");

@@ -317,7 +317,8 @@ describe("application stacks: secrets never leave through HTTP (QA M4, A8)", () 
     const stackId = await draft(h.a, notes);
     const before = await h.counts();
     const message = "This value is too short: at least 6 characters.";
-    for (const value of ["Zq9ab", "Zq9", ""]) {
+    // Counted as the log reader counts: the characters a log line does not show are not characters of the value (#229).
+    for (const value of ["Zq9ab", "Zq9", "", "\u202E".repeat(5) + "ab", "\u0085".repeat(6)]) {
       const res = await setSecret(h.a, stackId, value);
       expect([res.status, res.body.error?.code], res.raw).toEqual([400, "VALIDATION_ERROR"]);
       // Its own reason, so the page can say why and state the minimum.

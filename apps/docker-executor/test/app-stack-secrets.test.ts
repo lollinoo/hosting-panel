@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { APP_STACK_SECRET_MIN_LENGTH } from "@hosting-panel/contracts";
+import { APP_STACK_SECRET_MIN_LENGTH, SetAppStackSecretInputSchema, UpgradeAppStackInputSchema } from "@hosting-panel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APP_STACK_LOG_MASK,
@@ -11,6 +11,7 @@ import {
   purgeAppStackSecrets,
   writeAppStackComponentSecrets,
 } from "../src/app-stacks/index.js";
+import { appStackLogMaskValues } from "../src/app-stacks/secrets.js";
 
 const ID = "stk_0123456789abcdef";
 
@@ -184,6 +185,81 @@ describe("maskAppStackLogLines", () => {
 
   it("returns the lines unchanged without values", () => {
     expect(maskAppStackLogLines([line("plain text")], [])).toEqual([line("plain text")]);
+  });
+
+  describe("cleaning (#229)", () => {
+    const readable = "arabic مرحبا hebrew שלום accents èéü 👨\u200D👩\tcol";
+
+    it("cleans each line first: a value printed with a direction or control character inside is still masked", () => {
+      const value = "Sup3rS3cret-value";
+      const lines = [
+        line("key=Sup3rS3\u202Ecret-value ok"),
+        line("key=Sup3r\u0007S3cret-value ok"),
+        line("key=\u2066Sup3rS3cret-value\u2069 ok"),
+        line("GET /evil\u202Etxt.exe 200\u0007 \u2066x\u2069\tend"),
+        line(readable),
+      ];
+      expect(maskAppStackLogLines(lines, [value])).toEqual([
+        line("key=[REDACTED] ok"),
+        line("key=[REDACTED] ok"),
+        line("key=[REDACTED] ok"),
+        line("GET /eviltxt.exe 200 x\tend"),
+        line(readable),
+      ]);
+    });
+
+    it("masks the cleaned form of a value that itself holds such a character, and its raw form", () => {
+      const lines = [line("a=pass\u202Eword-9981 b"), line("a=password-9981 b"), line("a=pa\u200Essword-9981 b"), line("a=tok\u0007en-77x b"), line("a=token-77x b")];
+      expect(maskAppStackLogLines(lines, ["pass\u202Eword-9981", "tok\u0007en-77x"])).toEqual([
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+        line("a=[REDACTED] b"),
+      ]);
+    });
+
+    it("masks each line of a multi-line value that holds such a character", () => {
+      const pem = "-----BEGIN TEST KEY-----\nMIIBOg\u202EIBAAJBAKj34\nend";
+      const lines = [line("-----BEGIN TEST KEY-----"), line("key MIIBOgIBAAJBAKj34 read"), line("key MIIBOg\u202EIBAAJBAKj34 read"), line("end")];
+      expect(maskAppStackLogLines(lines, [pem])).toEqual([line("[REDACTED]"), line("key [REDACTED] read"), line("key [REDACTED] read"), line("end")]);
+    });
+
+    it("leaves a line without such a character, and the other fields of a line, as they were", () => {
+      const stamped = { at: "2026-11-22T00:00:00Z", stream: "stderr" as const, text: readable };
+      expect(maskAppStackLogLines([stamped, line("plain text")], ["unrelated-value"])).toEqual([stamped, line("plain text")]);
+    });
+  });
+
+  it("a new private value is accepted by the panel exactly when the log reader can mask it, hidden characters included (#229)", () => {
+    const values = [
+      "Zq9abc",
+      "Zq9ab",
+      "\u202E".repeat(5) + "ab",
+      "\u0085".repeat(6),
+      "Zq9\u2066\u2067\u2068",
+      "Zq9ab\u200Dc",
+      "Zq9\nabc",
+      "\u202EZq9abc\u202C",
+      "ab\r\ncd\u202E",
+      "\u202E\n\u202E\n\u202E\n",
+    ];
+    for (const value of values) {
+      const panel =
+        SetAppStackSecretInputSchema.safeParse({ parameterKey: "app_secret", value }).success &&
+        UpgradeAppStackInputSchema.safeParse({
+          templateVersionId: "atv_demo_2",
+          planHash: "a".repeat(64),
+          secrets: [{ parameterKey: "app_secret", value }],
+        }).success;
+      let reader = true;
+      try {
+        appStackLogMaskValues("web", { labels: {}, env: [] }, [value]);
+      } catch {
+        reader = false;
+      }
+      expect(panel, JSON.stringify(value)).toBe(reader);
+    }
   });
 
   it.each([8_000, 16_000])("masks 2 MiB of %i-character access lines against a crafted value in linear time", (urlLength) => {

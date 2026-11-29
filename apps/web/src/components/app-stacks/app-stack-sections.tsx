@@ -1,19 +1,18 @@
 import type { AppStackDeploymentDto, AppStackDetailDto } from "@hosting-panel/contracts";
+import { LocalTime } from "@/components/shared/local-time";
 import { format, type Locale, type Messages } from "@/i18n";
 import { HealthBadge } from "./app-stack-status";
 import { appStackProblemText, formatCpu, formatMemory } from "./app-stack-view";
 
 type Components = AppStackDetailDto["components"];
-const dates = (locale: Locale) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 const muted = "text-sm text-muted-foreground";
 
 export function AppStackComponents({ components, m, locale }: { components: Components; m: Messages; locale: Locale }) {
   const t = m.apps.components;
-  const date = dates(locale);
   const healthy = components.filter((c) => c.health === "healthy").length;
   return (
     <div className="space-y-3">
-      <p className="text-sm">{format(t.summary, { healthy, total: components.length })}</p>
+      <p className="text-sm">{format(components.length === 1 ? t.summaryOne : t.summary, { healthy, total: components.length })}</p>
       <ul className="divide-y rounded-md border">
         {components.map((c) => (
           <li key={c.key} className="space-y-1 p-3 text-sm">
@@ -23,7 +22,7 @@ export function AppStackComponents({ components, m, locale }: { components: Comp
             </div>
             <p className="text-muted-foreground">
               {c.healthObservedAt ? (
-                <time dateTime={c.healthObservedAt}>{format(t.lastCheck, { time: date.format(new Date(c.healthObservedAt)) })}</time>
+                <LocalTime iso={c.healthObservedAt} locale={locale} sentence={t.lastCheck} />
               ) : (
                 t.neverChecked
               )}
@@ -105,8 +104,7 @@ export function AppStackHistory({ deployments, m, locale }: { deployments: AppSt
   const t = m.apps.history;
   if (deployments === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;
   if (deployments.length === 0) return <p className={muted}>{t.empty}</p>;
-  const date = dates(locale);
-  const when = (iso: string) => <time dateTime={iso}>{date.format(new Date(iso))}</time>;
+  const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
   return (
     <ul className="divide-y rounded-md border text-sm">
       {deployments.map((d) => {

@@ -3200,6 +3200,7 @@ x-hp-ingress:
       version: "{name}, version {n}",
       noAddress: "No web address",
       unhealthy: "{n} components need attention",
+      unhealthyOne: "{n} component needs attention",
       col: { name: "Name", status: "Status", version: "Type", address: "Web address", updated: "Updated" },
       wordpress: "WordPress",
       partial: "We couldn't load all your applications. Reload the page in a minute; if it keeps happening, contact your administrator.",
@@ -3211,6 +3212,7 @@ x-hp-ingress:
       empty: "The catalog is empty for now.",
       noMatch: "No application in this category.",
       components: "{n} components",
+      componentsOne: "{n} component",
       resources: "CPU {cpu} · Memory {memory}",
       keepsData: "Keeps data",
       noData: "Keeps no data",
@@ -3353,6 +3355,8 @@ x-hp-ingress:
       notInstalledLine: "Version {version} (release #{release}) was not installed.",
       draftBody: "The application is not installed yet: set the required private values and press Install.",
       unknownBody: "We do not know yet whether the last operation succeeded. Nothing is repeated automatically.",
+      unconfirmedBody:
+        "The outcome could not be confirmed, and nothing is repeated automatically. Check the application, then start, restart or stop it.",
       staleBody: "The panel could not read the state of the application lately: what this page shows may be out of date.",
       staleBadge: "State not up to date",
       platformWork: {
@@ -3377,6 +3381,7 @@ x-hp-ingress:
     },
     components: {
       summary: "{healthy} of {total} components are working",
+      summaryOne: "{healthy} of 1 component is working",
       lastCheck: "Last check: {time}",
       neverChecked: "Never checked",
       dependsOn: "Depends on: {list}",
@@ -3399,6 +3404,11 @@ x-hp-ingress:
       save: "Save the value",
       saving: "Saving…",
       replaced: "Value replaced. It will be used at the next reinstall.",
+      // A database keeps the password it was created with, so "used at the next reinstall" would be false for it (issue #179).
+      replacedDatabase:
+        "Value replaced. The database keeps the password it was created with: the new value is used only by a database created again from empty.",
+      databaseNote:
+        "A database keeps the password it was created with: a new value changes nothing in a database that already exists, and is used only by one created again from empty.",
     },
     data: {
       none: "This application keeps no data.",
@@ -3408,6 +3418,9 @@ x-hp-ingress:
     backups: {
       intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
+      // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
+      stopNoteDatabase:
+        "During the copy the database is stopped and the applications connected to it cannot reach it; at the end it starts again by itself.",
       busy: "Not possible right now: the application is busy with another operation. Wait for it to end.",
       notAllowed: "Your account cannot create or restore backups of this application at the moment.",
       keptNote:
@@ -3417,6 +3430,8 @@ x-hp-ingress:
       createTitle: "Create a backup now?",
       createBody:
         "The application is stopped for the duration of the copy and its web addresses do not answer. At the end it starts again by itself; if it is already stopped, it stays stopped.",
+      createBodyDatabase:
+        "The database is stopped for the duration of the copy, and the applications connected to it cannot reach it. At the end it starts again by itself; if it is already stopped, it stays stopped.",
       createConfirm: "Create the backup",
       starting: "Starting…",
       unavailable: {
@@ -3434,6 +3449,8 @@ x-hp-ingress:
       restoreTitle: "Restore this backup?",
       restoreBody:
         "The application's data goes back to what it was on {date}: whatever changed after that is replaced. The application is stopped, we make a backup of the data as it is now, put back the data of this backup and start the application again; if it is already stopped, it stays stopped. The software version does not change.",
+      restoreBodyDatabase:
+        "The database's data goes back to what it was on {date}: whatever changed after that is replaced. The database is stopped, we make a backup of the data as it is now, put back the data of this backup and start the database again; if it is already stopped, it stays stopped. Until it starts again, the applications connected to it cannot reach it. The software version does not change.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",
@@ -3544,9 +3561,10 @@ x-hp-ingress:
       notFound: "Component not found.",
       error: "The logs could not be read.",
       busy: "Too many reads in a row: try again shortly.",
+      zone: "Times are shown in {zone}.",
     },
     tasks: {
-      intro: "What this application can do on request: run a task now or choose when it runs by itself.",
+      intro: "Tasks this application can run on request: now, or by itself at a chosen time.",
       runNow: "Run now",
       runOff: {
         busy: "Another action on this application is in progress. You can run this when it ends.",
@@ -3624,6 +3642,7 @@ x-hp-ingress:
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
       removingHint: "It stays reserved to this application until it stops answering.",
+      limitReached: "An application can have at most {max} web addresses.",
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
         none: "No certificate",
@@ -3644,6 +3663,7 @@ x-hp-ingress:
         redirectNoTarget: "Add a second address to be able to redirect this one.",
         protect: "Protect with a password",
         protectHint: "The browser asks for a user name and a password before showing the application.",
+        protectSelfCalls: "The application's own calls to this address are refused too: in WordPress, scheduled posts and automatic updates may stop.",
         username: "User name",
         password: "Password",
         passwordNew: "At least 12 characters. It will not be shown again.",
@@ -3705,7 +3725,7 @@ x-hp-ingress:
       disconnectBody: "{application} will no longer reach {database}. The database's data stays.",
     },
     reasons: {
-      STACK_TEMPLATE_INVALID: "This catalog application is not valid right now. Try again later.",
+      STACK_TEMPLATE_INVALID: "This version of the application cannot be installed. Ask the server administrator.",
       STACK_TEMPLATE_UNPUBLISHED: "This application or version is no longer offered in the catalog.",
       STACK_IMAGE_NOT_ALLOWED: "This application's software is not approved on this server.",
       STACK_QUOTA_EXCEEDED: "You have reached the application or resource limit of your plan.",

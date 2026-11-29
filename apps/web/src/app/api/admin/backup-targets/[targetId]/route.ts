@@ -1,4 +1,5 @@
 import { UpdateBackupTargetInputSchema } from "@hosting-panel/contracts";
+import { emptyBody } from "@/lib/bff-body";
 import { validatePathSegments } from "@/lib/bff-guard";
 import { forwardToUpstream } from "@/lib/bff-proxy";
 
@@ -10,7 +11,8 @@ async function forward(req: Request, context: Ctx, method: "PATCH" | "DELETE") {
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/backup-targets/${targetId}`, method, undefined, {
     timeoutMs: 20_000,
-    ...(method === "PATCH" ? { body: (b: unknown) => UpdateBackupTargetInputSchema.safeParse(b).success } : {}),
+    // The delete takes no body; the page sends none.
+    body: (b: unknown) => (method === "PATCH" ? UpdateBackupTargetInputSchema.safeParse(b).success : emptyBody(b)),
   });
 }
 

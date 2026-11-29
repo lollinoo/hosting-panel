@@ -312,7 +312,11 @@ export class AppStackRuntime {
           () => null,
           (e: unknown) => e,
         );
-        if (!isAmbiguousFailure(cleanupError)) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
+        // The refusal is told only when the settle closed the deployment and the operation as failed. A settle that failed
+        // for any reason leaves them open and the application busy, and nothing says whether a change was made: the
+        // operation is parked unknown, and its recovery reads the executor, then settles (an upgrade or a rollback whose
+        // create step never started is taken back there).
+        if (cleanupError === null) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
       }
       await parkAppStackOperationUnknown(this.#deps.db, ctx.op, ctx.deploymentId);
       throw new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
@@ -543,13 +547,26 @@ export class AppStackRuntime {
           await this.#renew(ctx);
           removed = (await ctx.port!.removeAppStackComponents({ plan, componentKeys: [...cleanup] })).removedComponents;
         } catch (err) {
-          if (isAmbiguousFailure(err)) throw err;
+          if (isAmbiguousFailure(err)) {
+            // The start step attached the new container to its links (`active`) and nothing is known of its removal: the links
+            // go back to `pending` for the observer to read, which `apply` would do only after the close (ADR-0039, #252).
+            await this.#links.unsettle(ctx.ref.stackId);
+            throw err;
+          }
         }
       }
       const health = (observed ? appStackHealthRows(plan, observed, "final") : ctx.lastHealth)?.map((h) =>
         removed.includes(h.componentKey) ? { ...h, health: "missing" as const } : h,
       );
-      await settle({ stackStatus: "failed" }, health);
+      try {
+        await settle({ stackStatus: "failed" }, health);
+      } catch (err) {
+        // The close cannot be written, so the `apply` below never runs, and the removal that worked left the links `active`
+        // for a container that is gone: they go back to `pending` for the observer to read (ADR-0039, #263). The guard
+        // then parks the operation, as for any settle that fails.
+        if (cleanup.length > 0) await this.#links.unsettle(ctx.ref.stackId);
+        throw err;
+      }
       // The start step attached this version's container to its links (`active`) and the clean-up took it away, or tried to:
       // the server is asked again what it holds (ADR-0039). The operation is already closed, so a slow call holds neither its
       // lease nor the application's lock; the call never throws.

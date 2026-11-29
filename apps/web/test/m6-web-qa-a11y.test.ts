@@ -222,6 +222,8 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  isDatabase: false,
+  can: { update: true, control: true },
   revisionNumber: 3,
   components: [
     { key: "web", health: "healthy", healthObservedAt: NOW, dependsOn: ["cache"], ingress: true, cpuMilli: 500, memoryBytes: String(256 * MIB) },
@@ -377,7 +379,7 @@ const DIFF: AppStackPlanDiffDto = {
     { key: "cache", change: "added", restart: false },
   ],
   volumes: [{ key: "notes", change: "removed" }],
-  parameters: [{ key: "SITE_TITLE", change: "unchanged" }],
+  parameters: [{ key: "SITE_TITLE", label: "Site title", change: "unchanged" }],
   newSecrets: [],
   ingress: [{ componentKey: "web", port: 8080, change: "unchanged" }],
   downtime: true,
@@ -474,8 +476,8 @@ const wizard = (m: Messages, state: Record<number, unknown>, entry: CustomerAppT
 /** A create sent whose answer never came. */
 const SENT_CREATE = { templateVersionId: "atv_notes_2", name: "my-notes", parameters: [], domains: [], deploy: false };
 const deleteProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", stackName: "team-notes", hasData: true };
-const secretsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters };
-const domainsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: DOMAINS, ingress: DETAIL.ingress, pathTargets: DETAIL.pathTargets, pending: false };
+const secretsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", secrets: DETAIL.secretParameters, canUpdate: true };
+const domainsProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: DOMAINS, ingress: DETAIL.ingress, pathTargets: DETAIL.pathTargets, pending: false, canUpdate: true };
 const optionsProps = { domain: DOMAIN, rows: DOMAINS, ingress: DETAIL.ingress, busy: false, error: null as string | null, onSave: async () => undefined, onClose: () => undefined };
 const LINK: AppStackLinkDto = {
   id: "slnk_1",
@@ -497,7 +499,7 @@ const LINKS: AppStackLinksDto = {
   limit: 4,
 };
 const DATABASE_LINKS: AppStackLinksDto = { stackId: "stk_db1", role: "database", connection: LINK.connection, links: [LINK], candidates: [], limit: 8 };
-const linksProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS as AppStackLinksDto | null };
+const linksProps = { orgId: ORG, stackId: "stk_a1", csrfToken: "csrf", initial: LINKS as AppStackLinksDto | null, canUpdate: true };
 const backupsProps = {
   orgId: ORG,
   stackId: "stk_a1",
@@ -1076,7 +1078,7 @@ describe("words, not colours", () => {
     expect(secrets).toContain(`>${m.apps.secrets.set}<`);
     expect(secrets).toContain(`>${m.apps.secrets.unset}<`);
     const stacks = html(createElement(AppStackList, { stacks: STACKS, m, locale: localeOf(m) }), m);
-    expect(stacks).toContain(format(m.apps.list.unhealthy, { n: 1 }));
+    expect(stacks).toContain(format(m.apps.list.unhealthyOne, { n: 1 }));
     expect(stacks).toContain(`>${m.apps.status.degraded}<`);
     expect(stacks).toContain(`>${m.apps.status.draft}<`);
     const components = html(createElement(AppStackComponents, { components: DETAIL.components, m, locale: localeOf(m) }), m);
@@ -1090,9 +1092,10 @@ describe("words, not colours", () => {
   it.each(LOCALES)("%s · the stack detail page puts the status in words and keeps a heading per section", async (_l, m) => {
     loc.value = localeOf(m);
     let links = LINKS;
+    let isDatabase = false;
     fetchUpstream.mockImplementation(async (p: string) =>
       ({
-        [UP]: ok(DETAIL),
+        [UP]: ok({ ...DETAIL, isDatabase }),
         [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
         [`${UP}/domains`]: ok(DOMAINS),
         [`${UP}/backups`]: ok(BACKUPS),
@@ -1119,6 +1122,7 @@ describe("words, not colours", () => {
     expect(tagsOf(h).filter((x) => x.name === "time").length).toBeGreaterThanOrEqual(5);
     // on the page of a database the same section is named for what it shows there
     links = DATABASE_LINKS;
+    isDatabase = true;
     const database = html(await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) }), m);
     expectAccessible(database, "detail page of a database");
     expect(inner(database, "h2")).toContain(m.apps.detail.section.connection);
@@ -1137,14 +1141,16 @@ describe("words, not colours", () => {
 
   it.each(LOCALES)("%s · the draft and unknown states explain themselves in a status region", async (_l, m) => {
     loc.value = localeOf(m);
-    for (const [status, outcomeUnknown, text] of [
-      ["unknown", true, m.apps.detail.unknownBody],
-      ["unknown", false, m.apps.detail.staleBody],
-      ["draft", false, m.apps.detail.draftBody],
+    for (const [status, outcomeUnknown, activeOperationId, text] of [
+      // An operation still holds it: not known yet. None does (the panel gave up): what to do (issue #212).
+      ["unknown", true, "op_parked", m.apps.detail.unknownBody],
+      ["unknown", true, null, m.apps.detail.unconfirmedBody],
+      ["unknown", false, null, m.apps.detail.staleBody],
+      ["draft", false, null, m.apps.detail.draftBody],
     ] as const) {
       fetchUpstream.mockImplementation(async (p: string) =>
         p === UP
-          ? ok({ ...DETAIL, status, outcomeUnknown, revisionNumber: null })
+          ? ok({ ...DETAIL, status, outcomeUnknown, activeOperationId, revisionNumber: null })
           : ok(
               p.endsWith("/links")
                 ? { ...LINKS, links: [] }

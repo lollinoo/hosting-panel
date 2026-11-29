@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import type { OperationKind } from "../operations.js";
+import { appStackDisplayText } from "./display-text.js";
 import { APP_TEMPLATE_LIMITS, AppStackKeySchema } from "./limits.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { AppStackRefIpcRequestSchema } from "./stack-ipc.js";
@@ -90,8 +91,6 @@ export type AppStackTaskTrigger = (typeof APP_STACK_TASK_TRIGGERS)[number];
 // ---- what a run printed ----
 
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length; // works in a browser too
-/** Every control character but the tab, and an unpaired surrogate. A line break is one: it never reaches a line. */
-const OUTPUT_LINE_UNSAFE = /[^\P{Cc}\t]|\p{Cs}/gu;
 const OUTPUT_UNSAFE = /[^\P{Cc}\t\n]|\p{Cs}/u;
 
 /** Lines joined by "\n": at most 200, at most 16 KiB of UTF-8, no control character but the tab. */
@@ -103,15 +102,16 @@ export const AppStackTaskOutputSchema = z
   .refine((text) => utf8Bytes(text) <= APP_STACK_TASK_LIMITS.outputBytes, { message: "The output is too long." });
 
 /**
- * The last lines that fit the bounds, each cleaned of control characters and cut. Call it on lines already masked:
- * a cut made before the masking could leave a piece of a value. `truncated` tells that something was left out.
+ * The last lines that fit the bounds, each cleaned (`appStackDisplayText`: no control character, no direction
+ * character) and cut. Call it on lines already masked: a cut made before the masking could leave a piece of a value.
+ * `truncated` tells that something was left out.
  */
 export function boundAppStackTaskOutput(lines: readonly string[]): { output: string; truncated: boolean } {
   const kept: string[] = [];
   let truncated = false;
   let bytes = 0;
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    let line = (lines[index] ?? "").replace(OUTPUT_LINE_UNSAFE, "");
+    let line = appStackDisplayText(lines[index] ?? "");
     if (line.length > APP_STACK_TASK_LIMITS.outputLineChars) {
       line = line.slice(0, APP_STACK_TASK_LIMITS.outputLineChars).replace(/[\ud800-\udbff]$/, "");
       truncated = true;

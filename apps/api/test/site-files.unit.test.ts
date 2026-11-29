@@ -415,6 +415,16 @@ describe("SiteFilesService, SiteFilesApplier, OutboxWorker & Permissions (unit)"
       expect(mapped.message).not.toContain("docker.sock");
       expect(mapped.message).not.toContain("ECONNREFUSED");
     });
+
+    it("maps an executor UNAUTHENTICATED to DOCKER_ENGINE_UNAVAILABLE: the customer's session is not at fault", () => {
+      const mapped = mapSiteFileExecutorError(new ExecutorFailure("IPC signature rejected", "UNAUTHENTICATED"));
+      expect(mapped.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
+      expect(mapped.message).toBe("File operations are temporarily unavailable.");
+      expect(mapped.details).toEqual([]);
+      // A refusal the API itself raised, for a real session, is not touched.
+      const session = new ControlPlaneError("UNAUTHENTICATED", "Authentication required.");
+      expect(mapSiteFileExecutorError(session)).toBe(session);
+    });
   });
 
   describe("readiness and runtime gates", () => {

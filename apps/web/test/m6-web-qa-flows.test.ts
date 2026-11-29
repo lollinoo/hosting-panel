@@ -143,6 +143,8 @@ const webStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto => (
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  isDatabase: false,
+  can: { update: true, control: true },
   revisionNumber: 1,
   installed: null,
   components: [
@@ -168,6 +170,8 @@ const workerStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto =
   status: "unknown",
   // The last operation's outcome is in doubt: the stored status is unknown, and so are its actions.
   outcomeUnknown: true,
+  isDatabase: false,
+  can: { update: true, control: true },
   allowedActions: ["stack.deploy", "stack.start", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete"],
   templateId: WORKER_APP.id,
   templateName: WORKER_APP.name,
@@ -455,7 +459,9 @@ describe("application page", () => {
   it.each(locales)("A17: an unknown worker + storage application reads «%s» wording, never the failed wording, and nothing is repeated automatically", async (_l, m) => {
     const h = await page(workerStack(), m);
     expect(h).toContain(m.apps.status.unknown);
-    expect(h).toContain(m.apps.detail.unknownBody);
+    // No operation holds the application (its actions are offered): the panel gave up confirming (issue #212).
+    expect(h).toContain(m.apps.detail.unconfirmedBody);
+    expect(h).not.toContain(m.apps.detail.unknownBody);
     expect(h).not.toContain(m.apps.status.failed);
     expect(h).not.toContain(m.apps.status.degraded);
     expect(h).not.toContain(m.apps.history.status.failed);

@@ -3,7 +3,9 @@ import {
   createDatabaseClient,
   eq,
   hosts,
+  organizations,
   platformInstallations,
+  resourceQuotas,
   userSessions,
   users,
   type DatabaseClient,
@@ -56,6 +58,71 @@ describe("accounts CLI", () => {
     expect(await count()).toBe(1);
     await setupInstallation(db(), { ...SETUP, hostIpv4: "203.0.113.20" });
     expect(await count()).toBe(1);
+  });
+
+  describe("the server's size", () => {
+    const host = async () => (await db().select().from(hosts))[0]!;
+    const totalsOf = (h: Awaited<ReturnType<typeof host>>) => ({
+      totalCpuMilli: h.totalCpuMilli,
+      totalMemoryBytes: h.totalMemoryBytes,
+      totalStorageBytes: h.totalStorageBytes,
+    });
+    const changes = async () => await db().select().from(auditEvents).where(eq(auditEvents.action, "host.capacity.change"));
+    // Values no machine reports, so the test cannot pass by chance.
+    const STALE = { totalCpuMilli: 123, totalMemoryBytes: "123456789", totalStorageBytes: "987654321" };
+
+    it("a second setup records the machine's totals again, once, and leaves a customer's maxima alone", async () => {
+      await setupInstallation(db(), SETUP);
+      const machine = totalsOf(await host());
+      expect(await changes()).toEqual([]);
+      // A customer whose limits were set when the server had another size (ADR-0035 section 2.9).
+      await db().insert(organizations).values({
+        id: "org_cap",
+        platformInstallationId: (await host()).platformInstallationId,
+        name: "Cap",
+        slug: "cap",
+      });
+      await db().insert(resourceQuotas).values({
+        id: "rq_cap",
+        organizationId: "org_cap",
+        maxSites: 5,
+        maxServices: 20,
+        maxCpuMilli: 1500,
+        maxMemoryBytes: "1073741824",
+        maxStorageBytes: "5368709120",
+      });
+      const quotas = await db().select().from(resourceQuotas);
+
+      await db().update(hosts).set(STALE);
+      await setupInstallation(db(), SETUP);
+      expect(totalsOf(await host())).toEqual(machine);
+      const rows = await changes();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        actorId: null,
+        actorType: "system",
+        organizationId: null,
+        targetType: "host",
+        targetId: (await host()).id,
+        details: { from: STALE, to: machine },
+      });
+
+      await setupInstallation(db(), SETUP);
+      expect(await changes()).toHaveLength(1);
+      expect(totalsOf(await host())).toEqual(machine);
+      expect(await db().select().from(resourceQuotas)).toEqual(quotas);
+    });
+
+    it("one total that differs is enough, and it is the only one that changes in the row", async () => {
+      await setupInstallation(db(), SETUP);
+      const machine = totalsOf(await host());
+      await db().update(hosts).set({ totalMemoryBytes: STALE.totalMemoryBytes });
+      await setupInstallation(db(), SETUP);
+      expect(totalsOf(await host())).toEqual(machine);
+      expect((await changes()).map((r) => r.details)).toEqual([
+        { from: { ...machine, totalMemoryBytes: STALE.totalMemoryBytes }, to: machine },
+      ]);
+    });
   });
 
   describe("an IPv4 the installer remembered or detected", () => {

@@ -599,6 +599,42 @@ describe("AppStackObserverService (PGlite)", () => {
     });
   });
 
+  describe("links unsettle (#252)", () => {
+    it("puts the active links of one database back to pending without asking the executor, and leaves every other row as it was", async () => {
+      const database = await seedStack({ status: "running", only: "cache" });
+      const other = await seedStack({ status: "running", only: "cache" });
+      // A link is one application using one database, so each row has an application of its own.
+      const row = async (id: string, providerStackId: string, state: "active" | "pending" | "removing") =>
+        db()
+          .insert(appStackLinks)
+          .values({ id, organizationId: ORG, consumerStackId: (await seedStack({ status: "running" })).id, providerStackId, state, updatedAt: at(-60) });
+      await row("slnk_uns_active", database.id, "active");
+      await row("slnk_uns_pending", database.id, "pending");
+      await row("slnk_uns_removing", database.id, "removing");
+      await row("slnk_uns_other", other.id, "active");
+      const links = new AppStackLinksApplier(client, executor(), { runtimeBackend: "local-simulator" } as ControlPlaneRuntimeConfig);
+
+      await links.unsettle(database.id);
+
+      expect(calls.filter((c) => c.method === "syncAppStackLinks")).toEqual([]);
+      const states = Object.fromEntries((await db().select().from(appStackLinks)).map((r) => [r.id, r.state]));
+      expect(states).toEqual({ slnk_uns_active: "pending", slnk_uns_pending: "pending", slnk_uns_removing: "removing", slnk_uns_other: "active" });
+    });
+
+    it("never throws: a database that refuses the write leaves the next action to read the links", async () => {
+      const refusing = {
+        db: {
+          update: () => {
+            throw new Error("the database refuses the write");
+          },
+        },
+      } as unknown as typeof client;
+      const links = new AppStackLinksApplier(refusing, executor(), { runtimeBackend: "local-simulator" } as ControlPlaneRuntimeConfig);
+
+      await expect(links.unsettle("stk_any")).resolves.toBeUndefined();
+    });
+  });
+
   describe("DNS pass", () => {
     it("looks up due addresses only: ok resets the attempts, points_elsewhere backs off", async () => {
       const stack = await seedStack({

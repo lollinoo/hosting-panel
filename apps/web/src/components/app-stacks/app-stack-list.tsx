@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { AppStackSummaryDto, SiteSummaryDto } from "@hosting-panel/contracts";
 import { StatusPill } from "@/components/customer/status-pill";
+import { LocalTime } from "@/components/shared/local-time";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Locale, type Messages } from "@/i18n";
@@ -23,7 +24,6 @@ export function AppStackList({
   const t = m.apps.list;
   const rows = appEntries(sites, stacks, locale);
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{t.empty} {m.shell.emptyBody}</p>;
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const dash = <span className="text-muted-foreground">—</span>;
   const updated = (e: AppEntry) => (e.kind === "stack" ? e.stack : e.site).updatedAt;
   return (
@@ -50,7 +50,7 @@ export function AppStackList({
                     <TableCell>
                       <StackStatusBadge status={e.stack.status} m={m} />
                       {e.stack.unhealthyCount > 0 && (
-                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{format(t.unhealthy, { n: e.stack.unhealthyCount })}</p>
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{format(e.stack.unhealthyCount === 1 ? t.unhealthyOne : t.unhealthy, { n: e.stack.unhealthyCount })}</p>
                       )}
                     </TableCell>
                     {/* The version that runs, as the detail shows it: not one asked for and not installed. */}
@@ -69,7 +69,7 @@ export function AppStackList({
                   </>
                 )}
                 <TableCell>
-                  <time dateTime={updated(e)}>{date.format(new Date(updated(e)))}</time>
+                  <LocalTime iso={updated(e)} locale={locale} />
                 </TableCell>
               </TableRow>
             ))}

@@ -456,6 +456,13 @@ describe("the two routes of the panel", () => {
     expect(path).not.toContain("975310");
   });
 
+  it("terminal: a body that is not one six-digit code is 400 and nothing goes upstream", async () => {
+    for (const body of [{}, { code: "12345" }, { code: "1234567" }, { code: 975310 }, { code: "975310", extra: 1 }, [{ code: "975310" }]]) {
+      expect((await openTerminal({}, {}, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
   it("a stack id or a component key of a wrong shape is 400 and nothing goes upstream", async () => {
     for (const bad of badSegments) {
       expect((await getLogs("", { stackId: bad })).status, `stackId=${bad}`).toBe(400);

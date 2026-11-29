@@ -28,6 +28,13 @@ import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKE
 export const APP_STACK_LINK_RETRY_BATCH = 20;
 /** The observer's pass asks for no further database after this long (a call already started runs to its end). */
 export const APP_STACK_LINK_RETRY_BUDGET_MS = 45_000;
+/**
+ * Whether an application of this template category is a database. The one place that decides it for a value in code: the
+ * applier's rollout, the role of the links (a database lists the applications that use it) and the application detail
+ * (`isDatabase`) all ask here. It lives in this file because the links service imports this one, not the other way round.
+ * The query that lists the databases a customer may be offered compares in SQL with the same constant.
+ */
+export const isDatabaseCategory = (category: string | undefined): boolean => category === APP_DATABASE_TEMPLATE_CATEGORY;
 
 /** What the executor call needs of a plan: the only component's key. */
 export type AppStackLinkComponents = readonly { readonly key: string }[];
@@ -66,6 +73,19 @@ export class AppStackLinksApplier {
   }
 
   /**
+   * The answer of the server to a change of this database was lost, so what it holds is not known: the links shown as
+   * applied go back to `pending` and the observer reads them again. A database write only, no call to the executor, so it
+   * is safe while the change is still open. Never throws (#252).
+   */
+  public async unsettle(providerStackId: string): Promise<void> {
+    try {
+      await unsettleAppStackLinks(this.#db, providerStackId);
+    } catch {
+      // Best effort: the next action on the database reads the links again.
+    }
+  }
+
+  /**
    * Before the components of a rollout start: the databases this application uses are attached to its private network,
    * and a database gets its own list applied. For a database the server is always asked, so that an attachment to a
    * network that no longer exists is taken off before the start it would fail. Never throws.
@@ -74,7 +94,7 @@ export class AppStackLinksApplier {
     try {
       for (const providerStackId of await listAppStackLinkProviderIds(this.#db, stack.id)) await this.apply(providerStackId);
       const [template] = await this.#db.select({ category: appTemplates.category }).from(appTemplates).where(eq(appTemplates.id, stack.templateId));
-      const always = template?.category === APP_DATABASE_TEMPLATE_CATEGORY;
+      const always = isDatabaseCategory(template?.category);
       if (always || (await listAppStackLinksOfProvider(this.#db, stack.id)).length > 0) await this.apply(stack.id, { components, always });
     } catch {
       // Best effort: a link never fails a rollout.

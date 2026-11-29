@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### The application page says what is true, a refused internal call is not a sign-out, logs carry no control characters and more fixes (2026-11-29)
+*hosting-panel v0.17.13*
+
+**Bug Fixes & Stability**
+- **apps**: The application page says what is true, a refused internal call is not a sign-out, logs carry no control characters and more fixes
+
+---
+
 ### A long site restore is not cut short, certificates are published again after a lost answer, terminal programs end at once and more fixes (2026-11-29)
 *hosting-panel v0.17.12*
 

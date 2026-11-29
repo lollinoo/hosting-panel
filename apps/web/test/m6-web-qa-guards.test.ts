@@ -173,6 +173,178 @@ describe("M6 web guards: the BFF route inventory", () => {
   });
 });
 
+// Defence in depth: the API validates every body, the web tier is a second check. A route of the whole BFF tree that
+// forwards a mutating call gives the helper a `body:` check, so a body that does not fit is a 400 before the API.
+const apiRoot = path.join(src, "app/api");
+const helperCall = /\b(forwardToUpstream|forwardIdempotent|forwardSiteCall)\(/g;
+
+/** The text between the bracket at `open` and its partner; a quoted string or template is skipped whole. */
+function bracketed(text: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const c = text[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; text[i] !== c; i += 1) if (text[i] === "\\") i += 1;
+    } else if ("([{".includes(c)) {
+      depth += 1;
+    } else if (")]}".includes(c)) {
+      depth -= 1;
+      if (depth === 0) return text.slice(open + 1, i);
+    }
+  }
+  throw new Error("unbalanced brackets");
+}
+
+/**
+ * Whether the arguments of a helper call hold a `body:` check that runs for every method of the route: a property of
+ * the options object that is an argument of its own. A check inside a conditional spread (`...(m === "PATCH" ? { body } : {})`)
+ * or behind a method test (`m === "PATCH" ? { body } : {}`) leaves the other methods forwarding anything, so it does not
+ * count. A method test inside the check itself (`body: (b) => m === "PATCH" ? schema.safeParse(b).success : emptyBody(b)`)
+ * is a check for each method and does.
+ */
+function bodyChecked(args: string): boolean {
+  const open: { char: string; argument: boolean }[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const c = args[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; i < args.length && args[i] !== c; i += 1) if (args[i] === "\\") i += 1;
+    } else if ("([{".includes(c)) {
+      const before = args.slice(0, i).trimEnd().slice(-1);
+      open.push({ char: c, argument: open.length === 0 && (before === "" || before === ",") });
+    } else if (")]}".includes(c)) {
+      open.pop();
+    } else if (open.length === 1 && open[0]!.char === "{" && open[0]!.argument && !/[\w$.]/.test(args[i - 1] ?? "")) {
+      // `body: undefined`, or `undefined` as a branch of the value (`m === "PATCH" ? check : undefined`), checks nothing
+      // for some method.
+      const value = /^body\s*:([^,}]*)/.exec(args.slice(i))?.[1];
+      if (value !== undefined && !/(?:^|[?:])\s*undefined\b/.test(value)) return true;
+    }
+  }
+  return false;
+}
+
+/** "<route file under app/api> <METHOD>" for every mutating helper call, and whether the call carries a `body:` check. */
+function mutatingCalls(): { entry: string; checked: boolean }[] {
+  const calls: { entry: string; checked: boolean }[] = [];
+  for (const f of files(apiRoot).filter((p) => p.endsWith("/route.ts"))) {
+    const c = code(f);
+    const name = rel(f).slice("app/api/".length);
+    for (const m of c.matchAll(helperCall)) {
+      const args = bracketed(c, (m.index ?? 0) + m[0].length - 1);
+      const literal = /,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*(?:,|$)/.exec(args)?.[1];
+      if (literal === "GET") continue;
+      // A method passed on by a local function: every mutating verb the file names is meant.
+      const methods = literal ? [literal] : [...new Set([...c.matchAll(/"(POST|PUT|PATCH|DELETE)"/g)].map((x) => x[1]!))];
+      const checked = bodyChecked(args);
+      for (const method of methods) calls.push({ entry: `${name} ${method}`, checked });
+    }
+  }
+  return calls;
+}
+
+// The routes below forward a mutating call with no `body:` check, as they were when this guard was written. The list
+// may only shrink: give a route its check and delete its line; never add one.
+const BODY_UNCHECKED = [
+  "account/locale/route.ts PATCH",
+  "account/password/route.ts POST",
+  "account/totp/disable/route.ts POST",
+  "account/totp/enable/route.ts POST",
+  "account/totp/setup/route.ts POST",
+  "admin/administrators/route.ts POST",
+  "admin/backups/route.ts DELETE",
+  "admin/backups/route.ts PATCH",
+  "admin/backups/sites/[siteId]/restore/route.ts POST",
+  "admin/backups/sites/[siteId]/run/route.ts POST",
+  "admin/backups/test/route.ts POST",
+  "admin/customer-account/route.ts POST",
+  "admin/dns-provider/route.ts DELETE",
+  "admin/dns-provider/route.ts PATCH",
+  "admin/firewall/blocks/[blockId]/route.ts DELETE",
+  "admin/firewall/blocks/route.ts POST",
+  "admin/firewall/ports/[name]/close/route.ts POST",
+  "admin/firewall/ports/[name]/open/route.ts POST",
+  "admin/host-services/[service]/restart/route.ts POST",
+  "admin/mail-relay/route.ts DELETE",
+  "admin/mail-relay/route.ts PATCH",
+  "admin/mail-relay/test/route.ts POST",
+  "admin/notifications/channels/[channel]/route.ts DELETE",
+  "admin/os-packages/refresh/route.ts POST",
+  "admin/os-packages/upgrade/route.ts POST",
+  "admin/panel-containers/[component]/restart/route.ts POST",
+  "admin/sites/[siteId]/actions/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/check/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/primary/route.ts POST",
+  "admin/sites/[siteId]/domains/[domainId]/route.ts DELETE",
+  "admin/sites/[siteId]/domains/[domainId]/route.ts PATCH",
+  "admin/sites/[siteId]/domains/route.ts POST",
+  "admin/sites/[siteId]/image-update/route.ts POST",
+  "admin/sites/[siteId]/owner/route.ts POST",
+  "admin/sites/[siteId]/restart/route.ts POST",
+  "admin/sites/[siteId]/route.ts DELETE",
+  "admin/sites/[siteId]/support-access/route.ts POST",
+  "admin/sites/[siteId]/terminal/route.ts POST",
+  "admin/sites/[siteId]/tls-certificates/[certificateId]/route.ts DELETE",
+  "admin/sites/route.ts POST",
+  "admin/support-access/route.ts DELETE",
+  "admin/terminal/[sessionId]/close/route.ts POST",
+  "admin/terminal/[sessionId]/read/route.ts POST",
+  "admin/terminal/[sessionId]/write/route.ts POST",
+  "admin/tls-certificates/[certificateId]/route.ts DELETE",
+  "admin/updates/components/[component]/apply/route.ts POST",
+  "admin/updates/panel/apply/route.ts POST",
+  "admin/updates/panel/check/route.ts POST",
+  "admin/users/[userId]/reset-password/route.ts POST",
+  "admin/users/[userId]/reset-totp/route.ts POST",
+  "admin/users/[userId]/route.ts PATCH",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/grants/[database]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/grants/[database]/route.ts PUT",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/reset-password/route.ts POST",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/database-users/[name]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/databases/[name]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/domains/[domainId]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/reset-password/route.ts POST",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/sftp/users/[userId]/route.ts DELETE",
+  "bff/orgs/[orgId]/managed-sites/[siteId]/wordpress/import/files/route.ts DELETE",
+  "bff/orgs/[orgId]/notifications/channels/[channel]/route.ts DELETE",
+];
+
+/** The entries of `a` that `b` does not hold. */
+const without = (a: readonly string[], b: readonly string[]): string[] => a.filter((x) => !b.includes(x));
+
+describe("M6 web guards: every BFF route that forwards a mutating call checks its body", () => {
+  const calls = mutatingCalls();
+  const unchecked = [...new Set(calls.filter((c) => !c.checked).map((c) => c.entry))];
+
+  it("the scan sees the routes of the whole tree, checked and unchecked (a moved directory would make it vacuous)", () => {
+    expect(calls.length).toBeGreaterThanOrEqual(100);
+    expect(calls.filter((c) => c.checked).length).toBeGreaterThanOrEqual(50);
+    expect(calls.map((c) => c.entry)).toEqual(
+      expect.arrayContaining(["bff/orgs/[orgId]/app-stacks/route.ts POST", "admin/app-templates/route.ts POST", "admin/users/[userId]/route.ts PATCH"]),
+    );
+  });
+
+  it("a route with a mutating call and no `body:` check is in the frozen list, and the list holds nothing else", () => {
+    expect(without(unchecked, BODY_UNCHECKED), "give these routes a `body:` check (a schema of @hosting-panel/contracts, or emptyBody)").toEqual([]);
+    expect(without(BODY_UNCHECKED, unchecked), "these routes check their body now: delete them from BODY_UNCHECKED").toEqual([]);
+  });
+
+  it("a `body:` check counts only when every method of the route runs it: a conditional spread or a method test around it does not", () => {
+    const call = (options: string) => `req, "v1/admin/things/1", method, undefined, ${options}`;
+    // Checks for every method.
+    expect(bodyChecked(call("{ timeoutMs: 20_000, body: emptyBody }"))).toBe(true);
+    expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b).success : emptyBody(b)) }'))).toBe(true);
+    expect(bodyChecked('req, { path, method: "POST", body: emptyBody }')).toBe(true);
+    // A check for the PATCH only: the DELETE of the same route forwards any body.
+    expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b).success } : {}) }'))).toBe(false);
+    expect(bodyChecked(call('method === "PATCH" ? { body: emptyBody } : {}'))).toBe(false);
+    // No check at all.
+    expect(bodyChecked(call("{ timeoutMs: 20_000 }"))).toBe(false);
+    expect(bodyChecked(call("{ body: undefined }"))).toBe(false);
+    expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b).success : undefined }'))).toBe(false);
+    expect(bodyChecked(call('{ headers: { body: "x" } }'))).toBe(false);
+  });
+});
+
 // Application backups shipped with ADR-0038: their two routes are in the inventory above.
 describe("M6 web guards: no UI for Wave P or Wave G", () => {
   const banned = /stackPublicPortsAvailable|gitBuildsAvailable|\/ports\b|\/git\b|publicPort|gitUrl|gitRef|buildContext/;

@@ -5,6 +5,8 @@ import {
   APP_STACK_SECRET_CONTENT_MAX_CHARS,
   APP_STACK_SECRET_DIR,
   APP_STACK_SECRET_MIN_LENGTH,
+  appStackDisplayText,
+  appStackDisplayValue,
   appStackSecretFilePath,
 } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "@hosting-panel/executor-contracts";
@@ -205,8 +207,9 @@ export function appStackLogMaskValues(
       if (parts !== "ambiguous") values.push(...parts);
     }
   }
-  // maskAppStackLogLines skips a shorter value, which the lines would then show as it is.
-  if (values.some((value) => value.length < APP_STACK_LOG_MASK_MIN_LENGTH)) throw unmaskable();
+  // maskAppStackLogLines skips a shorter value, which the lines would then show as it is: a line is cleaned first, so the
+  // cleaned form of a value counts too.
+  if (values.some((value) => appStackDisplayValue(value).length < APP_STACK_LOG_MASK_MIN_LENGTH)) throw unmaskable();
   return values;
 }
 
@@ -272,21 +275,28 @@ function appStackLogValueForms(value: string): string[] {
   return [value, encoded, encoded.replace(/%20/g, "+")];
 }
 
-/** Every match of each value (and of each line of a multi-line value, and of its percent-encoded forms) of length >= 6
- *  becomes "[REDACTED]", and so does a line end of >= 6 characters that starts a value or a line start that ends one
- *  (a value whose other part is in a frame the read did not return); overlapping matches are merged first, so a longer
- *  form and the value inside it become one mask and no part of either stays visible. Pure; one pass over each line in
- *  each direction, whatever the values. */
+/** Each line is cleaned first (`appStackDisplayText`: no control character, no direction character), so a hidden
+ *  character put inside a value does not keep it from matching and is not taken out after the mask; a value is matched
+ *  as written and as a cleaned line shows it. Every match of each value (and of each line of a multi-line value, and of
+ *  its percent-encoded forms) of length >= 6 becomes "[REDACTED]", and so does a line end of >= 6 characters that
+ *  starts a value or a line start that ends one (a value whose other part is in a frame the read did not return);
+ *  overlapping matches are merged first, so a longer form and the value inside it become one mask and no part of either
+ *  stays visible. Pure; one pass over each line in each direction, whatever the values. */
 export function maskAppStackLogLines(lines: readonly ServiceLogLine[], values: readonly string[]): ServiceLogLine[] {
   const min = APP_STACK_LOG_MASK_MIN_LENGTH;
-  const needles = [...new Set(values.flatMap(appStackLogValueForms).flatMap((value) => [value, ...value.split(/\r?\n/)]))].filter(
-    (needle) => needle.length >= min,
-  );
+  const needles = [
+    ...new Set(
+      values
+        .flatMap((value) => [value, appStackDisplayValue(value)])
+        .flatMap(appStackLogValueForms)
+        .flatMap((value) => [value, ...value.split(/\r?\n/)]),
+    ),
+  ].filter((needle) => needle.length >= min);
   const forward = buildAutomaton(needles);
   const backward = buildAutomaton(needles.map((needle) => needle.split("").reverse().join("")));
   const longest = needles.reduce((max, needle) => Math.max(max, needle.length), 0);
   return lines.map((line) => {
-    const source = line.text;
+    const source = appStackDisplayText(line.text);
     const matches: [number, number][] = [];
     let node = 0;
     for (let i = 0; i < source.length; i++) {
@@ -309,9 +319,9 @@ export function maskAppStackLogLines(lines: readonly ServiceLogLine[], values: r
     let text = "";
     let cursor = 0;
     for (const [start, end] of merged) {
-      text += line.text.slice(cursor, start) + APP_STACK_LOG_MASK;
+      text += source.slice(cursor, start) + APP_STACK_LOG_MASK;
       cursor = end;
     }
-    return { ...line, text: text + line.text.slice(cursor) };
+    return { ...line, text: text + source.slice(cursor) };
   });
 }

@@ -84,6 +84,7 @@ export function AppStackTasks({
   csrfToken,
   initial,
   run,
+  canControl,
 }: {
   orgId: string;
   stackId: string;
@@ -91,6 +92,11 @@ export function AppStackTasks({
   initial: AppStackTaskDto[];
   /** Whether a run can be asked now, as the server read it with the list (the page asks again after every change). */
   run: AppStackTasksDto["run"];
+  /**
+   * The caller holds `app.control` on this application (`can.control` of its detail). Without it the panel only reads: the run
+   * and the schedule are refused whatever `run` says, so neither button nor form is offered. `run` keeps its own meaning (the state).
+   */
+  canControl: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.tasks;
@@ -187,17 +193,19 @@ export function AppStackTasks({
                   <h3 className="font-medium">{task.label}</h3>
                   {task.description !== "" && <p className="text-muted-foreground">{task.description}</p>}
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy || !run.allowed}
-                  aria-describedby={offReason === null ? undefined : `${id}-run-off`}
-                  onClick={() => runNow(task.key)}
-                >
-                  {t.runNow}
-                </Button>
+                {canControl && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || !run.allowed}
+                    aria-describedby={offReason === null ? undefined : `${id}-run-off`}
+                    onClick={() => runNow(task.key)}
+                  >
+                    {t.runNow}
+                  </Button>
+                )}
               </div>
-              {offReason !== null && (
+              {canControl && offReason !== null && (
                 <p id={`${id}-run-off`} className="text-muted-foreground">
                   {offReason}
                 </p>
@@ -222,14 +230,16 @@ export function AppStackTasks({
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => (editing === task.key ? setEditing(null) : edit(task))}>
-                  {t.schedule.change}
-                </Button>
+                {canControl && (
+                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => (editing === task.key ? setEditing(null) : edit(task))}>
+                    {t.schedule.change}
+                  </Button>
+                )}
                 <Button type="button" variant="outline" size="sm" aria-expanded={shown === task.key} onClick={() => toggleRuns(task.key)}>
                   {shown === task.key ? t.runs.hide : t.runs.show}
                 </Button>
               </div>
-              {editing === task.key && (
+              {canControl && editing === task.key && (
                 <form onSubmit={(e) => save(e, task.key)} className="flex flex-wrap items-end gap-2">
                   <div className="space-y-1">
                     <Label htmlFor={`${id}-frequency`}>{t.schedule.frequency}</Label>

@@ -88,6 +88,7 @@ const cases: Case[] = [
     path: `v1/admin/site-templates/${T}`,
     idempotency: false,
     status: 200,
+    badBodies: [{ force: true }, { enabled: false }, { name: "x" }, ["x"]],
   },
   {
     name: "template version create",
