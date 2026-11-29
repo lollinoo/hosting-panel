@@ -1115,6 +1115,35 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     ctxLog.harness.assertCp01AndNoLeaks(errSpy.mock.calls.flat().map(String));
   });
 
+  it("answers a settle of a succeeded restore left switched by R79 from its record and starts no second finish (#237)", async () => {
+    const jid = jobHex(343);
+    const ctx = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    await ctx.runner.run(restoreReq(jid));
+    expect(await waitForSettled(ctx.runner, jid)).toEqual({
+      jobId: jid,
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+    });
+    expect((await readRestoreNote(ctx.restoresDir, jid))?.stage).toBe("switched");
+    const finishes = () => ctx.harness.createdSequence.filter((n) => n === `hp_bk_${jid}_rs_finish`);
+    expect(finishes()).toHaveLength(1);
+
+    // The API's recovery sends settle on every pass: it must read succeeded, not start the clean-up again.
+    for (let pass = 0; pass < 3; pass += 1) {
+      expect(await ctx.runner.run({ action: "settle", jobId: jid })).toEqual({
+        jobId: jid,
+        state: "succeeded",
+        failure: null,
+        snapshot: null,
+      });
+    }
+    expect(finishes()).toHaveLength(1);
+    expect((await readRestoreNote(ctx.restoresDir, jid))?.stage).toBe("switched");
+  });
+
   it("enforces E14 step timeouts and kills hung containers at their exact step budget", async () => {
     for (const [idx, suffix, timeoutMs, expected] of [
       [51, "rs_prepare", BACKUP_RESTORE_PREPARE_TIMEOUT_MS, "timeout"],
@@ -1428,7 +1457,8 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       });
     }
 
-    // Unfinished "switched" note after post-gate failure (97) keeps note "switched" and succeeds, and explicit settle retries finish.
+    // Unfinished "switched" note after post-gate failure (97) keeps note "switched" and succeeds, and the next
+    // settleRestores (the executor's start) retries finish; an explicit settle only reads the record (#237).
     const jPostGate = jobHex(73);
     let retryFinishCalls = 0;
     const ctxRetry = await setupRestoreRunner({
@@ -1454,7 +1484,12 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       failure: null,
     });
     expect((await readRestoreNote(ctxRetry.restoresDir, jPostGate))?.stage).toBe("switched");
-    await ctxRetry.runner.run({ action: "settle", jobId: jPostGate });
+    expect(await ctxRetry.runner.run({ action: "settle", jobId: jPostGate })).toMatchObject({
+      state: "succeeded",
+      failure: null,
+    });
+    expect(retryFinishCalls).toBe(1);
+    await ctxRetry.runner.settleRestores();
     expect(await waitForSettled(ctxRetry.runner, jPostGate)).toMatchObject({
       state: "succeeded",
       failure: null,

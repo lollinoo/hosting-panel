@@ -2195,6 +2195,11 @@ export class BackupRunner {
       }
       return cloneJobStatus(status);
     }
+    // R79: the restore succeeded and only the clean-up is left. The executor's start repeats it; a settle that
+    // started it again would answer running until the API gives up (issue #237).
+    if (existing?.status.state === "succeeded" && note.stage === "switched") {
+      return cloneJobStatus(existing.status);
+    }
 
     if (this.activeSiteIds.has(note.siteId) || this.activeJobCount >= BACKUP_MAX_RUNNING_JOBS) {
       throw new ExecutorCodedError(
