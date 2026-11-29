@@ -3697,7 +3697,7 @@ x-hp-ingress:
       disconnectBody: "{application} will no longer reach {database}. The database's data stays.",
     },
     reasons: {
-      STACK_TEMPLATE_INVALID: "This catalog application is not valid right now. Try again later.",
+      STACK_TEMPLATE_INVALID: "This version of the application cannot be installed. Ask the server administrator.",
       STACK_TEMPLATE_UNPUBLISHED: "This application or version is no longer offered in the catalog.",
       STACK_IMAGE_NOT_ALLOWED: "This application's software is not approved on this server.",
       STACK_QUOTA_EXCEEDED: "You have reached the application or resource limit of your plan.",

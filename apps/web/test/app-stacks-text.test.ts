@@ -164,6 +164,13 @@ describe("application refusal texts", () => {
     expect(text).not.toBe((m.apps.reasons as Record<string, string>).STACK_IMAGE_NOT_ALLOWED);
   });
 
+  it.each(locales)("%s: a version that no longer passes the checks is the server administrator's to fix, with no retry (#205)", (_n, m) => {
+    const text = (m.apps.reasons as Record<string, string>).STACK_TEMPLATE_INVALID!;
+    expect(text).toMatch(/administrator|amministratore/i);
+    expect(text).not.toMatch(/try again|later|riprova|riprov|più tardi/i);
+    expect(appStackProblemText(m, "STACK_TEMPLATE_INVALID")).toBe(text);
+  });
+
   it.each(locales)("%s: a setting only the application decides has its own sentence", (_n, m) => {
     const text = appStackRefusalText(m, "VALIDATION_ERROR", "PARAM_VALUE_NOT_CUSTOMER");
     expect(text).toBe(m.apps.reasons.PARAM_VALUE_NOT_CUSTOMER);

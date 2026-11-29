@@ -3726,7 +3726,7 @@ x-hp-ingress:
       disconnectBody: "{application} non raggiungerà più {database}. I dati del database restano.",
     },
     reasons: {
-      STACK_TEMPLATE_INVALID: "Questa applicazione del catalogo non è valida al momento. Riprova più tardi.",
+      STACK_TEMPLATE_INVALID: "Questa versione dell'applicazione non può essere installata. Chiedi all'amministratore del server.",
       STACK_TEMPLATE_UNPUBLISHED: "Questa applicazione o versione non è più offerta nel catalogo.",
       STACK_IMAGE_NOT_ALLOWED: "Il software di questa applicazione non è approvato su questo server.",
       STACK_QUOTA_EXCEEDED: "Hai raggiunto il limite di applicazioni o di risorse del tuo piano.",
