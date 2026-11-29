@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
 import { appStackChangeRefusalText, appStackRefusalText } from "@/components/app-stacks/app-stack-view";
+import { importErrorText } from "@/components/customer/tls-import-dialog";
 import { errorMessage, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -34,6 +35,7 @@ const callers: [string, (m: Messages, sent: { code: string; reason?: string }) =
   ["appTemplateRefusalText", (m, s) => appTemplateRefusalText(m, s.code, s.reason)],
   ["firewallErrorText", (m, s) => firewallErrorText(m, s.code, s.reason)],
   ["restartErrorText", (m, s) => restartErrorText(m, "site", s.code, s.reason)],
+  ["importErrorText", (m, s) => importErrorText(m, s.code, s.reason)],
 ];
 
 describe("keyedSend after the guard's refusal of a stale CSRF token", () => {
