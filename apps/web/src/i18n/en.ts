@@ -3663,7 +3663,7 @@ x-hp-ingress:
         redirectNoTarget: "Add a second address to be able to redirect this one.",
         protect: "Protect with a password",
         protectHint: "The browser asks for a user name and a password before showing the application.",
-        protectSelfCalls: "The application's own calls to this address are refused too: in WordPress, scheduled posts and update checks stop.",
+        protectSelfCalls: "The application's own calls to this address are refused too: in WordPress, scheduled posts and automatic updates may stop.",
         username: "User name",
         password: "Password",
         passwordNew: "At least 12 characters. It will not be shown again.",
