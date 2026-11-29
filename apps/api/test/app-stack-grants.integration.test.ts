@@ -11,7 +11,8 @@ import {
   resourceGrants,
   resourceQuotas,
 } from "@hosting-panel/database";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AppStackLinksService } from "../src/app-stacks/app-stack-links.service.js";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
@@ -394,6 +395,59 @@ x-hp-tasks:
       await h.dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, deleted.database));
       const gone = await disconnect(h.a, deleted.application, deleted.linkId);
       expect(gone.status, gone.raw).toBe(200);
+    });
+
+    it("a link that was being removed when it was read is marked only if it still is; otherwise the other application is asked, as for any link", async () => {
+      const service = h.app.nestApp.get(AppStackLinksService);
+      const original = service.otherSide.bind(service);
+      /** A disconnect from the application, in which `between` runs after the route has read the link and before it marks it. */
+      const racing = async (application: string, linkId: string, between: () => Promise<void>) => {
+        const spy = vi.spyOn(service, "otherSide").mockImplementationOnce(async (stack, id) => {
+          const read = await original(stack, id);
+          await between();
+          return read;
+        });
+        try {
+          return await disconnect(h.a, application, linkId);
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      const takenBack = (linkId: string) => async (): Promise<void> => {
+        await h.dbClient.db.update(appStackLinks).set({ state: "pending" }).where(eq(appStackLinks.id, linkId));
+      };
+
+      // A connect takes the link back after the read, and the caller is denied the database: nothing is marked, and the
+      // denial is the answer, with its one row.
+      const denied = await pair();
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, denied.linkId));
+      await grant(h.a.userId, denied.database, ["app.update"], "deny");
+      const before = await h.counts();
+      const seen = await auditIds();
+      const refused = await racing(denied.application, denied.linkId, takenBack(denied.linkId));
+      expect([refused.status, code(refused)], refused.raw).toEqual([403, "PERMISSION_DENIED"]);
+      expect(await stateOf(denied.linkId)).toBe("pending");
+      const rows = await auditSince(seen);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ action: "app.update", targetType: "app_stack", targetId: denied.database, actorId: h.a.userId });
+      expect((rows[0]!.details as Json).outcome).toBe("denied");
+      expect({ ...(await h.counts()), audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+
+      // The same race for a caller who may update both: the link is removed, by the second try.
+      await h.dbClient.db.delete(resourceGrants);
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, denied.linkId));
+      const allowed = await racing(denied.application, denied.linkId, takenBack(denied.linkId));
+      expect(allowed.status, allowed.raw).toBe(200);
+      // Marked, and then taken away by the pass of a database that is not installed: it is not the pending link of the connect.
+      expect(await stateOf(denied.linkId)).not.toBe("pending");
+
+      // The pass settles the link after the read: it is not there, which is a 404 as it is for any link that is not.
+      const settled = await pair();
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, settled.linkId));
+      const gone = await racing(settled.application, settled.linkId, async () => {
+        await h.dbClient.db.delete(appStackLinks).where(eq(appStackLinks.id, settled.linkId));
+      });
+      expect([gone.status, code(gone)], gone.raw).toEqual([404, "NOT_FOUND"]);
     });
 
     it("a suspended customer's application still lists the databases the caller may read, and a connect answers the suspension", async () => {

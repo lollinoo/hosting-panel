@@ -223,6 +223,23 @@ describe("@hosting-panel/database — app stack links repository", () => {
     expect(await states(database)).toEqual({ [app]: "removing" });
   });
 
+  it("marks a link that is being disconnected again only when asked to, and only while it still is", async () => {
+    const [app, database] = [await stack(), await stack()];
+    const row = await link(app, database);
+    const only = { organizationId: orgA, stackId: app, linkId: row.id, onlyWhileRemoving: true };
+    // Not being disconnected: left as it is.
+    expect(await markAppStackLinkRemoving(db(), only)).toBeNull();
+    expect(await states(database)).toEqual({ [app]: "pending" });
+    await markAppStackLinkRemoving(db(), { organizationId: orgA, stackId: app, linkId: row.id });
+    expect((await markAppStackLinkRemoving(db(), only))?.state).toBe("removing");
+    // A connect takes it back: the conditional mark does not undo it, the plain one does.
+    await link(app, database);
+    expect(await states(database)).toEqual({ [app]: "pending" });
+    expect(await markAppStackLinkRemoving(db(), only)).toBeNull();
+    expect(await states(database)).toEqual({ [app]: "pending" });
+    expect((await markAppStackLinkRemoving(db(), { ...only, onlyWhileRemoving: false }))?.state).toBe("removing");
+  });
+
   it("takes back a link that is being disconnected: same row, pending again", async () => {
     const [app, database] = [await stack(), await stack()];
     const row = await link(app, database);

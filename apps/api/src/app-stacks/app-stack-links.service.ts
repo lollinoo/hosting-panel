@@ -167,25 +167,54 @@ export class AppStackLinksService {
   }
 
   /**
-   * The other application of a link `stack` is a side of, for the caller's permission on it. null when there is no such
-   * link, when it is already being removed or when that application is deleted: remove answers those as it always did.
+   * The other application of a link `stack` is a side of, and whether the link is already being removed. `other` is null
+   * when there is no such link or when that application is deleted: remove answers those as it always did.
    */
-  public async otherSide(stack: AppStackRow, linkId: string): Promise<string | null> {
+  public async otherSide(stack: AppStackRow, linkId: string): Promise<{ other: string | null; removing: boolean }> {
     const db = this.dbClient.db;
     const rows = await listAppStackLinks(db, { organizationId: stack.organizationId, stackId: stack.id });
     const link = rows.find((row) => row.id === linkId);
-    if (link === undefined || link.state === "removing") return null;
+    if (link === undefined) return { other: null, removing: false };
     const other = link.consumerStackId === stack.id ? link.providerStackId : link.consumerStackId;
-    return (await getAppStack(db, { organizationId: stack.organizationId, stackId: other })) === null ? null : other;
+    const live = (await getAppStack(db, { organizationId: stack.organizationId, stackId: other })) !== null;
+    return { other: live ? other : null, removing: link.state === "removing" };
   }
 
-  /** `stack` is either side. The row stays, as `removing`, until the server confirms the database is detached. */
-  public async remove(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string, may: MayOnApplication): Promise<AppStackLinksDto> {
-    const row = await guardedApp(mapAppStackError, () =>
+  /**
+   * `stack` is either side. The row stays, as `removing`, until the server confirms the database is detached. `askOther`
+   * is the caller's permission on the other application: it is called, before anything is marked, for a link that is not
+   * being removed already (marking one again changes nothing) and refuses by throwing. A link read as `removing` is marked
+   * only while it still is: a connect may take it back in between, and then the other application is asked, as for any link.
+   */
+  public async remove(
+    ctx: AppStackRequestContext,
+    stack: AppStackRow,
+    linkId: string,
+    may: MayOnApplication,
+    askOther: (otherStackId: string) => Promise<void>,
+  ): Promise<AppStackLinksDto> {
+    const read = await this.otherSide(stack, linkId);
+    if (read.other !== null && !read.removing) await askOther(read.other);
+    let row = await this.#markRemoving(ctx, stack, linkId, read.removing);
+    if (row === null) {
+      const again = await this.otherSide(stack, linkId);
+      if (again.other !== null) await askOther(again.other);
+      row = await this.#markRemoving(ctx, stack, linkId, false);
+    }
+    await this.#applied(row!.providerStackId);
+    return this.list(stack, may);
+  }
+
+  /** null only for `onlyWhileRemoving` and a link that is not `removing`; any other link that is not there is a 404. */
+  #markRemoving(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string, onlyWhileRemoving: boolean) {
+    return guardedApp(mapAppStackError, () =>
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
-        const marked = await markAppStackLinkRemoving(t, { organizationId: stack.organizationId, stackId: stack.id, linkId });
-        if (marked === null) throw appNotFound();
+        const marked = await markAppStackLinkRemoving(t, { organizationId: stack.organizationId, stackId: stack.id, linkId, onlyWhileRemoving });
+        if (marked === null) {
+          if (onlyWhileRemoving) return null;
+          throw appNotFound();
+        }
         await ctx.audit(t, {
           action: APP_AUDIT_ACTIONS.linkRemove,
           targetType: APP_AUDIT_TARGET_TYPES.link,
@@ -195,8 +224,6 @@ export class AppStackLinksService {
         return marked;
       }),
     );
-    await this.#applied(row.providerStackId);
-    return this.list(stack, may);
   }
 
   /**

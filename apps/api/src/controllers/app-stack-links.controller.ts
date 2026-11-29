@@ -69,17 +69,17 @@ export class AppStackLinksController {
     AppStackActionInputSchema.parse(raw ?? {});
     // The link joins two applications and the other one decides too, as the database does for a create; it is asked before
     // anything is marked. No such link, one already being removed or one whose other application is deleted is not asked.
-    const other = await this.links.otherSide(stack, linkId);
-    if (other !== null) {
-      await this.authz.requireOrgPermission(auth, req, {
-        organizationId: orgId,
-        permission: "app.update",
-        targetType: "app_stack",
-        targetId: other,
-        resource: { id: other, organizationId: orgId },
-      });
-    }
-    return { data: await this.links.remove(this.#context(auth, req, orgId), stack, linkId, this.#may(auth, orgId)) };
+    return {
+      data: await this.links.remove(this.#context(auth, req, orgId), stack, linkId, this.#may(auth, orgId), async (other) => {
+        await this.authz.requireOrgPermission(auth, req, {
+          organizationId: orgId,
+          permission: "app.update",
+          targetType: "app_stack",
+          targetId: other,
+          resource: { id: other, organizationId: orgId },
+        });
+      }),
+    };
   }
 
   #may(auth: AuthenticatedRequestContext, orgId: string): MayOnApplication {
