@@ -900,6 +900,13 @@ approval.
 7. **Never run `docker network connect` or `docker network disconnect` on a stack's container by hand.** The panel
    does not notice: its state stays as it was until the next pass for that database (a link created or removed, a
    start of the database or of one of its applications), which puts the server back to what the rows say.
+8. **Replacing the password of a database that exists does not change it.** The images read their `*_PASSWORD_FILE`
+   files only when they initialise an empty data directory (the images' own documentation; not proven on real Docker
+   in this repository), and a reinstall keeps the data volume. So a new value in **Valori riservati** of a database
+   changes nothing in the database that is installed: it keeps the password it was created with, and the page says so
+   (message after a replacement and a note under the field). The new value is used only by a database created again
+   from empty. Changing the password of an existing database is not a feature of the panel, and the page does not
+   promise it.
 
 ## 13. Administrator: the page and the logs of a customer's application
 

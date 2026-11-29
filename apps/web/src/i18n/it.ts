@@ -3430,6 +3430,11 @@ x-hp-ingress:
       save: "Salva il valore",
       saving: "Salvataggio…",
       replaced: "Valore sostituito. Sarà usato alla prossima reinstallazione.",
+      // Un database conserva la password con cui è stato creato: «alla prossima reinstallazione» sarebbe falso (issue #179).
+      replacedDatabase:
+        "Valore sostituito. Il database conserva la password con cui è stato creato: il nuovo valore viene usato solo da un database creato di nuovo da vuoto.",
+      databaseNote:
+        "Un database conserva la password con cui è stato creato: un nuovo valore non cambia nulla in un database già esistente e viene usato solo da uno creato di nuovo da vuoto.",
     },
     data: {
       none: "Questa applicazione non conserva dati.",

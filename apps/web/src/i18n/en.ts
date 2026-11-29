@@ -3402,6 +3402,11 @@ x-hp-ingress:
       save: "Save the value",
       saving: "Saving…",
       replaced: "Value replaced. It will be used at the next reinstall.",
+      // A database keeps the password it was created with, so "used at the next reinstall" would be false for it (issue #179).
+      replacedDatabase:
+        "Value replaced. The database keeps the password it was created with: the new value is used only by a database created again from empty.",
+      databaseNote:
+        "A database keeps the password it was created with: a new value changes nothing in a database that already exists, and is used only by one created again from empty.",
     },
     data: {
       none: "This application keeps no data.",

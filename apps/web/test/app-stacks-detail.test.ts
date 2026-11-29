@@ -707,6 +707,41 @@ describe("private values", () => {
     expect(JSON.stringify(sets)).not.toMatch(/n3w-V4lue|S3cr3t/);
   });
 
+  it.each([
+    ["en", en, /\breinstall/i, /keeps the password it was created with/],
+    ["it", itMsgs, /reinstallazion|reinstall/i, /conserva la password con cui [èe] stato creato/],
+  ] as const)(
+    "%s: a database does not promise that a replaced value is used at the next reinstall, and says it keeps its password (issue #179)",
+    async (_l, m, reinstall, keeps) => {
+      const t = m.apps.secrets;
+      const database = { ...props, database: true };
+      // The note under the field is there before any replacement, only for a database.
+      const open = html(callHooks(AppStackSecrets, database, m, { 0: "ADMIN_PASSWORD" }).out);
+      expect(open).toContain(t.databaseNote);
+      expect(open).toContain(`id="app-secret-database-note"`);
+      expect(t.databaseNote).toMatch(keeps);
+      expect(html(callHooks(AppStackSecrets, props, m, { 0: "ADMIN_PASSWORD" }).out)).not.toContain(t.databaseNote);
+      expect(html(callHooks(AppStackSecrets, { ...props, database: false }, m, { 0: "ADMIN_PASSWORD" }).out)).not.toContain(t.databaseNote);
+      // After a replacement the message names the fact, not the reinstall.
+      const { out, sets } = callHooks(AppStackSecrets, database, m, { 0: "ADMIN_PASSWORD" });
+      (byId(out, "app-secret-value")!.props.ref as { current: unknown }).current = { value: "n3w-V4lue" };
+      keyedSend.mockImplementation(async () => ({ ok: true, data: { data: { key: "ADMIN_PASSWORD", isSet: true, version: 3, setAt: NOW } } }));
+      await submit(out);
+      expect(sets).toContainEqual([4, t.replacedDatabase]);
+      expect(sets).not.toContainEqual([4, t.replaced]);
+      expect(t.replacedDatabase).toMatch(keeps);
+      expect(t.replacedDatabase).not.toMatch(reinstall);
+      // An ordinary application keeps its text, byte for byte.
+      expect(t.replaced).toBe(
+        m === en ? "Value replaced. It will be used at the next reinstall." : "Valore sostituito. Sarà usato alla prossima reinstallazione.",
+      );
+      const plain = callHooks(AppStackSecrets, props, m, { 0: "ADMIN_PASSWORD" });
+      (byId(plain.out, "app-secret-value")!.props.ref as { current: unknown }).current = { value: "n3w-V4lue" };
+      await submit(plain.out);
+      expect(plain.sets).toContainEqual([4, t.replaced]);
+    },
+  );
+
   it("an empty field is a field error and sends nothing", async () => {
     const { out, sets } = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" });
     (byId(out, "app-secret-value")!.props.ref as { current: unknown }).current = { value: "" };

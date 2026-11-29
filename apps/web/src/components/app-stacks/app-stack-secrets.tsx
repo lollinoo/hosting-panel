@@ -26,11 +26,14 @@ export function AppStackSecrets({
   stackId,
   csrfToken,
   secrets,
+  database = false,
 }: {
   orgId: string;
   stackId: string;
   csrfToken: string;
   secrets: AppStackDetailDto["secretParameters"];
+  /** The application is a database (`isDatabase` of its detail): it keeps the password it was created with, whatever is stored here. */
+  database?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.secrets;
@@ -77,7 +80,7 @@ export function AppStackSecrets({
     if ((sent.ok || valueRefused) && inputRef.current) inputRef.current.value = "";
     if (sent.ok) {
       setEditing(null);
-      setNotice(t.replaced);
+      setNotice(database ? t.replacedDatabase : t.replaced);
       router.refresh();
     } else if (sent.reason === "value_too_long" || sent.reason === "value_too_short") setFieldError(appStackSecretRefusalText(m, sent));
     else setError(appStackRefusalText(m, sent.code, sent.reason));
@@ -131,12 +134,17 @@ export function AppStackSecrets({
                   spellCheck={false}
                   maxLength={SetAppStackSecretInputSchema.shape.value.maxLength ?? undefined}
                   readOnly={busy}
-                  aria-describedby="app-secret-value-note"
+                  aria-describedby={database ? "app-secret-value-note app-secret-database-note" : "app-secret-value-note"}
                   aria-invalid={fieldError !== null || undefined}
                 />
                 <p id="app-secret-value-note" className="text-sm text-muted-foreground">
                   {t.writeOnly}
                 </p>
+                {database && (
+                  <p id="app-secret-database-note" className="text-sm text-muted-foreground">
+                    {t.databaseNote}
+                  </p>
+                )}
                 {fieldError && (
                   <p role="alert" className="text-sm text-destructive">
                     {fieldError}
