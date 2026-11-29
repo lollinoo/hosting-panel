@@ -42,7 +42,7 @@ import {
   type BackupRunnerDeps,
   type DockerRequest,
 } from "../src/index.js";
-import { RESTORE_EXIT_INVALID_OBJECT_NAME, writeRestoreNote } from "../src/restore-jobs.js";
+import { RESTORE_EXIT_INVALID_OBJECT_NAME, writeRestoreNote, type RestoreNote } from "../src/restore-jobs.js";
 
 // R124: lets a test fail chosen note writes the way a full disk does.
 const noteWrites = vi.hoisted(() => ({ fail: null as ((note: { stage: string }) => boolean) | null }));
@@ -558,6 +558,16 @@ async function waitUntil(cond: () => boolean): Promise<void> {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error("Condition timed out");
+}
+
+// A restore answers before it has cleaned the site's leftovers (#236): wait for that clean-up to remove the note.
+async function waitForNoteGone(restoresDir: string, jobId: string): Promise<void> {
+  const until = performance.now() + 2_500;
+  while (performance.now() < until) {
+    if ((await readRestoreNote(restoresDir, jobId)) === null) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`The note of ${jobId} was not removed in time`);
 }
 
 function restoreReq(jobId: string, siteId = "site1", serviceInstanceId = "svc_site1"): BackupsIpcRequest {
@@ -1076,6 +1086,7 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       failure: null,
       snapshot: null,
     });
+    await waitForNoteGone(ctxR80.restoresDir, oldX);
     expect(ctxR80.harness.createdSequence).toContain(`hp_bk_${oldX}_rs_finish`);
     expect(ctxR80.harness.createdSequence).not.toContain(`hp_bk_${oldY}_rs_finish`);
     expect(ctxR80.harness.liveVolumes.has(`hp_bk_${oldX}`)).toBe(false);
@@ -1111,6 +1122,7 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       failure: null,
       snapshot: null,
     });
+    await waitUntil(() => errSpy.mock.calls.length > 0);
     expect(errSpy).toHaveBeenCalled();
     ctxLog.harness.assertCp01AndNoLeaks(errSpy.mock.calls.flat().map(String));
   });
@@ -1142,6 +1154,68 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     }
     expect(finishes()).toHaveLength(1);
     expect((await readRestoreNote(ctx.restoresDir, jid))?.stage).toBe("switched");
+  });
+
+  it("answers a succeeded restore before it cleans the site's leftovers and frees the site's lane after (#236)", async () => {
+    const leftoverNote = (jobId: string): RestoreNote => ({
+      v: 1,
+      jobId,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "ended",
+      state: "failed",
+      failure: "undo_incomplete",
+      endedAt: "2026-11-15T01:00:00.000Z",
+    });
+    const succeeded = (jobId: string) => ({ jobId, state: "succeeded", failure: null, snapshot: null });
+    const freeLane = async (ctx: Awaited<ReturnType<typeof setupRestoreRunner>>, jobId: string) => {
+      // The lane is free once a new restore of the site is accepted.
+      for (let i = 0; i < 500; i += 1) {
+        try {
+          await ctx.runner.run(restoreReq(jobId));
+          return;
+        } catch {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      throw new Error("The site's lane was not freed");
+    };
+
+    for (const viaSettle of [false, true]) {
+      const leftover = jobHex(viaSettle ? 346 : 344);
+      const job = jobHex(viaSettle ? 347 : 345);
+      const next = jobHex(viaSettle ? 348 : 349);
+      const ctx = await setupRestoreRunner({
+        harnessOpts: {
+          // Only the leftover's finish hangs: it stands for a clean-up that takes its 30 minutes.
+          stages: { rs_finish: (name) => (name === `hp_bk_${leftover}_rs_finish` ? { waitExitCode: "hang" } : {}) },
+        },
+      });
+      await writeRestoreNote(ctx.restoresDir, leftoverNote(leftover));
+      ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+      if (viaSettle) {
+        await writeRestoreNote(ctx.restoresDir, {
+          v: 1,
+          jobId: job,
+          siteId: "site1",
+          serviceInstanceId: "svc_site1",
+          stage: "switched",
+        });
+        await ctx.runner.run({ action: "settle", jobId: job });
+      } else {
+        await ctx.runner.run(restoreReq(job));
+      }
+      await waitUntil(() => ctx.harness.pendingWaitResolvers.has(`hp_bk_${leftover}_rs_finish`));
+
+      // The restore's own result does not wait for the leftover's clean-up, but the site stays held until it ends.
+      expect(await ctx.runner.run({ action: "status", jobId: job })).toEqual(succeeded(job));
+      await expect(ctx.runner.run(restoreReq(next))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+
+      ctx.harness.resolvePendingWait(`hp_bk_${leftover}_rs_finish`, 0);
+      await freeLane(ctx, next);
+      expect(await waitForSettled(ctx.runner, next)).toEqual(succeeded(next));
+      expect(await readRestoreNote(ctx.restoresDir, leftover)).toBeNull();
+    }
   });
 
   it("enforces E14 step timeouts and kills hung containers at their exact step budget", async () => {

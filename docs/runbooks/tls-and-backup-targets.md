@@ -275,7 +275,7 @@ page alerts (`backup_target_space_low`, `backup_site_without_target`, `backup_pa
 A restore that ends with the problem `outcome_unconfirmed`, or an import that ends `unconfirmed`, means the panel could not
 read how the executor finished it, so it closed the operation without saying it succeeded or failed with a cause. It does so
 after 30 minutes of answers it cannot use (`settle`, `import.finish` or the undo refused or unreadable, or the answer to the
-password job unreadable) or, for a restore the executor still gives as running, after six hours. A busy site, an executor that
+password job unreadable) or, for a restore the executor still gives as running, after eight hours (the executor's own limits for a restore add up to under seven). A busy site, an executor that
 cannot be reached and a call that got no answer are waited out and never close it. The panel sends nothing after the closing, and
 the 30-minute count starts again when `hp-api` restarts (a known limit). The site may be switched or not: look at it first.
 

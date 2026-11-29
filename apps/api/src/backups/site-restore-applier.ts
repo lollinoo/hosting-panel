@@ -222,7 +222,7 @@ export class SiteRestoreApplier {
         ...(createVolume ? { createVolume: true as const } : {}),
       });
 
-      const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes);
+      const statusRes = await this.parent.pollJobStatus(op.id, op.id, startRes, this.parent.restoreDeadlineMs);
       restored = statusRes.state === "succeeded";
 
       await this.#finishRestore(
@@ -400,7 +400,7 @@ export class SiteRestoreApplier {
       reads?.answered(op.id);
       // The executor still gives the job as running: after the deadline nobody knows how it ended, and it is not
       // for the panel to say it failed.
-      return (await this.parent.isPastPollDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
+      return (await this.#pastRestoreDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
     }
 
     // A terminal answer is not `answered` here: when the password job after it cannot be read the count must go on.
@@ -412,9 +412,13 @@ export class SiteRestoreApplier {
     return "settled";
   }
 
-  /** What an operation closed for lasting past the poll deadline records: it was never refused anything. */
+  /** What a restore closed for lasting past its deadline records: it was never refused anything. */
   #pastDeadline(): RecoveryGiveUp {
-    return { minutesWaited: Math.floor(this.parent.pollDeadlineMs / 60_000), failure: "past_deadline" };
+    return { minutesWaited: Math.floor(this.parent.restoreDeadlineMs / 60_000), failure: "past_deadline" };
+  }
+
+  async #pastRestoreDeadline(operationId: string): Promise<boolean> {
+    return this.parent.isPastPollDeadline(operationId, undefined, this.parent.restoreDeadlineMs);
   }
 
   /**
@@ -433,7 +437,7 @@ export class SiteRestoreApplier {
     if (!isAmbiguousError(err) || (await this.#restoreStepStatus(op.id)) === "succeeded") throw err;
     const giveUp = reads?.failed(op.id, err) ?? null;
     if (giveUp !== null) return this.#restoreUnconfirmed(op, giveUp);
-    return (await this.parent.isPastPollDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
+    return (await this.#pastRestoreDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
   }
 
   async #restoreStepStatus(operationId: string): Promise<string | undefined> {

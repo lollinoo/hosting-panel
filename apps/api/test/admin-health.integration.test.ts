@@ -650,7 +650,9 @@ describe("admin health and alerts", () => {
         id, organizationId: PLATFORM_OPS_ORG_ID, kind, status, resourceType: "site" as const, resourceId: siteId, startedAt, updatedAt, leaseExpiresAt,
       });
       await dbClient.db.insert(operations).values([
-        op("op_restore_old", "site.backups.restore", "processing", ago(7 * 3_600_000), ago(7 * 3_600_000), ago(6 * 3_600_000)),
+        op("op_restore_old", "site.backups.restore", "processing", ago(9 * 3_600_000), ago(9 * 3_600_000), ago(8 * 3_600_000)),
+        // 7 hours: past a backup's deadline, inside the restore's own (issue #236).
+        op("op_restore_long", "site.backups.restore", "processing", ago(7 * 3_600_000), ago(7 * 3_600_000), ago(6 * 3_600_000)),
         op("op_restore_new", "site.backups.restore", "processing", ago(60 * MIN), ago(60 * MIN), ago(30 * MIN)),
         op("op_restore_unknown", "site.backups.restore", "unknown", ago(60 * MIN), ago(30 * MIN), null),
         op("op_unknown", "site.deploy", "unknown", ago(60 * MIN), ago(20 * MIN), null),

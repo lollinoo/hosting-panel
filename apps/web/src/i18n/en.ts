@@ -1557,7 +1557,7 @@ export const en: Messages = {
         component_down: "{part}: {state}. {reason}. {fix}",
         site_container_down: "{site}: the site should be running, but its container is \"{observed}\". Check its log on the Logs page, then use Restart on its row under Sites' containers.",
         restore_undo_incomplete: "{site}: a restore failed on {date} and the site was not put back, so the site may not work. A restore of this site that succeeds repairs it: use Restore on the Backups page.",
-        restore_stuck: "{site}: a restore started on {date} is still not finished after 6 hours. Check the executor on the server (systemctl status hp-docker-executor), then use sudo systemctl restart hp-docker-executor: at start it brings the restore to an end, and the panel shows the result within a minute.",
+        restore_stuck: "{site}: a restore started on {date} is still not finished after 8 hours. Check the executor on the server (systemctl status hp-docker-executor), then use sudo systemctl restart hp-docker-executor: at start it brings the restore to an end, and the panel shows the result within a minute.",
         operation_unknown: 'Operation {id} ({what}) has been in an undetermined state since {date}: the panel cannot tell whether it finished. It retries by itself every few seconds; if this stays, check that the executor runs (systemctl status hp-docker-executor), then mark it failed on the server: sudo hp-break-glass unlock --operation-id {id} --reason "<why>".',
         operation_stuck: "Operation {id} ({what}) has not moved since {date}. Check that hp-api runs on the server (systemctl status hp-api), then use sudo systemctl restart hp-api: at start the panel picks it up; if it then shows here as undetermined, follow that alert.",
       },

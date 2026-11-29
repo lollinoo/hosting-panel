@@ -1583,6 +1583,7 @@ export class BackupRunner {
     siteId: string,
     currentJobId: string,
     dbSecret: SecretMounts | null,
+    entry: JobRecord,
   ): Promise<void> {
     const notes = await this.listRestoreNotesSafe({ logErrors: false }).catch(() => []);
     for (const note of notes) {
@@ -1595,6 +1596,9 @@ export class BackupRunner {
       ) {
         continue;
       }
+      // The restore's result is final and each leftover's clean-up takes up to 30 minutes: answer now, so the API's
+      // poll is not spent on it. The site's lane stays held until the clean-up ends (issue #236).
+      if (entry.status.state === "running") this.settleEntry(entry, "succeeded", null, null);
       const cleanupRefs: string[] = [];
       try {
         const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
@@ -1963,7 +1967,7 @@ export class BackupRunner {
         leaveNoteSwitched = true;
       }
       setOutcome("succeeded", null);
-      await this.cleanupSameSiteUndoIncomplete(req.siteId, req.jobId, dbSecret);
+      await this.cleanupSameSiteUndoIncomplete(req.siteId, req.jobId, dbSecret, entry);
     } catch {
       // H10: once the files are switched the site runs the restored content: keep everything, never "nothing changed".
       // Cast: the outcome is set through a closure TypeScript does not follow.
@@ -2092,7 +2096,7 @@ export class BackupRunner {
               }
               finalState = "succeeded";
               finalFailure = null;
-              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret);
+              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
             }
           }
         }

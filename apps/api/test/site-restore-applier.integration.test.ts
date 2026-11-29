@@ -36,7 +36,16 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
-import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import {
+  BACKUP_RESTORE_FETCH_TIMEOUT_MS,
+  BACKUP_RESTORE_FILES_TIMEOUT_MS,
+  BACKUP_RESTORE_FINISH_TIMEOUT_MS,
+  BACKUP_RESTORE_PREPARE_TIMEOUT_MS,
+  BACKUP_RESTORE_SWITCH_TIMEOUT_MS,
+  ExecutorIpcClientError,
+  InMemoryDockerSimulatorAdapter,
+  PULL_TIMEOUT_MS,
+} from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +56,7 @@ import {
   BACKUP_LEASE_MS,
   BACKUP_POLL_GIVE_UP_MS,
   BACKUP_POLL_MS,
+  SITE_RESTORE_POLL_DEADLINE_MS,
   SiteBackupsApplier,
 } from "../src/backups/site-backups-applier.js";
 import {
@@ -1785,8 +1795,24 @@ describe("site restore and download applier (M3b)", () => {
       expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
     });
 
-    it("a restore the executor still gives as running is left alone for six hours, and closed as not confirmed after", async () => {
-      const { opId, backupId } = await inDoubt(5 * HOUR + 50 * MINUTE);
+    it("the restore's deadline is longer than every step of a restore at its executor limit, in whole hours (issue #236)", () => {
+      // Three image pulls (the site's, the database's and the address step's), the two prepare-limit steps, the two
+      // fetches, the gate and the switch, the files and the finish: the executor never waits longer in all.
+      const limits =
+        3 * PULL_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_PREPARE_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_FETCH_TIMEOUT_MS +
+        2 * BACKUP_RESTORE_SWITCH_TIMEOUT_MS +
+        BACKUP_RESTORE_FILES_TIMEOUT_MS +
+        BACKUP_RESTORE_FINISH_TIMEOUT_MS;
+      expect(SITE_RESTORE_POLL_DEADLINE_MS).toBeGreaterThan(limits);
+      expect(SITE_RESTORE_POLL_DEADLINE_MS % HOUR).toBe(0);
+      expect(SITE_RESTORE_POLL_DEADLINE_MS).toBe(8 * HOUR);
+    });
+
+    it("a restore the executor still gives as running is left alone past six hours, and closed as not confirmed after eight (issue #236)", async () => {
+      // 7 h 50 min: past the 6 h of a backup, inside the restore's own deadline (a long restore is not cut short).
+      const { opId, backupId } = await inDoubt(7 * HOUR + 50 * MINUTE);
       const w = worker();
       executorScript.setStatusSequence(opId, [running(opId)]);
       for (let pass = 0; pass < 3; pass += 1) {
@@ -1797,12 +1823,12 @@ describe("site restore and download applier (M3b)", () => {
       expect((await restoreOf(backupId)).status).toBe("running");
       expect(await unconfirmed(opId)).toEqual([]);
 
-      await startedAgo(opId, 6 * HOUR + MINUTE);
+      await startedAgo(opId, SITE_RESTORE_POLL_DEADLINE_MS + MINUTE);
       await w.recoverUnknownOperations();
 
       // Not the download's "timeout": nobody knows that it failed.
       await expectClosed(opId, backupId);
-      expect((await unconfirmed(opId))[0]!.details).toMatchObject({ kind: "site.backups.restore", minutesWaited: 360, failure: "past_deadline" });
+      expect((await unconfirmed(opId))[0]!.details).toMatchObject({ kind: "site.backups.restore", minutesWaited: 480, failure: "past_deadline" });
       expect(callsOf(opId).filter((a) => a !== "settle")).toEqual([]);
       expect(sim.jobs).toEqual([]);
     });
@@ -1838,8 +1864,8 @@ describe("site restore and download applier (M3b)", () => {
         expect(callsOf(opId)).toEqual(["settle", "settle", "settle"]);
       });
 
-      it("no answer at all is a wait: it is closed only by the six hours of the restore", async () => {
-        const { opId, backupId } = await inDoubt(5 * HOUR);
+      it("no answer at all is a wait: it is closed only by the eight hours of the restore", async () => {
+        const { opId, backupId } = await inDoubt(7 * HOUR);
         const w = worker();
         executorScript.setStatusSequence(opId, [succeeded(opId)]);
         sim.onJob = async () => {
@@ -1853,11 +1879,11 @@ describe("site restore and download applier (M3b)", () => {
         expect((await restoreOf(backupId)).status).toBe("running");
         expect(await unconfirmed(opId)).toEqual([]);
 
-        await startedAgo(opId, 6 * HOUR + MINUTE);
+        await startedAgo(opId, SITE_RESTORE_POLL_DEADLINE_MS + MINUTE);
         await w.recoverUnknownOperations();
 
         await expectClosed(opId, backupId);
-        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 360, failure: "past_deadline" });
+        expect((await unconfirmed(opId))[0]!.details).toMatchObject({ minutesWaited: 480, failure: "past_deadline" });
       });
     });
   });

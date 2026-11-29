@@ -56,7 +56,7 @@ import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import { evaluateServiceDrift } from "@hosting-panel/hosting-domain";
 import { z } from "zod";
 import { manualExpiryAlerts } from "../certificates/tls-expiry.js";
-import { BACKUP_POLL_DEADLINE_MS } from "../backups/site-backups-applier.js";
+import { SITE_RESTORE_POLL_DEADLINE_MS } from "../backups/site-backups-applier.js";
 import { ManagedSitesService } from "../sites/managed-sites.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, HOST_AGENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 
@@ -242,7 +242,7 @@ export class AdminHealthService {
       .where(and(
         eq(operations.kind, "site.backups.restore"),
         not(inArray(operations.status, [...OPERATION_TERMINAL_STATUSES])),
-        lte(operations.startedAt, new Date(now.getTime() - BACKUP_POLL_DEADLINE_MS)),
+        lte(operations.startedAt, new Date(now.getTime() - SITE_RESTORE_POLL_DEADLINE_MS)),
       ))
       .orderBy(asc(operations.startedAt))
       .limit(50);

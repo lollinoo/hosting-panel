@@ -57,6 +57,7 @@ import {
   BACKUP_POLL_DEADLINE_MS,
   BACKUP_POLL_GIVE_UP_MS,
   BACKUP_POLL_MS,
+  SITE_RESTORE_POLL_DEADLINE_MS,
   SiteBackupsApplier,
 } from "../src/backups/site-backups-applier.js";
 import {
@@ -1197,8 +1198,10 @@ describe("site backups API and outbox execution", () => {
     expect((await newAudits()).filter((a) => a.action.startsWith("operation.recovered"))).toEqual([]);
   });
 
-  it("R120: recovery fails create and download still running past the deadline with timeout once and closes a restore as not confirmed; younger ones stay pending", async () => {
+  it("R120: recovery fails create and download still running past the deadline with timeout once and closes a restore as not confirmed past its own; younger ones stay pending", async () => {
     const old = new Date(Date.now() - BACKUP_POLL_DEADLINE_MS - 60_000);
+    // A restore has its own, longer deadline (issue #236): one older than a backup's is still waited for.
+    const oldRestore = new Date(Date.now() - SITE_RESTORE_POLL_DEADLINE_MS - 60_000);
     const running: BackupJobStatus = { jobId: "x", state: "running", failure: null, snapshot: null };
     const scripted = sim.backups;
     vi.spyOn(sim, "backups").mockImplementation((async (req: BackupsIpcRequest) =>
@@ -1258,7 +1261,8 @@ describe("site backups API and outbox execution", () => {
 
     const create = await unknownOp("site.backups.create", old);
     const download = await unknownOp("site.backups.download", old);
-    const restore = await unknownOp("site.backups.restore", old);
+    const restore = await unknownOp("site.backups.restore", oldRestore);
+    const longRestore = await unknownOp("site.backups.restore", old);
     const young = await unknownOp("site.backups.create", new Date());
     const youngDownload = await unknownOp("site.backups.download", new Date());
 
@@ -1271,6 +1275,7 @@ describe("site backups API and outbox execution", () => {
     expect(byOp.get(create.opId)).toBe("settled");
     expect(byOp.get(download.opId)).toBe("settled");
     expect(byOp.get(restore.opId)).toBe("unconfirmed");
+    expect(byOp.get(longRestore.opId)).toBe("pending");
     expect(byOp.get(young.opId)).toBe("pending");
 
     expect(await opOf(create.opId)).toMatchObject({ status: "failed" });
@@ -1288,12 +1293,13 @@ describe("site backups API and outbox execution", () => {
     expect((await recoveredAudits(restore.opId)).map((a) => a.action)).toEqual(["operation.recovered.unconfirmed"]);
     expect((await newAudits()).filter((a) => a.action.endsWith("restore.finished"))).toEqual([]);
 
-    for (const y of [young, youngDownload]) {
+    for (const y of [young, youngDownload, longRestore]) {
       expect((await opOf(y.opId)).status).toBe("unknown");
       expect(await recoveredAudits(y.opId)).toEqual([]);
     }
     expect((await rowOf(young.backupId)).status).toBe("running");
     expect((await rowOf(youngDownload.backupId)).archiveStatus).toBe("preparing");
+    expect((await rowOf(longRestore.backupId)).restoreStatus).toBe("running");
     // Nothing but status questions reached the scripted executor (settle is answered by the spy).
     expect(executorScript.calls.every((c) => c.action === "status")).toBe(true);
   });

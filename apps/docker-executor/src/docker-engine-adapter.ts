@@ -1050,7 +1050,8 @@ interface DockerHttpResponse {
   readonly body: Buffer;
 }
 
-const PULL_TIMEOUT_MS = 240_000;
+/** Longest wait for the engine to pull one image: the API sums it into the deadline of a site restore. */
+export const PULL_TIMEOUT_MS = 240_000;
 /** Longest wait for a concurrent removal of the same container to finish. */
 export const REMOVAL_IN_PROGRESS_WAIT_MS = 5_000;
 /** Pause between checks while that removal finishes. */
