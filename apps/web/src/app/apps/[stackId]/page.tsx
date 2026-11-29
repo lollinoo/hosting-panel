@@ -126,7 +126,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       )}
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
-        <AppStackSecrets {...ids} secrets={s.secretParameters} database={s.isDatabase} />
+        {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
+            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
+        <AppStackSecrets {...ids} secrets={s.secretParameters} database={s.isDatabase && s.status !== "draft"} />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} />

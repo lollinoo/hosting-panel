@@ -1359,6 +1359,22 @@ describe("databases", () => {
     expect(await read(DETAIL, fail(500, "INTERNAL_ERROR"))).toEqual({ secrets: false, backups: false });
   });
 
+  it("a database never installed does not tell its customer that a value is only used by a database created again (#179)", async () => {
+    const read = async (detail: unknown) => {
+      answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return {
+        secrets: els(tree).find((e) => e.type === AppStackSecrets)!.props.database,
+        backups: els(tree).find((e) => e.type === AppStackBackups)!.props.database,
+      };
+    };
+    // The first install uses the value: the hint would be false. What the other sections say stays true of a draft.
+    expect(await read({ ...DETAIL, isDatabase: true, status: "draft", revisionNumber: null, installed: null })).toEqual({ secrets: false, backups: true });
+    // Every database that was installed has the hint, with `installed` null: it is set only after a change that failed halfway.
+    for (const status of ["running", "degraded", "stopped"] as const)
+      expect(await read({ ...DETAIL, isDatabase: true, status, installed: null }), status).toEqual({ secrets: true, backups: true });
+  });
+
   it("the section is named by what the application is, not by whether its links could be read (#108)", async () => {
     const without = { [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: fail(500, "INTERNAL_ERROR") };
     // a database whose connection could not be read still has a «Connection», never «Databases»
