@@ -158,8 +158,9 @@ export function mapSiteFileExecutorError(err: unknown): ControlPlaneError {
     typeof err === "object" && err !== null && "code" in err
       ? (err as { code?: unknown }).code
       : undefined;
+  // An UNAUTHENTICATED here is the executor refusing the API's signature, not the customer's session.
   const code: ErrorCode =
-    typeof rawCode === "string" && ERROR_CODE_SET.has(rawCode)
+    typeof rawCode === "string" && rawCode !== "UNAUTHENTICATED" && ERROR_CODE_SET.has(rawCode)
       ? (rawCode as ErrorCode)
       : "DOCKER_ENGINE_UNAVAILABLE";
 
