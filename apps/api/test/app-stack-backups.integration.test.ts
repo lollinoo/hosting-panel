@@ -32,6 +32,7 @@ import {
   roles,
   setPolicyTargets,
   siteBackups,
+  startNightlyRun,
   transitionOperation,
   users,
 } from "@hosting-panel/database";
@@ -39,6 +40,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retention.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // ADR-0038 through HTTP, on the backend where backups exist: the three routes, the real worker and the executor
@@ -653,7 +655,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
         await scheduler().tick(new Date(midnight(2) + (hour - 1) * 3_600_000));
         expect(await pruneOps(stackId)).toHaveLength(0);
 
-        // Every tick of the night asks (the loop ticks every five seconds), and only one clean-up is queued.
+        // The loop ticks every five seconds all night: the first tick lists the applications, and one clean-up is queued.
         await scheduler().tick(night(2));
         await scheduler().tick(night(2));
         const queued = await pruneOps(stackId);
@@ -751,6 +753,77 @@ describe("application backups HTTP API (ADR-0038)", () => {
         `app-prune:${gained}:${day(night(7))}`,
       ]);
       await settle(gained);
+    });
+
+    it("with no usable destination the applications are listed once a day: a busy one waits for the next night, a restart asks again", async () => {
+      const stackId = await stopped("occupata-di-notte");
+      const asked = await backup(stackId);
+      expect(asked.status, asked.raw).toBe(202);
+      // The backup is queued: its row is open and its operation holds the application.
+      const backupOperationId = asked.body.data.operationId as string;
+      const lose = async (operationId: string) => {
+        await transitionOperation(db(), operationId, "processing");
+        await transitionOperation(db(), operationId, "failed", { errorCode: "INTERNAL_ERROR", errorMessage: "lost" });
+      };
+
+      await withoutDestination(async () => {
+        const scheduler1 = scheduler();
+        await scheduler1.tick(night(10));
+        expect(await pruneOps(stackId)).toHaveLength(0);
+
+        // The application is free, yet the scheduler already listed the applications today: it waits for the next night.
+        await lose(backupOperationId);
+        await scheduler1.tick(night(10));
+        await scheduler1.tick(night(10));
+        expect(await pruneOps(stackId)).toHaveLength(0);
+
+        // A restart lists once more, and the key of the day keeps its request single.
+        const restarted = new BackupSchedulerService(
+          h.app.nestApp.get(DATABASE_CLIENT_TOKEN),
+          h.app.nestApp.get(CONTROL_PLANE_CONFIG_TOKEN),
+          h.app.nestApp.get(OutboxWorkerService),
+        );
+        await restarted.tick(night(10));
+        await restarted.tick(night(10));
+        await scheduler1.tick(night(10));
+        const queued = await pruneOps(stackId);
+        expect(queued.map((op) => op.idempotencyKey)).toEqual([`app-prune:${stackId}:${day(night(10))}`]);
+
+        // The next day's first tick lists again, with the day's own key.
+        await lose(queued[0]!.id);
+        await scheduler1.tick(night(11));
+        expect((await pruneOps(stackId)).map((op) => op.idempotencyKey).sort()).toEqual([
+          `app-prune:${stackId}:${day(night(10))}`,
+          `app-prune:${stackId}:${day(night(11))}`,
+        ]);
+      });
+      await settle(stackId);
+    });
+
+    it("a run that ends after midnight keys its clean-up on its own day, so the next night asks again", async () => {
+      const stackId = await stopped("notte-lunga");
+      await interrupted(stackId);
+      const before = (await getPolicy(db(), "default_site")).scheduleHourUtc!;
+      await db().update(backupPolicies).set({ scheduleHourUtc: 23 }).where(eq(backupPolicies.id, policyId));
+      try {
+        // The run of the day starts at 23:00 and is still open at midnight, as when a backup of a site keeps it so.
+        const start = night(20);
+        expect(await startNightlyRun(db(), day(start), 23, start)).not.toBeNull();
+        await scheduler().tick(new Date(midnight(21) + 600_000));
+        expect((await pruneOps(stackId)).map((op) => op.idempotencyKey)).toEqual([`app-prune:${stackId}:${day(start)}`]);
+        await settle(stackId);
+
+        // The run of the next day ends at 23:00 of that day, and finds its own key free.
+        await interrupted(stackId);
+        await scheduler().tick(night(21));
+        expect((await pruneOps(stackId)).map((op) => op.idempotencyKey).sort()).toEqual([
+          `app-prune:${stackId}:${day(night(20))}`,
+          `app-prune:${stackId}:${day(night(21))}`,
+        ]);
+        await settle(stackId);
+      } finally {
+        await db().update(backupPolicies).set({ scheduleHourUtc: before }).where(eq(backupPolicies.id, policyId));
+      }
     });
   });
 });

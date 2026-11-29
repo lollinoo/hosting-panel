@@ -55,6 +55,8 @@ export class BackupSchedulerService {
   #stopped = false;
   #running: Promise<void> | null = null;
   #inFlightTicks = 0;
+  /** The UTC day on which this scheduler listed the applications with no usable destination; later ticks of the day skip it. */
+  #applicationsListedOn: string | null = null;
 
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
@@ -121,12 +123,15 @@ export class BackupSchedulerService {
 
     this.#inFlightTicks += 1;
     let shouldTriggerOutbox: boolean;
+    let applicationsListed = false;
     try {
       shouldTriggerOutbox = await this.dbClient.db.transaction(async (tx) => {
         // No enabled, non-archived target (S3 or local) → no run for the sites: no run state, no rows, no audit.
         // The applications still get their clean-up, which needs no destination to close the rows left open.
         if (!(await anyUsableTarget(tx))) {
-          return this.#cleanUpApplicationsOnly(tx, now, today, hourUtc);
+          const cleanUp = await this.#cleanUpApplicationsOnly(tx, now, today, hourUtc);
+          applicationsListed = cleanUp.listed;
+          return cleanUp.queued;
         }
         // Lock the default_site policy row (it carries the run state) for the full tick so concurrent ticks never interleave.
         const locked = await lockNightlyRunState(tx);
@@ -221,8 +226,9 @@ export class BackupSchedulerService {
           }
         }
 
-        // A busy application is asked again the next night.
-        const applicationsQueued = await enqueueAppStackPrunes(tx, now, today);
+        // A busy application is asked again the next night. The key is the run's own day, like the audit row's and the
+        // panel copy's, so a run that ends after midnight does not take the key of the night that follows.
+        const applicationsQueued = await enqueueAppStackPrunes(tx, now, runState.lastNightlyRunOn ?? today);
 
         const counts = await countNightlyRunResults(tx, runStartedAt);
         await appendAuditEvent(tx as unknown as HostingPanelDatabase, {
@@ -247,21 +253,37 @@ export class BackupSchedulerService {
     } finally {
       this.#inFlightTicks -= 1;
     }
+    // After the commit: a transaction that rolls back leaves the day unlisted, so the next tick lists again.
+    if (applicationsListed) {
+      this.#applicationsListedOn = today;
+    }
 
     if (shouldTriggerOutbox) {
       this.outboxWorker.triggerAsync();
     }
   }
 
-  /** The night's work on a server with no usable destination: the applications' clean-up from the schedule hour on, and no run state of the sites. */
-  async #cleanUpApplicationsOnly(tx: DatabaseExecutor, now: Date, today: string, hourUtc: number): Promise<boolean> {
+  /**
+   * The night's work on a server with no usable destination: the applications' clean-up from the schedule hour on, and
+   * no run state of the sites. The applications are listed once a UTC day (`listed`; the caller keeps the day once the
+   * transaction has committed), so the tick every few seconds costs one query for the rest of the day.
+   */
+  async #cleanUpApplicationsOnly(
+    tx: DatabaseExecutor,
+    now: Date,
+    today: string,
+    hourUtc: number,
+  ): Promise<{ listed: boolean; queued: boolean }> {
+    if (this.#applicationsListedOn === today) {
+      return { listed: false, queued: false };
+    }
     // The lock of the nightly run, so concurrent ticks never interleave; it is not written.
     const locked = await lockNightlyRunState(tx);
     if (!locked || hourUtc < locked.scheduleHourUtc) {
-      return false;
+      return { listed: false, queued: false };
     }
-    // A busy application is asked again at the next tick.
-    return (await enqueueAppStackPrunes(tx, now, today)) > 0;
+    // A busy application is asked again the next night.
+    return { listed: true, queued: (await enqueueAppStackPrunes(tx, now, today)) > 0 };
   }
 
   /** Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never fails the run. */
