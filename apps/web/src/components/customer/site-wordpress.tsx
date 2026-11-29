@@ -82,6 +82,9 @@ export function wordpressErrorText(
   } else if (uncertain) {
     return t.errors.uncertain;
   }
+  // The import's actions (pick, delete, start) answer this when the server cannot reach the site's files: the text of
+  // the file manager. A reset never gets here for a 503 (it returned above), and its unknown outcome is deliberate.
+  if (status === 503 && code === "DOCKER_ENGINE_UNAVAILABLE") return m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE;
   if (status >= 500) return errorMessage(m, "INTERNAL_ERROR");
   return code ? errorMessage(m, code) : m.errors.generic;
 }
