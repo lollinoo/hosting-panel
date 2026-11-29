@@ -380,7 +380,7 @@ export class BackupSettingsService {
     return { outcome, problem };
   }
 
-  /** Lists per-site backup status for all existing sites. */
+  /** Lists per-site backup status for the existing sites of a type that can be backed up. */
   public async listSites(): Promise<AdminSiteBackupStatusDto[]> {
     return listAdminBackupStatus(this.dbClient.db);
   }

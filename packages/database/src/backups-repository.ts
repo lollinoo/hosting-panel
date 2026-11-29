@@ -729,7 +729,7 @@ export async function heavyActionRetryAt(
   return rows.length < limit ? null : new Date(rows[limit - 1]!.submittedAt.getTime() + HEAVY_ACTION_WINDOW_MS);
 }
 
-/** Lists per-site backup status across all active sites for the platform admin overview. */
+/** Lists per-site backup status across the sites of a type that can be backed up, for the platform admin overview. */
 export async function listAdminBackupStatus(
   db: DatabaseExecutor,
 ): Promise<AdminSiteBackupStatusDto[]> {
@@ -820,6 +820,9 @@ export async function listAdminBackupStatus(
     .leftJoin(latestSuccess, eq(sites.id, latestSuccess.siteId))
     .leftJoin(latestRunning, eq(sites.id, latestRunning.siteId))
     .leftJoin(latestRestore, eq(sites.id, latestRestore.siteId))
+    // Same rule as the nightly pick and the applier: a site of no known type cannot be backed up, so it has no row
+    // here and raises no alert that nothing could ever clear.
+    .where(inArray(sites.siteType, [...SITE_TYPE_KEYS]))
     .orderBy(asc(organizations.name), asc(sites.name), asc(sites.id));
 
   return rows.map((row) => {

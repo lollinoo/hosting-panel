@@ -626,6 +626,45 @@ describe("site backups API and outbox execution", () => {
     expect(audits.map((a) => a.action)).toContain("admin.site.backups.create");
   });
 
+  it("refuses a backup of a site of no known type before anything is written: 422 NOT_SUPPORTED, no row, no operation, no charge", async () => {
+    const authzService = app.nestApp.get(AuthzContextService);
+    const service = app.nestApp.get(SiteBackupsService);
+    const requestOf = (token: string) => ({ headers: { authorization: `Bearer ${token}` }, ip: "127.0.0.1" }) as unknown as FastifyRequest;
+    await dbClient.db.update(sites).set({ siteType: null }).where(eq(sites.id, siteA2Id));
+    try {
+      const [siteRow] = await dbClient.db.select().from(sites).where(eq(sites.id, siteA2Id)).limit(1);
+      for (const [token, actionPrefix] of [
+        [adminToken, "admin.site.backups"],
+        [ownerAToken, undefined],
+      ] as const) {
+        const req = requestOf(token);
+        const auth = await authzService.authenticateRequest(req);
+        await expect(
+          service.create(siteRow!, { auth, req, ...(actionPrefix ? { actionPrefix } : {}) }, randomUUID()),
+        ).rejects.toMatchObject({
+          code: "NOT_SUPPORTED",
+          details: [{ field: "siteId", reason: "site_type_not_backed_up" }],
+        });
+      }
+      expect(await dbClient.db.select({ id: siteBackups.id }).from(siteBackups)).toEqual([]);
+      expect(await dbClient.db.select({ id: operations.id }).from(operations)).toEqual([]);
+      expect(await dbClient.db.select({ id: outboxEvents.id }).from(outboxEvents)).toEqual([]);
+      expect(await newAudits()).toEqual([]);
+
+      // The two routes answer first, as for a site that is not managed.
+      const asOwner = await call("POST", backupsUrl(orgAId, siteA2Id), { headers: { "Idempotency-Key": randomUUID() }, body: {} });
+      const asAdmin = await call("POST", `/v1/admin/backups/sites/${siteA2Id}/run`, {
+        token: adminToken,
+        headers: { "Idempotency-Key": randomUUID() },
+        body: {},
+      });
+      expect([asOwner.status, asAdmin.status]).toEqual([404, 404]);
+      expect(await dbClient.db.select({ id: operations.id }).from(operations)).toEqual([]);
+    } finally {
+      await dbClient.db.update(sites).set({ siteType: "wordpress" }).where(eq(sites.id, siteA2Id));
+    }
+  });
+
   it("T4: customer POST 202 queues running backup, outbox completes immediately with 2 steps, and GET lists it cleanly", async () => {
     // Empty HTTP body (no Content-Type and no JSON body) must succeed.
     const postRes = await call("POST", backupsUrl(orgAId, siteA1Id), {

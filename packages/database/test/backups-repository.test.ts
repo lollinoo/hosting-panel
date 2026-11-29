@@ -40,6 +40,7 @@ import {
   settleSiteArchive,
   settleSiteBackup,
   settleSiteRestore,
+  siteBackups,
   sites,
   sql,
   startNightlyRun,
@@ -558,6 +559,45 @@ describe("@hosting-panel/database — 0009 backups repository", () => {
       expect((await findNextNightlySite(db(), runStartedAt))?.id).toBe(unknown);
     } finally {
       await db().delete(sites).where(inArray(sites.id, [untyped, unknown]));
+    }
+  });
+
+  it("leaves a site without a known site type out of the admin status list, with its failed attempt and failed restore", async () => {
+    const make = async (slug: string, siteType: string | null) => {
+      const created = await createSiteTransactional(db(), {
+        organizationId: orgId,
+        hostAllocationId: "alloc_bkp",
+        name: slug,
+        slug,
+        phpVersion: "8.4",
+        siteType: "wordpress",
+      });
+      await db().update(sites).set({ status: "ready", siteType }).where(eq(sites.id, created.site.id));
+      return created.site.id;
+    };
+    const untyped = await make("status-untyped-site", null);
+    const unknown = await make("status-unknown-type-site", "no-such-type");
+    const typed = await make("status-typed-site", "wordpress");
+    const at = new Date("2026-11-18T02:00:00.000Z");
+    const rowIds: string[] = [];
+    try {
+      for (const siteId of [untyped, unknown, typed]) {
+        const failed = await insertSiteBackup(db(), { siteId, kind: "manual", status: "failed", operationId: null, problem: "other", startedAt: at });
+        rowIds.push(failed.id);
+        await db()
+          .update(siteBackups)
+          .set({ restoreStatus: "failed", restoreProblem: "undo_incomplete", restoredAt: at })
+          .where(eq(siteBackups.id, failed.id));
+      }
+      const listed = (await listAdminBackupStatus(db())).map((r) => r.siteId);
+      expect(listed).toContain(typed);
+      expect(listed).not.toContain(untyped);
+      expect(listed).not.toContain(unknown);
+      await db().update(sites).set({ siteType: "wordpress" }).where(eq(sites.id, untyped));
+      expect((await listAdminBackupStatus(db())).map((r) => r.siteId)).toContain(untyped);
+    } finally {
+      await deleteSiteBackups(db(), rowIds);
+      await db().delete(sites).where(inArray(sites.id, [untyped, unknown, typed]));
     }
   });
 

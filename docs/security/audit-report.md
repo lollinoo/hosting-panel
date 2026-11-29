@@ -43,7 +43,7 @@ what the code does.
 | critical | 2 | 2 | 0 | 0 |
 | high | 9 | 9 | 0 | 0 |
 | medium | 24 | 23 | 1 | 0 |
-| low | 82 | 14 | 4 | 64 |
+| low | 82 | 21 | 4 | 57 |
 
 How the rows are counted:
 
@@ -163,7 +163,7 @@ last cycle unless a repair item names them.
 | L3 | the audit table | A user or organisation with audit rows can never be deleted; nothing removes audit rows. | `aud-access` | **open.** R207 §5 names it. Removing audit rows is a retention policy nobody has decided. |
 | L4 | `apps/api/src/controllers/admin-health.controller.ts` | Restarting the shared database from Health is not refused while a restore runs. | `aud-backups` | **open.** |
 | L5 | `apps/api/src/sites/managed-sites.service.ts`, the log read | A log read that timed out showed the executor's own sentence to the customer. | `aud-console` | **repaired** (`orgs.4`). Test: `apps/api/test/managed-sites.integration.test.ts`, "logs keep what the executor said away from the customer on a time-out". |
-| L6 | backups of a site without a known type | The item `backup_failed` lasts for ever for such a site. | `aud-console` | **open.** |
+| L6 | backups of a site without a known type | The item `backup_failed` lasts for ever for such a site. | `aud-console` | **repaired** (#120). `listAdminBackupStatus` in `packages/database/src/backups-repository.ts`, the list the health alerts read, keeps only the sites of a type that can be backed up (`SITE_TYPE_KEYS`, the filter of the nightly pick), so such a site raises no `backup_failed`, `backup_partial` or `restore_undo_incomplete`, and its old failed rows no longer count. Tests: `apps/api/test/admin-health.integration.test.ts`, "raises no backup alert for a site of no known type, which no later backup can clear"; `packages/database/test/backups-repository.test.ts`, "leaves a site without a known site type out of the admin status list, with its failed attempt and failed restore". |
 | L7 | logs to the Logs page | Control and text-direction characters reach the page. | `aud-console` | **open.** |
 | L8 | the import undo | With a deleted plan file the undo says "put back" while the imported files stay. | `aud-data` | **open.** Needs a file deleted by hand on the server. |
 | L9 | phpMyAdmin uploads | The real panel cuts uploads at 300 s, in the web server and in the proxy (the proxy cut at 60 s before #117); the proof turned the web server's limit off. | `aud-data` | **written as a limit**: ADR 0028 limit 31. The proxy now reads a request for up to 300 s on both entry points; a request still being read after that is cut. Test: `apps/docker-executor/test/traefik-routes.test.ts`, "both entry points read a request for up to 300 s and keep the proxy's other time limits". |
@@ -232,7 +232,7 @@ last cycle unless a repair item names them.
 | L72 | the systemd units | No `NoExecPaths` hardening. | `aud-backups`, `aud-host` | **open.** |
 | L73 | `backup-runner.ts` (about line 902) | restic exits 0 with a summary that cannot be read. | `aud-backups` | **open.** |
 | L74 | `backup-runner.ts` (about line 2497), `panel-jobs.ts` (about line 40) | If `_pdrop` fails after an upload that exits 3, the newest panel copy can be incomplete, and `--latest 1` picks it. | `aud-backups` | **open.** |
-| L75 | `backups-repository.ts` (about line 770) | The administrator's list shows a site with no known type; a run on it answers 404. | `aud-backups` | **open.** |
+| L75 | `backups-repository.ts` (about line 770) | The administrator's list shows a site with no known type; a run on it answers 404. | `aud-backups` | **repaired** (#120). The list no longer shows such a site (same change as L6), so the page offers no run for it. The run itself already answered 404 on both routes (`ownerOf` in `apps/api/src/sites/managed-sites.service.ts`, and the type check of the customer route); `SiteBackupsService.create` now also refuses such a site, with `422 NOT_SUPPORTED` and the reason `site_type_not_backed_up`, before it writes a row, starts an operation or counts against the hourly limit. Tests: `apps/api/test/site-type-seams.test.ts`, "the lists leave the row out or show it as they show a generic service's site"; `apps/api/test/site-backups.integration.test.ts`, "refuses a backup of a site of no known type before anything is written: 422 NOT_SUPPORTED, no row, no operation, no charge". |
 | L76 | `site-databases.ts` (about line 400) | A stop between CREATE and GRANT leaves an account without rights until the next sign-on. | `aud-data` | **open.** |
 | L77 | `docker-engine-adapter.ts` (about line 1826) | A recreated `hp_mariadb` is joined to `hp_pma_net` again only at the next sign-on. | `aud-data` | **open.** |
 | L78 | `ipc-schemas.ts` | An executor older than the API is not detected; no version check. | `aud-data` | **open.** |
@@ -241,9 +241,9 @@ last cycle unless a repair item names them.
 | L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** |
 | L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** |
 
-Low rows: 82. Repaired 19 (in the code with a test: L1, L5, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51; in
-the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 59 (L2 to L53
-less the twenty-two others above, and L54 to L82).
+Low rows: 82. Repaired 21 (in the code with a test: L1, L5, L6, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51,
+L75; in the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 57 (L2 to
+L53 less the twenty-three others above, and L54 to L82 less L75).
 
 ## Findings the lead judged not a defect
 
