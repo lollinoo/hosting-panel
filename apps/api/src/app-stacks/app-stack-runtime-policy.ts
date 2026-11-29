@@ -380,6 +380,19 @@ export function appStackRoutesPending(input: {
   return input.appliedAddressesHash !== appStackAddressesHash(input.domains, input.appliedRoutesHash);
 }
 
+/**
+ * Issue #113: addresses are saved and no publication of them is recorded (no routes hash, no fingerprint). That is
+ * not pending (nothing is recorded to differ from), yet the route file cannot be told to hold them: it counts as a
+ * change for the observer, the way a changed address does. The caller has checked that the application runs.
+ */
+export function appStackRoutesUnrecorded(input: {
+  readonly domains: readonly AppStackDomainRow[];
+  readonly appliedRoutesHash: string | null;
+  readonly appliedAddressesHash: string | null;
+}): boolean {
+  return input.appliedRoutesHash === null && input.appliedAddressesHash === null && input.domains.length > 0;
+}
+
 /** The observer's route refresh: a system stack.deploy under the routes key prefix (a customer request carries a user id). */
 export function appStackRoutesRefresh(op: {
   readonly kind: string;
