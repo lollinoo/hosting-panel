@@ -23,12 +23,16 @@ export const AppStackRestoreNoteSchema = z
     stackId: z.string().regex(APP_STACK_ID_PATTERN),
     state: z.enum(["succeeded", "failed"]),
     failure: z.enum(BACKUP_FAILURE_CLASSES).nullable(),
+    wroteNothing: z.literal(true).optional(),
     endedAt: z.string().datetime(),
   })
   .strict()
   .superRefine((note, ctx) => {
     if ((note.state === "succeeded") !== (note.failure === null)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A failure class belongs to a failed job", path: ["failure"] });
+    }
+    if (note.wroteNothing && note.state !== "failed") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Only a failed job wrote nothing", path: ["wroteNothing"] });
     }
   });
 export type AppStackRestoreNote = z.infer<typeof AppStackRestoreNoteSchema>;
@@ -109,7 +113,13 @@ export async function appStackRestoreNoteStatus(
   try {
     const note = await readAppStackRestoreNote(dir, jobId);
     if (note === null || nowMs - Date.parse(note.endedAt) > ttlMs) return null;
-    return { jobId: note.jobId, state: note.state, failure: note.failure, snapshot: null };
+    return {
+      jobId: note.jobId,
+      state: note.state,
+      failure: note.failure,
+      snapshot: null,
+      ...(note.wroteNothing ? { wroteNothing: true as const } : {}),
+    };
   } catch {
     return null;
   }

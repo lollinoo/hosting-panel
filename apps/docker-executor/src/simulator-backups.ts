@@ -39,6 +39,8 @@ interface SimBackupJob {
   readonly createsVolumeFor: string | null;
   readonly snapshotIdsToForget: readonly string[];
   readonly plannedFailure: BackupFailureClass | null;
+  /** The planned failure of a write-back happens before any volume is touched (the real job's mark). */
+  readonly plannedWroteNothing: boolean;
   state: "running" | "succeeded" | "failed";
   failure: BackupFailureClass | null;
   snapshot: SimJobSnapshot | null;
@@ -56,6 +58,7 @@ function cloneJobStatus(job: SimBackupJob): BackupJobStatus {
   if (job.archive) {
     status.archive = { ...job.archive };
   }
+  if (job.state === "failed" && job.plannedWroteNothing) status.wroteNothing = true;
   return status;
 }
 
@@ -165,7 +168,7 @@ export class SimulatedBackups {
   private readonly snapshotsByRepo = new Map<string, string[]>();
   private readonly readyArchives = new Map<string, string>();
   private readonly archiveBySite = new Map<string, string>();
-  private readonly pendingFailures: BackupFailureClass[] = [];
+  private readonly pendingFailures: Array<{ readonly problem: BackupFailureClass; readonly wroteNothing: boolean }> = [];
   private readonly siteStates = new Map<string, BackupSiteState>();
   private readonly panelJobs: string[] = [];
   /** Lanes of applications the simulated stack engine holds (see holdAppStackLane). */
@@ -196,10 +199,10 @@ export class SimulatedBackups {
           if ("kind" in req.target) {
             return localTestResult(
               req.target.targetId,
-              () => this.pendingFailures.shift() ?? null,
+              () => this.pendingFailures.shift()?.problem ?? null,
             ) as BackupsResultByAction[R["action"]];
           }
-          const problem = this.pendingFailures.shift() ?? null;
+          const problem = this.pendingFailures.shift()?.problem ?? null;
           return (
             problem !== null ? { outcome: "failed", problem } : { outcome: "ok", problem: null }
           ) as BackupsResultByAction[R["action"]];
@@ -311,9 +314,12 @@ export class SimulatedBackups {
     }
   }
 
-  /** Queues a failure problem for the next test or newly started job. */
-  public failNext(problem: BackupFailureClass): void {
-    this.pendingFailures.push(problem);
+  /**
+   * Queues a failure problem for the next test or newly started job. With `wroteNothing` a write-back of an
+   * application fails the way a real one does before its first volume: the status carries the mark.
+   */
+  public failNext(problem: BackupFailureClass, options: { readonly wroteNothing?: true } = {}): void {
+    this.pendingFailures.push({ problem, wroteNothing: options.wroteNothing === true });
   }
 
   /** Keeps started jobs running across status polls while hold is true. */
@@ -484,7 +490,8 @@ export class SimulatedBackups {
     const targetKey = targetKeyOf(options.target);
     // A dead (unmounted) local target fails every job on it before restic would run; failNext stays queued.
     const dead = "kind" in options.target && options.target.targetId.endsWith(SIM_UNMOUNTED_TARGET_SUFFIX);
-    const queuedFailure = dead ? "local_target_unmounted" : (options.failure ?? this.pendingFailures.shift() ?? null);
+    const pending = dead || options.failure !== undefined ? undefined : this.pendingFailures.shift();
+    const queuedFailure = dead ? "local_target_unmounted" : (options.failure ?? pending?.problem ?? null);
     const missingSnapshot =
       options.requiredSnapshotId !== undefined &&
       !this.hasSnapshot(targetKey, siteId, options.requiredSnapshotId);
@@ -496,6 +503,8 @@ export class SimulatedBackups {
       createsVolumeFor: options.createsVolumeFor ?? null,
       snapshotIdsToForget: options.snapshotIdsToForget ? [...options.snapshotIdsToForget] : [],
       plannedFailure: queuedFailure ?? (missingSnapshot ? "other" : null),
+      // A snapshot the repository does not hold fails inside restic: that proves nothing about the volumes.
+      plannedWroteNothing: action === "stackRestore" && queuedFailure !== null && (dead || pending?.wroteNothing === true),
       state: "running",
       failure: null,
       snapshot: null,

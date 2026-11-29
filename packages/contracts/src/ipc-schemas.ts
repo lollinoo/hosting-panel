@@ -1132,6 +1132,8 @@ export const BackupJobStatusSchema = z
       .strict()
       .nullable()
       .optional(),
+    // A failed write-back of an application that provably left every volume as it found it (ADR-0038 K5). Absent says nothing.
+    wroteNothing: z.literal(true).optional(),
   })
   .strict();
 

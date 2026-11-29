@@ -197,8 +197,11 @@ interface AppStackJobOutcome {
   readonly state: "succeeded" | "failed";
   readonly failure: BackupJobStatus["failure"];
   readonly snapshot: BackupJobStatus["snapshot"];
+  /** A write-back that failed with no volume touched (ADR-0038 K5). */
+  readonly wroteNothing?: true;
 }
 const appStackJobFailed = (failure: BackupFailureClass): AppStackJobOutcome => ({ state: "failed", failure, snapshot: null });
+const appStackRestoreUntouched = (failure: BackupFailureClass): AppStackJobOutcome => ({ ...appStackJobFailed(failure), wroteNothing: true });
 const APP_STACK_JOB_DONE: AppStackJobOutcome = { state: "succeeded", failure: null, snapshot: null };
 
 interface AppStackJobContext {
@@ -296,6 +299,7 @@ const cloneJobStatus = (status: BackupJobStatus): BackupJobStatus => {
   if (status.archive) {
     cloned.archive = { ...status.archive };
   }
+  if (status.wroteNothing) cloned.wroteNothing = true;
   return cloned;
 };
 
@@ -2611,6 +2615,7 @@ export class BackupRunner {
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
       // Settle only after cleanup and locks are released so status polls never observe pre-release state.
       this.settleEntry(entry, outcome.state, outcome.failure, outcome.snapshot);
+      if (outcome.wroteNothing) entry.status.wroteNothing = true;
     }
   }
 
@@ -2664,14 +2669,18 @@ export class BackupRunner {
 
   /**
    * Writes the asked volumes back from one snapshot, one container per volume, in the order asked. It stops at the
-   * first volume that fails: the caller leaves the application stopped, since some volumes are already changed.
+   * first volume that fails: the caller leaves the application stopped, since some volumes are already changed. The
+   * failure carries the mark "wrote nothing" only where no volume can have been touched: while the repository is
+   * opened, and for the first volume when the container never existed or restic could not open the repository.
    */
   private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
     const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
-      const opened = await this.openAppStackRepository(req, "restore", ctx);
-      if (!opened.ok) return appStackJobFailed(opened.failure);
+      // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
+      const opened = await this.openAppStackRepository(req, "restore", ctx).catch(() => null);
+      if (opened === null) return appStackRestoreUntouched("other");
+      if (!opened.ok) return appStackRestoreUntouched(opened.failure);
       const { repo } = opened;
-      for (const volumeKey of req.volumeKeys) {
+      for (const [index, volumeKey] of req.volumeKeys.entries()) {
         const outcome = await this.runContainer(
           buildAppStackRestoreContainerPayload({
             jobId: req.jobId,
@@ -2685,9 +2694,15 @@ export class BackupRunner {
           BACKUP_RESTORE_FETCH_TIMEOUT_MS,
           { captureStderr: true },
         );
-        if (outcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        if (outcome.kind === "not_found") {
+          // The engine did not create the container: nothing ran on the first volume.
+          return index === 0 ? appStackRestoreUntouched("tool_unavailable") : appStackJobFailed("tool_unavailable");
+        }
         if (outcome.exitCode !== 0) {
-          return appStackJobFailed(classifyResticExitCode(outcome.exitCode, outcome.stderr, repo.kind) ?? "other");
+          const failure = classifyResticExitCode(outcome.exitCode, outcome.stderr, repo.kind) ?? "other";
+          // Restic exits 12 (wrong password) and 10 (no repository) only while it opens the repository, before it restores.
+          const notOpened = index === 0 && (outcome.exitCode === 12 || outcome.exitCode === 10);
+          return notOpened ? appStackRestoreUntouched(failure) : appStackJobFailed(failure);
         }
       }
       return APP_STACK_JOB_DONE;
@@ -2700,6 +2715,7 @@ export class BackupRunner {
         stackId: req.stackId,
         state: outcome.state,
         failure: outcome.failure,
+        ...(outcome.wroteNothing ? { wroteNothing: true as const } : {}),
         endedAt: new Date(this.nowMs()).toISOString(),
       }),
     );

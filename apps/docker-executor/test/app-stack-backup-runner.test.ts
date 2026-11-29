@@ -157,6 +157,8 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     jobListStatus: 200,
     /** What the kill and the forced delete of a job container answer. */
     jobRemovalStatus: 204,
+    /** What the creation of the job container of that name answers. */
+    createStatus: (_name: string): number => 201,
     volumes: new Map<string, unknown>([
       [volumeName("data"), volumeView("data")],
       [volumeName("db"), volumeView("db")],
@@ -207,6 +209,8 @@ async function setup(opts?: { steps?: (name: string) => StepBehavior }) {
     }
     if (method === "POST" && p === "/containers/create") {
       const name = url.searchParams.get("name") ?? "";
+      const refused = docker.createStatus(name);
+      if (refused !== 201) return json(refused, { message: "no such image" });
       behaviors.set(name, opts?.steps?.(name) ?? {});
       const secrets: Record<string, string> = {};
       const m = /job_bk_[^/]+/.exec(JSON.stringify(body));
@@ -763,6 +767,121 @@ describe("the restore of an application's volumes (ADR-0038 K5)", () => {
   });
 });
 
+describe("the mark of a restore that wrote nothing (ADR-0038 K5)", () => {
+  const apply = OP(2, "-apply");
+
+  async function ended(env: Env, extra: Partial<RestoreRequest> = {}) {
+    await env.runner.run(restoreReq(apply, extra));
+    return settled(env.runner, apply);
+  }
+
+  it("is set when the repository could not be opened, before any container", async () => {
+    const noKey = await setup({ steps: upStep });
+    await copied(noKey, 2);
+    await unlink(noKey.backupKeyFile);
+    await expect(ended(noKey)).resolves.toEqual({ jobId: apply, state: "failed", failure: "key_file_missing", snapshot: null, wroteNothing: true });
+    expect(noKey.created).toEqual([]);
+
+    // The safety copy went to the other destination: this one holds no repository of the application.
+    const noRepo = await setup({ steps: upStep });
+    await copied(noRepo, 2, { target: S3_TARGET });
+    await expect(ended(noRepo)).resolves.toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null, wroteNothing: true });
+    expect(noRepo.created).toEqual([]);
+
+    const silent = await setup({ steps: upStep });
+    await copied(silent, 2, { target: S3_TARGET });
+    silent.fetchSpy.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    await expect(ended(silent, { target: S3_TARGET })).resolves.toMatchObject({ state: "failed", wroteNothing: true });
+    expect(silent.created).toEqual([]);
+  });
+
+  it.each([
+    [12, "wrong_key"],
+    [10, "other"],
+  ])("is set when restic exits %i on the first volume: it could not open the repository", async (exitCode, failure) => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode } : upStep(name)) });
+    await copied(env, 2);
+    await expect(ended(env)).resolves.toEqual({ jobId: apply, state: "failed", failure, snapshot: null, wroteNothing: true });
+    expect(env.createdNames()).toEqual([`hp_bk_${apply}_rs_data`]);
+  });
+
+  it("is set when the engine has no such image for the first volume's container", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 404;
+    await expect(ended(env)).resolves.toEqual({ jobId: apply, state: "failed", failure: "tool_unavailable", snapshot: null, wroteNothing: true });
+  });
+
+  it.each<[string, StepBehavior]>([
+    ["exits 1", { exitCode: 1, stderr: "Fatal: boom" }],
+    ["exits 3", { exitCode: 3 }],
+    ["exits 11", { exitCode: 11 }],
+    ["runs out of time", { exitCode: 124 }],
+  ])("is not set when the first volume %s: restic may have written", async (_label, behavior) => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? behavior : upStep(name)) });
+    await copied(env, 2);
+    const status = await ended(env);
+    expect(status).toMatchObject({ state: "failed" });
+    expect(status).not.toHaveProperty("wroteNothing");
+  });
+
+  it("is not set when a later volume fails, whatever the code: the first one is already written", async () => {
+    const env = await setup({ steps: (name) => (name.endsWith("_rs_db") ? { exitCode: 12 } : upStep(name)) });
+    await copied(env, 2);
+    const status = await ended(env);
+    expect(status).toMatchObject({ state: "failed", failure: "wrong_key" });
+    expect(status).not.toHaveProperty("wroteNothing");
+
+    const second = await setup({ steps: upStep });
+    await copied(second, 2);
+    second.docker.createStatus = (name) => (name.endsWith("_rs_db") ? 404 : 201);
+    const refused = await ended(second);
+    expect(refused).toMatchObject({ state: "failed", failure: "tool_unavailable" });
+    expect(refused).not.toHaveProperty("wroteNothing");
+  });
+
+  it("is not set when the engine fails to create the first container: whether it ran is not known", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    env.docker.createStatus = () => 500;
+    const status = await ended(env);
+    expect(status).toEqual({ jobId: apply, state: "failed", failure: "other", snapshot: null });
+  });
+
+  it("is never set for a restore that succeeded, a copy or a removal", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    await expect(ended(env)).resolves.not.toHaveProperty("wroteNothing");
+    const dead = { kind: "local", targetId: `bkt_${"cd".repeat(16)}` } as const;
+    await env.runner.run(copyReq(OP(3), { target: dead }));
+    await expect(settled(env.runner, OP(3))).resolves.toMatchObject({ state: "failed", failure: "local_target_unmounted" });
+    await expect(settled(env.runner, OP(3))).resolves.not.toHaveProperty("wroteNothing");
+    await env.runner.run(forgetReq(OP(4, "-forget"), { target: dead }));
+    await expect(settled(env.runner, OP(4, "-forget"))).resolves.not.toHaveProperty("wroteNothing");
+  });
+
+  it("is kept in the note, so a restart does not lose it, and a note of a later failure has none", async () => {
+    const notes = (env: Env): string => path.join(env.tmp, "backup-work", "app-restores", `${apply}.json`);
+    const marked = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode: 12 } : upStep(name)) });
+    await copied(marked, 2);
+    await ended(marked);
+    expect(JSON.parse(await readFile(notes(marked), "utf8"))).toMatchObject({ state: "failed", wroteNothing: true });
+    await expect(marked.newRunner().run({ action: "status", jobId: apply })).resolves.toEqual({
+      jobId: apply,
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
+
+    const later = await setup({ steps: (name) => (name.endsWith("_rs_db") ? { exitCode: 12 } : upStep(name)) });
+    await copied(later, 2);
+    await ended(later);
+    expect(JSON.parse(await readFile(notes(later), "utf8"))).not.toHaveProperty("wroteNothing");
+    await expect(later.newRunner().run({ action: "status", jobId: apply })).resolves.not.toHaveProperty("wroteNothing");
+  });
+});
+
 describe("the safety copy a write-back needs (HARNESS.md, ADR-0038 K5)", () => {
   async function expectNoWriteBack(runner: BackupRunner, env: Env, req: RestoreRequest): Promise<void> {
     await expect(runner.run(req)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
@@ -854,7 +973,14 @@ describe("the end of a restore job survives a restart of the executor (ADR-0038 
   it("answers the failure class of a restore that failed", async () => {
     const env = await setup({ steps: (name) => (name.endsWith("_rs_data") ? { exitCode: 12 } : upStep(name)) });
     await restored(env);
-    await expect(status(env.newRunner())).resolves.toEqual({ jobId: OP(2, "-apply"), state: "failed", failure: "wrong_key", snapshot: null });
+    // Exit 12 on the first volume: restic could not open the repository, so nothing was written (the mark).
+    await expect(status(env.newRunner())).resolves.toEqual({
+      jobId: OP(2, "-apply"),
+      state: "failed",
+      failure: "wrong_key",
+      snapshot: null,
+      wroteNothing: true,
+    });
   });
 
   it("keeps the job, the application and the end of it, and nothing of the data or the destination", async () => {
@@ -905,6 +1031,7 @@ describe("the end of a restore job survives a restart of the executor (ADR-0038 
     ["is not JSON", (_note, file) => writeFile(file, "{ not json")],
     ["names another job", (note, file) => writeFile(file, JSON.stringify({ ...note, jobId: OP(3, "-apply") }))],
     ["says succeeded with a failure class", (note, file) => writeFile(file, JSON.stringify({ ...note, failure: "other" }))],
+    ["says succeeded with the mark of a write-back that wrote nothing", (note, file) => writeFile(file, JSON.stringify({ ...note, wroteNothing: true }))],
     ["holds a field that is not its own", (note, file) => writeFile(file, JSON.stringify({ ...note, snapshotId: SNAPSHOT_ID }))],
     [
       "is a link to a good note",

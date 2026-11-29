@@ -488,6 +488,16 @@ describe("backups IPC schemas and constants", () => {
       BACKUPS_RESULT_SCHEMAS.discardArchive.safeParse({ discarded: false, extra: 1 }).success,
     ).toBe(false);
   });
+
+  it("carries the mark of a write-back that wrote nothing, only as true (ADR-0038 K5)", () => {
+    const failed = { jobId: `${VALID_JOB_ID}-apply`, state: "failed", failure: "wrong_key", snapshot: null };
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: true }).success).toBe(true);
+    expect(BACKUPS_RESULT_SCHEMAS.status.safeParse({ ...failed, wroteNothing: true }).success).toBe(true);
+    expect(BackupJobStatusSchema.safeParse(failed).success).toBe(true);
+    // The mark says "nothing was written" or it says nothing: a false is never a statement.
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: false }).success).toBe(false);
+    expect(BackupJobStatusSchema.safeParse({ ...failed, wroteNothing: "true" }).success).toBe(false);
+  });
 });
 
 describe("backups public contracts (R55, R56)", () => {

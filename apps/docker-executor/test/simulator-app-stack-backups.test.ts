@@ -164,6 +164,44 @@ describe("simulated jobs of application backups", () => {
     expect(sim.appStackSnapshots(STACK, DEAD_LOCAL)).toEqual([]);
   });
 
+  it("marks a write-back that wrote nothing: when the test says so and on an unmounted local destination, never a copy or a missing snapshot", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(2));
+    await copied(sim, OP(3));
+    await copied(sim, OP(4));
+    await copied(sim, OP(5));
+
+    sim.failNext("wrong_key", { wroteNothing: true });
+    await sim.handle(restoreReq(OP(2, "-apply"), snapshotId));
+    const marked = await status(sim, OP(2, "-apply"));
+    expect(marked).toEqual({ jobId: OP(2, "-apply"), state: "failed", failure: "wrong_key", snapshot: null, wroteNothing: true });
+    expect(() => BACKUPS_RESULT_SCHEMAS.status.parse(marked)).not.toThrow();
+
+    // Only what the test queued with the mark has it: the same class without it is a failure that may have written.
+    sim.failNext("wrong_key");
+    await sim.handle(restoreReq(OP(3, "-apply"), snapshotId));
+    await expect(status(sim, OP(3, "-apply"))).resolves.not.toHaveProperty("wroteNothing");
+
+    // The destination is checked before restic runs, as the real runner does before its first container.
+    await sim.handle(restoreReq(OP(4, "-apply"), snapshotId, { target: DEAD_LOCAL }));
+    await expect(status(sim, OP(4, "-apply"))).resolves.toMatchObject({ state: "failed", failure: "local_target_unmounted", wroteNothing: true });
+
+    // A snapshot the repository does not hold fails inside restic, after it opened the repository: not proof of anything.
+    await sim.handle(restoreReq(OP(5, "-apply"), "f".repeat(64)));
+    const missing = await status(sim, OP(5, "-apply"));
+    expect(missing).toMatchObject({ state: "failed", failure: "other" });
+    expect(missing).not.toHaveProperty("wroteNothing");
+
+    // The mark belongs to a write-back: a copy or a removal queued with it never carries it.
+    sim.failNext("no_space", { wroteNothing: true });
+    await sim.handle(copyReq(OP(6)));
+    const copy = await status(sim, OP(6));
+    expect(copy).toMatchObject({ state: "failed", failure: "no_space" });
+    expect(copy).not.toHaveProperty("wroteNothing");
+    await sim.handle(copyReq(OP(7), { target: DEAD_LOCAL }));
+    await expect(status(sim, OP(7))).resolves.not.toHaveProperty("wroteNothing");
+  });
+
   it("runs one job at a time for an application and answers a request sent twice with the same job", async () => {
     const sim = new SimulatedBackups();
     sim.holdJobs();
