@@ -191,7 +191,7 @@ last cycle unless a repair item names them.
 | L31 | ADR 0028 limit 16 | It said 120 s; the code gives up after 60 s. | `aud-host` | **repaired** in the documents phase (ADR 0028 limit 16). |
 | L32 | the release archive | It ships source maps and the build machine's absolute path. | `aud-host` | **open.** |
 | L33 | the release archive, the host agent | The demo seed and the agent simulator ship; the agent does not refuse the simulator in production. | `aud-host` | **open.** |
-| L34 | `infra/linux/install.sh`, `infra/linux/bootstrap-dedicated.sh` | `apt-get` does not wait for the package-manager lock. | `aud-host` | **open.** |
+| L34 | `infra/linux/install.sh`, `infra/linux/bootstrap-dedicated.sh` | `apt-get` does not wait for the package-manager lock. | `aud-host` | **repaired** (#118). Every `apt-get update`, `install` and `remove` of the two scripts goes through `apt_get` in `infra/linux/lib/os.sh`, which passes `-o DPkg::Lock::Timeout=300`. That option does not cover the lock of the package lists, so an `update` that fails with that lock's own message ("Could not get lock" or "Unable to lock directory") is tried again every 5 s until 300 s have passed in all; any other failure of it ends at once, and the exit code is apt's. `add_apt_repo` says the update failed when it did, and keeps "no package" for an update that worked. Tests with a fake `apt-get` first on `PATH`, in `infra/linux/os-lib.test.ts`: "waits for the dpkg lock on every call and tries an update again while the package lists are busy", "does not try an update again for a failure that is not the lock, and returns apt's exit code", "gives up when the package lists stay busy for five minutes, and says so", "gives install and remove the lock wait, one try, apt's output untouched and apt's exit code", "go through apt_get: neither script holds a bare apt-get update, install or remove", and the three cases of `add_apt_repo`. Not done: a run on a fresh server with `unattended-upgrades` holding the lock. `hp-os-refresh.service` is not part of this row (#224). |
 | L35 | the installer tests | They check only part of the OS package list. | `aud-host` | **open.** |
 | L36 | `infra/linux/bootstrap-dedicated.sh` | After an update from the Updates page, the "base firewall rules changed" line goes only to the journal, and no test checks it. | `aud-host` | **written as a limit**: ADR 0028 limit 27. No test was added. |
 | L37 | PostgreSQL | `listen_addresses` is never set; no test checks that it listens only locally. | `aud-host` | **open.** |
@@ -241,9 +241,9 @@ last cycle unless a repair item names them.
 | L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** |
 | L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** |
 
-Low rows: 82. Repaired 17 (in the code with a test: L1, L5, L18, L30, L41, L43, L45, L46, L49, L51; in the
-documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 61 (L2 to L53 less
-the twenty others above, and L54 to L82).
+Low rows: 82. Repaired 18 (in the code with a test: L1, L5, L18, L30, L34, L41, L43, L45, L46, L49, L51; in the
+documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 60 (L2 to L53 less
+the twenty-one others above, and L54 to L82).
 
 ## Findings the lead judged not a defect
 
@@ -491,7 +491,7 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 | 5 CP-01 (certificate work and a restart of the executor never recreate the proxy) | `accept-tls-manual.mjs`, `accept-tls-adapter.mjs` (rotation under load, `executor-restart-recovers`, `upgrade-recreates-once`) | holds on a throw-away proxy; a live proxy on the test host was never touched. An update that changes the proxy's own start configuration recreates it once: the one that brings the 300 s read limit (#117) does, once, and again if that update rolls back; `upgrade-recreates-once` asserts a new container, `acme.json` byte-identical, the same bind mounts, a certificate of the dynamic directory served with the same fingerprint, and a second start keeping the new container. Reboot not run (owner) |
 | 6 Irreversible restore | `backup-retention-recovery.qa.test.ts`, `backups-restore-qa.integration.test.ts`, `restore-panel.test.ts` | holds in tests; no real new-host restore (owner) |
 | 7 SNI capture and ACME eviction | `tls-tenancy.qa.test.ts`, `manual-tls-adversarial.test.ts`, AM steps `capture-refused`, `tls05-*` | holds |
-| 8 Downgrade gate | `update.test.ts`, `features-gate.test.ts`, `rollback-compat.test.ts` | holds; one documented limit (S4-L4) |
+| 8 Downgrade gate | `update.test.ts`, `features-gate.test.ts`, `rollback-compat.test.ts` | holds; the gap that S4-L4 named (an archived destination that still holds copies) is repaired (#223) |
 
 ### High findings
 
@@ -529,8 +529,8 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 | S4-L1 | Malformed JSON on an admin route gets 400 before the administrator check (`create-app.ts`, the JSON parser). It is app-wide and older than HCP-SPEC-004. Nothing leaks | repaired (#17), on every route: the parser keeps the error, and the route raises it at its first allowed permission check or when it reads the body (`apps/api/src/common/deferred-body-error.ts`). So the caller gets the route's own 401, 403 (with its denied row) or 404 first, and 400 only once authorised; no route acts on a malformed body. Tests: the former `it.fails` in `backup-targets-tenancy.qa.test.ts`, and the walk of every route with a body, for five callers, in `admin-route-guard.integration.test.ts` |
 | S4-L2 | The customer `GET backup-policy`, when destinations are inherited, returns the ids of default-policy targets that are not offered to customers. Only the bare id leaks | repaired (`ffix-api-lows`): the inherited customer policy now returns only target ids that the customer is offered. Test: `apps/api/test/backup-policies.integration.test.ts` |
 | S4-L3 | Initialise does not check that the expected disk is mounted, so with an external disk unmounted the folder is made on the system disk (spec 6.5.6). The alert `backup_target_space_low` uses only the last admin test, so it can go stale | written as a limit (`review-final-backup`; ADR-0032 section 4): the marker is the only check, so the administrator must mount the disk before Initialise; the space alert follows the last admin test, and a target that is not tested again keeps its old value |
-| S4-L4 | The downgrade gate ignores an archived non-legacy destination that still holds copies. A disabled required destination is dropped at enqueue (a plain `succeeded`, no `partial`) | written as a limit (`.agents/brain/decisions.md` for the gate; ADR-0032 section 5 for the disabled destination) |
-| S4-L5 | Copies of the panel backup are not cascaded when an older release moves the legacy location after a forced downgrade | open, low: ADR-0032 limit 10 says a forced downgrade hides the local copies from the old release, but not this carry-over for panel copies |
+| S4-L4 | The downgrade gate ignored an archived non-legacy destination that still holds copies. A disabled required destination is dropped at enqueue (a plain `succeeded`, no `partial`) | the gate is repaired (#223): the `backup-targets` check also counts an archived destination that holds a site, panel or application copy with status `succeeded`. Test: `infra/linux/features-gate.test.ts` (the query run on the real schema). The disabled destination stays written as a limit (ADR-0032 section 5) |
+| S4-L5 | Copies of the panel backup are not cascaded when an older release moves the legacy location after a downgrade | written as a limit (#104; ADR-0032 limit 10 and the downgrade step of `docs/runbooks/tls-and-backup-targets.md`): the older release never reads those rows and no backup data is lost; after upgrading again, until the next night's panel backup, the page and the `panel_backup_failed` alert show the outcome recorded before the downgrade and can hide a failure the older release recorded. The test that pins the rows as they are: `packages/database/test/rollback-compat.test.ts`, "a succeeded panel copy on the legacy target is left as it was when the previous release moves the path" |
 | S4-L6 | PGlite runs one transaction at a time, so the `FOR UPDATE` locks are proved by outcome, not by contention | open, low: no test shows the locks under real contention; the outcomes are tested |
 | S4-L7 | `application/xml` and form bodies answered 500; the import cap of ten per hour reset on delete; the other lows of the reviews (store hardening, torn reads, texts) | repaired in the fix-up rounds (`c2-fixup1`, `c2-fixup2b`, `c3-fixup1`, `c3-fixup2`) |
 | S4-L8 | Pending addresses of a site that is still deploying are not protected from a wildcard (`tls-assignment.ts`). A wildcard assigned in that window covers them once routed, and every later publish is refused with `captures_host` | written as a limit (`review-final-tls`; ADR-0031 section 4). Same organisation only |
@@ -543,7 +543,7 @@ fail before a repair. The plan of the adversarial QA (arch-infra-qa §4.4) was c
 |---|---|---|---|---|
 | high | 3 | 3 | 0 | 0 |
 | medium | 16 | 16 | 0 | 0 |
-| low (listed above) | 10 | 4 (S4-L1, S4-L2, S4-L7, S4-L10) | 4 (S4-L3, S4-L4, S4-L8, S4-L9) | 2 (S4-L5, S4-L6) |
+| low (listed above) | 10 | 4 (S4-L1, S4-L2, S4-L7, S4-L10) | 5 (S4-L3, S4-L4, S4-L5, S4-L8, S4-L9) | 1 (S4-L6) |
 
 The lows of the reviews that the fix-up rounds repaired in a group are counted once, in S4-L7.
 
