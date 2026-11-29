@@ -962,6 +962,14 @@ const BackupStackVolumeKeysSchema = z
   .max(APP_TEMPLATE_LIMITS.volumes)
   .refine((keys) => new Set(keys).size === keys.length, { message: "Each volume once." });
 
+/** A copy of an application the executor may restore from: a snapshot and the destination that holds it. */
+const AppStackRestoreSourceSchema = z
+  .object({
+    snapshotId: BackupSnapshotIdSchema,
+    target: BackupDispatchTargetSchema,
+  })
+  .strict();
+
 export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
   z
     .object({
@@ -1087,6 +1095,9 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       volumeKeys: BackupStackVolumeKeysSchema,
       target: BackupDispatchTargetSchema,
       snapshotId: BackupSnapshotIdSchema,
+      // The next copy of the same backup, on another destination. The same job tries it, once, only when the first
+      // could not be opened and nothing was written (ADR-0038 K5).
+      fallback: AppStackRestoreSourceSchema.optional(),
     })
     .strict(),
   z
