@@ -26,6 +26,7 @@ import type {
   AppStackVolumeRow,
   AppStackWriteResult,
 } from "@hosting-panel/database";
+import { keptCustomerSecrets } from "./app-stack-compile.js";
 import { appStackDisplayStatus, appStackRoutesPending, shownComponentHealth } from "./app-stack-runtime-policy.js";
 
 const iso = (at: Date | null): string | null => at?.toISOString() ?? null;
@@ -86,6 +87,8 @@ export function appStackDetailDto(input: {
   installed: { revisionNumber: number; templateVersionNumber: number } | null;
   platformWork: AppStackPlatformWork | null;
   upgrade: { templateVersionId: string; versionNumber: number } | null;
+  /** The display spec of the version `upgrade` offers; the private values the application keeps for it are listed (issue #193). */
+  upgradeSpec?: AppTemplateSpec | null;
   rollback: { revisionId: string; revisionNumber: number; templateVersionNumber: number } | null;
   now: Date;
 }): AppStackDetailDto {
@@ -107,6 +110,7 @@ export function appStackDetailDto(input: {
         memoryBytes: spec.services.reduce((sum, s) => sum + BigInt(s.limits.memoryBytes), BigInt(0)).toString(),
       };
   const publicParameters = new Map(spec.parameters.filter((p) => p.type !== "secret").map((p) => [p.key, p.label]));
+  const offeredNumber = input.upgrade?.versionNumber;
   const latestSecrets = new Map<string, AppStackSecretMetadata>();
   for (const meta of input.secrets) {
     if ((latestSecrets.get(meta.parameterKey)?.version ?? 0) < meta.version) latestSecrets.set(meta.parameterKey, meta);
@@ -138,20 +142,41 @@ export function appStackDetailDto(input: {
       })
       .sort((a, b) => byText(a.key, b.key)),
     // A secret the platform generated and the customer may not replace (ADR-0036) is not listed.
-    secretParameters: spec.parameters.flatMap((p) => {
-      if (p.type !== "secret" || !p.customer) return [];
-      const meta = latestSecrets.get(p.key);
-      return [
-        {
-          key: p.key,
-          label: p.label,
-          required: p.required,
-          isSet: meta !== undefined,
-          version: meta?.version ?? null,
-          setAt: iso(meta?.rotatedAt ?? null),
-        },
-      ];
-    }),
+    secretParameters: [
+      ...spec.parameters.flatMap((p) => {
+        if (p.type !== "secret" || !p.customer) return [];
+        const meta = latestSecrets.get(p.key);
+        return [
+          {
+            key: p.key,
+            label: p.label,
+            required: p.required,
+            isSet: meta !== undefined,
+            version: meta?.version ?? null,
+            setAt: iso(meta?.rotatedAt ?? null),
+          },
+        ];
+      }),
+      // A value kept for the offered update, which the installed version does not have: written like any other, used by the update.
+      ...(offeredNumber !== undefined && input.upgradeSpec
+        ? keptCustomerSecrets(spec, input.upgradeSpec, new Set(latestSecrets.keys())).flatMap((p) => {
+            const meta = latestSecrets.get(p.key);
+            return meta === undefined
+              ? []
+              : [
+                  {
+                    key: p.key,
+                    label: p.label,
+                    required: p.required,
+                    isSet: true,
+                    version: meta.version,
+                    setAt: iso(meta.rotatedAt),
+                    forUpgradeVersion: offeredNumber,
+                  },
+                ];
+          })
+        : []),
+    ],
     // A volume that was never created is not listed: its row is `pending` and the revision that runs does not have it (an
     // upgrade that was taken back asked for it; the row stays for a later attempt, ADR-0035).
     volumes: input.volumes

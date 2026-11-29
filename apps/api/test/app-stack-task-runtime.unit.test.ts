@@ -305,6 +305,13 @@ describe("AppStackTaskRuntime (ADR-0042)", () => {
     }
     expect(await opsOf()).toBe(before);
 
+    // The list says so too, ahead of the status: a button that could only be refused is not offered (issue #156).
+    for (const [port, cfg] of [[new Phase1DisabledDockerExecutor(), config], [executor().port, disabled]] as const) {
+      const service = new AppStackTasksService(h.dbClient, validation, port, cfg);
+      expect((await service.list(await stack(), true)).run).toEqual({ allowed: false, reason: "unavailable" });
+      expect((await service.list(await stack(), false)).run).toEqual({ allowed: false, reason: "forbidden" });
+    }
+
     // The scheduler queues no operation that could only fail: the time stays owed and is written as missed after its window.
     // Its own time: the test above queued a run at 03:00 of the 23rd, and a time that has a run is never written as missed.
     const changedAt = new Date("2026-11-23T12:00:00.000Z");

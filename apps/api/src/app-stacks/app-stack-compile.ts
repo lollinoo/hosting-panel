@@ -36,6 +36,21 @@ export function carryOverParameters(spec: AppTemplateSpec, stored: readonly AppT
   return stored.filter((entry) => keys.has(entry.key));
 }
 
+/**
+ * The private values the customer may replace before an update though the installed version does not have them: the
+ * application keeps a value of the key (an upgrade taken back before create leaves it, issue #193), the version offered
+ * as the update has the key as a secret the customer writes, and the installed version declares no parameter of that
+ * key, so a key the platform generates there is never one. In the order of the offered version.
+ */
+export function keptCustomerSecrets(
+  installed: AppTemplateSpec,
+  offered: AppTemplateSpec,
+  stored: ReadonlySet<string>,
+): Extract<AppTemplateSpec["parameters"][number], { type: "secret" }>[] {
+  const declared = new Set(installed.parameters.map((p) => p.key));
+  return offered.parameters.flatMap((p) => (p.type === "secret" && p.customer && stored.has(p.key) && !declared.has(p.key) ? [p] : []));
+}
+
 /** Latest version per parameter key. */
 export function secretVersionsOf(meta: readonly AppStackSecretMetadata[]): Map<string, number> {
   const versions = new Map<string, number>();

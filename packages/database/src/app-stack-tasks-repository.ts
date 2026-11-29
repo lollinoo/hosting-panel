@@ -6,14 +6,13 @@
 // printed lives only in its row.
 
 import {
-  APP_STACK_BUSY_STATUSES,
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   APP_STACK_TASK_LIMITS,
-  APP_STACK_TASK_RUNNABLE_STATUSES,
   APP_STACK_TASK_STEPS,
   appStackLockKey,
   appStackTaskQueueKey,
+  appStackTaskRunRefusal,
   boundAppStackTaskOutput,
   type AppStackStatus,
   type AppStackTaskRunFinalStatus,
@@ -132,6 +131,37 @@ export async function enqueueAppStackTaskRunTransactional(
   }
 }
 
+/**
+ * Whether an operation queued or running holds the application (`stack:<id>`) or its lane of tasks (`stack:<id>:task`):
+ * another run of it waiting or running, or any other action. What refuses a run as `busy` before its status is read.
+ */
+export async function appStackHeldForTaskRun(db: DatabaseExecutor, stackId: string): Promise<boolean> {
+  const [active] = await db
+    .select({ id: operations.id })
+    .from(operations)
+    .where(
+      and(
+        inArray(operations.lockKey, [appStackTaskQueueKey(stackId), appStackLockKey(stackId)]),
+        inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES]),
+      ),
+    )
+    .limit(1);
+  return active !== undefined;
+}
+
+/**
+ * Whether the operation that holds the application's lock (`stack:<id>`) is a run of a task: one takes it only while it
+ * executes. What tells a task from a change when another action of the application is refused (ADR-0037, ADR-0041).
+ */
+export async function taskRunHoldsStack(db: DatabaseExecutor, stackId: string): Promise<boolean> {
+  const [holder] = await db
+    .select({ kind: operations.kind })
+    .from(operations)
+    .where(and(eq(operations.lockKey, appStackLockKey(stackId)), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])))
+    .limit(1);
+  return holder?.kind === APP_STACK_TASK_KIND;
+}
+
 /** A time of a schedule written as a queued run would have left it: served, and the note of an earlier refusal gone. */
 async function serveAppStackTaskSlot(db: DatabaseExecutor, input: SlotScope): Promise<void> {
   await db
@@ -186,22 +216,9 @@ async function enqueueInOneTransaction(db: HostingPanelDatabase, input: EnqueueA
     }
 
     const lockKey = appStackTaskQueueKey(stack.id);
-    // Another run of the application waiting or running, or any other operation of it queued or running.
-    const [active] = await tx
-      .select({ id: operations.id })
-      .from(operations)
-      .where(
-        and(
-          inArray(operations.lockKey, [lockKey, appStackLockKey(stack.id)]),
-          inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES]),
-        ),
-      );
-    if (active || (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(stack.status)) {
-      return { outcome: "refused", reason: "busy", status: stack.status };
-    }
-    if (!(APP_STACK_TASK_RUNNABLE_STATUSES as readonly AppStackStatus[]).includes(stack.status) || stack.appliedRevisionId === null) {
-      return { outcome: "refused", reason: "not_running", status: stack.status };
-    }
+    const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, await appStackHeldForTaskRun(tx, stack.id));
+    if (reason !== null) return { outcome: "refused", reason, status: stack.status };
+    // The revision the request was made against is not the one installed now: a change went through since.
     if (stack.appliedRevisionId !== input.appliedRevisionId) return { outcome: "refused", reason: "busy", status: stack.status };
 
     const now = input.now ?? new Date();
@@ -333,12 +350,8 @@ export async function beginAppStackTaskRunTransactional(
         .select({ id: operations.id })
         .from(operations)
         .where(and(eq(operations.lockKey, lockKey), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])));
-      if (active || (APP_STACK_BUSY_STATUSES as readonly AppStackStatus[]).includes(stack.status)) {
-        return { outcome: "refused", reason: "busy" };
-      }
-      if (!(APP_STACK_TASK_RUNNABLE_STATUSES as readonly AppStackStatus[]).includes(stack.status) || stack.appliedRevisionId === null) {
-        return { outcome: "refused", reason: "not_running" };
-      }
+      const reason = appStackTaskRunRefusal(stack.status, stack.appliedRevisionId, active !== undefined);
+      if (reason !== null) return { outcome: "refused", reason };
       if (stack.appliedRevisionId !== input.revisionId) return { outcome: "refused", reason: "busy" };
 
       if (!(await startAppStackTaskRun(tx, input))) return { outcome: "gone" };
@@ -386,7 +399,8 @@ export async function finishAppStackTaskRun(db: DatabaseExecutor, input: FinishA
 
 /**
  * Runs left queued or running although their operation has ended (the panel stopped between the two writes): a queued
- * one never started, a running one has an outcome nobody knows. Neither is started again.
+ * one never started, a running one has an outcome nobody knows. Neither is started again. A run ends no earlier than it
+ * was requested or started: one stamped by a clock that ran ahead ends at that time.
  */
 export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseExecutor, now = new Date()): Promise<number> {
   const active = sql.join(
@@ -398,7 +412,8 @@ export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseEx
     .set({
       status: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'not_started' ELSE 'unknown' END`,
       problem: sql`CASE WHEN ${appStackTaskRuns.status} = 'queued' THEN 'unavailable' ELSE 'outcome_lost' END`,
-      endedAt: now,
+      // GREATEST ignores NULL: a queued run, which never started, has only its request to go by.
+      endedAt: sql`GREATEST(${now.toISOString()}::timestamptz, ${appStackTaskRuns.requestedAt}, ${appStackTaskRuns.startedAt})`,
     })
     .where(
       and(
@@ -410,8 +425,15 @@ export async function repairOrphanedAppStackTaskRunsTransactional(db: DatabaseEx
   return repaired.length;
 }
 
+/**
+ * A run requested later than `now` goes after the others in both lists: it is a run of a clock that ran ahead, seen once
+ * the clock is right, and it must not stay first over every run made since. No stored time is rewritten, so when real
+ * time passes such a run it takes its place by its stored time (ADR-0042 A7), which is accepted.
+ */
+const requestedAfter = (now: Date): SQL => sql`(${appStackTaskRuns.requestedAt} > ${now.toISOString()}::timestamptz)`;
+
 /** The last runs of a task, newest first, with what they printed. */
-export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope): Promise<AppStackTaskRunRow[]> {
+export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope, now = new Date()): Promise<AppStackTaskRunRow[]> {
   return db
     .select()
     .from(appStackTaskRuns)
@@ -422,17 +444,17 @@ export function listAppStackTaskRuns(db: DatabaseExecutor, input: TaskScope): Pr
         eq(appStackTaskRuns.taskKey, input.taskKey),
       ),
     )
-    .orderBy(desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id))
+    .orderBy(requestedAfter(now), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id))
     .limit(APP_STACK_TASK_LIMITS.runsKept);
 }
 
 /** The latest run of every task of an application, without what it printed. */
-export function listLatestAppStackTaskRuns(db: DatabaseExecutor, input: StackScope): Promise<AppStackTaskRunSummaryRow[]> {
+export function listLatestAppStackTaskRuns(db: DatabaseExecutor, input: StackScope, now = new Date()): Promise<AppStackTaskRunSummaryRow[]> {
   return db
     .selectDistinctOn([appStackTaskRuns.taskKey], SUMMARY)
     .from(appStackTaskRuns)
     .where(and(eq(appStackTaskRuns.stackId, input.stackId), eq(appStackTaskRuns.organizationId, input.organizationId)))
-    .orderBy(asc(appStackTaskRuns.taskKey), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id));
+    .orderBy(asc(appStackTaskRuns.taskKey), requestedAfter(now), desc(appStackTaskRuns.requestedAt), desc(appStackTaskRuns.id));
 }
 
 export interface SetAppStackTaskScheduleInput extends TaskScope {

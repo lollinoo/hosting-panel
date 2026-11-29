@@ -5,7 +5,7 @@ import {
   APP_STACK_HEALTH_STALE_AFTER_MS,
   APP_STACK_REVISION_KINDS,
   APP_STACK_SECRET_ENV_LIMITS,
-  AppTemplateSpecSchema,
+  StoredAppTemplateSpecSchema,
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
   appStackAllowedActions,
@@ -82,6 +82,7 @@ import {
   type AppStackSecretMetadata,
   type AppStackRow,
   type AppStackWriteResult,
+  type AppTemplateRow,
   type AppTemplateVersionRow,
   type DatabaseClient,
   type DatabaseExecutor,
@@ -90,7 +91,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { appTemplateEnvironmentSecretKeys, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { appTemplateEnvironmentSecretKeys, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError, type PaginationParams } from "../common/control-plane.error.js";
@@ -103,6 +104,7 @@ import {
   compileRevision,
   domainTargetsMissing,
   entriesOf,
+  keptCustomerSecrets,
   parameterValuesOf,
   pathTargetsMissing,
   revisionFromPlan,
@@ -176,10 +178,12 @@ const draftOutdated = () =>
     "STACK_TEMPLATE_UNPUBLISHED",
     "This version can no longer be installed. Remove this draft and install the application again: a draft has no data, so nothing is lost.",
   );
+/** A private value the customer writes (not one the platform generates, `customer: false`). */
+const isCustomerSecret = (spec: AppTemplateSpec, key: string): boolean => spec.parameters.some((p) => p.key === key && p.type === "secret" && p.customer);
 /** The checks of a private value the customer types: on the private values route and in an upgrade. */
 function assertCustomerSecret(spec: AppTemplateSpec, entry: TypedSecret, fields: { readonly key: string; readonly value: string }): void {
   // A secret the customer may not replace (generated, `customer: false`) answers like a key that does not exist.
-  if (!spec.parameters.some((p) => p.key === entry.parameterKey && p.type === "secret" && p.customer)) {
+  if (!isCustomerSecret(spec, entry.parameterKey)) {
     throw refusal(fields.key, "STACK_PARAMETER_INVALID", "This setting is not a secret of this application.");
   }
   // A value the application reads from its environment is bounded, so no expanded variable outgrows the executor's limit;
@@ -406,6 +410,7 @@ export class AppStacksService {
     const version = await this.#version(stack);
     const [template] = await db.select().from(appTemplates).where(eq(appTemplates.id, stack.templateId));
     if (!template) throw damaged("The stored application is damaged.");
+    const declared = new Set(this.#displaySpec(version).parameters.map((p) => p.key));
     const [desired, components, volumes, domains, parameters, secrets, revisions, [active], holder, ran] = await Promise.all([
       this.#desired(stack),
       listAppStackComponents(db, scope),
@@ -449,15 +454,7 @@ export class AppStacksService {
     const own = active?.organizationId === stack.organizationId ? active : undefined;
     // Of an operation of the platform the customer learns the kind of work, never the operation.
     const platformWork = active?.organizationId === PLATFORM_OPS_ORG_ID && active.kind === "stack.prune" ? "backups_cleanup" : null;
-    const { defaultVersionId } = template;
-    const latest =
-      desired !== null &&
-      template.enabled &&
-      template.archivedAt === null &&
-      defaultVersionId !== null &&
-      defaultVersionId !== stack.templateVersionId
-        ? await getAppTemplateVersion(db, { templateId: template.id, versionId: defaultVersionId })
-        : null;
+    const latest = await this.#offered(stack, template, version);
     // The way back is an earlier revision that ran (never an attempt that failed) and whose plan is not the current one.
     const ranIds = new Set(ran.map((d) => d.revisionId));
     const previous = desired
@@ -488,8 +485,10 @@ export class AppStacksService {
       allowedActions: appStackAllowedActions(stack.status, holder !== null, may),
       installed,
       platformWork,
-      upgrade:
-        latest && latest.versionNumber > version.versionNumber ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
+      upgrade: latest ? { templateVersionId: latest.id, versionNumber: latest.versionNumber } : null,
+      // The kept values of the offered version are listed only when the route would accept them: its source, checked as today.
+      // Only an application that stores a key its installed version lacks pays for the check (the source is at most 64 KiB).
+      upgradeSpec: latest && secrets.some((m) => !declared.has(m.parameterKey)) ? this.#offeredSpec(latest) : null,
       rollback:
         previous && previousVersion
           ? { revisionId: previous.id, revisionNumber: previous.revisionNumber, templateVersionNumber: previousVersion.versionNumber }
@@ -637,8 +636,11 @@ export class AppStacksService {
   /** Write-only: a new immutable version, used from the next deploy. The value reaches only app_stack_secrets. */
   public async setSecret(ctx: AppStackRequestContext, stack: AppStackRow, input: SetAppStackSecretInput): Promise<AppStackSecretStateDto> {
     if (stack.status === "deleting" || stack.status === "delete_failed") throw statusLocked(stack.status);
-    const spec = validatedSpec((await this.#version(stack)).source, this.validation);
-    assertCustomerSecret(spec, input, { key: "parameterKey", value: "value" });
+    const installed = await this.#version(stack);
+    const spec = validatedSpec(installed.source, this.validation);
+    // A value an upgrade taken back left is replaced under the rule of the version that will use it (issue #193).
+    const keptFor = isCustomerSecret(spec, input.parameterKey) ? null : await this.#keptSpec(stack, installed, spec, input.parameterKey);
+    assertCustomerSecret(keptFor ?? spec, input, { key: "parameterKey", value: "value" });
     const meta = await this.#write(async (tx) => {
       const stored = await setAppStackSecretTransactional(tx, {
         organizationId: stack.organizationId,
@@ -865,14 +867,15 @@ export class AppStacksService {
       ...scope,
       masterKey: this.config.secretsMasterKey,
       values: generateAppSecretValues(wanted),
+      generated: true,
     });
     return stored.map((row) => row.parameterKey).sort();
   }
 
   /**
    * The private values an upgrade carries, as version 1 in the caller's transaction (issue #89). Like generated values
-   * they are exempt from the hourly limit when stored (one such row per key in the stack's life) and count in the
-   * customer's rolling hour afterwards, like every value the customer sets.
+   * they are exempt from the hourly limit when stored (one such row per key in the stack's life); unlike them they are
+   * the customer's own, so they count in the customer's rolling hour afterwards, like every value the customer sets.
    */
   async #storeTyped(
     tx: DatabaseExecutor,
@@ -880,7 +883,12 @@ export class AppStacksService {
     typed: readonly TypedSecret[],
   ): Promise<AppStackSecretMetadata[]> {
     if (typed.length === 0) return [];
-    const stored = await insertGeneratedAppStackSecrets(tx, { ...scope, masterKey: this.config.secretsMasterKey, values: typed });
+    const stored = await insertGeneratedAppStackSecrets(tx, {
+      ...scope,
+      masterKey: this.config.secretsMasterKey,
+      values: typed,
+      generated: false,
+    });
     // A value stored meanwhile (by an upgrade taken back since the review): the review no longer asks for it.
     if (stored.length !== typed.length) throw planChanged();
     return stored;
@@ -896,9 +904,53 @@ export class AppStacksService {
     return version;
   }
 
-  /** Display figures and labels only (H10): every use re-validates the source instead. */
+  /** The version the page offers as the upgrade: the default of an enabled template, newer than the installed one; none for a draft. */
+  async #offered(stack: AppStackRow, template: AppTemplateRow, installed: AppTemplateVersionRow): Promise<AppTemplateVersionRow | null> {
+    const { defaultVersionId } = template;
+    if (
+      stack.desiredRevisionId === null ||
+      !template.enabled ||
+      template.archivedAt !== null ||
+      defaultVersionId === null ||
+      defaultVersionId === stack.templateVersionId
+    ) {
+      return null;
+    }
+    const latest = await getAppTemplateVersion(this.dbClient.db, { templateId: template.id, versionId: defaultVersionId });
+    return latest && latest.versionNumber > installed.versionNumber ? latest : null;
+  }
+
+  /**
+   * The spec of the offered version when `key` is a private value the application keeps for it (keptCustomerSecrets), else
+   * null: a key with no stored value, a generated one, one the offered version lacks and every other key stay refused.
+   */
+  async #keptSpec(stack: AppStackRow, installed: AppTemplateVersionRow, spec: AppTemplateSpec, key: string): Promise<AppTemplateSpec | null> {
+    const db = this.dbClient.db;
+    const [template] = await db.select().from(appTemplates).where(eq(appTemplates.id, stack.templateId));
+    if (!template) throw damaged("The stored application is damaged.");
+    const offered = await this.#offered(stack, template, installed);
+    if (!offered) return null;
+    const offeredSpec = this.#offeredSpec(offered);
+    if (!offeredSpec) return null;
+    const stored = new Set((await listAppStackSecretMetadata(db, { organizationId: stack.organizationId, stackId: stack.id })).map((m) => m.parameterKey));
+    return keptCustomerSecrets(spec, offeredSpec, stored).some((p) => p.key === key) ? offeredSpec : null;
+  }
+
+  /**
+   * The spec of an offered version as the secrets route reads it, for the route and for the page alike: its source checked as
+   * today, null when it no longer passes (such a version cannot be upgraded to, so no key is kept for it).
+   */
+  #offeredSpec(offered: AppTemplateVersionRow): AppTemplateSpec | null {
+    const checked = validateAppTemplateSource(offered.source, this.validation);
+    return checked.ok ? checked.spec : null;
+  }
+
+  /**
+   * Display figures and labels only (H10): every use re-validates the source instead. Read with the stored reading of
+   * a default and a task command (ADR-0036 §8.4): a version stored before the address rule grew still shows.
+   */
   #displaySpec(version: AppTemplateVersionRow): AppTemplateSpec {
-    const parsed = AppTemplateSpecSchema.safeParse(version.compiledSchema);
+    const parsed = StoredAppTemplateSpecSchema.safeParse(version.compiledSchema);
     if (!parsed.success) throw damaged("The stored application is damaged.");
     return parsed.data;
   }

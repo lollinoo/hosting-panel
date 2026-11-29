@@ -36,7 +36,7 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
         </Alert>
       )}
       {list && <CertificateAlerts alerts={list.certificateAlerts} />}
-      {list && <CustomerSiteLimits customers={list.customers} csrfToken={session.csrfToken} />}
+      {list && <CustomerSiteLimits customers={list.customers} csrfToken={session.csrfToken} applications={stacksOn} />}
       {list && stacksFailed && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{t.stacksLoadError}</AlertDescription>

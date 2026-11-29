@@ -124,6 +124,26 @@ describe("envValueProblem", () => {
     }
   });
 
+  // Issue #110: the address rule is the one the application templates use (it lives in the contracts); its table is there.
+  it.each([
+    ["a user that holds an '@' before the password", "smtp://me@example.org:password@mail:587", "ENV_VALUE_SECRET_LIKE"],
+    ["a password that holds a '?'", "redis://u:pa?ss@host", "ENV_VALUE_SECRET_LIKE"],
+    ["a password that holds a '#'", "mysql://root:p#ss@db", "ENV_VALUE_SECRET_LIKE"],
+    ["a password at the very end of the text", "smtp://u:pw@", "ENV_VALUE_SECRET_LIKE"],
+    ["a ':' in the query before the '@'", "http://host?t=12:30&m=a@b", "ENV_VALUE_SECRET_LIKE"],
+    ["an address whose query holds the '@'", "redis://cache:6379?client=me@host", null],
+    ["an address whose fragment holds the '@'", "http://host:80#x@y", null],
+    ["an address in brackets whose query holds the '@'", "http://[::1]:8080?x@y", null],
+    ["a port that is a variable", "http://host:${HP_PORT}?x@y", null],
+    ["a user alone", "mysql://user@host:3306", null],
+    ["a user alone, a host, a port and a query that holds an '@'", "postgres://app@db:5432?x=a@b", null],
+    ["a user alone, a variable port and a query that holds an '@'", "postgres://app@db:${DB_PORT}?x=a@b", null],
+    ["a user alone, a host, a port and a fragment that holds an '@'", "https://user@host:8443#to=ops@example.com", null],
+    ["a user alone, a host and a word for a port, with a query that holds an '@'", "ssh://git@host:repo?ref=a@b", "ENV_VALUE_SECRET_LIKE"],
+  ] as const)("reads %s: %s", (_title, value, problem) => {
+    expect(envValueProblem(value)).toBe(problem);
+  });
+
   it("refuses the docker socket in any spelling", () => {
     for (const value of ["unix:///var/run/docker.sock", "docker.sock", "X=docker.SOCK", "/run/DOCKER.SOCK", "/var/run/docker.sock"]) {
       expect(envValueProblem(value), value).toBe("ENV_VALUE_DOCKER_SOCKET");

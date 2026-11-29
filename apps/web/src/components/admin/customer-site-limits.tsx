@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { CustomerAppLimit } from "@/components/admin/customer-app-limit";
+import { CustomerResourceLimits } from "@/components/admin/customer-resource-limits";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -30,8 +32,16 @@ export function parseSiteLimit(input: string, unlimited: boolean): number | null
   return parsed.success ? parsed.data.maxSites : "invalid";
 }
 
-/** What each customer may have and uses, with the editor of the limit. */
-export function CustomerSiteLimits({ customers, csrfToken }: { customers: SiteLimitCustomer[]; csrfToken: string }) {
+/** What each customer may have and uses, with the editor of the limit; `applications` adds the limit of multi-service applications and the processor and memory maxima to each row. */
+export function CustomerSiteLimits({
+  customers,
+  csrfToken,
+  applications = false,
+}: {
+  customers: SiteLimitCustomer[];
+  csrfToken: string;
+  applications?: boolean;
+}) {
   const m = useMessages();
   const t = m.admin.sites.customers;
   const router = useRouter();
@@ -72,6 +82,8 @@ export function CustomerSiteLimits({ customers, csrfToken }: { customers: SiteLi
       <CardHeader>
         <CardTitle>{t.title}</CardTitle>
         <CardDescription>{t.intro}</CardDescription>
+        {applications && <CardDescription>{t.appIntro}</CardDescription>}
+        {applications && <CardDescription>{t.resourceIntro}</CardDescription>}
       </CardHeader>
       <CardContent>
         <Table>
@@ -79,6 +91,8 @@ export function CustomerSiteLimits({ customers, csrfToken }: { customers: SiteLi
             <TableRow>
               <TableHead>{t.colCustomer}</TableHead>
               <TableHead>{t.colSites}</TableHead>
+              {applications && <TableHead>{t.colApps}</TableHead>}
+              {applications && <TableHead>{t.colResources}</TableHead>}
               <TableHead className="text-right">{t.colActions}</TableHead>
             </TableRow>
           </TableHeader>
@@ -95,6 +109,16 @@ export function CustomerSiteLimits({ customers, csrfToken }: { customers: SiteLi
                     {c.maxSites !== null && c.siteCount >= c.maxSites && <Badge variant="warning">{t.full}</Badge>}
                   </div>
                 </TableCell>
+                {applications && (
+                  <TableCell>
+                    <CustomerAppLimit customer={c} csrfToken={csrfToken} />
+                  </TableCell>
+                )}
+                {applications && (
+                  <TableCell>
+                    <CustomerResourceLimits customer={c} csrfToken={csrfToken} />
+                  </TableCell>
+                )}
                 <TableCell className="text-right">
                   <Button size="sm" variant="outline" aria-label={format(t.editAria, { name: c.name })} onClick={() => edit(c)}>
                     {t.edit}

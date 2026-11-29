@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -249,10 +249,66 @@ describe("AppTemplateImageForm", () => {
 
     const written = callHooks(AppTemplateImageForm, props, en, { 0: FILLED, 2: source });
     const editor = els(written.tree).find((e) => e.type === AppTemplateEditor);
-    expect(editor?.props).toEqual({ csrfToken: "csrf", target: { kind: "create" }, initialSource: source });
+    expect(editor?.props).toEqual({ csrfToken: "csrf", target: { kind: "create" }, initialSource: source, onDirtyChange: expect.any(Function) });
     expect(els(written.tree).some((e) => e.type === "form")).toBe(false);
     click(written.tree, t.backToForm);
     expect(written.sets).toEqual([[2, null]]);
+  });
+
+  describe("«back to the form»", () => {
+    const SOURCE = "# HCP-STACK/v2\nx-hp-stack:\n  schemaVersion: 2\n  name: Key-value store\n";
+    const confirm = vi.fn((_message: string) => true);
+    beforeEach(() => {
+      confirm.mockReset();
+      confirm.mockReturnValue(true);
+      vi.stubGlobal("window", { confirm });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+    const written = (m: Messages = en) => callHooks(AppTemplateImageForm, props, m, { 0: FILLED, 2: SOURCE });
+    // What the editor tells its parent when the source differs from the one it was opened with.
+    const edited = (tree: unknown, dirty = true) =>
+      (els(tree).find((e) => e.type === AppTemplateEditor)!.props.onDirtyChange as ((dirty: boolean) => void) | undefined)?.(dirty);
+
+    it("an untouched source goes back at once, without asking", () => {
+      const { tree, sets } = written();
+      click(tree, t.backToForm);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(sets).toEqual([[2, null]]);
+    });
+
+    it("an edited source asks first; «no» keeps the editor and its source exactly as they are", () => {
+      confirm.mockReturnValue(false);
+      const { tree, sets } = written();
+      edited(tree);
+      click(tree, t.backToForm);
+      expect(confirm).toHaveBeenCalledWith(en.admin.appTemplates.editor.discard);
+      expect(sets).toEqual([]);
+      expect(els(tree).find((e) => e.type === AppTemplateEditor)!.props.initialSource).toBe(SOURCE);
+    });
+
+    it("an edited source is dropped when the administrator says yes", () => {
+      const { tree, sets } = written();
+      edited(tree);
+      click(tree, t.backToForm);
+      expect(confirm).toHaveBeenCalledWith(en.admin.appTemplates.editor.discard);
+      expect(sets).toEqual([[2, null]]);
+    });
+
+    it("a source edited back to how it was, or gone from the page, asks nothing", () => {
+      const { tree, sets } = written();
+      edited(tree);
+      edited(tree, false);
+      click(tree, t.backToForm);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(sets).toEqual([[2, null]]);
+    });
+
+    it("asks in the administrator's language", () => {
+      const { tree } = written(itMsgs);
+      edited(tree);
+      click(tree, itMsgs.admin.appTemplates.imageForm.backToForm);
+      expect(confirm).toHaveBeenCalledWith(itMsgs.admin.appTemplates.editor.discard);
+    });
   });
 
   it("with no allowed image it says so and shows no form", () => {

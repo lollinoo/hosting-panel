@@ -34,6 +34,7 @@ import {
   operations,
   serviceInstances,
   sites,
+  taskRunHoldsStack,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -59,6 +60,8 @@ export const TERMINAL_OPEN_GRACE_MS = 60_000;
 const REFUSAL_MESSAGES: Record<TerminalRefusal, string> = {
   container_down: "The site is not running. Restart it, then open the terminal.",
   site_changing: "Wait for the running change to end.",
+  // A site has no tasks: the sentence is here only because the refusals are one list.
+  task_running: "A task is running. Try again when it ends.",
   site_busy: "Close the other terminal of this site first.",
   server_full: "Four terminals are open on this server; close one.",
   session_ended: "This terminal session has ended. Open a new one.",
@@ -67,6 +70,7 @@ const REFUSAL_MESSAGES: Record<TerminalRefusal, string> = {
 const APP_REFUSAL_MESSAGES: Record<TerminalRefusal, string> = {
   container_down: "The application is not running. A terminal opens only in a running component.",
   site_changing: "Wait for the running change of the application to end.",
+  task_running: "A task of the application is running. The terminal opens when it ends, at its time limit at the latest.",
   site_busy: "Close the other terminal of this component first.",
   server_full: REFUSAL_MESSAGES.server_full,
   session_ended: REFUSAL_MESSAGES.session_ended,
@@ -183,6 +187,8 @@ export class AdminTerminalService {
       .from(operations)
       .where(and(eq(operations.lockKey, appStackLockKey(stackId)), inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])))
       .limit(1);
+    // A run of a task holds the lock while it executes and changes nothing the terminal relies on: it is told apart (ADR-0041 T5).
+    if (lock && (await taskRunHoldsStack(db, stackId))) throw refused("task_running", APP_REFUSAL_MESSAGES);
     // The stored status, not the one a page shows: «unknown» there is a stale observation, not a change.
     if (lock || (APP_STACK_BUSY_STATUSES as readonly string[]).includes(stack.status)) throw refused("site_changing", APP_REFUSAL_MESSAGES);
     if (stack.status === "draft" || stack.status === "stopped") throw refused("container_down", APP_REFUSAL_MESSAGES);

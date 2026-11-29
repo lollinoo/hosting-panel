@@ -913,6 +913,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -975,6 +979,10 @@ export const it = {
           "L'ultimo passaggio del ripristino non è stato completato, quindi tutto è stato rimesso com'era. Può succedere quando il sito è molto occupato: riprova tra qualche minuto.",
         undo_incomplete:
           "Il ripristino si è fermato a metà e non è stato possibile annullarlo da solo, quindi il sito non è disponibile per i visitatori. Ripristina di nuovo un backup per ripararlo; se non funziona nemmeno così, contatta il tuo fornitore di hosting.",
+        outcome_unconfirmed:
+          "Non è stato possibile confermare com'è finito questo ripristino. Apri il sito: se mostra una pagina di manutenzione, un errore di connessione al database o contenuti che non ti aspetti, ripristina di nuovo la copia che vuoi (se il pannello indica un orario, riprova da quell'orario); se fallisce anche quello, rivolgiti all'amministratore del server.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi questo non è partito. Chiedi all'amministratore del server di sistemarlo, poi ripristina di nuovo.",
         definer_missing:
           "Questo backup contiene viste, trigger o procedure del database che appartengono a un utente del database eliminato dopo il backup. Ricrea quell'utente con lo stesso nome nella scheda Database e riprova; se non sai quale sia, contatta il tuo fornitore di hosting.",
         address_not_updated:
@@ -1227,6 +1235,7 @@ export const it = {
             nothing_changed: "si è fermata, non è cambiato nulla.",
             site_restored: "non è riuscita, il sito è stato riportato com'era.",
             undo_incomplete: "non è riuscita e il sito non è stato riportato del tutto com'era.",
+            unconfirmed: "non è stato possibile confermare com'è finita.",
           },
         },
         stepOf: "Passo {n} di 5",
@@ -1304,6 +1313,8 @@ export const it = {
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Per tornare indietro, ripristina da Backup la copia salvata subito prima di quell'importazione. Se da allora hai già ripristinato una copia, non serve altro.",
           undoNoCopy:
             "Il {date} l'importazione non è riuscita e il sito non è stato riportato del tutto com'era. Quell'importazione non aveva salvato una copia: ripristina una copia precedente da Backup oppure chiedi al tuo amministratore. Se da allora hai già ripristinato una copia, non serve altro.",
+          unconfirmed:
+            "Non è stato possibile confermare com'è finita questa importazione, e il sito potrebbe essere ancora chiuso ai visitatori. Se risponde «Service Unavailable» o «Forbidden», ripristina da Backup la copia fatta subito prima dell'importazione (non una più recente), poi importa di nuovo; se quella copia non c'è, rivolgiti all'amministratore del server.",
           errorNumber: "Numero di errore: {number}.",
           backup: {
             taken: "Prima dell'importazione è stata salvata una copia; la trovi in Backup.",
@@ -1647,6 +1658,7 @@ export const it = {
         VALIDATION_ERROR: "Inserisci il codice a 6 cifre della tua app di autenticazione.",
         container_down: "Il sito non è attivo, quindi non c'è niente da aprire. Usa Riavvia nella sua riga della pagina Stato, poi riprova.",
         site_changing: "Il sito è in modifica da parte di un'altra operazione. Aspetta che finisca, poi riprova.",
+        task_running: "Un'attività è in corso. Aspetta che finisca, poi riprova.",
         site_busy: "Su questo sito c'è già una sessione di terminale aperta. Chiudila prima, o aspetta 60 secondi dopo la chiusura della sua pagina, poi riprova.",
         server_full: "Su questo server sono già aperte quattro sessioni. Chiudine una, poi riprova.",
         session_ended: "Questa sessione è già finita. Per continuare, inserisci un nuovo codice.",
@@ -2061,6 +2073,28 @@ export const it = {
         maxLabel: "Numero massimo di applicazioni WordPress",
         unlimitedLabel: "Nessun limite",
         belowUsage: "{name} ha già {used} applicazioni WordPress: restano attive, ma non potrà crearne altre finché non scende sotto {max}.",
+        colApps: "Applicazioni multi-servizio",
+        appIntro: "Quante applicazioni multi-servizio può installare ogni cliente. Abbassare il limite non tocca quelle installate: blocca solo l'installazione di nuove.",
+        appUsage: "{used} applicazioni, limite {max}",
+        appUsageUnlimited: "{used} applicazioni, nessun limite",
+        appUsageOne: "{used} applicazione, limite {max}",
+        appUsageUnlimitedOne: "{used} applicazione, nessun limite",
+        appEditAria: "Modifica il limite di applicazioni multi-servizio di {name}",
+        appEditTitle: "Limite di applicazioni multi-servizio di {name}",
+        appMaxLabel: "Numero massimo di applicazioni multi-servizio",
+        appBelowUsage: "{name} ha già {used} applicazioni multi-servizio: restano attive, ma non potrà installarne altre finché non scende sotto {max}.",
+        appBelowUsageOne: "{name} ha già {used} applicazione multi-servizio: resta attiva, ma non potrà installarne altre finché non scende sotto {max}.",
+        colResources: "Processore e memoria",
+        resourceIntro:
+          "Quanto processore e quanta memoria possono usare, insieme, le applicazioni di ogni cliente. I massimi partono dalla dimensione del server del cliente e non lo seguono: dopo aver ridimensionato un server, alzali qui. Un massimo sotto l'uso non ferma mai le applicazioni installate: blocca solo ciò che aumenterebbe l'uso.",
+        resourceUsage: "Processore: {cpuUsed} su {cpuMax} in uso · memoria: {memoryUsed} su {memoryMax} in uso",
+        resourceNone: "Nessuna quota di processore e memoria configurata",
+        resourceEditAria: "Modifica i massimi di processore e memoria di {name}",
+        resourceEditTitle: "Processore e memoria di {name}",
+        resourceCpuLabel: "Massimo di processore (vCPU)",
+        resourceMemoryLabel: "Massimo di memoria (MB)",
+        resourceBelowUsage: "{name} usa già più di questo: le applicazioni restano attive, ma non si potrà installare né ingrandire nulla finché l'uso non scende sotto il massimo.",
+        resourceInvalid: "Inserisci il processore in vCPU, da 0.001 a {cpu} con il punto e al massimo tre decimali, e la memoria come numero intero di MB da 1 a {memory}.",
         invalid: "Inserisci un numero intero da 0 in su, oppure scegli «Nessun limite».",
         save: "Salva",
         saving: "Salvataggio...",
@@ -2580,6 +2614,10 @@ export const it = {
           "Un ripristino non ha completato l'ultimo passaggio e ha rimesso il sito com'era. Di solito una query lunga teneva occupato il database: riprova più tardi.",
         undo_incomplete:
           "Un ripristino si è fermato a metà e il sito non è stato rimesso com'era: finché un ripristino di questo sito non riesce, il sito risponde «temporaneamente non disponibile» oppure mostra il proprio errore di connessione al database. Il cliente può avviarne uno dalla scheda Backup del sito; ciò che il tentativo fallito ha lasciato viene rimosso dal primo ripristino riuscito. Se non riesce nemmeno quello, controlla journalctl -u hp-docker-executor.",
+        outcome_unconfirmed:
+          "Il pannello non è riuscito a confermare come sia finito un ripristino e lo ha chiuso senza un esito. Il sito potrebbe essere chiuso ai visitatori o mostrare un errore di connessione al database: aprilo e, se non funziona, ripristina di nuovo la copia che vuoi. Se fallisce anche quello, controlla journalctl -u hp-docker-executor.",
+        earlier_restore_unsettled:
+          "Un ripristino precedente di questo sito è rimasto a metà, quindi uno nuovo non è partito. Riavvia hp-docker-executor (systemctl restart hp-docker-executor): all'avvio sistema un ripristino rimasto a metà. Poi riprova il ripristino.",
         definer_missing:
           "Il backup contiene viste, trigger o routine il cui utente del database non esiste più; il sito non è stato toccato. Ricrea l'utente con lo stesso nome e ripeti il ripristino.",
         address_not_updated:
@@ -2737,6 +2775,7 @@ export const it = {
         errors: {
           container_down: "Questo componente non è attivo, quindi non c'è niente da aprire. Un'applicazione ferma o non ancora installata la avvia il suo cliente; poi riprova.",
           site_changing: "L'applicazione è in modifica da parte di un'altra operazione. Aspetta che finisca, poi riprova.",
+          task_running: "Un'attività dell'applicazione è in corso. Aspetta che finisca, al più tardi al suo limite di tempo, poi riprova.",
           site_busy: "In questo componente c'è già una sessione di terminale aperta. Chiudila prima, o aspetta 60 secondi dopo la chiusura della sua pagina, poi riprova.",
           DOCKER_ENGINE_UNAVAILABLE: "Il server ora non può eseguire le applicazioni. Controlla la pagina Stato, poi riprova.",
           NOT_FOUND: "Questa applicazione, questo componente o questa sessione non esiste più. Torna alle applicazioni e ricarica.",
@@ -2873,6 +2912,8 @@ export const it = {
         makeDefault: "Rendi predefinita",
         isDefault: "Predefinita",
         newFrom: "Nuova versione da questa",
+        versionInvalid: "La versione {n} non supera più i controlli attuali, quindi la modifica è stata rifiutata.",
+        versionInvalidOpen: "Apri la versione {n} per vedere cosa correggere",
         createdAt: "Creata",
         usage: "Installazioni",
         usageEmpty: "Nessuna installazione.",
@@ -2924,6 +2965,7 @@ export const it = {
         slugHint: "Minuscole, cifre e trattini, 2–48 caratteri; non si cambia più.",
         unchanged: "Sorgente identico all'ultima versione: nulla è stato salvato.",
         storedInvalid: "Questa versione non supera più i controlli attuali:",
+        discard: "Le modifiche al sorgente non sono salvate. Scartarle?",
         starter: `# HCP-STACK/v1
 x-hp-stack:
   schemaVersion: 1
@@ -3372,6 +3414,7 @@ x-hp-ingress:
       replace: "Sostituisci",
       setNow: "Imposta",
       replaceNamed: "Sostituisci {label}",
+      forUpgrade: "Conservato per l'aggiornamento alla versione {n}: l'aggiornamento lo usa.",
       newValue: "Nuovo valore per {label}",
       writeOnly: "Il valore attuale non si può leggere: puoi solo sostituirlo.",
       save: "Salva il valore",
@@ -3486,6 +3529,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      dataKept:
+        "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
       secretsHint:
         "La nuova versione ha bisogno di questi valori riservati per funzionare: scrivili per aggiornare. Vengono salvati con l'aggiornamento e potrai sostituirli in seguito tra i valori riservati.",
@@ -3525,6 +3570,12 @@ x-hp-ingress:
     tasks: {
       intro: "Operazioni previste da questa applicazione: puoi eseguirle subito o scegliere quando partono da sole.",
       runNow: "Esegui ora",
+      runOff: {
+        busy: "Un'altra azione su questa applicazione è in corso. Potrai eseguirla quando finisce.",
+        not_running: "L'applicazione non è in funzione. Avviala per eseguirla.",
+        unavailable: "Al momento le attività non si possono eseguire. Riprova tra qualche minuto.",
+        forbidden: "Non hai il permesso di eseguire le attività di questa applicazione.",
+      },
       accepted: "Attività avviata.",
       step: "Esecuzione dell'attività",
       saved: "Programmazione salvata.",
@@ -3532,13 +3583,13 @@ x-hp-ingress:
         never: "Non parte da sola.",
         hourly: "Parte da sola ogni ora.",
         daily: "Parte da sola ogni giorno alle {utc} UTC ({local} nel tuo fuso orario).",
-        weekly: "Parte da sola ogni {day} alle {utc} UTC ({local} nel tuo fuso orario).",
+        weekly: "Parte da sola ogni {day} alle {utc} UTC ({localDay} alle {local} nel tuo fuso orario).",
         change: "Cambia quando parte",
         frequency: "Quando parte da sola",
         option: { never: "Mai", hourly: "Ogni ora", daily: "Ogni giorno", weekly: "Ogni settimana" },
         hour: "Ora",
         hourOption: "{utc} UTC ({local} nel tuo fuso orario)",
-        weekday: "Giorno",
+        weekday: "Giorno (UTC)",
         save: "Salva",
       },
       weekdays: { d1: "lunedì", d2: "martedì", d3: "mercoledì", d4: "giovedì", d5: "venerdì", d6: "sabato", d7: "domenica" },

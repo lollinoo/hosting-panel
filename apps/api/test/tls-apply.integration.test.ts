@@ -21,6 +21,7 @@ import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { issueCert, issuePki, type IssuedCert } from "./fixtures/tls-certgen.js";
+import { UNREADABLE_BODY, startUnreadableExecutor, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 // HCP-SPEC-004 (TLS-05/06/09) API side: the site.tls.apply applier, the publish convergence and the outbox wiring,
 // through the in-memory executor (the same plan function as the real one). Certificates are real, Node-built X.509
@@ -58,6 +59,7 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
   let dbClient: DatabaseClient;
   let app: ControlPlaneAppHandle;
   let sim: InMemoryDockerSimulatorAdapter;
+  let executorServer: UnreadableExecutor | null = null;
   let adminToken: string;
   let tokenA: string;
   let orgA: string;
@@ -162,9 +164,27 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
   });
 
   afterEach(async () => {
+    await executorServer?.stop();
+    executorServer = null;
     await app.close();
     await dbClient.close();
   });
+
+  /**
+   * The certificate calls of the app go through the real client; for the first call of `action` the simulator does
+   * the work and the answer is not JSON: the case of an executor that did the change and could not be read (#202).
+   */
+  async function unreadableAfterWork(action: "putVersion" | "publish"): Promise<void> {
+    let armed = true;
+    executorServer = await startUnreadableExecutor(sim, (path, body) => {
+      const hit = armed && path === "/v1/ingress/manual-tls" && body["action"] === action;
+      if (hit) armed = false;
+      return hit;
+    });
+    const { client } = executorServer;
+    sim.manualTls = ((req: Parameters<typeof client.manualTls>[0]) => client.manualTls(req)) as typeof sim.manualTls;
+  }
+  const sent = (action: string) => sim.manualTlsCalls.filter((c) => (c as { action: string }).action === action).length;
 
   describe("acme -> manual", () => {
     it("hands the key over just in time, publishes with the fingerprint, flips the rows and mirrors the certificate", async () => {
@@ -345,6 +365,90 @@ describe("site.tls.apply, publish convergence and outbox wiring", () => {
       expect(second.body.error.code).toBe("RESOURCE_LOCKED");
       await drain();
       expect((await tlsOps())).toHaveLength(1);
+    });
+  });
+
+  describe("an answer of the executor that cannot be read (issue #202)", () => {
+    const UNKNOWN = { status: "unknown", errorCode: "OPERATION_AMBIGUOUS" } as const;
+    const everything = async () =>
+      JSON.stringify([
+        await dbClient.db.select().from(operations),
+        await dbClient.db.select().from(operationSteps),
+        await dbClient.db.select().from(outboxEvents),
+        await dbClient.db.select().from(auditEvents),
+      ]);
+
+    it("a publish the executor made and the answer of which cannot be read parks the run: nothing is rolled back, the next tick publishes the stored set once", async () => {
+      await unreadableAfterWork("publish");
+      const { versionId } = await importCert(["hotel.it"]);
+      await assign(versionId, ["hotel.it"]);
+
+      // The executor published it, the answer was lost: the run is in doubt and sent nothing after the publish.
+      expect((await tlsOps())[0]).toMatchObject(UNKNOWN);
+      expect(await versionRow(versionId)).toMatchObject({ status: "applying" });
+      expect(await domainRow("hotel.it")).toMatchObject({ certMode: "acme" });
+      expect(sent("publish")).toBe(1);
+      expect((await inventory()).entries).toEqual([{ versionId, assignedHosts: ["hotel.it"] }]);
+      expect(await everything()).not.toContain(UNREADABLE_BODY);
+
+      // Recovery reads nothing and replays nothing: it fails the run, which releases the site's lock.
+      const callsBefore = sim.manualTlsCalls.length;
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect(sim.manualTlsCalls.length).toBe(callsBefore);
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+
+      // The tick puts the stored set (no manual certificate) back: one publish, and the orphan version ends.
+      expect((await app.tlsPublish.converge()).status).toBe("converged");
+      expect(sent("publish")).toBe(2);
+      expect(await versionRow(versionId)).toMatchObject({ status: "failed", lastErrorCode: "interrupted" });
+      expect((await inventory()).entries).toEqual([]);
+      expect((await app.tlsPublish.converge()).status).toBe("idle");
+      expect(sent("publish")).toBe(2);
+    });
+
+    it("a version put and the answer of which cannot be read parks the run: it is sent once and the stored set ends the version", async () => {
+      await unreadableAfterWork("putVersion");
+      const { versionId } = await importCert(["hotel.it"]);
+      await assign(versionId, ["hotel.it"]);
+
+      expect((await tlsOps())[0]).toMatchObject(UNKNOWN);
+      expect(await versionRow(versionId)).toMatchObject({ status: "applying" });
+      expect(sent("putVersion")).toBe(1);
+      expect(sent("publish")).toBe(0);
+      expect((await inventory()).versions.map((v) => v.versionId)).toEqual([versionId]);
+
+      const callsBefore = sim.manualTlsCalls.length;
+      expect((await app.outboxWorker.recoverUnknownOperations()).convergedFailed).toBe(1);
+      expect(sim.manualTlsCalls.length).toBe(callsBefore);
+      expect((await app.tlsPublish.converge()).status).toBe("converged");
+      expect(await versionRow(versionId)).toMatchObject({ status: "failed", lastErrorCode: "interrupted" });
+      expect(sent("putVersion")).toBe(1);
+      expect((await tlsOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+    });
+
+    it("a version published and never recorded does not break the next change: it reads the executor's generation and is served at once", async () => {
+      await unreadableAfterWork("publish");
+      const first = await importCert(["hotel.it"]);
+      await assign(first.versionId, ["hotel.it"]);
+      expect((await tlsOps())[0]).toMatchObject(UNKNOWN);
+      const generation = (await inventory()).generation;
+      expect(generation).toBeGreaterThan((await state()).confirmedGeneration);
+      await app.outboxWorker.recoverUnknownOperations();
+
+      // The executor holds a generation the database never recorded; the next change must not be refused for it.
+      const second = await importCert(["hotel.it"]);
+      const publishesBefore = sent("publish");
+      await assign(second.versionId, ["hotel.it"]);
+      expect((await tlsOps())[0]).toMatchObject({ status: "succeeded", errorCode: null });
+      expect(sent("publish") - publishesBefore).toBe(1);
+      expect(await versionRow(second.versionId)).toMatchObject({ status: "active" });
+      expect((await inventory()).entries).toEqual([{ versionId: second.versionId, assignedHosts: ["hotel.it"] }]);
+
+      // The first version, left applying by the run that was lost, ends at the next tick and the second stays served.
+      await app.tlsPublish.converge();
+      expect(await versionRow(first.versionId)).toMatchObject({ status: "failed", lastErrorCode: "interrupted" });
+      expect(await versionRow(second.versionId)).toMatchObject({ status: "active" });
+      expect((await inventory()).entries).toEqual([{ versionId: second.versionId, assignedHosts: ["hotel.it"] }]);
     });
   });
 

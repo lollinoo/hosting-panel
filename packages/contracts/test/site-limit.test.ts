@@ -36,7 +36,21 @@ const organizationDetail = {
 
 const adminSitesList = {
   sites: [],
-  customers: [{ organizationId: "org_1", name: "Acme", ownerEmail: "owner@acme.test", maxSites: 5, siteCount: 2 }],
+  customers: [
+    {
+      organizationId: "org_1",
+      name: "Acme",
+      ownerEmail: "owner@acme.test",
+      maxSites: 5,
+      siteCount: 2,
+      maxAppStacks: 3,
+      appStackCount: 1,
+      maxCpuMilli: 4000,
+      maxMemoryBytes: 8_589_934_592,
+      usedCpuMilli: 500,
+      usedMemoryBytes: 536_870_912,
+    },
+  ],
   certificateAlerts: [],
 };
 
@@ -90,5 +104,38 @@ describe("site limit contracts", () => {
     expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [noCount] }).success).toBe(false);
     const { maxSites: _max, ...noMax } = adminSitesList.customers[0]!;
     expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [noMax] }).success).toBe(false);
+  });
+
+  it("AdminSitesListDtoSchema customers carry maxAppStacks and appStackCount", () => {
+    expect(AdminSitesListDtoSchema.parse(adminSitesList).customers[0]).toMatchObject({ maxAppStacks: 3, appStackCount: 1 });
+    const unlimited = { ...adminSitesList, customers: [{ ...adminSitesList.customers[0]!, maxAppStacks: null }] };
+    expect(AdminSitesListDtoSchema.parse(unlimited).customers[0]?.maxAppStacks).toBeNull();
+    const { appStackCount: _count, ...noCount } = adminSitesList.customers[0]!;
+    expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [noCount] }).success).toBe(false);
+    const { maxAppStacks: _max, ...noMax } = adminSitesList.customers[0]!;
+    expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [noMax] }).success).toBe(false);
+    for (const bad of [{ appStackCount: -1 }, { appStackCount: 1.5 }, { maxAppStacks: -1 }, { maxAppStacks: "3" }]) {
+      expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [{ ...adminSitesList.customers[0]!, ...bad }] }).success).toBe(false);
+    }
+  });
+
+  it("AdminSitesListDtoSchema customers carry the processor and memory maxima and use, null when there is no quota row (issue #171)", () => {
+    expect(AdminSitesListDtoSchema.parse(adminSitesList).customers[0]).toMatchObject({
+      maxCpuMilli: 4000,
+      maxMemoryBytes: 8_589_934_592,
+      usedCpuMilli: 500,
+      usedMemoryBytes: 536_870_912,
+    });
+    const none = { maxCpuMilli: null, maxMemoryBytes: null, usedCpuMilli: null, usedMemoryBytes: null };
+    const noQuota = { ...adminSitesList, customers: [{ ...adminSitesList.customers[0]!, ...none }] };
+    expect(AdminSitesListDtoSchema.parse(noQuota).customers[0]).toMatchObject(none);
+    for (const key of ["maxCpuMilli", "maxMemoryBytes", "usedCpuMilli", "usedMemoryBytes"] as const) {
+      const { [key]: _gone, ...without } = adminSitesList.customers[0]!;
+      expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [without] }).success, key).toBe(false);
+      for (const bad of [-1, 1.5, "7"]) {
+        const row = { ...adminSitesList.customers[0]!, [key]: bad };
+        expect(AdminSitesListDtoSchema.safeParse({ ...adminSitesList, customers: [row] }).success, `${key} ${String(bad)}`).toBe(false);
+      }
+    }
   });
 });

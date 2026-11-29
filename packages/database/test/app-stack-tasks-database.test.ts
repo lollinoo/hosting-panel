@@ -14,6 +14,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   and,
+  appStackHeldForTaskRun,
   appStackTaskRuns,
   appStackTaskScheduleOf,
   beginAppStackTaskRunTransactional,
@@ -45,6 +46,7 @@ import {
   setAppStackTaskScheduleTransactional,
   sql,
   startAppStackTaskRun,
+  taskRunHoldsStack,
   users,
   type DatabaseClient,
   type EnqueueAppStackTaskRunInput,
@@ -602,6 +604,67 @@ describe("@hosting-panel/database — tasks of applications", () => {
       await settle("stk_tk_run");
       expect(await manual("stk_tk_run", "report")).toMatchObject({ outcome: "queued" });
       await settle("stk_tk_run");
+    });
+
+    it("says an application is held while an operation of it, or a run of its lane, is queued or running (issue #156)", async () => {
+      await stack("stk_tk_held");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+      expect(await manual("stk_tk_held", "report")).toMatchObject({ outcome: "queued" });
+      // The run waits under the lock of the lane, which is not the application's.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(true);
+      const [waiting] = await runsOf("stk_tk_held");
+      expect(
+        await beginAppStackTaskRunTransactional(db(), {
+          runId: waiting!.id,
+          operationId: waiting!.operationId,
+          revisionId: "srev_stk_tk_held",
+          componentKey: "app",
+          startedAt: new Date(),
+        }),
+      ).toEqual({ outcome: "started" });
+      // It has taken the application's lock: still held.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(true);
+      // Another application's operations do not count.
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_run_b")).toBe(false);
+      await settle("stk_tk_held");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+      await settle("stk_tk_held", "failed");
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_held")).toBe(false);
+    });
+
+    it("tells a run of a task that holds the application's lock from any other holder (issue #150)", async () => {
+      await stack("stk_tk_holds");
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      // A run that waits for its lane holds the lock of the lane, not the application's.
+      expect(await manual("stk_tk_holds", "report")).toMatchObject({ outcome: "queued" });
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      const [waiting] = await runsOf("stk_tk_holds");
+      expect(
+        await beginAppStackTaskRunTransactional(db(), {
+          runId: waiting!.id,
+          operationId: waiting!.operationId,
+          revisionId: "srev_stk_tk_holds",
+          componentKey: "app",
+          startedAt: new Date(),
+        }),
+      ).toEqual({ outcome: "started" });
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(true);
+      expect(await taskRunHoldsStack(db(), "stk_tk_run_b")).toBe(false);
+      await settle("stk_tk_holds");
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
+      // Another action holds the same lock, and is not a task.
+      await enqueueAppStackOperationTransactional(db(), {
+        organizationId: orgA,
+        stackId: "stk_tk_holds",
+        kind: "stack.stop",
+        requestedByUserId: null,
+        idempotencyKey: "tk-stop-holds",
+        requestHash: hex("stop holds"),
+        revision: null,
+        destroyData: false,
+      });
+      expect(await appStackHeldForTaskRun(db(), "stk_tk_holds")).toBe(true);
+      expect(await taskRunHoldsStack(db(), "stk_tk_holds")).toBe(false);
     });
 
     it.each(APP_STACK_STATUSES.filter((value) => value !== "deleted").map((value) => [value] as const))(
@@ -1195,6 +1258,43 @@ describe("@hosting-panel/database — tasks of applications", () => {
       expect(left).toHaveLength(APP_STACK_TASK_LIMITS.runsKept);
       expect(left.map((run) => run.id)).not.toContain(oldest!.id);
     });
+
+    describe("as the page reads them", () => {
+      const scope = (stackId: string) => aheadScope(stackId);
+      /** The clock is right again: later than the real runs, earlier than the stamps of the wrong clock. */
+      const NOW = new Date(REAL.getTime() + 3 * HOUR_MS);
+
+      it("puts a run stamped ahead after the runs made since, in the latest run and in the list, until real time passes it", async () => {
+        const STACK = "stk_tk_aheadpage";
+        await ranAhead(STACK, 1);
+        const real = await finished(STACK, "cleanup", new Date(REAL.getTime() + HOUR_MS));
+        const [stamped] = (await runsOf(STACK)).filter((run) => run.id !== real);
+
+        const [latest] = await listLatestAppStackTaskRuns(db(), { organizationId: orgA, stackId: STACK }, NOW);
+        expect(latest?.id).toBe(real);
+        expect((await listAppStackTaskRuns(db(), scope(STACK), NOW)).map((run) => run.id)).toEqual([real, stamped!.id]);
+
+        // Real time passes the stamp: the run takes its place by its stored time, which is accepted (ADR-0042 A7).
+        const later = new Date(stamped!.requestedAt.getTime() + HOUR_MS);
+        expect((await listLatestAppStackTaskRuns(db(), { organizationId: orgA, stackId: STACK }, later))[0]?.id).toBe(stamped!.id);
+        expect((await listAppStackTaskRuns(db(), scope(STACK), later)).map((run) => run.id)).toEqual([stamped!.id, real]);
+      });
+
+      it("lists the run made at the real time first when as many runs as a task keeps are stamped ahead", async () => {
+        const STACK = "stk_tk_aheadfull";
+        await ranAhead(STACK, APP_STACK_TASK_LIMITS.runsKept);
+        const real = await finished(STACK, "cleanup", new Date(REAL.getTime() + HOUR_MS));
+
+        const listed = await listAppStackTaskRuns(db(), scope(STACK), NOW);
+        expect(listed).toHaveLength(APP_STACK_TASK_LIMITS.runsKept);
+        expect(listed[0]?.id).toBe(real);
+        // The rest are the stamped ones, the newest stamp first.
+        expect(listed.slice(1).map((run) => run.requestedAt.getTime())).toEqual(
+          Array.from({ length: APP_STACK_TASK_LIMITS.runsKept - 1 }, (_, index) => hourOf(APP_STACK_TASK_LIMITS.runsKept - 1 - index).getTime() + 60_000),
+        );
+        expect((await listLatestAppStackTaskRuns(db(), { organizationId: orgA, stackId: STACK }, NOW))[0]?.id).toBe(real);
+      });
+    });
   });
 
   describe("a run that waits for the lane of tasks", () => {
@@ -1309,9 +1409,11 @@ describe("@hosting-panel/database — tasks of applications", () => {
       // The tests above ended operations without ending their runs: those are repaired first, so the count is this test's.
       await repairOrphanedAppStackTaskRunsTransactional(db(), at("2026-11-23T09:00:00.000Z"));
       for (const id of ["stk_tk_orph_q", "stk_tk_orph_r", "stk_tk_orph_live"]) await stack(id);
-      const queuedRun = await manual("stk_tk_orph_q", "cleanup");
-      const runningRun = await manual("stk_tk_orph_r", "cleanup");
-      const liveRun = await manual("stk_tk_orph_live", "cleanup");
+      // Requested before the clock of this test: a run is never ended before its request.
+      const requested = { now: at("2026-11-23T09:30:00.000Z") };
+      const queuedRun = await manual("stk_tk_orph_q", "cleanup", requested);
+      const runningRun = await manual("stk_tk_orph_r", "cleanup", requested);
+      const liveRun = await manual("stk_tk_orph_live", "cleanup", requested);
       if (queuedRun.outcome !== "queued" || runningRun.outcome !== "queued" || liveRun.outcome !== "queued") throw new Error("not queued");
       const startedAt = at("2026-11-23T10:00:00.000Z");
       await startAppStackTaskRun(db(), { runId: runningRun.run.id, startedAt });
@@ -1336,6 +1438,43 @@ describe("@hosting-panel/database — tasks of applications", () => {
       expect((await db().select().from(operations)).length).toBe(operationsBefore);
       await settle("stk_tk_orph_live");
       expect(await repairOrphanedAppStackTaskRunsTransactional(db(), now)).toBe(1);
+    });
+
+    it("ends a run stamped ahead of the clock at its request, never before it", async () => {
+      const now = at("2026-11-23T10:30:00.000Z");
+      const ahead = at("2026-11-25T10:30:00.000Z");
+      for (const id of ["stk_tk_orph_ahead_q", "stk_tk_orph_ahead_r", "stk_tk_orph_ahead_ok"]) await stack(id);
+      const queuedRun = await manual("stk_tk_orph_ahead_q", "cleanup", { now: ahead });
+      const runningRun = await manual("stk_tk_orph_ahead_r", "cleanup", { now: ahead });
+      const ordinaryRun = await manual("stk_tk_orph_ahead_ok", "cleanup", { now: at("2026-11-23T09:30:00.000Z") });
+      if (queuedRun.outcome !== "queued" || runningRun.outcome !== "queued" || ordinaryRun.outcome !== "queued") throw new Error("not queued");
+      await startAppStackTaskRun(db(), { runId: runningRun.run.id, startedAt: ahead });
+      for (const id of ["stk_tk_orph_ahead_q", "stk_tk_orph_ahead_r", "stk_tk_orph_ahead_ok"]) await settle(id, "failed");
+
+      expect(await repairOrphanedAppStackTaskRunsTransactional(db(), now)).toBe(3);
+      expect(await getAppStackTaskRun(db(), { runId: queuedRun.run.id })).toMatchObject({ status: "not_started", endedAt: ahead });
+      expect(await getAppStackTaskRun(db(), { runId: runningRun.run.id })).toMatchObject({ status: "unknown", endedAt: ahead });
+      // A run requested before the clock ends at the clock, as before.
+      expect(await getAppStackTaskRun(db(), { runId: ordinaryRun.run.id })).toMatchObject({ status: "not_started", endedAt: now });
+    });
+
+    it("ends a running run that started ahead of the clock at its start, never before it (issue #209)", async () => {
+      const now = at("2026-11-23T10:30:00.000Z");
+      const startedAhead = at("2026-11-25T10:30:00.000Z");
+      for (const id of ["stk_tk_orph_start_r", "stk_tk_orph_start_ok"]) await stack(id);
+      // Requested before the clock, started by a clock that ran ahead: only the start is later than `now`.
+      const aheadRun = await manual("stk_tk_orph_start_r", "cleanup", { now: at("2026-11-23T09:30:00.000Z") });
+      const ordinaryRun = await manual("stk_tk_orph_start_ok", "cleanup", { now: at("2026-11-23T09:30:00.000Z") });
+      if (aheadRun.outcome !== "queued" || ordinaryRun.outcome !== "queued") throw new Error("not queued");
+      const startedBefore = at("2026-11-23T10:00:00.000Z");
+      await startAppStackTaskRun(db(), { runId: aheadRun.run.id, startedAt: startedAhead });
+      await startAppStackTaskRun(db(), { runId: ordinaryRun.run.id, startedAt: startedBefore });
+      for (const id of ["stk_tk_orph_start_r", "stk_tk_orph_start_ok"]) await settle(id, "failed");
+
+      expect(await repairOrphanedAppStackTaskRunsTransactional(db(), now)).toBe(2);
+      expect(await getAppStackTaskRun(db(), { runId: aheadRun.run.id })).toMatchObject({ status: "unknown", startedAt: startedAhead, endedAt: startedAhead });
+      // One that started before the clock ends at the clock, as before.
+      expect(await getAppStackTaskRun(db(), { runId: ordinaryRun.run.id })).toMatchObject({ status: "unknown", startedAt: startedBefore, endedAt: now });
     });
   });
 });

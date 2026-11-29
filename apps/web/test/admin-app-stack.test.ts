@@ -350,6 +350,15 @@ describe("the sentences of a component's terminal", () => {
     }
   });
 
+  it.each(locales)("a run of a task that holds the application has its own sentence, not the one of a change (issue #150, %s)", (_l, m) => {
+    const own = m.admin.appStack.terminal.errors as Record<string, string>;
+    const text = terminalErrorText(m, 409, refusal("task_running"), "component");
+    expect(text).toBe(own.task_running);
+    expect(text).not.toBe(own.site_changing);
+    expect(text).not.toBe(m.admin.terminal.errors.task_running);
+    expect(text.length).toBeGreaterThan(10);
+  });
+
   it.each(locales)("no sentence of a component speaks of a site, and each key replaces one that exists (%s)", (_l, m) => {
     const own = m.admin.appStack.terminal;
     for (const key of Object.keys(own.errors)) expect(Object.keys(m.admin.terminal.errors)).toContain(key);

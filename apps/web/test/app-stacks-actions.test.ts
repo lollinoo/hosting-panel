@@ -442,6 +442,32 @@ describe("upgrade and rollback plan dialog", () => {
     expect(button(out, m.apps.rollback.confirm)!.props.disabled).toBe(false);
   });
 
+  describe("what an update leaves as it is (issue #178)", () => {
+    // Two phrases of the sentence, one for what is replaced and one for the examples of what is not.
+    const KEPT = { en: "its pages, themes and plugins", it: "pagine, temi e plugin" } as const;
+    const REPLACED = { en: "replaces the programs the application runs", it: "sostituisce i programmi che l'applicazione esegue" } as const;
+    const noChange = { ...DIFF, components: [{ key: "web", change: "unchanged" as const, restart: false }, { key: "cache", change: "added" as const, restart: false }] };
+
+    it.each(locales)("an update that changes a component says its own data and code stay as they are, and where to update them (%s)", (l, m) => {
+      const markup = html(run(openDialog("upgrade", m).d, m, { 0: DIFF }).out);
+      expect(markup).toContain(KEPT[l]);
+      expect(markup).toContain(REPLACED[l]);
+      // It reads before the warning about the data, and never names an image, a container or a volume.
+      expect(markup.indexOf(KEPT[l])).toBeLessThan(markup.indexOf(m.apps.upgrade.dataWarning));
+      expect(markup).not.toMatch(/docker|image|immagine|volume|container/i);
+    });
+
+    it.each(locales)("a plan that changes no component says nothing about it (%s)", (l, m) => {
+      const markup = html(run(openDialog("upgrade", m).d, m, { 0: noChange }).out);
+      expect(markup).not.toContain(KEPT[l]);
+    });
+
+    it.each(locales)("going back to an earlier version is not an update: the dialog does not say it (%s)", (l, m) => {
+      const markup = html(run(openDialog("rollback", m).d, m, { 0: DIFF }).out);
+      expect(markup).not.toContain(KEPT[l]);
+    });
+  });
+
   it("a plan refusal shows its sentence and keeps confirm disabled", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => respond(400, { error: { code: "VALIDATION_ERROR", details: [{ reason: "STACK_IMAGE_NOT_ALLOWED" }] } })));
     const { d } = openDialog("upgrade");

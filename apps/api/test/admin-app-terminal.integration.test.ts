@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   APP_BUILT_IN_TEMPLATES,
@@ -11,11 +11,15 @@ import {
   adminTerminalSessions,
   appStacks,
   auditEvents,
+  beginAppStackTaskRunTransactional,
   builtInAppTemplateItems,
+  enqueueAppStackTaskRunTransactional,
   ensureBuiltInAppTemplates,
   asc,
   eq,
   operations,
+  operationSteps,
+  outboxEvents,
   resourceQuotas,
   sql,
   users,
@@ -108,6 +112,33 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
   const adminRow = async () => (await h.dbClient.db.select().from(users).where(eq(users.id, h.admin.userId)))[0]!;
   const sweep = (now: Date) => h.app.nestApp.get(AdminTerminalService).sweepOnce(now);
   const step = () => Math.floor(Date.now() / 30_000);
+  /** What the audit rows carry instead of a session id: the first 16 hex digits of its SHA-256 (computed here, not by the code under test). */
+  const refOf = (sessionId: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
+
+  /** The answer of the administrator's audit route, every page of it, as the audit page reads it (50 rows at a time there, 100 here). */
+  async function auditAnswer(): Promise<string> {
+    let text = "";
+    let cursor = "";
+    for (let i = 0; i < 50; i++) {
+      const res = await h.call(h.adminToken, "GET", `/v1/admin/audit?limit=100${cursor}`);
+      expect(res.status, res.raw).toBe(200);
+      text += res.raw;
+      const page = res.body.page as { hasMore: boolean; nextCursor: string | null };
+      if (!page.hasMore) return text;
+      cursor = `&cursor=${page.nextCursor}`;
+    }
+    throw new Error("the audit answer never ended");
+  }
+
+  /** Every row an audit, outbox or operation write can leave, as text. */
+  async function writtenRows(): Promise<string> {
+    return JSON.stringify([
+      await h.dbClient.db.select().from(auditEvents),
+      await h.dbClient.db.select().from(outboxEvents),
+      await h.dbClient.db.select().from(operations),
+      await h.dbClient.db.select().from(operationSteps),
+    ]);
+  }
 
   async function deniedRows(userId: string): Promise<number> {
     const all = await h.dbClient.db.select().from(auditEvents).where(eq(auditEvents.actorId, userId));
@@ -327,7 +358,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     });
     const [openRow] = await audits("admin.terminal.open");
     expect(openRow).toMatchObject({ actorId: h.admin.userId, organizationId: h.a.orgId, targetType: "app_stack", targetId: cacheId });
-    expect(openRow!.details).toMatchObject({ outcome: "succeeded", sessionId: dto.sessionId, containerName: dto.containerName, componentKey: "web" });
+    expect(openRow!.details).toMatchObject({ outcome: "succeeded", sessionRef: refOf(dto.sessionId), containerName: dto.containerName, componentKey: "web" });
 
     expect((await write(dto.sessionId, "echo hi\n")).status).toBe(204);
     const first = await readUntil(dto.sessionId, "hi\r\n");
@@ -340,7 +371,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     const closes = await audits("admin.terminal.close");
     expect(closes).toHaveLength(1);
     expect(closes[0]).toMatchObject({ actorId: h.admin.userId, organizationId: h.a.orgId, targetType: "app_stack", targetId: cacheId });
-    expect(closes[0]!.details).toMatchObject({ sessionId: dto.sessionId, containerName: dto.containerName, componentKey: "web", reason: "closed" });
+    expect(closes[0]!.details).toMatchObject({ sessionRef: refOf(dto.sessionId), containerName: dto.containerName, componentKey: "web", reason: "closed" });
     expect(await row(dto.sessionId)).toMatchObject({ closeReason: "closed" });
     expect(await audits("admin.terminal.open")).toHaveLength(1);
 
@@ -454,6 +485,59 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(await audits("admin.terminal.denied")).toHaveLength(0);
     // The same code still opens.
     expect((await post(openPath(cacheId, "web"), { code })).status).toBe(201);
+  }, 60_000);
+
+  it("says a task is running, not a change, while a run of a task holds the application; the code is not spent (issue #150)", async () => {
+    const spy = vi.spyOn(sim, "openAppStackTerminal");
+    const before = await adminRow();
+    const code = totpCodeAt(h.admin.totpSecret, step() + 1);
+    const [stack] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, cacheId));
+    const queued = await enqueueAppStackTaskRunTransactional(h.dbClient.db, {
+      organizationId: h.a.orgId,
+      stackId: cacheId,
+      taskKey: "tidy",
+      runId: `srun_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      componentKey: "web",
+      appliedRevisionId: stack!.appliedRevisionId!,
+      request: { trigger: "manual", requestedByUserId: null, idempotencyKey: randomUUID(), requestHash: "0".repeat(64) },
+    });
+    if (queued.outcome !== "queued") throw new Error(`the run was not queued: ${JSON.stringify(queued)}`);
+    const begun = await beginAppStackTaskRunTransactional(h.dbClient.db, {
+      runId: queued.run.id,
+      operationId: queued.operationId,
+      revisionId: stack!.appliedRevisionId!,
+      componentKey: "web",
+      startedAt: new Date(),
+    });
+    expect(begun.outcome).toBe("started");
+
+    // The run holds the application's lock while it executes: the refusal names the task, with its own sentence.
+    const res = await post(openPath(cacheId, "web"), { code });
+    expect(res.status, res.raw).toBe(409);
+    expect(res.body.error).toMatchObject({ code: "RESOURCE_LOCKED", details: [{ reason: "task_running" }] });
+    expect(res.body.error.message).toBe("A task of the application is running. The terminal opens when it ends, at its time limit at the latest.");
+    const after = await adminRow();
+    expect(after.totpLastStep).toBe(before.totpLastStep);
+    expect(after.totpFailedCount).toBe(before.totpFailedCount);
+    expect(spy).not.toHaveBeenCalled();
+    expect(await rows()).toHaveLength(0);
+    expect(await audits("admin.terminal.denied")).toHaveLength(0);
+
+    // The run is over: the same code opens.
+    await h.dbClient.db.update(operations).set({ status: "succeeded", completedAt: new Date() }).where(eq(operations.id, queued.operationId));
+    expect((await post(openPath(cacheId, "web"), { code })).status).toBe(201);
+    sim.forgetTerminalSessions();
+    await h.dbClient.db.delete(adminTerminalSessions);
+
+    // Any other holder of the lock is still a change.
+    const stop = await h.call(h.a.token, "POST", stacksPath(`/${blogId}/stop`), {}, idem());
+    expect(stop.status, stop.raw).toBe(202);
+    const changing = await post(openPath(blogId, "web"), { code: await freshCode() });
+    expect(changing.status, changing.raw).toBe(409);
+    expect(changing.body.error).toMatchObject({ code: "RESOURCE_LOCKED", details: [{ reason: "site_changing" }] });
+    await drain(blogId);
+    await act(blogId, "start");
+    expect(await statusOf(blogId)).toBe("running");
   }, 60_000);
 
   it("answers 503 and spends no code when the executor does not offer a terminal in a component", async () => {
@@ -580,7 +664,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(await row(sid)).toMatchObject({ closeReason: "container_gone" });
     const [closed] = await audits("admin.terminal.close");
     expect(closed).toMatchObject({ actorType: "system", organizationId: h.a.orgId, targetType: "app_stack", targetId: storageId });
-    expect(closed!.details).toMatchObject({ sessionId: sid, componentKey: "worker", reason: "container_gone" });
+    expect(closed!.details).toMatchObject({ sessionRef: refOf(sid), componentKey: "worker", reason: "container_gone" });
     expect(await sim.listTerminals()).toHaveLength(0);
     const late = await write(sid, "id\n");
     expect(late.status).toBe(409);
@@ -588,6 +672,53 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     await act(storageId, "start");
     expect(await statusOf(storageId)).toBe("running");
   }, 60_000);
+
+  // The id is what lets a page type into a session, and the open answer is the only place that holds it (#228).
+  it("keeps the id out of every audit, outbox and operation row and out of the audit answer, and the page still works", async () => {
+    // The page's own use: open, write, read, close.
+    const a = await opened(cacheId, "web");
+    expect((await write(a, "echo hi\n")).status).toBe(204);
+    expect((await readUntil(a, "hi\r\n")).text).toContain("hi\r\n");
+    expect((await close(a)).status).toBe(204);
+    // An end the page did not ask for: the executor forgot the session and the pass closes it after the grace.
+    const b = await opened(cacheId, "web");
+    sim.forgetTerminalSessions();
+    await sweep(new Date(Date.now() + 61_000));
+    expect(await row(b)).toMatchObject({ closeReason: "executor_gone" });
+
+    const written = await writtenRows();
+    const answer = await auditAnswer();
+    for (const id of [a, b]) {
+      for (const part of [id, id.slice("term_".length)]) {
+        expect(written).not.toContain(part);
+        expect(answer).not.toContain(part);
+      }
+    }
+    // The table of sessions holds the ids, so the search above can find one.
+    expect(JSON.stringify(await rows())).toContain(a);
+    // The rows carry the reference, and the open and the close of one session carry the same.
+    for (const id of [a, b]) {
+      const mine = (action: string) => audits(action).then((all) => all.filter((r) => (r.details as Json).sessionRef === refOf(id)));
+      expect(await mine("admin.terminal.open"), id).toHaveLength(1);
+      expect(await mine("admin.terminal.close"), id).toHaveLength(1);
+    }
+    expect(answer).toContain(refOf(a));
+  });
+
+  it("writes the reference, not the id, in the row of a call refused to a customer who was given the id", async () => {
+    const sid = await opened(cacheId, "web");
+    for (const res of [await write(sid, "id\n", h.a.token), await read(sid, 0, h.a.token), await close(sid, h.a.token)]) expect(res.status).toBe(403);
+
+    const refused = (await audits("platform.users.manage")).filter((r) => r.targetType === "terminal_session");
+    expect(refused).toHaveLength(3);
+    expect(refused.every((r) => r.actorId === h.a.userId && r.targetId === refOf(sid))).toBe(true);
+    for (const text of [await writtenRows(), await auditAnswer()]) {
+      expect(text).not.toContain(sid);
+      expect(text).not.toContain(sid.slice("term_".length));
+    }
+    // The administrator still owns the session.
+    expect((await close(sid)).status).toBe(204);
+  });
 
   it("stores nothing typed or printed: not in the database, an error or a console call", async () => {
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => undefined));

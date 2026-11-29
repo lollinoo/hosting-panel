@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   adminTerminalSessions,
@@ -171,7 +171,9 @@ describe("M5c QA: the API of the terminal and of Restart", () => {
 
   /** Exactly one open row, one close row with this reason and a duration not negative, and the session row closed. */
   async function expectEndedOnce(sid: string, reason: string): Promise<void> {
-    const mine = (rows: Array<{ details: unknown }>) => rows.filter((a) => (a.details as Json).sessionId === sid);
+    // The audit rows carry a digest of the id, never the id (#228).
+    const sessionRef = createHash("sha256").update(sid).digest("hex").slice(0, 16);
+    const mine = (rows: Array<{ details: unknown }>) => rows.filter((a) => (a.details as Json).sessionRef === sessionRef);
     expect(mine(await audits("admin.terminal.open")), `${reason}: open rows`).toHaveLength(1);
     const closes = mine(await audits("admin.terminal.close"));
     expect(closes, `${reason}: close rows`).toHaveLength(1);

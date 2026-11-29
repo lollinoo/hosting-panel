@@ -152,7 +152,10 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
-      secretParameters: [{ key: "app_secret", label: "App secret", required: true, isSet: true, version: 1, setAt: AT }],
+      secretParameters: [
+        { key: "app_secret", label: "App secret", required: true, isSet: true, version: 1, setAt: AT },
+        { key: "mail_key", label: "Mail key", required: false, isSet: true, version: 2, setAt: AT, forUpgradeVersion: 3 },
+      ],
       volumes: [{ key: "data", status: "present", retentionPolicy: "retain" }],
       ingress: [{ componentKey: "app", port: 8080 }],
       pathTargets: [{ componentKey: "app", port: 8080 }],
@@ -202,7 +205,7 @@ versionId created templateId source stacks organizationId organizationName statu
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
 templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown revisionNumber health healthObservedAt dependsOn label
-secretParameters required isSet version setAt volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
+secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
 change restart downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
 

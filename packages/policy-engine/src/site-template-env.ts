@@ -4,7 +4,7 @@
  * never reach a container through a template (platform-owned names, secrets written in the clear).
  * Problems are codes only: a message built from them must never echo the value.
  */
-import { findPlaintextSecretKeys, findUnsafeDockerInputFields } from "@hosting-panel/contracts";
+import { appStackUrlCredentials, findPlaintextSecretKeys, findUnsafeDockerInputFields } from "@hosting-panel/contracts";
 
 export const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]{0,63}$/;
 export const ENV_MAX_ENTRIES = 64;
@@ -50,8 +50,6 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/,
   /xox[abprs]-[A-Za-z0-9-]{10,}/,
   /sk-[A-Za-z0-9]{20,}/,
-  // Credentials inside a URL: scheme://user:password@host, the user may be empty (redis://:password@host)
-  /:\/\/[^/\s:@]*:[^/\s@]+@/,
 ];
 
 /** Checks the literal text of a value, before any `${NAME}` is filled in. */
@@ -59,5 +57,7 @@ export function envValueProblem(literal: string): EnvValueProblem | null {
   // The specific problems first: a multi-line private key is a secret, not just "a control character".
   if (DOCKER_SOCKET.test(literal) || findUnsafeDockerInputFields({ v: literal }).length > 0) return "ENV_VALUE_DOCKER_SOCKET";
   if (SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(literal))) return "ENV_VALUE_SECRET_LIKE";
+  // Credentials inside a URL, scheme://user:password@host (the user may be empty or hold an "@"): the rule of the application templates.
+  if (appStackUrlCredentials(literal) !== null) return "ENV_VALUE_SECRET_LIKE";
   return CONTROL_CHARACTER.test(literal) ? "ENV_VALUE_INVALID" : null;
 }

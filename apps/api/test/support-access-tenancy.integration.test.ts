@@ -4,6 +4,7 @@ import {
   createDatabaseClient,
   eq,
   hosts,
+  inArray,
   memberships,
   membershipRoles,
   operations,
@@ -342,6 +343,36 @@ describe("support access tenancy over every organization route", () => {
     const opened = (await walk(orgA, token)).filter((a) => a.status !== 403 || a.code !== "PERMISSION_DENIED").map((a) => `${a.route}: ${a.status} ${a.code}`);
     none(opened);
     expect((await close(token)).status).toBe(204);
+  });
+
+  it("an open visit reads every operation of the customer but those of applications, one of a site or service with no row of its own included (#198)", async () => {
+    // The visit holds site.read and operation.read, not app.read: the read rule per resource type must leave its reads as they were.
+    const seeded = [
+      { id: "op_visit_host", resourceType: "host", resourceId: "host_visit" },
+      { id: "op_visit_site_gone", resourceType: "site", resourceId: "site_visit_gone" },
+      { id: "op_visit_service_gone", resourceType: "service", resourceId: "svc_visit_gone" },
+      { id: "op_visit_stack", resourceType: "stack", resourceId: "stk_visit" },
+    ] as const;
+    await dbClient.db.insert(operations).values(
+      seeded.map((op) => ({ ...op, organizationId: orgA, kind: "service.deploy" as const, status: "succeeded" as const, submittedAt: new Date() })),
+    );
+    try {
+      expect((await open(siteA)).status).toBe(201);
+      const rows = await dbClient.db.select().from(operations).where(eq(operations.organizationId, orgA));
+      const readable = rows.filter((row) => row.resourceType !== "stack").map((row) => row.id).sort();
+      expect(readable).toEqual(expect.arrayContaining([ids.opId, "op_visit_host", "op_visit_site_gone", "op_visit_service_gone"]));
+
+      const list = await call("GET", `/v1/organizations/${orgA}/operations?limit=100`, adminToken);
+      expect(list.status).toBe(200);
+      expect((list.body.data as Json[]).map((op) => op.id as string).sort()).toEqual(readable);
+      expect(list.body.meta.total).toBe(readable.length);
+      expect(list.body.page.hasMore).toBe(false);
+      for (const id of readable) expect((await call("GET", `/v1/organizations/${orgA}/operations/${id}`, adminToken)).status, id).toBe(200);
+      expect((await call("GET", `/v1/organizations/${orgA}/operations/op_visit_stack`, adminToken)).status).toBe(404);
+      expect((await close()).status).toBe(204);
+    } finally {
+      await dbClient.db.delete(operations).where(inArray(operations.id, seeded.map((op) => op.id)));
+    }
   });
 
   it("an open visit opens the routes of the 15 keys and nothing else (the site's DELETE runs last)", async () => {

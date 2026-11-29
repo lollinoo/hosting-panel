@@ -60,6 +60,7 @@ import {
   RECOVERY_UNCONFIRMED_TEXT,
   RecoveryReadBound,
 } from "../src/runtime/recovery-read-bound.js";
+import { UNREADABLE_BODY, startUnreadableExecutor, type UnreadableExecutor } from "./fixtures/unreadable-answer.js";
 
 const KEY = Buffer.alloc(32, 9);
 const KEY_HEX = KEY.toString("hex");
@@ -1001,6 +1002,108 @@ describe("nightly panel copy (panel.backups.create)", () => {
       } finally {
         fault.restore();
       }
+    });
+
+    // Issue #202: the executor starts the copy and its answer cannot be read. The calls go through the real client to a
+    // server that runs the simulator and answers garbage, so the error the API sees is the client's own.
+    describe("a start whose answer cannot be read (issue #202)", () => {
+      let executor: UnreadableExecutor;
+      let direct: typeof sim.backups;
+      beforeEach(async () => {
+        direct = sim.backups;
+        executor = await startUnreadableExecutor(sim, (path, body) => path === "/v1/backups" && body["action"] === "panelStart");
+        const { client } = executor;
+        sim.backups = ((req: BackupsIpcRequest) => client.backups(req)) as typeof sim.backups;
+      });
+      afterEach(async () => {
+        sim.backups = direct;
+        await executor.stop();
+      });
+
+      const startedOnce = (opId: string) => {
+        expect(executor.garbled()).toBe(1);
+        expect(calls.filter((c) => c.action === "panelStart")).toHaveLength(1);
+        expect(sim.backupState.panelJobIds().filter((id) => id === opId)).toHaveLength(1);
+      };
+
+      /** Runs the copy: the executor started the job and the answer is lost, so the operation parks as unknown. */
+      async function parkedByAnUnreadableStart(): Promise<string> {
+        const opId = await queuePanel();
+        await app.outboxWorker.processPendingOnce();
+        const [op] = await panelOps();
+        expect(op).toMatchObject({ status: "unknown", errorCode: "OPERATION_AMBIGUOUS" });
+        startedOnce(opId);
+        expect((await panelCopies(opId)).map((c) => c.status)).toEqual(["running"]);
+        // The job may be running and still read the file.
+        expect(await dumpFiles()).toEqual([`${opId}.dump`]);
+        return opId;
+      }
+
+      it("parks the operation, and the status of the job it started settles it succeeded with no second start", async () => {
+        const opId = await parkedByAnUnreadableStart();
+        const sent = calls.length;
+        await app.outboxWorker.recoverUnknownOperations();
+
+        expect((await panelOps())[0]!.status).toBe("succeeded");
+        expect((await panelCopies(opId))[0]).toMatchObject({ status: "succeeded" });
+        expect((await settingsRow()).lastPanelBackupStatus).toBe("succeeded");
+        expect((await panelAudits()).map((a) => a.action)).toEqual(["panel.backups.succeeded"]);
+        expect(await dumpFiles()).toEqual([]);
+        startedOnce(opId);
+        expect(calls.slice(sent).every((c) => c.action === "status")).toBe(true);
+        expect(await everyRow()).not.toContain(UNREADABLE_BODY);
+        await expectNoSecrets();
+      });
+
+      it("a job the executor does not know ends interrupted, with nothing sent again", async () => {
+        const opId = await parkedByAnUnreadableStart();
+        sim.backupState.simulateRestart();
+        const sent = calls.length;
+        await app.outboxWorker.recoverUnknownOperations();
+
+        expect((await panelOps())[0]!.status).toBe("failed");
+        expect((await panelCopies(opId))[0]).toMatchObject({ status: "failed", problem: "interrupted" });
+        expect(await settingsRow()).toMatchObject({ lastPanelBackupStatus: "failed", lastPanelBackupProblem: "interrupted" });
+        expect(await dumpFiles()).toEqual([]);
+        expect(calls.slice(sent).every((c) => c.action === "status")).toBe(true);
+        expect(calls.filter((c) => c.action === "panelStart")).toHaveLength(1);
+      });
+
+      it("a status that keeps failing is closed by the bound, the lock is released and only status is read", async () => {
+        const opId = await parkedByAnUnreadableStart();
+        const sent = calls.length;
+        const fault = faulty({ err: coded("INTERNAL_ERROR") });
+        try {
+          const w = worker();
+          await w.recoverUnknownOperations();
+          clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+          await w.recoverUnknownOperations();
+          expect((await panelOps())[0]!.status).toBe("unknown");
+          // A new copy is not queued while the lock is held.
+          const nextNight = new Date(NIGHT.getTime() + 86_400_000);
+          await scheduler.tick(nextNight);
+          expect(await panelOps()).toHaveLength(1);
+
+          clock.t += 1;
+          await w.recoverUnknownOperations();
+          expect((await panelOps())[0]).toMatchObject({
+            status: "failed",
+            errorCode: "OPERATION_AMBIGUOUS",
+            errorMessage: RECOVERY_UNCONFIRMED_TEXT,
+          });
+          expect((await panelCopies(opId)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
+          expect(await unconfirmed(opId)).toHaveLength(1);
+          expect(await dumpFiles()).toEqual([]);
+          expect(calls.slice(sent).filter((c) => c.action !== "status")).toEqual([]);
+          startedOnce(opId);
+
+          fault.restore();
+          await scheduler.tick(nextNight);
+          expect((await panelOps()).filter((o) => o.id !== opId)).toHaveLength(1);
+        } finally {
+          fault.restore();
+        }
+      });
     });
   });
 

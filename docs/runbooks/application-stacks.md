@@ -241,7 +241,7 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    restart, no route change), and their volumes stay on the server. Upgrading again brings the panel's view back.
 4. The gate does not count the retained volumes of deleted stacks: they stay on disk and the older release ignores
    them. Remove them by hand (procedure 3) only if the data is not needed.
-5. The automatic rollback of a failed update stays ungated: migrations `0025`–`0028`, `0030`, `0032` and `0033` are
+5. The automatic rollback of a failed update stays ungated: migrations `0025`–`0028`, `0030`, `0032`, `0033` and `0034` are
    additive.
 6. **Extended format (`app-format-v2`, `ADR-0036`).** A target release from `0.10.0` on that lists `app-stacks` but not
    `app-format-v2` knows the stacks but cannot read a plan of the extended template format (`HCP-STACK/v2`): the same
@@ -949,9 +949,12 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
    there, so the executor counts it as done and logs no `terminal_kill_failed`.
 7. **What is recorded.** `admin.terminal.open` and one `admin.terminal.close` per session, on the application, with the
    component, the container's name, the duration and the reason; `admin.terminal.denied` for every refused code.
-   Nothing typed and nothing printed is stored or logged anywhere. The sessions and their audit rows:
+   Nothing typed and nothing printed is stored or logged anywhere. An audit row written since this release names its
+   session by `sessionRef`, the first 16 hex characters of the SHA-256 of the session's id, never by the id itself
+   (rows written before keep `sessionId`); the first query prints that reference beside each session, so that the rows
+   of one session can be found. The sessions and their audit rows:
    ```bash
-   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, user_id, stack_id, component_key, opened_at, closed_at, close_reason from admin_terminal_sessions where stack_id is not null order by opened_at desc limit 20"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, left(encode(sha256(convert_to(id, 'UTF8')), 'hex'), 16) as session_ref, user_id, stack_id, component_key, opened_at, closed_at, close_reason from admin_terminal_sessions where stack_id is not null order by opened_at desc limit 20"
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, actor_id, target_id, details from audit_events where target_type = 'app_stack' and action like 'admin.terminal.%' order by timestamp desc limit 20"
    ```
 8. **After the executor was restarted.** Nothing to do. The open sessions end as `executor_gone`, and at its start the

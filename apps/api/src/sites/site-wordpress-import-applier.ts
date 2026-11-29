@@ -31,6 +31,13 @@ import {
 import type { DockerExecutorPort, SiteFilesResult } from "@hosting-panel/executor-contracts";
 import { isAmbiguousError, type SiteBackupsApplier } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import {
+  RECOVERY_UNCONFIRMED_TEXT,
+  closeUnconfirmedOperation,
+  type RecoveryGiveUp,
+  type RecoveryOutcome,
+  type RecoveryReadBound,
+} from "../runtime/recovery-read-bound.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
 import type { SiteWordpressApplier } from "./site-wordpress-applier.js";
 
@@ -123,7 +130,7 @@ const REASON_SENTENCES: Record<WordpressImportReason, string> = {
   address_rewrite_failed: "The site address could not be changed to the new one.",
   site_check_failed: "The imported site did not start. Check that it runs on the site's PHP version.",
 };
-const OUTCOME_LEADS: Record<Exclude<Outcome["outcome"], "imported">, string> = {
+const OUTCOME_LEADS: Record<Exclude<Outcome["outcome"], "imported" | "unconfirmed">, string> = {
   nothing_changed: "The import stopped before the site was changed. ",
   site_restored: "The import did not finish and the site was put back as it was. ",
   undo_incomplete:
@@ -281,8 +288,14 @@ export class SiteWordpressImportApplier {
     await this.#finish(op, out, "INTERNAL_ERROR");
   }
 
-  /** Settles an import whose outcome is unknown; "pending" leaves it for the next pass. */
-  public async recover(op: ImportOperation): Promise<"settled" | "pending"> {
+  /**
+   * Settles an import whose outcome is unknown; "pending" leaves it for the next pass. `reads` bounds the calls that
+   * are sent again on every pass (issue #199): the copy's status read, `import.finish` and the undo. A refusal that
+   * keeps coming for the whole bound ends the import as `unconfirmed` (or, for the copy, as nothing changed) and
+   * closes the operation, and nothing is sent after it; an executor that cannot be reached, a busy site and a call
+   * that got no answer are waits and never end it.
+   */
+  public async recover(op: ImportOperation, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
     const stored = await this.#stored(op);
     if (stored) {
       await this.#move(op, stored, "OPERATION_INTERRUPTED");
@@ -317,8 +330,16 @@ export class SiteWordpressImportApplier {
       if (switchStarted) out.outcome = "undo_incomplete";
     } else if (["running", "unknown"].includes(steps.get("backup") ?? "")) {
       // A pending copy step was never started: nothing to settle (R164.5.2).
-      const settled = await this.backupsApplier.settleBackupJob(op.id);
-      if (settled === "pending") return "pending";
+      // The site is untouched while the copy is open (the unpack runs after it): when the read of the copy is given up
+      // the import ends as when the executor no longer knows the copy job, and closes with the copies.
+      const unknownCopy: Outcome = { ...out, backup: "failed" };
+      const settled = reads
+        ? await this.backupsApplier.settleBackupJobWithin(op.id, reads, async (tx) => {
+            await this.#closeSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+            await this.#writeEnd(tx, op, unknownCopy);
+          })
+        : await this.backupsApplier.settleBackupJob(op.id);
+      if (settled === "pending" || settled === "unconfirmed") return settled;
       // The copy ended but nothing after it ran.
       out.backup = settled === "succeeded" ? "taken" : "failed";
       if (settled !== "succeeded" && settled.code !== "OPERATION_INTERRUPTED") out.reason = "backup_failed";
@@ -339,9 +360,13 @@ export class SiteWordpressImportApplier {
           out.outcome = !complete ? "undo_incomplete" : switchStarted ? "site_restored" : "nothing_changed";
         }
       } catch (err) {
-        if (err instanceof ControlPlaneError && err.code === "OPERATION_AMBIGUOUS") return "pending";
-        throw err;
+        if (!(err instanceof ControlPlaneError && err.code === "OPERATION_AMBIGUOUS")) throw err;
+        // The real failure of the call (unsettled keeps it): a refusal counts towards the bound, a wait does not.
+        const giveUp = reads?.failed(op.id, err.cause ?? err) ?? null;
+        if (giveUp === null) return "pending";
+        return this.#unconfirmed(op, { ...out, outcome: "unconfirmed", reason: "other" }, giveUp);
       }
+      reads?.answered(op.id);
     }
     for (const key of KEYS) {
       const s = steps.get(key) ?? "pending";
@@ -357,10 +382,10 @@ export class SiteWordpressImportApplier {
     await this.#step(op.id, "finish", "running", RUNNING.finish);
     try {
       await this.#files(op, site, "import.finish", importId);
-    } catch {
-      // Only import.finish takes the gate off: recovery repeats it until it answers success.
+    } catch (err) {
+      // Only import.finish takes the gate off: recovery repeats it until it answers success or the bound ends it.
       await this.#step(op.id, "finish", "running", OPENING);
-      throw unsettled(OPENING);
+      throw unsettled(OPENING, err);
     }
     const db = await this.#dbImport(op, site, "finish", importId, `done${tag}`).then(
       () => true,
@@ -375,13 +400,14 @@ export class SiteWordpressImportApplier {
 
   /** R152: the database undo, then the files undo; true when complete, throws when not settled. */
   async #undo(op: ImportOperation, site: SiteRef, importId: string, tag: string): Promise<boolean> {
-    const db = await this.#job(op, site, "db.import", `undo${tag}`, { step: "undo", importId }).catch(() => {
-      throw unsettled(UNSETTLED);
+    const db = await this.#job(op, site, "db.import", `undo${tag}`, { step: "undo", importId }).catch((err: unknown) => {
+      throw unsettled(UNSETTLED, err);
     });
     if (db.exitCode === 92) return false;
-    if (db.exitCode !== 0) throw unsettled(UNSETTLED);
-    const files = await this.#files(op, site, "import.undo", importId).catch(() => {
-      throw unsettled(UNSETTLED);
+    // The job ran and refused: a certain answer, so it counts towards the bound (it is not a wait).
+    if (db.exitCode !== 0) throw unsettled(UNSETTLED, new Error(`The database undo exited ${db.exitCode}`));
+    const files = await this.#files(op, site, "import.undo", importId).catch((err: unknown) => {
+      throw unsettled(UNSETTLED, err);
     });
     return files.complete;
   }
@@ -463,39 +489,9 @@ export class SiteWordpressImportApplier {
   /** Saves lastImport, writes the end audit and settles the operation and its copy row, in one transaction. */
   async #finish(op: ImportOperation, outcome: Outcome, errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED"): Promise<void> {
     await this.dbClient.db.transaction(async (tx) => {
-      const [site] = await tx
-        .select({ id: sites.id })
-        .from(sites)
-        .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
-      if (site) {
-        const lastImport = SiteWordpressLastImportDtoSchema.parse({
-          operationId: op.id,
-          finishedAt: new Date().toISOString(),
-          ...outcome,
-        });
-        await saveSiteWordpressLastImport(tx, { organizationId: op.organizationId, siteId: op.resourceId, lastImport });
-      }
-      await appendAuditEvent(tx, {
-        actorId: null,
-        actorType: "system",
-        organizationId: op.organizationId,
-        action: "site.wordpress.import.finished",
-        targetType: "site",
-        targetId: op.resourceId,
-        details: {
-          operationId: op.id,
-          outcome: outcome.outcome,
-          reason: outcome.reason,
-          backup: outcome.backup,
-          tables: outcome.tables,
-          // Cut, never parsed: the accepted pattern holds hosts and ports the URL parser refuses (R164.4).
-          oldHost: outcome.oldAddress?.replace(/^https?:\/\//, "") ?? null,
-          leftOut: outcome.leftOut,
-        },
-      });
-      await settleSiteBackup(tx, op.id, { status: "failed", problem: "interrupted" });
-      // Same moves as succeedOperation / failOperation, inside this transaction.
       const db = tx as unknown as HostingPanelDatabase;
+      await this.#writeEnd(db, op, outcome);
+      // Same moves as succeedOperation / failOperation, inside this transaction.
       const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
       if (!row || isTerminalOperationStatus(row.status)) return;
       if (outcome.outcome === "imported") {
@@ -509,8 +505,76 @@ export class SiteWordpressImportApplier {
     });
   }
 
-  #step(opId: string, key: string, status: "running" | "succeeded" | "failed" | "skipped", message: string) {
-    return this.backupsApplier.safeUpdateStep(opId, key, status, message);
+  /** What an end writes besides the status of the operation: lastImport, the end audit and the copy row. */
+  async #writeEnd(db: HostingPanelDatabase, op: ImportOperation, outcome: Outcome): Promise<void> {
+    const [site] = await db
+      .select({ id: sites.id })
+      .from(sites)
+      .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
+    if (site) {
+      const lastImport = SiteWordpressLastImportDtoSchema.parse({
+        operationId: op.id,
+        finishedAt: new Date().toISOString(),
+        ...outcome,
+      });
+      await saveSiteWordpressLastImport(db, { organizationId: op.organizationId, siteId: op.resourceId, lastImport });
+    }
+    await appendAuditEvent(db, {
+      actorId: null,
+      actorType: "system",
+      organizationId: op.organizationId,
+      action: "site.wordpress.import.finished",
+      targetType: "site",
+      targetId: op.resourceId,
+      details: {
+        operationId: op.id,
+        outcome: outcome.outcome,
+        reason: outcome.reason,
+        backup: outcome.backup,
+        tables: outcome.tables,
+        // Cut, never parsed: the accepted pattern holds hosts and ports the URL parser refuses (R164.4).
+        oldHost: outcome.oldAddress?.replace(/^https?:\/\//, "") ?? null,
+        leftOut: outcome.leftOut,
+      },
+    });
+    await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
+  }
+
+  /**
+   * Closes an import whose end could not be settled for the whole bound (issue #199): the step still open fails with
+   * the fixed text, the steps never begun are skipped, `lastImport` and its audit are written, and the operation
+   * closes as not confirmed, all in one transaction. Nothing is sent to the executor: the files of the import and its
+   * gate stay as they are, and the administrator is the one to look at them. An operation unlocked by hand is left
+   * as it is.
+   */
+  async #unconfirmed(op: ImportOperation, outcome: Outcome, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
+    const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {
+      await this.#closeSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+      await this.#writeEnd(tx, op, outcome);
+    });
+    return closed ? "unconfirmed" : "pending";
+  }
+
+  /** The step cut off while running fails with `message`; the steps never begun are skipped; ended steps stay. */
+  async #closeSteps(db: HostingPanelDatabase, opId: string, message: string): Promise<void> {
+    const open = await db
+      .select({ key: operationSteps.key, status: operationSteps.status })
+      .from(operationSteps)
+      .where(eq(operationSteps.operationId, opId));
+    for (const step of open) {
+      if (step.status === "running" || step.status === "unknown") await this.#step(opId, step.key, "failed", message, db);
+      else if (step.status === "pending") await this.#step(opId, step.key, "skipped", STOPPED, db);
+    }
+  }
+
+  #step(
+    opId: string,
+    key: string,
+    status: "running" | "succeeded" | "failed" | "skipped",
+    message: string,
+    db?: HostingPanelDatabase,
+  ) {
+    return this.backupsApplier.safeUpdateStep(opId, key, status, message, db);
   }
 }
 
@@ -534,9 +598,15 @@ function errorReason(err: unknown): WordpressImportReason {
   return "other";
 }
 
-/** An end that settled nothing: the worker moves the operation to unknown, which keeps the site lock. */
-function unsettled(message: string): ControlPlaneError {
-  return Object.assign(new ControlPlaneError("OPERATION_AMBIGUOUS", message), { ambiguousOutcome: true });
+/**
+ * An end that settled nothing: the worker moves the operation to unknown, which keeps the site lock. `cause` is the
+ * real failure of the call, for the recovery to tell a certain refusal from a wait; it is never part of the message.
+ */
+function unsettled(message: string, cause?: unknown): ControlPlaneError {
+  return Object.assign(new ControlPlaneError("OPERATION_AMBIGUOUS", message), {
+    ambiguousOutcome: true,
+    ...(cause === undefined ? {} : { cause }),
+  });
 }
 
 /** Catch handler: null for a site that is gone, any other error is thrown again. */
@@ -547,5 +617,6 @@ function gone(err: unknown): null {
 
 function sentenceOf(outcome: Pick<Outcome, "outcome" | "reason">): string {
   if (outcome.outcome === "imported") return "The site was imported.";
+  if (outcome.outcome === "unconfirmed") return RECOVERY_UNCONFIRMED_TEXT;
   return OUTCOME_LEADS[outcome.outcome] + REASON_SENTENCES[outcome.reason ?? "other"];
 }

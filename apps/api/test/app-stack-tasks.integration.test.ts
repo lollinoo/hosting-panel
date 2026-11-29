@@ -163,9 +163,9 @@ describe("tasks of an application (ADR-0042)", () => {
     // No command, no argument and no time limit reaches a customer.
     expect(res.raw).not.toMatch(/valkey-cli|BGSAVE|command|argv|timeoutSeconds/);
 
-    expect((await list(await running(plain))).body.data).toEqual({ tasks: [] });
+    expect((await list(await running(plain))).body.data).toEqual({ tasks: [], run: { allowed: true, reason: null } });
     const draft = await create(withTasks, false);
-    expect((await list(draft)).body.data).toEqual({ tasks: [] });
+    expect((await list(draft)).body.data).toEqual({ tasks: [], run: { allowed: false, reason: "not_running" } });
     // Nothing is installed: there is no task to run or to schedule yet.
     expectRefusal(await run(draft, "save"), 409, "RESOURCE_LOCKED", { reason: "draft" });
     expectRefusal(await setSchedule(draft, "save", { frequency: "hourly" }), 409, "RESOURCE_LOCKED");
@@ -347,6 +347,47 @@ describe("tasks of an application (ADR-0042)", () => {
     expectRefusal(await run(stackId, "save"), 409, "RESOURCE_LOCKED", { field: "status", reason: "stopped" });
     expect(await runRows(stackId)).toHaveLength(1);
     expect(taskCalls(stackId)).toHaveLength(1);
+  });
+
+  it("tells the page whether a run can be asked now, with the reason the run route gives (issue #156)", async () => {
+    const stackId = await running();
+    const state = async (c: HarnessCustomer = h.a) => {
+      const res = await list(stackId, c);
+      expect(res.status, res.raw).toBe(200);
+      expect(AppStackTasksDtoSchema.safeParse(res.body.data).success).toBe(true);
+      return res.body.data.run as Json;
+    };
+    expect(await state()).toEqual({ allowed: true, reason: null });
+
+    // A task of the application is queued: another one is refused, and the list says so before the request does.
+    expect((await run(stackId, "save")).status).toBe(202);
+    expect(await state()).toEqual({ allowed: false, reason: "busy" });
+    expectRefusal(await run(stackId, "count"), 409, "RESOURCE_LOCKED");
+    await worker.processPendingOnce();
+    expect(await state()).toEqual({ allowed: true, reason: null });
+
+    // An operation of the application is queued, then it ends.
+    expect((await h.call(h.a.token, "POST", `${base(stackId)}/restart`, {}, idem())).status).toBe(202);
+    expect(await state()).toEqual({ allowed: false, reason: "busy" });
+    expectRefusal(await run(stackId, "save"), 409, "RESOURCE_LOCKED");
+    for (let round = 0; round < 10 && (await stackRow(stackId)).status !== "running"; round += 1) await worker.processPendingOnce();
+    expect(await state()).toEqual({ allowed: true, reason: null });
+
+    // A caller who only reads is told it may not, whatever the application does; the owner of the application is not.
+    await h.dbClient.db.insert(roles).values({ id: "role_task_state_reader", name: "task_state_reader" as never, description: "Read only", isPreset: false });
+    await h.dbClient.db.insert(rolePermissions).values({ roleId: "role_task_state_reader", permissionKey: "app.read" });
+    const reader = await h.addMember(h.a.orgId, "role_task_state_reader" as "role_customer_collaborator");
+    expect(await state(reader)).toEqual({ allowed: false, reason: "forbidden" });
+    expect(await state()).toEqual({ allowed: true, reason: null });
+
+    // Stopped: the run route answers `stopped`, and so does the list, in a word.
+    expect((await h.call(h.a.token, "POST", `${base(stackId)}/stop`, {}, idem())).status).toBe(202);
+    for (let round = 0; round < 10 && (await stackRow(stackId)).status !== "stopped"; round += 1) await worker.processPendingOnce();
+    expect(await state()).toEqual({ allowed: false, reason: "not_running" });
+    expectRefusal(await run(stackId, "save"), 409, "RESOURCE_LOCKED", { field: "status", reason: "stopped" });
+    expect(await state(reader)).toEqual({ allowed: false, reason: "forbidden" });
+    // The answer to a schedule change carries the state too ("never" leaves no schedule for the scheduler tests below).
+    expect((await setSchedule(stackId, "save", { frequency: "never" })).body.data.run).toEqual({ allowed: false, reason: "not_running" });
   });
 
   it("a run that waits behind other applications' runs does not hold its application: a stop is accepted", async () => {
@@ -574,6 +615,19 @@ describe("tasks of an application (ADR-0042)", () => {
       expect(await runRows(stackId)).toHaveLength(0);
       // The next hour is owed, as for any schedule.
       expect(await scheduler.tick(new Date(hour.getTime() + HOUR + 60_000))).toEqual({ ...NONE, queued: 1 });
+    });
+
+    it("shows a run made since as the last run and first in the list, after one the clock stamped ahead", async () => {
+      const stackId = await running();
+      const stamped = await ran(stackId, "save");
+      await h.dbClient.db
+        .update(appStackTaskRuns)
+        .set({ requestedAt: new Date(Date.now() + 48 * HOUR) })
+        .where(eq(appStackTaskRuns.id, stamped.runId));
+      const since = await ran(stackId, "save");
+
+      expect((await list(stackId)).body.data.tasks[0].lastRun).toMatchObject({ id: since.runId });
+      expect((await runs(stackId, "save")).body.data.runs.map((r: Json) => r.id)).toEqual([since.runId, stamped.runId]);
     });
   });
 

@@ -1,0 +1,153 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { MAX_CPU_MILLI_CEILING, MAX_MEMORY_BYTES_CEILING, UpdateOrganizationResourceLimitsInputSchema } from "@hosting-panel/contracts";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { formatCpu, formatMemory } from "@/components/app-stacks/app-stack-view";
+import type { SiteLimitCustomer } from "@/components/admin/customer-site-limits";
+import { errorMessage, format, type Messages } from "@/i18n";
+import { useMessages } from "@/i18n/provider";
+import { keyedSend } from "@/lib/keyed-send";
+
+const MIB = 1_048_576;
+
+/** "Processor: 0.5 vCPU of 4 vCPU in use · memory: 256 MiB of 8 GiB in use". */
+export function resourceUsageText(
+  t: Messages["admin"]["sites"]["customers"],
+  usedCpuMilli: number,
+  maxCpuMilli: number,
+  usedMemoryBytes: number,
+  maxMemoryBytes: number,
+): string {
+  return format(t.resourceUsage, {
+    cpuUsed: formatCpu(usedCpuMilli),
+    cpuMax: formatCpu(maxCpuMilli),
+    memoryUsed: formatMemory(String(usedMemoryBytes)),
+    memoryMax: formatMemory(String(maxMemoryBytes)),
+  });
+}
+
+/** The processor in the box: the cores, as "4", "0.5" or "1.234". */
+export const cpuFieldText = (cpuMilli: number): string => String(cpuMilli / 1000);
+
+/** The memory in the box: whole megabytes (MiB), rounded; a machine's memory is seldom a whole number of them. */
+export const memoryFieldText = (memoryBytes: number): string => String(Math.round(memoryBytes / MIB));
+
+/**
+ * The boxes as the request body wants them: cores with up to three decimals, memory in whole megabytes (MiB), and what the
+ * contract would refuse is "invalid". A memory left as the box showed it is sent as the exact bytes it came from, so saving
+ * the processor alone never moves the memory by the rounding of the box.
+ */
+export function parseResourceLimits(
+  cpuText: string,
+  memoryText: string,
+  original: { readonly maxCpuMilli: number; readonly maxMemoryBytes: number },
+): { maxCpuMilli: number; maxMemoryBytes: number } | "invalid" {
+  const cpu = cpuText.trim();
+  const memory = memoryText.trim();
+  const maxCpuMilli = /^[0-9]{1,4}(\.[0-9]{1,3})?$/.test(cpu) ? Math.round(Number(cpu) * 1000) : Number.NaN;
+  const maxMemoryBytes =
+    memory === memoryFieldText(original.maxMemoryBytes)
+      ? original.maxMemoryBytes
+      : /^[0-9]{1,9}$/.test(memory)
+        ? Number(memory) * MIB
+        : Number.NaN;
+  const parsed = UpdateOrganizationResourceLimitsInputSchema.safeParse({ maxCpuMilli, maxMemoryBytes });
+  return parsed.success ? parsed.data : "invalid";
+}
+
+/** One customer's processor and memory against their maxima, with the editor of the maxima. */
+export function CustomerResourceLimits({ customer, csrfToken }: { customer: SiteLimitCustomer; csrfToken: string }) {
+  const m = useMessages();
+  const t = m.admin.sites.customers;
+  const router = useRouter();
+  const keys = useRef<Record<string, string>>({});
+  const [open, setOpen] = useState(false);
+  const [cpu, setCpu] = useState("");
+  const [memory, setMemory] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { maxCpuMilli, maxMemoryBytes, usedCpuMilli, usedMemoryBytes } = customer;
+  // A customer with no quota row has nothing to show or to set, and the API would answer 404.
+  if (maxCpuMilli === null || maxMemoryBytes === null || usedCpuMilli === null || usedMemoryBytes === null) {
+    return <span className="text-muted-foreground">{t.resourceNone}</span>;
+  }
+  const original = { maxCpuMilli, maxMemoryBytes };
+  const parsed = open ? parseResourceLimits(cpu, memory, original) : "invalid";
+  const below = parsed !== "invalid" && (parsed.maxCpuMilli < usedCpuMilli || parsed.maxMemoryBytes < usedMemoryBytes);
+
+  function edit() {
+    setOpen(true);
+    setCpu(cpuFieldText(original.maxCpuMilli));
+    setMemory(memoryFieldText(original.maxMemoryBytes));
+    setError(null);
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const limits = parseResourceLimits(cpu, memory, original);
+    if (limits === "invalid") {
+      return setError(format(t.resourceInvalid, { cpu: MAX_CPU_MILLI_CEILING / 1000, memory: MAX_MEMORY_BYTES_CEILING / MIB }));
+    }
+    setBusy(true);
+    setError(null);
+    const orgId = customer.organizationId;
+    const sent = await keyedSend(keys.current, csrfToken, `resource-limits:${orgId}`, "PATCH", `/api/admin/organizations/${orgId}/resource-limits`, limits);
+    setBusy(false);
+    if (!sent.ok) return setError(errorMessage(m, sent.code));
+    setOpen(false);
+    router.refresh();
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>{resourceUsageText(t, usedCpuMilli, maxCpuMilli, usedMemoryBytes, maxMemoryBytes)}</span>
+        <Button size="sm" variant="outline" aria-label={format(t.resourceEditAria, { name: customer.name })} onClick={edit}>
+          {t.edit}
+        </Button>
+      </div>
+
+      <Dialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
+        <DialogContent>
+          <form onSubmit={save} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>{format(t.resourceEditTitle, { name: customer.name })}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="resource-limit-cpu">{t.resourceCpuLabel}</Label>
+              <Input id="resource-limit-cpu" type="text" inputMode="decimal" value={cpu} onChange={(e) => setCpu(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="resource-limit-memory">{t.resourceMemoryLabel}</Label>
+              <Input id="resource-limit-memory" type="text" inputMode="numeric" value={memory} onChange={(e) => setMemory(e.target.value)} />
+              {below && (
+                <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                  {format(t.resourceBelowUsage, { name: customer.name })}
+                </p>
+              )}
+            </div>
+            {error && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+                {t.cancel}
+              </Button>
+              <Button type="submit" disabled={busy}>
+                {busy ? t.saving : t.save}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
