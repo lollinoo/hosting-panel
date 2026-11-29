@@ -12,6 +12,7 @@ import {
   type AppStackLinkDto,
   type AppStackLinksDto,
   type CreateAppStackLinkInput,
+  type PermissionKey,
 } from "@hosting-panel/contracts";
 import {
   and,
@@ -55,6 +56,9 @@ export const LINK_ANSWER_WAIT_MS = 5_000;
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED = new Set<string>(["deleting", "delete_failed"]);
 
+/** What the caller may do with one application: the policy engine's answer for that application, grants and denials included. */
+export type MayOnApplication = (permission: PermissionKey, stackId: string) => boolean;
+
 interface Described {
   readonly stack: AppStackRow;
   /** The name of its template. */
@@ -75,8 +79,11 @@ export class AppStackLinksService {
     @Inject(AppStackLinksApplier) private readonly applier: AppStackLinksApplier,
   ) {}
 
-  /** A database lists the applications that use it; any other application lists the databases it uses. */
-  public async list(stack: AppStackRow): Promise<AppStackLinksDto> {
+  /**
+   * A database lists the applications that use it; any other application lists the databases it uses. A link names both of
+   * its applications to whoever may read either; the databases offered are the ones the caller may connect (ADR-0039 D10).
+   */
+  public async list(stack: AppStackRow, may: MayOnApplication): Promise<AppStackLinksDto> {
     const db = this.dbClient.db;
     const all = await listAppStackLinks(db, { organizationId: stack.organizationId, stackId: stack.id });
     const described = await this.#describe(db, stack.organizationId, [stack.id, ...all.flatMap((row) => [row.consumerStackId, row.providerStackId])]);
@@ -113,13 +120,18 @@ export class AppStackLinksService {
       role: isDatabase ? "database" : "application",
       connection: isDatabase ? await connectionOf(stack) : null,
       links,
-      candidates: isDatabase ? [] : await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId))),
+      candidates: isDatabase ? [] : await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId)), may),
       limit: isDatabase ? MAX_APP_STACK_LINKS_PER_DATABASE : MAX_APP_STACK_LINKS_PER_APPLICATION,
     };
   }
 
   /** `stack` is the application. A database of another customer does not exist for this one (404). */
-  public async create(ctx: AppStackRequestContext, stack: AppStackRow, input: CreateAppStackLinkInput): Promise<AppStackLinksDto> {
+  public async create(
+    ctx: AppStackRequestContext,
+    stack: AppStackRow,
+    input: CreateAppStackLinkInput,
+    may: MayOnApplication,
+  ): Promise<AppStackLinksDto> {
     const db = this.dbClient.db;
     const database = await getAppStack(db, { organizationId: stack.organizationId, stackId: input.databaseStackId });
     if (database === null) throw appNotFound();
@@ -151,11 +163,24 @@ export class AppStackLinksService {
       }),
     );
     await this.#applied(database.id);
-    return this.list(stack);
+    return this.list(stack, may);
+  }
+
+  /**
+   * The other application of a link `stack` is a side of, for the caller's permission on it. null when there is no such
+   * link, when it is already being removed or when that application is deleted: remove answers those as it always did.
+   */
+  public async otherSide(stack: AppStackRow, linkId: string): Promise<string | null> {
+    const db = this.dbClient.db;
+    const rows = await listAppStackLinks(db, { organizationId: stack.organizationId, stackId: stack.id });
+    const link = rows.find((row) => row.id === linkId);
+    if (link === undefined || link.state === "removing") return null;
+    const other = link.consumerStackId === stack.id ? link.providerStackId : link.consumerStackId;
+    return (await getAppStack(db, { organizationId: stack.organizationId, stackId: other })) === null ? null : other;
   }
 
   /** `stack` is either side. The row stays, as `removing`, until the server confirms the database is detached. */
-  public async remove(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string): Promise<AppStackLinksDto> {
+  public async remove(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string, may: MayOnApplication): Promise<AppStackLinksDto> {
     const row = await guardedApp(mapAppStackError, () =>
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
@@ -171,7 +196,7 @@ export class AppStackLinksService {
       }),
     );
     await this.#applied(row.providerStackId);
-    return this.list(stack);
+    return this.list(stack, may);
   }
 
   /**
@@ -202,8 +227,16 @@ export class AppStackLinksService {
     return new Map(rows.map((row) => [row.stack.id, row]));
   }
 
-  /** The customer's databases the application is not connected to yet, by name. */
-  async #candidates(db: DatabaseExecutor, stack: AppStackRow, linked: ReadonlySet<string>): Promise<AppStackLinksDto["candidates"]> {
+  /**
+   * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
+   * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place.
+   */
+  async #candidates(
+    db: DatabaseExecutor,
+    stack: AppStackRow,
+    linked: ReadonlySet<string>,
+    may: MayOnApplication,
+  ): Promise<AppStackLinksDto["candidates"]> {
     const rows = await db
       .select({ stack: appStacks, kind: appTemplates.name })
       .from(appStacks)
@@ -215,11 +248,12 @@ export class AppStackLinksService {
           eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
         ),
       )
-      .orderBy(asc(appStacks.name), asc(appStacks.id))
-      .limit(CANDIDATES_MAX);
+      .orderBy(asc(appStacks.name), asc(appStacks.id));
     const candidates: AppStackLinksDto["candidates"] = [];
     for (const row of rows) {
+      if (candidates.length >= CANDIDATES_MAX) break;
       if (linked.has(row.stack.id) || NOT_OFFERED.has(row.stack.status)) continue;
+      if (!may("app.read", row.stack.id) || !may("app.update", row.stack.id)) continue;
       if ((await this.#connection(db, row.stack)) === null) continue;
       candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
     }

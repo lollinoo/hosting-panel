@@ -324,6 +324,105 @@ x-hp-tasks:
         expect(await auditSince(seenUnknown)).toEqual([]);
       }
     });
+
+    const disconnect = (c: HarnessCustomer, stackId: string, linkId: string) => h.call(c.token, "DELETE", `${root(c)}/${stackId}/links/${linkId}`, {});
+    const stateOf = async (linkId: string) => (await links()).find((l) => l.id === linkId)?.state;
+
+    /** An application and a database of the customer, joined by a link. */
+    async function pair(): Promise<{ application: string; database: string; linkId: string }> {
+      const [application, database] = [await draft(web), await draft(valkey)];
+      const made = await connect(h.a, application, database);
+      expect(made.status, made.raw).toBe(201);
+      return { application, database, linkId: made.body.data.links[0].id as string };
+    }
+
+    it("a link is removed only by a caller who may update both of its applications, from either side, with one denied row when not", async () => {
+      const { application, database, linkId } = await pair();
+      // A link in use: the remove that follows has to be the one that takes it away.
+      await h.dbClient.db.update(appStackLinks).set({ state: "active" }).where(eq(appStackLinks.id, linkId));
+
+      // Whichever application the caller is denied, the other one is the route's own and open.
+      for (const [denied, from] of [
+        [database, application],
+        [application, database],
+      ] as const) {
+        await h.dbClient.db.delete(resourceGrants);
+        await grant(h.a.userId, denied, ["app.update"], "deny");
+        const before = await h.counts();
+        const seen = await auditIds();
+        const res = await disconnect(h.a, from, linkId);
+        expect([res.status, code(res)], res.raw).toEqual([403, "PERMISSION_DENIED"]);
+        const rows = await auditSince(seen);
+        // The row names the application the caller was refused on, as the refusal on the database of a connect does.
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ action: "app.update", targetType: "app_stack", targetId: denied, organizationId: h.a.orgId, actorId: h.a.userId });
+        expect((rows[0]!.details as Json).outcome).toBe("denied");
+        expect(await stateOf(linkId)).toBe("active");
+        const after = await h.counts();
+        expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+      }
+
+      // Nothing denied: either side removes it.
+      await h.dbClient.db.delete(resourceGrants);
+      const fromDatabase = await disconnect(h.a, database, linkId);
+      expect(fromDatabase.status, fromDatabase.raw).toBe(200);
+      expect(fromDatabase.body.data.links).toEqual([]);
+      const again = await pair();
+      const fromApplication = await disconnect(h.a, again.application, again.linkId);
+      expect(fromApplication.status, fromApplication.raw).toBe(200);
+      expect(fromApplication.body.data.links).toEqual([]);
+    });
+
+    it("a link that is not there, is already being removed, or joins an application that is deleted keeps the answer it had", async () => {
+      const open = await pair();
+      await grant(h.a.userId, open.database, ["app.update"], "deny");
+      // No such link: a 404 and no denied row, whatever the caller may do with the other application.
+      const seen = await auditIds();
+      const unknown = await disconnect(h.a, open.application, ZERO("slnk"));
+      expect([unknown.status, code(unknown)]).toEqual([404, "NOT_FOUND"]);
+      expect(await auditSince(seen)).toEqual([]);
+
+      // Being removed: marking it again changes nothing, so nothing is refused.
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, open.linkId));
+      const removing = await disconnect(h.a, open.application, open.linkId);
+      expect(removing.status, removing.raw).toBe(200);
+
+      // The other application is deleted: the link is the pass's to take away, whoever asks.
+      const deleted = await pair();
+      await grant(h.a.userId, deleted.database, ["app.update"], "deny");
+      await h.dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, deleted.database));
+      const gone = await disconnect(h.a, deleted.application, deleted.linkId);
+      expect(gone.status, gone.raw).toBe(200);
+    });
+
+    it("the list of an application still names the database of a link the caller is denied, and offers only the databases create accepts", async () => {
+      const application = await draft(web);
+      const [updateDenied, readDenied, open, linked] = [await draft(valkey), await draft(valkey), await draft(valkey), await draft(valkey)];
+      const made = await connect(h.a, application, linked);
+      expect(made.status, made.raw).toBe(201);
+      const names = async (stackId: string) => {
+        const res = await get(h.a, stackId, "/links");
+        expect(res.status, res.raw).toBe(200);
+        return res.body.data as Json;
+      };
+      // Other tests of the file leave databases of the customer: only the ones made here count.
+      const mine = new Set([updateDenied, readDenied, open, linked]);
+      const offered = async () => ((await names(application)).candidates as Json[]).map((c) => c.stackId as string).filter((id) => mine.has(id));
+      expect((await offered()).sort()).toEqual([open, readDenied, updateDenied].sort());
+
+      await grant(h.a.userId, updateDenied, ["app.update"], "deny");
+      await grant(h.a.userId, readDenied, ["app.read"], "deny");
+      await grant(h.a.userId, linked, ["app.read", "app.update"], "deny");
+
+      const page = await names(application);
+      // Only what a connect accepts: a database the caller may read and update.
+      expect(await offered()).toEqual([open]);
+      const connectable = await connect(h.a, application, open);
+      expect(connectable.status, connectable.raw).toBe(201);
+      for (const database of [updateDenied, readDenied]) expect((await connect(h.a, application, database)).status).toBe(403);
+      // The link still names the database it joins: reading the application is enough.
+      expect(page.links).toEqual([expect.objectContaining({ databaseStackId: linked, databaseName: expect.any(String), applicationStackId: application })]);
+    });
   });
 
   /** A draft of another customer. */
