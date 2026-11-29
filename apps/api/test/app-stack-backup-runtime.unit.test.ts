@@ -39,6 +39,7 @@ import {
   organizations,
   outboxEvents,
   platformInstallations,
+  resolveDispatchTarget,
   setPolicyTargets,
   transitionOperation,
   unlockOperationBreakGlassTransactional,
@@ -928,6 +929,256 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: true });
       expect(await resumeOf(op.id)).toBeNull();
       expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    describe("a second copy of the backup (ADR-0038 K5)", () => {
+      /** A backup with a good copy on each of two destinations, and the restore requests that leave for the executor. */
+      async function twoCopies() {
+        await setPolicyTargets(db(), policyId, [LOCAL, remote]);
+        const { stackId, source } = await withBackup();
+        const copies = await copiesOf(source.id);
+        expect(copies.map((c) => [c.targetId, c.status])).toEqual([
+          [LOCAL, "succeeded"],
+          [remote, "succeeded"],
+        ]);
+        const sent: BackupsIpcRequest[] = [];
+        before = (req) => {
+          if (req.action === "stackRestore") sent.push(req);
+        };
+        return { stackId, source, copies, sent };
+      }
+
+      /**
+       * A destination the panel can no longer resolve: the legacy target, archived, while backup_settings holds no such
+       * location (the one way a stored target resolves to nothing). Returns what puts the row back, since one legacy
+       * target is all the table takes and the rows of this file outlive a test.
+       */
+      async function unresolvable(id: string): Promise<() => Promise<void>> {
+        const [row] = await db().select().from(backupTargets).where(eq(backupTargets.id, id));
+        await db()
+          .update(backupTargets)
+          .set({
+            legacySettings: true,
+            configJson: {},
+            s3SecretCiphertextBase64: null,
+            s3SecretIvBase64: null,
+            s3SecretAuthTagBase64: null,
+            s3SecretKeyVersion: null,
+            enabled: false,
+            customerSelectable: false,
+            archivedAt: new Date(),
+          })
+          .where(eq(backupTargets.id, id));
+        expect(await resolveDispatchTarget(db(), config.secretsMasterKey, id)).toBeNull();
+        return async () => {
+          await db()
+            .update(backupTargets)
+            .set({
+              legacySettings: false,
+              configJson: row!.configJson,
+              s3SecretCiphertextBase64: row!.s3SecretCiphertextBase64,
+              s3SecretIvBase64: row!.s3SecretIvBase64,
+              s3SecretAuthTagBase64: row!.s3SecretAuthTagBase64,
+              s3SecretKeyVersion: row!.s3SecretKeyVersion,
+              enabled: row!.enabled,
+              customerSelectable: row!.customerSelectable,
+              archivedAt: null,
+            })
+            .where(eq(backupTargets.id, id));
+        };
+      }
+
+      it("two good copies on two destinations: the request carries the first, and the second as its fallback, in priority order", async () => {
+        const { stackId, source, copies, sent } = await twoCopies();
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+
+        expect(await apply(op)).toBeUndefined();
+
+        const local = await resolveDispatchTarget(db(), config.secretsMasterKey, LOCAL);
+        const s3 = await resolveDispatchTarget(db(), config.secretsMasterKey, remote);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+          action: "stackRestore",
+          jobId: `${op.id}-apply`,
+          snapshotId: copies[0]!.snapshotId,
+          target: local,
+          fallback: { snapshotId: copies[1]!.snapshotId, target: s3 },
+        });
+        // The first copy was good: the job never went on to the second.
+        expect(sim.appStackJobs().filter((j) => j.action === "stackRestore")).toHaveLength(1);
+        expect(sim.appStackJobs().filter((j) => j.action === "stackRestore")[0]).not.toHaveProperty("usedFallback");
+        expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded", restoreProblem: null });
+      });
+
+      it("the first copy cannot be opened and the second can: one job, one restore, and the application is restored", async () => {
+        const { stackId, source, copies, sent } = await twoCopies();
+        const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+        const queue = before!;
+        before = (req) => {
+          queue(req);
+          // The first source is refused before any volume is touched; the second answers the same job.
+          if (req.action === "stackRestore") sim.failNext("wrong_key", { wroteNothing: true });
+        };
+
+        expect(await apply(op)).toBeUndefined();
+
+        expect(sent).toHaveLength(1);
+        const jobs = sim.appStackJobs().filter((j) => j.action === "stackRestore");
+        expect(jobs).toEqual([
+          {
+            action: "stackRestore",
+            jobId: `${op.id}-apply`,
+            stackId,
+            organizationId: ORG,
+            volumeKeys: ["data"],
+            snapshotId: copies[0]!.snapshotId,
+            fallbackSnapshotId: copies[1]!.snapshotId,
+            usedFallback: true,
+          },
+        ]);
+        expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded", restoreProblem: null });
+        expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+        expect((await opOf(op.id)).status).toBe("succeeded");
+        expect(await stepsOf(op.id)).toEqual(done("stack.restore"));
+        expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      });
+
+      it("both copies refused before any volume is touched: the restore fails with the mark and the application starts again", async () => {
+        const { stackId, source } = await twoCopies();
+        const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+        before = (req) => {
+          if (req.action !== "stackRestore") return;
+          sim.failNext("wrong_key", { wroteNothing: true });
+          sim.failNext("unreachable", { wroteNothing: true });
+        };
+
+        expectFailed(await apply(op), "INTERNAL_ERROR", "stack.restore");
+
+        // The class is the second source's: the job's end is the end of its last attempt.
+        expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "failed", restoreProblem: "unreachable" });
+        expect(await backupOf(safety.id)).toMatchObject({ status: "succeeded", leftIncomplete: false });
+        expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued" });
+      });
+
+      it("one good copy: the request has no fallback key at all", async () => {
+        await setPolicyTargets(db(), policyId, [LOCAL, remote]);
+        const { stackId, source } = await withBackup();
+        const [, second] = await copiesOf(source.id);
+        await db().update(appStackBackupCopies).set({ status: "failed", snapshotId: null, problem: "other" }).where(eq(appStackBackupCopies.id, second!.id));
+        const sent: BackupsIpcRequest[] = [];
+        before = (req) => {
+          if (req.action === "stackRestore") sent.push(req);
+        };
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+
+        expect(await apply(op)).toBeUndefined();
+
+        expect(sent).toHaveLength(1);
+        expect(Object.keys(sent[0]!).sort()).toEqual(["action", "jobId", "organizationId", "snapshotId", "stackId", "target", "volumeKeys"]);
+      });
+
+      it("the secret of the second copy's destination cannot be decrypted: the request carries the first copy alone, and the restore goes ahead", async () => {
+        const { stackId, source, copies, sent } = await twoCopies();
+        const [row] = await db().select().from(backupTargets).where(eq(backupTargets.id, remote));
+        const { operation: op } = await request(stackId, "stack.restore", source.id);
+        // The row goes bad after the safety backup has used it: the restore is the next to read it.
+        const seen = fake.backups.bind(fake);
+        Object.assign(fake, {
+          backups: async (req: BackupsIpcRequest) => {
+            const answer = await seen(req);
+            if (req.action === "stackStart" && req.jobId.endsWith("-t2")) {
+              await db().update(backupTargets).set({ s3SecretAuthTagBase64: Buffer.alloc(16).toString("base64") }).where(eq(backupTargets.id, remote));
+            }
+            return answer;
+          },
+        });
+        try {
+          expect(await apply(op)).toBeUndefined();
+          await expect(resolveDispatchTarget(db(), config.secretsMasterKey, remote)).rejects.toThrow();
+
+          expect(sent).toHaveLength(1);
+          expect(sent[0]).toMatchObject({ snapshotId: copies[0]!.snapshotId, target: { kind: "local", targetId: LOCAL } });
+          expect(sent[0]).not.toHaveProperty("fallback");
+          expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded", restoreProblem: null });
+        } finally {
+          await db().update(backupTargets).set({ s3SecretAuthTagBase64: row!.s3SecretAuthTagBase64 }).where(eq(backupTargets.id, remote));
+        }
+      });
+
+      it("the second copy's destination no longer resolves: the request has no fallback key", async () => {
+        // A destination the panel can no longer resolve is skipped, as the first one would be.
+        const gone = (
+          await insertS3Target(db(), config.secretsMasterKey, {
+            name: "Gone",
+            endpoint: "https://s3.example.test",
+            region: "eu-west-1",
+            bucket: "gone-bucket",
+            prefix: "panel",
+            accessKeyId: "AKIAEXAMPLEKEY",
+            secretAccessKey: "not-a-real-key",
+            customerSelectable: false,
+            actorId: null,
+          })
+        ).id;
+        await setPolicyTargets(db(), policyId, [LOCAL, gone]);
+        const { stackId, source } = await withBackup();
+        expect((await copiesOf(source.id)).map((c) => [c.targetId, c.status])).toEqual([
+          [LOCAL, "succeeded"],
+          [gone, "succeeded"],
+        ]);
+        const putBack = await unresolvable(gone);
+        try {
+          const sent: BackupsIpcRequest[] = [];
+          before = (req) => {
+            if (req.action === "stackRestore") sent.push(req);
+          };
+          const { operation: op } = await request(stackId, "stack.restore", source.id);
+
+          expect(await apply(op)).toBeUndefined();
+
+          expect(sent).toHaveLength(1);
+          expect(sent[0]).not.toHaveProperty("fallback");
+          expect(await backupOf(source.id)).toMatchObject({ restoreStatus: "succeeded" });
+        } finally {
+          await putBack();
+        }
+      });
+
+      it("the first copy's destination no longer resolves: the second becomes the request's own source, with no fallback", async () => {
+        const gone = (
+          await insertS3Target(db(), config.secretsMasterKey, {
+            name: "Gone first",
+            endpoint: "https://s3.example.test",
+            region: "eu-west-1",
+            bucket: "gone-first-bucket",
+            prefix: "panel",
+            accessKeyId: "AKIAEXAMPLEKEY",
+            secretAccessKey: "not-a-real-key",
+            customerSelectable: false,
+            actorId: null,
+          })
+        ).id;
+        await setPolicyTargets(db(), policyId, [gone, LOCAL]);
+        const { stackId, source } = await withBackup();
+        const copies = await copiesOf(source.id);
+        expect(copies.map((c) => c.targetId)).toEqual([gone, LOCAL]);
+        const putBack = await unresolvable(gone);
+        try {
+          const sent: BackupsIpcRequest[] = [];
+          before = (req) => {
+            if (req.action === "stackRestore") sent.push(req);
+          };
+          const { operation: op } = await request(stackId, "stack.restore", source.id);
+
+          expect(await apply(op)).toBeUndefined();
+
+          expect(sent).toHaveLength(1);
+          expect(sent[0]).toMatchObject({ snapshotId: copies[1]!.snapshotId, target: { kind: "local", targetId: LOCAL } });
+          expect(sent[0]).not.toHaveProperty("fallback");
+        } finally {
+          await putBack();
+        }
+      });
     });
 
     it("an answer lost after a restore that wrote nothing: recovery reads the job's end and starts the application again", async () => {

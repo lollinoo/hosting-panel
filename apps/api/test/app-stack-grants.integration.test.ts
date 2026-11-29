@@ -8,11 +8,14 @@ import {
   builtInAppTemplateItems,
   ensureBuiltInAppTemplates,
   eq,
+  inArray,
   isNull,
+  organizations,
   resourceGrants,
   resourceQuotas,
 } from "@hosting-panel/database";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AppStackLinksService, LINK_CANDIDATES_LIMIT } from "../src/app-stacks/app-stack-links.service.js";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
@@ -325,6 +328,214 @@ x-hp-tasks:
         expect([res.status, code(res)], res.raw).toEqual([404, "NOT_FOUND"]);
         expect(await auditSince(seenUnknown)).toEqual([]);
       }
+    });
+
+    const disconnect = (c: HarnessCustomer, stackId: string, linkId: string) => h.call(c.token, "DELETE", `${root(c)}/${stackId}/links/${linkId}`, {});
+    const stateOf = async (linkId: string) => (await links()).find((l) => l.id === linkId)?.state;
+
+    /** An application and a database of the customer, joined by a link. */
+    async function pair(): Promise<{ application: string; database: string; linkId: string }> {
+      const [application, database] = [await draft(web), await draft(valkey)];
+      const made = await connect(h.a, application, database);
+      expect(made.status, made.raw).toBe(201);
+      return { application, database, linkId: made.body.data.links[0].id as string };
+    }
+
+    it("a link is removed only by a caller who may update both of its applications, from either side, with one denied row when not", async () => {
+      const { application, database, linkId } = await pair();
+      // A link in use: the remove that follows has to be the one that takes it away.
+      await h.dbClient.db.update(appStackLinks).set({ state: "active" }).where(eq(appStackLinks.id, linkId));
+
+      // Whichever application the caller is denied, the other one is the route's own and open.
+      for (const [denied, from] of [
+        [database, application],
+        [application, database],
+      ] as const) {
+        await h.dbClient.db.delete(resourceGrants);
+        await grant(h.a.userId, denied, ["app.update"], "deny");
+        const before = await h.counts();
+        const seen = await auditIds();
+        const res = await disconnect(h.a, from, linkId);
+        expect([res.status, code(res)], res.raw).toEqual([403, "PERMISSION_DENIED"]);
+        const rows = await auditSince(seen);
+        // The row names the application the caller was refused on, as the refusal on the database of a connect does.
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ action: "app.update", targetType: "app_stack", targetId: denied, organizationId: h.a.orgId, actorId: h.a.userId });
+        expect((rows[0]!.details as Json).outcome).toBe("denied");
+        expect(await stateOf(linkId)).toBe("active");
+        const after = await h.counts();
+        expect({ ...after, audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+      }
+
+      // Nothing denied: either side removes it.
+      await h.dbClient.db.delete(resourceGrants);
+      const fromDatabase = await disconnect(h.a, database, linkId);
+      expect(fromDatabase.status, fromDatabase.raw).toBe(200);
+      expect(fromDatabase.body.data.links).toEqual([]);
+      const again = await pair();
+      const fromApplication = await disconnect(h.a, again.application, again.linkId);
+      expect(fromApplication.status, fromApplication.raw).toBe(200);
+      expect(fromApplication.body.data.links).toEqual([]);
+    });
+
+    it("a link that is not there, is already being removed, or joins an application that is deleted keeps the answer it had", async () => {
+      const open = await pair();
+      await grant(h.a.userId, open.database, ["app.update"], "deny");
+      // No such link: a 404 and no denied row, whatever the caller may do with the other application.
+      const seen = await auditIds();
+      const unknown = await disconnect(h.a, open.application, ZERO("slnk"));
+      expect([unknown.status, code(unknown)]).toEqual([404, "NOT_FOUND"]);
+      expect(await auditSince(seen)).toEqual([]);
+
+      // Being removed: marking it again changes nothing, so nothing is refused.
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, open.linkId));
+      const removing = await disconnect(h.a, open.application, open.linkId);
+      expect(removing.status, removing.raw).toBe(200);
+
+      // The other application is deleted: the link is the pass's to take away, whoever asks.
+      const deleted = await pair();
+      await grant(h.a.userId, deleted.database, ["app.update"], "deny");
+      await h.dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, deleted.database));
+      const gone = await disconnect(h.a, deleted.application, deleted.linkId);
+      expect(gone.status, gone.raw).toBe(200);
+    });
+
+    it("a link that was being removed when it was read is marked only if it still is; otherwise the other application is asked, as for any link", async () => {
+      const service = h.app.nestApp.get(AppStackLinksService);
+      const original = service.otherSide.bind(service);
+      /** A disconnect from the application, in which `between` runs after the route has read the link and before it marks it. */
+      const racing = async (application: string, linkId: string, between: () => Promise<void>) => {
+        const spy = vi.spyOn(service, "otherSide").mockImplementationOnce(async (stack, id) => {
+          const read = await original(stack, id);
+          await between();
+          return read;
+        });
+        try {
+          return await disconnect(h.a, application, linkId);
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      const takenBack = (linkId: string) => async (): Promise<void> => {
+        await h.dbClient.db.update(appStackLinks).set({ state: "pending" }).where(eq(appStackLinks.id, linkId));
+      };
+
+      // A connect takes the link back after the read, and the caller is denied the database: nothing is marked, and the
+      // denial is the answer, with its one row.
+      const denied = await pair();
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, denied.linkId));
+      await grant(h.a.userId, denied.database, ["app.update"], "deny");
+      const before = await h.counts();
+      const seen = await auditIds();
+      const refused = await racing(denied.application, denied.linkId, takenBack(denied.linkId));
+      expect([refused.status, code(refused)], refused.raw).toEqual([403, "PERMISSION_DENIED"]);
+      expect(await stateOf(denied.linkId)).toBe("pending");
+      const rows = await auditSince(seen);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ action: "app.update", targetType: "app_stack", targetId: denied.database, actorId: h.a.userId });
+      expect((rows[0]!.details as Json).outcome).toBe("denied");
+      expect({ ...(await h.counts()), audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+
+      // The same race for a caller who may update both: the link is removed, by the second try.
+      await h.dbClient.db.delete(resourceGrants);
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, denied.linkId));
+      const allowed = await racing(denied.application, denied.linkId, takenBack(denied.linkId));
+      expect(allowed.status, allowed.raw).toBe(200);
+      // Marked, and then taken away by the pass of a database that is not installed: it is not the pending link of the connect.
+      expect(await stateOf(denied.linkId)).not.toBe("pending");
+
+      // The pass settles the link after the read: it is not there, which is a 404 as it is for any link that is not.
+      const settled = await pair();
+      await h.dbClient.db.update(appStackLinks).set({ state: "removing" }).where(eq(appStackLinks.id, settled.linkId));
+      const gone = await racing(settled.application, settled.linkId, async () => {
+        await h.dbClient.db.delete(appStackLinks).where(eq(appStackLinks.id, settled.linkId));
+      });
+      expect([gone.status, code(gone)], gone.raw).toEqual([404, "NOT_FOUND"]);
+    });
+
+    it("the search for databases to offer looks at the first 500 by name, and a database that cannot be offered takes no place in it", async () => {
+      const application = await draft(web);
+      const target = await draft(valkey);
+      const [base] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, target));
+      // 500 databases that sort before the target, a name of their own so no other test's database comes between.
+      const fillers = Array.from({ length: LINK_CANDIDATES_LIMIT }, (_, i) => ({
+        ...base!,
+        id: `stk_${"b".repeat(20)}${String(i).padStart(4, "0")}`,
+        name: `aaa-bound-${String(i).padStart(4, "0")}`,
+        idempotencyKey: null,
+        requestHash: null,
+        status: "deleting" as const,
+      }));
+      const ids = fillers.map((f) => f.id);
+      const offered = async () => ((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId as string);
+      await h.dbClient.db.insert(appStacks).values(fillers);
+      try {
+        // Being deleted, they are not offered and they do not count: the target is within the bound.
+        expect(await offered()).toContain(target);
+
+        // Not offered to this caller (the grants are the policy engine's, which the search asks one database at a time),
+        // they are the first 500: the target is the 501st and is not looked at.
+        await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(inArray(appStacks.id, ids));
+        await h.dbClient.db
+          .insert(resourceGrants)
+          .values(ids.map((id) => ({ id: `rg_${randomUUID()}`, organizationId: h.a.orgId, principalUserId: h.a.userId, resourceId: id, permission: "app.read" as const, effect: "deny" as const })));
+        expect(await offered()).not.toContain(target);
+      } finally {
+        await h.dbClient.db.delete(resourceGrants);
+        await h.dbClient.db.delete(appStacks).where(inArray(appStacks.id, ids));
+      }
+      expect(await offered()).toContain(target);
+    });
+
+    it("a suspended customer's application still lists the databases the caller may read, and a connect answers the suspension", async () => {
+      const application = await draft(web);
+      const [open, readDenied] = [await draft(valkey), await draft(valkey)];
+      await grant(h.a.userId, readDenied, ["app.read"], "deny");
+      // Every change is refused for such a customer, so no database is `app.update`-able: the page offers what can be read.
+      await h.dbClient.db.update(organizations).set({ status: "suspended" }).where(eq(organizations.id, h.a.orgId));
+      try {
+        const page = await get(h.a, application, "/links");
+        expect(page.status, page.raw).toBe(200);
+        const offered = (page.body.data.candidates as Json[]).map((c) => c.stackId as string);
+        expect(offered).toContain(open);
+        expect(offered).not.toContain(readDenied);
+        const refused = await connect(h.a, application, open);
+        expect([refused.status, code(refused)], refused.raw).toEqual([403, "ORGANIZATION_SUSPENDED"]);
+      } finally {
+        await h.dbClient.db.update(organizations).set({ status: "active" }).where(eq(organizations.id, h.a.orgId));
+      }
+      // Active again: the same page offers the database, and a connect is accepted.
+      expect(((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId)).toContain(open);
+      expect((await connect(h.a, application, open)).status).toBe(201);
+    });
+
+    it("the list of an application still names the database of a link the caller is denied, and offers only the databases create accepts", async () => {
+      const application = await draft(web);
+      const [updateDenied, readDenied, open, linked] = [await draft(valkey), await draft(valkey), await draft(valkey), await draft(valkey)];
+      const made = await connect(h.a, application, linked);
+      expect(made.status, made.raw).toBe(201);
+      const names = async (stackId: string) => {
+        const res = await get(h.a, stackId, "/links");
+        expect(res.status, res.raw).toBe(200);
+        return res.body.data as Json;
+      };
+      // Other tests of the file leave databases of the customer: only the ones made here count.
+      const mine = new Set([updateDenied, readDenied, open, linked]);
+      const offered = async () => ((await names(application)).candidates as Json[]).map((c) => c.stackId as string).filter((id) => mine.has(id));
+      expect((await offered()).sort()).toEqual([open, readDenied, updateDenied].sort());
+
+      await grant(h.a.userId, updateDenied, ["app.update"], "deny");
+      await grant(h.a.userId, readDenied, ["app.read"], "deny");
+      await grant(h.a.userId, linked, ["app.read", "app.update"], "deny");
+
+      const page = await names(application);
+      // Only what a connect accepts: a database the caller may read and update.
+      expect(await offered()).toEqual([open]);
+      const connectable = await connect(h.a, application, open);
+      expect(connectable.status, connectable.raw).toBe(201);
+      for (const database of [updateDenied, readDenied]) expect((await connect(h.a, application, database)).status).toBe(403);
+      // The link still names the database it joins: reading the application is enough.
+      expect(page.links).toEqual([expect.objectContaining({ databaseStackId: linked, databaseName: expect.any(String), applicationStackId: application })]);
     });
   });
 

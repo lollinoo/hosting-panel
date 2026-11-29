@@ -106,11 +106,13 @@ export async function createAppStackLinkTransactional(
 
 /**
  * The customer disconnects: the row is kept as `removing` until the server confirms the database is detached
- * (settleAppStackLinks deletes it). `stackId` is either side of the link. null: no such link of this customer.
+ * (settleAppStackLinks deletes it). `stackId` is either side of the link. null: no such link of this customer, or, with
+ * `onlyWhileRemoving`, a link that is not `removing` (any more): the caller read it as such and a connect may have taken
+ * it back since, which that update must not undo.
  */
 export async function markAppStackLinkRemoving(
   db: DatabaseExecutor,
-  input: { readonly organizationId: string; readonly stackId: string; readonly linkId: string },
+  input: { readonly organizationId: string; readonly stackId: string; readonly linkId: string; readonly onlyWhileRemoving?: boolean },
 ): Promise<AppStackLinkRow | null> {
   const [row] = await db
     .update(appStackLinks)
@@ -120,6 +122,7 @@ export async function markAppStackLinkRemoving(
         eq(appStackLinks.id, input.linkId),
         eq(appStackLinks.organizationId, input.organizationId),
         or(eq(appStackLinks.consumerStackId, input.stackId), eq(appStackLinks.providerStackId, input.stackId)),
+        input.onlyWhileRemoving === true ? eq(appStackLinks.state, "removing") : undefined,
       ),
     )
     .returning();

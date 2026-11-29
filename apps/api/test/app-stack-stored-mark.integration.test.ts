@@ -1,0 +1,205 @@
+import { randomUUID } from "node:crypto";
+import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type AppImageAllowlistEntry } from "@hosting-panel/contracts";
+import { and, appStackDeployments, appStackParameters, appStackRevisions, appStacks, asc, eq, resourceQuotas, sql } from "@hosting-panel/database";
+import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
+
+// Issue #135, ADR-0041: the mark a clean-up of the platform looks for ("HP_TASK_RUN=" and "HP_TERMINAL_SESSION=") is
+// refused in every value of an application from the day the rule was written, but a setting stored before that day may
+// hold one, and so may the plan that was made from it. The page of that application, its health and a redeploy with a
+// new value must still work (they only show the plan, or compare it with the new one); the doors that run the
+// application or reach the executor (a start, a restart, the way back to that revision) stay shut on today's rule.
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Reply = Awaited<ReturnType<AppStackHarness["call"]>>;
+
+/** The worker-storage built-in with a string setting that lands in an environment value of the worker. */
+const SOURCE = APP_BUILT_IN_TEMPLATES[1]!.source
+  .replace("services:\n", '  - key: greeting\n    label: "Messaggio"\n    type: string\n    default: hello\n    customer: true\nservices:\n')
+  .replace("    depends_on:\n      - storage\n", '    depends_on:\n      - storage\n    environment:\n      - name: GREETING\n        value: "${greeting}"\n');
+const CLEAN = "hello";
+const NEW_VALUE = "welcome";
+const MARKS = ["HP_TASK_RUN=srun_1", "HP_TERMINAL_SESSION=term_1"] as const;
+const REFUSED_SETTING = { field: "parameters.greeting", reason: "STACK_PARAMETER_INVALID" };
+
+function expectRefusal(res: Reply, status: number, code: string, detail?: Json): void {
+  expect(res.status, res.raw).toBe(status);
+  expect(res.body.error.code).toBe(code);
+  if (detail) expect(res.body.error.details).toContainEqual(expect.objectContaining(detail));
+}
+
+describe("an application whose stored setting holds the mark of a platform feature (issue #135)", () => {
+  let h: AppStackHarness;
+  let worker: OutboxWorkerService;
+  let versionId: string;
+  const allowlist: AppImageAllowlistEntry[] = [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST];
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ allowlist });
+    await h.dbClient.db
+      .update(resourceQuotas)
+      .set({ maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) })
+      .where(eq(resourceQuotas.organizationId, h.a.orgId));
+    versionId = (await h.publish(SOURCE)).versionId;
+    worker = h.app.nestApp.get(OutboxWorkerService);
+  }, 120_000);
+
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  const stacks = (tail = "") => `/v1/organizations/${h.a.orgId}/app-stacks${tail}`;
+  const get = (path: string) => h.call(h.a.token, "GET", stacks(path));
+  const post = (path: string, body: Json) => h.call(h.a.token, "POST", stacks(path), body, { "Idempotency-Key": randomUUID() });
+  const stackRow = async (stackId: string) => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
+  const revisions = (stackId: string) =>
+    h.dbClient.db.select().from(appStackRevisions).where(eq(appStackRevisions.stackId, stackId)).orderBy(asc(appStackRevisions.revisionNumber));
+  const greeting = (value: string): Json[] => [{ key: "greeting", value }];
+
+  async function untilRunning(stackId: string): Promise<void> {
+    for (let round = 0; round < 10 && (await stackRow(stackId)).status !== "running"; round += 1) await worker.processPendingOnce();
+    expect((await stackRow(stackId)).status).toBe("running");
+  }
+
+  /** An installed application that runs, with the setting "hello". */
+  async function installed(): Promise<string> {
+    const res = await post("", { templateVersionId: versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true, parameters: greeting(CLEAN) });
+    expect(res.status, res.raw).toBe(202);
+    const stackId = res.body.data.stackId as string;
+    await untilRunning(stackId);
+    return stackId;
+  }
+
+  /**
+   * A stored revision never changes, and the rule that refuses the mark came after this one was stored: the revision is
+   * put in the state a release before the rule left it in (the mark in the value of the worker, the plan hash made
+   * again from it), and the trigger that keeps revisions immutable is off for that one write only. `setting`: the
+   * stored setting of the application holds it too, as it does when the customer typed it.
+   */
+  async function storedWithMark(stackId: string, revisionId: string, mark: string, setting: boolean): Promise<void> {
+    const db = h.dbClient.db;
+    const [row] = await db.select().from(appStackRevisions).where(eq(appStackRevisions.id, revisionId));
+    const value = `${CLEAN} ${mark}`;
+    const plan = structuredClone(row!.plan) as Json;
+    const component = (plan.components as Json[]).find((c) => c.key === "worker")!;
+    expect(component.environment).toEqual([{ name: "GREETING", value: CLEAN }]);
+    component.environment = [{ name: "GREETING", value }];
+    plan.planHash = computeAppStackPlanHash(plan as never);
+    const parameters = (row!.parameters as Json[]).map((entry) => (entry.key === "greeting" ? { ...entry, value } : entry));
+    expect(parameters).toEqual([{ key: "greeting", value }]);
+    await db.execute(sql`ALTER TABLE app_stack_revisions DISABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    try {
+      await db
+        .update(appStackRevisions)
+        .set({ plan, planHash: plan.planHash as string, parameters: parameters as never })
+        .where(eq(appStackRevisions.id, revisionId));
+    } finally {
+      await db.execute(sql`ALTER TABLE app_stack_revisions ENABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    }
+    if (setting) {
+      await db
+        .update(appStackParameters)
+        .set({ publicValue: value })
+        .where(and(eq(appStackParameters.stackId, stackId), eq(appStackParameters.parameterKey, "greeting")));
+    }
+  }
+
+  describe.each(MARKS)("the stored setting holds %s", (mark) => {
+    it("shows the page of the application, its health, the preview of a deploy with a new value and the list", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      await storedWithMark(stackId, rev1!.id, mark, true);
+
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.status).toBe("running");
+      expect(page.body.data.components.map((c: Json) => c.key)).toEqual(["storage", "worker"]);
+      // What the page shows of what is stored: the setting as the customer typed it (so that they know which value to
+      // replace), never the environment of a component: a component is its key, its links and its figures.
+      expect(page.body.data.parameters).toContainEqual(expect.objectContaining({ key: "greeting", value: `${CLEAN} ${mark}` }));
+      expect(JSON.stringify(page.body.data.components)).not.toMatch(/HP_|GREETING/);
+
+      const health = await get(`/${stackId}/components/worker/health`);
+      expect(health.status, health.raw).toBe(200);
+      expect(health.body.data.componentKey).toBe("worker");
+
+      const before = await h.counts();
+      const preview = await post(`/${stackId}/plan`, { parameters: greeting(NEW_VALUE) });
+      expect(preview.status, preview.raw).toBe(200);
+      expect(preview.body.data).toMatchObject({ fromRevisionId: rev1!.id, newRevision: true });
+      expect(preview.body.data.components).toContainEqual(expect.objectContaining({ key: "worker", change: "updated" }));
+      // A preview names the settings that change and never returns a value of one, nor a value of an environment.
+      expect(preview.raw).not.toContain("HP_");
+      expect(await h.counts()).toEqual(before);
+
+      const list = await get("");
+      expect(list.status, list.raw).toBe(200);
+      expect((list.body.data as Json[]).map((s) => s.id)).toContain(stackId);
+    });
+
+    it("refuses a deploy that keeps the stored value, on the setting, and replaces it with a deploy that gives a new one", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      await storedWithMark(stackId, rev1!.id, mark, true);
+
+      const before = await h.counts();
+      expectRefusal(await post(`/${stackId}/deploy`, {}), 400, "VALIDATION_ERROR", REFUSED_SETTING);
+      expectRefusal(await post(`/${stackId}/plan`, {}), 400, "VALIDATION_ERROR", REFUSED_SETTING);
+      expectRefusal(await post(`/${stackId}/deploy`, { parameters: greeting(`${CLEAN} ${mark}`) }), 400, "VALIDATION_ERROR", REFUSED_SETTING);
+      expect(await h.counts()).toEqual(before);
+
+      const queued = await post(`/${stackId}/deploy`, { parameters: greeting(NEW_VALUE) });
+      expect(queued.status, queued.raw).toBe(202);
+      await untilRunning(stackId);
+      const [first, second] = await revisions(stackId);
+      expect(first!.id).toBe(rev1!.id);
+      expect(second).toBeDefined();
+      expect(JSON.stringify(second!.plan)).toContain(NEW_VALUE);
+      expect(JSON.stringify(second!.plan)).not.toContain("HP_");
+      expect(await stackRow(stackId)).toMatchObject({ desiredRevisionId: second!.id, appliedRevisionId: second!.id });
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.parameters).toContainEqual(expect.objectContaining({ key: "greeting", value: NEW_VALUE }));
+    });
+
+    it("keeps a start shut: the plan that would run holds a mark, so the runtime answers STACK_TEMPLATE_INVALID and starts nothing", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      await storedWithMark(stackId, rev1!.id, mark, true);
+      await h.dbClient.db.update(appStacks).set({ status: "stopped" }).where(eq(appStacks.id, stackId));
+
+      const started = await post(`/${stackId}/start`, {});
+      expect(started.status, started.raw).toBe(202);
+      for (let round = 0; round < 6; round += 1) await worker.processPendingOnce();
+      const [deployment] = await h.dbClient.db
+        .select()
+        .from(appStackDeployments)
+        .where(and(eq(appStackDeployments.stackId, stackId), eq(appStackDeployments.operationId, started.body.data.operationId as string)));
+      expect(deployment).toMatchObject({ status: "failed", problem: "STACK_TEMPLATE_INVALID" });
+      expect((await stackRow(stackId)).status).not.toBe("running");
+    });
+
+    it("answers a way back to that revision with a named refusal on the revision, not with a damaged application", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      // A way back needs another revision to be the current one: a deploy with a new value makes revision 2.
+      expect((await post(`/${stackId}/deploy`, { parameters: greeting(NEW_VALUE) })).status).toBe(202);
+      await untilRunning(stackId);
+      // Before the mark is there, the way back is planned.
+      const allowed = await post(`/${stackId}/plan`, { revisionId: rev1!.id });
+      expect(allowed.status, allowed.raw).toBe(200);
+
+      await storedWithMark(stackId, rev1!.id, mark, false);
+      const before = await h.counts();
+      const refused = { field: "revisionId", reason: "revision_unusable" };
+      expectRefusal(await post(`/${stackId}/plan`, { revisionId: rev1!.id }), 400, "VALIDATION_ERROR", refused);
+      const [marked] = await revisions(stackId);
+      expectRefusal(await post(`/${stackId}/rollback`, { revisionId: rev1!.id, planHash: marked!.planHash }), 400, "VALIDATION_ERROR", refused);
+      expect(await h.counts()).toEqual(before);
+      // The current revision is clean and its page opens.
+      expect((await get(`/${stackId}`)).status).toBe(200);
+    });
+  });
+});

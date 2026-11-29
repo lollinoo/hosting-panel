@@ -130,6 +130,7 @@ const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   settle: "failed",
   panelStart: "lost",
   siteState: "failed",
+  siteIdle: "failed",
   stackStart: "lost",
   stackRestore: "lost",
   stackForget: "lost",
@@ -277,7 +278,7 @@ describe("an answer the client cannot read after a site's change was sent", () =
   });
 
   it("leaves a read of each mixed call a failed read", async () => {
-    const reads: readonly Call[] = [fileCall("list"), backupCall("status"), manualTlsCall("inventory"), manualTlsCall("probe")];
+    const reads: readonly Call[] = [fileCall("list"), backupCall("status"), backupCall("siteIdle"), manualTlsCall("inventory"), manualTlsCall("probe")];
     const seen = await (await answering())(reads, UNREADABLE);
     for (const [name] of reads) {
       expect(seen.filter(([n]) => n === name).map(([, s, v, n]) => `${String(s)} ${v} x${String(n)}`), name).toEqual(FAILED_READ);
@@ -290,9 +291,9 @@ describe("an answer the client cannot read after a site's change was sent", () =
       ...(Object.keys(BACKUP_ACTIONS) as BackupsAction[]).filter((a) => BACKUP_ACTIONS[a] === "failed").map(backupCall),
       ...(Object.keys(MANUAL_TLS_ACTIONS) as ManualTlsAction[]).filter((a) => MANUAL_TLS_ACTIONS[a] === "failed").map(manualTlsCall),
     ];
-    // 4 reads of the files call, 7 backups actions (test, status, forget, readArchive, discardArchive, settle,
-    // siteState), 3 of the manual certificates (gc, inventory, probe).
-    expect(others).toHaveLength(4 + 7 + 3);
+    // 4 reads of the files call, 8 backups actions (test, status, forget, readArchive, discardArchive, settle,
+    // siteState, siteIdle), 3 of the manual certificates (gc, inventory, probe).
+    expect(others).toHaveLength(4 + 8 + 3);
     const seen = await (await answering())(others, UNREADABLE);
     expect(seen.filter(([, , v, n]) => v.startsWith("OPERATION_AMBIGUOUS") || v === "quotes the body" || n !== 1)).toEqual([]);
   });

@@ -216,7 +216,7 @@ export class AppTemplatesService {
   }
 
   public async create(input: CreateAppTemplateInput, actor: AppTemplateActor): Promise<AdminAppTemplateDetailDto> {
-    const checked = validateAppTemplateSource(input.source, this.#newVersion());
+    const checked = previewAppTemplateSource(input.source, this.#newVersion());
     if (!checked.ok) throw adminTemplateInvalid(checked.errors);
     const { spec } = checked;
     const templateId = await guardedApp(mapAppTemplateError, () =>
@@ -242,7 +242,7 @@ export class AppTemplatesService {
   }
 
   public async addVersion(templateId: string, input: AddAppTemplateVersionInput, actor: AppTemplateActor): Promise<AdminAppTemplateVersionCreatedDto> {
-    const checked = validateAppTemplateSource(input.source, this.#newVersion());
+    const checked = previewAppTemplateSource(input.source, this.#newVersion());
     if (!checked.ok) throw adminTemplateInvalid(checked.errors);
     const { spec } = checked;
     const written = await guardedApp(mapAppTemplateError, () =>
@@ -299,10 +299,12 @@ export class AppTemplatesService {
         const others = updated.changes.filter((change) => !isPublish(change));
         if (updated.changes.some(isPublish)) {
           // A stricter release never lets an old version out: the default of the locked row is checked again, a refusal rolls back.
+          // The check also compiles it with every default and holds the plan to the byte cap, as validate does (issue #168): a
+          // version stored before a save made that check, whose plan is over the cap, is refused here too.
           const versionId = updated.template.defaultVersionId;
           const target = versionId === null ? null : await getAppTemplateVersion(tx, { templateId, versionId });
           if (!target) throw new AppTemplateRepositoryError("INVALID_DEFAULT", "unknown default version");
-          const checked = validateAppTemplateSource(target.source, this.validation);
+          const checked = previewAppTemplateSource(target.source, this.validation);
           if (!checked.ok) throw adminTemplateInvalid(checked.errors, "This version does not pass the current checks.");
           await actor.audit(tx, {
             action: "admin.app_template.publish",

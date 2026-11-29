@@ -11,7 +11,9 @@ import {
   type AppStackLinkConnectionDto,
   type AppStackLinkDto,
   type AppStackLinksDto,
+  type AppStackStatus,
   type CreateAppStackLinkInput,
+  type PermissionKey,
 } from "@hosting-panel/contracts";
 import {
   and,
@@ -27,6 +29,7 @@ import {
   isNull,
   listAppStackLinks,
   markAppStackLinkRemoving,
+  not,
   type AppStackRow,
   type DatabaseClient,
   type DatabaseExecutor,
@@ -47,8 +50,18 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
+/** Databases of a customer the search for them looks at, by name; the ones after that are not offered. */
+export const LINK_CANDIDATES_LIMIT = 500;
+/**
+ * How long a connect or a disconnect waits for its pass before it answers with the links as stored. It must stay below the
+ * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
+ */
+export const LINK_ANSWER_WAIT_MS = 5_000;
 /** A database in one of these cannot take a new link. */
-const NOT_OFFERED = new Set<string>(["deleting", "delete_failed"]);
+const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
+
+/** What the caller may do with one application: the policy engine's answer for that application, grants and denials included. */
+export type MayOnApplication = (permission: PermissionKey, stackId: string) => boolean;
 
 interface Described {
   readonly stack: AppStackRow;
@@ -70,8 +83,11 @@ export class AppStackLinksService {
     @Inject(AppStackLinksApplier) private readonly applier: AppStackLinksApplier,
   ) {}
 
-  /** A database lists the applications that use it; any other application lists the databases it uses. */
-  public async list(stack: AppStackRow): Promise<AppStackLinksDto> {
+  /**
+   * A database lists the applications that use it; any other application lists the databases it uses. A link names both of
+   * its applications to whoever may read either; the databases offered are the ones the caller may connect (ADR-0039 D10).
+   */
+  public async list(stack: AppStackRow, may: MayOnApplication): Promise<AppStackLinksDto> {
     const db = this.dbClient.db;
     const all = await listAppStackLinks(db, { organizationId: stack.organizationId, stackId: stack.id });
     const described = await this.#describe(db, stack.organizationId, [stack.id, ...all.flatMap((row) => [row.consumerStackId, row.providerStackId])]);
@@ -108,13 +124,18 @@ export class AppStackLinksService {
       role: isDatabase ? "database" : "application",
       connection: isDatabase ? await connectionOf(stack) : null,
       links,
-      candidates: isDatabase ? [] : await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId))),
+      candidates: isDatabase ? [] : await this.#candidates(db, stack, new Set(rows.map((row) => row.providerStackId)), may),
       limit: isDatabase ? MAX_APP_STACK_LINKS_PER_DATABASE : MAX_APP_STACK_LINKS_PER_APPLICATION,
     };
   }
 
   /** `stack` is the application. A database of another customer does not exist for this one (404). */
-  public async create(ctx: AppStackRequestContext, stack: AppStackRow, input: CreateAppStackLinkInput): Promise<AppStackLinksDto> {
+  public async create(
+    ctx: AppStackRequestContext,
+    stack: AppStackRow,
+    input: CreateAppStackLinkInput,
+    may: MayOnApplication,
+  ): Promise<AppStackLinksDto> {
     const db = this.dbClient.db;
     const database = await getAppStack(db, { organizationId: stack.organizationId, stackId: input.databaseStackId });
     if (database === null) throw appNotFound();
@@ -145,17 +166,59 @@ export class AppStackLinksService {
         });
       }),
     );
-    await this.applier.apply(database.id);
-    return this.list(stack);
+    await this.#applied(database.id);
+    return this.list(stack, may);
   }
 
-  /** `stack` is either side. The row stays, as `removing`, until the server confirms the database is detached. */
-  public async remove(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string): Promise<AppStackLinksDto> {
-    const row = await guardedApp(mapAppStackError, () =>
+  /**
+   * The other application of a link `stack` is a side of, and whether the link is already being removed. `other` is null
+   * when there is no such link or when that application is deleted: remove answers those as it always did.
+   */
+  public async otherSide(stack: AppStackRow, linkId: string): Promise<{ other: string | null; removing: boolean }> {
+    const db = this.dbClient.db;
+    const rows = await listAppStackLinks(db, { organizationId: stack.organizationId, stackId: stack.id });
+    const link = rows.find((row) => row.id === linkId);
+    if (link === undefined) return { other: null, removing: false };
+    const other = link.consumerStackId === stack.id ? link.providerStackId : link.consumerStackId;
+    const live = (await getAppStack(db, { organizationId: stack.organizationId, stackId: other })) !== null;
+    return { other: live ? other : null, removing: link.state === "removing" };
+  }
+
+  /**
+   * `stack` is either side. The row stays, as `removing`, until the server confirms the database is detached. `askOther`
+   * is the caller's permission on the other application: it is called, before anything is marked, for a link that is not
+   * being removed already (marking one again changes nothing) and refuses by throwing. A link read as `removing` is marked
+   * only while it still is: a connect may take it back in between, and then the other application is asked, as for any link.
+   */
+  public async remove(
+    ctx: AppStackRequestContext,
+    stack: AppStackRow,
+    linkId: string,
+    may: MayOnApplication,
+    askOther: (otherStackId: string) => Promise<void>,
+  ): Promise<AppStackLinksDto> {
+    const read = await this.otherSide(stack, linkId);
+    if (read.other !== null && !read.removing) await askOther(read.other);
+    let row = await this.#markRemoving(ctx, stack, linkId, read.removing);
+    if (row === null) {
+      const again = await this.otherSide(stack, linkId);
+      if (again.other !== null) await askOther(again.other);
+      row = await this.#markRemoving(ctx, stack, linkId, false);
+    }
+    await this.#applied(row!.providerStackId);
+    return this.list(stack, may);
+  }
+
+  /** null only for `onlyWhileRemoving` and a link that is not `removing`; any other link that is not there is a 404. */
+  #markRemoving(ctx: AppStackRequestContext, stack: AppStackRow, linkId: string, onlyWhileRemoving: boolean) {
+    return guardedApp(mapAppStackError, () =>
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
-        const marked = await markAppStackLinkRemoving(t, { organizationId: stack.organizationId, stackId: stack.id, linkId });
-        if (marked === null) throw appNotFound();
+        const marked = await markAppStackLinkRemoving(t, { organizationId: stack.organizationId, stackId: stack.id, linkId, onlyWhileRemoving });
+        if (marked === null) {
+          if (onlyWhileRemoving) return null;
+          throw appNotFound();
+        }
         await ctx.audit(t, {
           action: APP_AUDIT_ACTIONS.linkRemove,
           targetType: APP_AUDIT_TARGET_TYPES.link,
@@ -165,8 +228,24 @@ export class AppStackLinksService {
         return marked;
       }),
     );
-    await this.applier.apply(row.providerStackId);
-    return this.list(stack);
+  }
+
+  /**
+   * Starts the pass of the database and waits for it at most LINK_ANSWER_WAIT_MS. The pass goes on after that and settles
+   * the rows by itself; it never rejects, and whatever it does, nothing here is left waiting: the timer is cleared as soon
+   * as the pass ends and never keeps the process alive.
+   */
+  #applied(providerStackId: string): Promise<void> {
+    const pass = this.applier.apply(providerStackId);
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, LINK_ANSWER_WAIT_MS);
+      timer.unref();
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      pass.then(done, done);
+    });
   }
 
   /** Live applications of the customer among `ids`, each with the name and the category of its template. */
@@ -179,8 +258,19 @@ export class AppStackLinksService {
     return new Map(rows.map((row) => [row.stack.id, row]));
   }
 
-  /** The customer's databases the application is not connected to yet, by name. */
-  async #candidates(db: DatabaseExecutor, stack: AppStackRow, linked: ReadonlySet<string>): Promise<AppStackLinksDto["candidates"]> {
+  /**
+   * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
+   * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place. A caller
+   * who may not update the application itself is offered the ones they may read. The ones already linked and the ones
+   * that cannot take a link are left out by the query, so they take no place in the first LINK_CANDIDATES_LIMIT it reads;
+   * the caller's permissions are the policy engine's answer for each database, so those stay out of the query.
+   */
+  async #candidates(
+    db: DatabaseExecutor,
+    stack: AppStackRow,
+    linked: ReadonlySet<string>,
+    may: MayOnApplication,
+  ): Promise<AppStackLinksDto["candidates"]> {
     const rows = await db
       .select({ stack: appStacks, kind: appTemplates.name })
       .from(appStacks)
@@ -190,13 +280,19 @@ export class AppStackLinksService {
           eq(appStacks.organizationId, stack.organizationId),
           isNull(appStacks.deletedAt),
           eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
+          not(inArray(appStacks.status, NOT_OFFERED)),
+          not(inArray(appStacks.id, [...linked])),
         ),
       )
       .orderBy(asc(appStacks.name), asc(appStacks.id))
-      .limit(CANDIDATES_MAX);
+      .limit(LINK_CANDIDATES_LIMIT);
+    // Without `app.update` on the application (every caller of a suspended customer) a connect is refused whatever the
+    // database, with its own reason: the update filter would only hide the databases.
+    const mayConnect = may("app.update", stack.id);
     const candidates: AppStackLinksDto["candidates"] = [];
     for (const row of rows) {
-      if (linked.has(row.stack.id) || NOT_OFFERED.has(row.stack.status)) continue;
+      if (candidates.length >= CANDIDATES_MAX) break;
+      if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
       if ((await this.#connection(db, row.stack)) === null) continue;
       candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
     }
