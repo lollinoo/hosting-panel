@@ -3695,6 +3695,7 @@ x-hp-ingress:
       noAddress: "—",
       state: { pending: "Pending", active: "Active", removing: "Disconnecting" },
       pendingHint: "A pending connection becomes active by itself once the database and the application are both installed. Reload the page to see the current state.",
+      stillApplying: "This may still be being applied. The list shows what is saved now.",
       disconnect: "Disconnect",
       disconnectTitle: "Disconnect the database?",
       disconnectBody: "{application} will no longer reach {database}. The database's data stays.",
