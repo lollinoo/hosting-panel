@@ -1,5 +1,6 @@
 import {
   APP_STACK_BACKUP_OPERATION_KINDS,
+  BACKUP_COPY_JOB_ID_PATTERN,
   BACKUP_PROBLEMS,
   isBackupAvailable,
   type AppStackBackupOperationKind,
@@ -614,13 +615,16 @@ export class AppStackBackupRuntime {
     const expired = expiredAppStackBackups(backups, copies, new Date(clock.now()), retentionDays, live !== undefined, incomplete);
     if (expired.length === 0) return true;
 
-    const withoutSnapshot: string[] = [];
-    const byTarget = new Map<string, { id: string; snapshotId: string }[]>();
+    // A copy with no snapshot id may still have left one (a lost answer, an interrupted job): its job's tag finds it.
+    // A row with neither has nothing to look for and is only a row.
+    const unnamed: string[] = [];
+    const byTarget = new Map<string, { id: string; snapshotId: string | null; jobId: string | null }[]>();
     for (const copy of expired.flatMap((id) => copies.get(id) ?? [])) {
-      if (copy.snapshotId === null) withoutSnapshot.push(copy.id);
-      else byTarget.set(copy.targetId, [...(byTarget.get(copy.targetId) ?? []), { id: copy.id, snapshotId: copy.snapshotId }]);
+      const jobId = copy.jobId !== null && BACKUP_COPY_JOB_ID_PATTERN.test(copy.jobId) ? copy.jobId : null;
+      if (copy.snapshotId === null && jobId === null) unnamed.push(copy.id);
+      else byTarget.set(copy.targetId, [...(byTarget.get(copy.targetId) ?? []), { id: copy.id, snapshotId: copy.snapshotId, jobId }]);
     }
-    await deleteAppStackBackupCopies(db, withoutSnapshot);
+    await deleteAppStackBackupCopies(db, unnamed);
 
     let clean = true;
     let jobs = 0;
@@ -642,13 +646,16 @@ export class AppStackBackupRuntime {
       const batch = held.slice(0, FORGET_BATCH);
       if (batch.length < held.length) clean = false;
       const jobId = jobs === 1 ? `${ctx.op.id}-forget` : `${ctx.op.id}-forget-t${String(jobs)}`;
+      const snapshotIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null ? [] : [c.snapshotId])))];
+      const jobIds = [...new Set(batch.flatMap((c) => (c.snapshotId === null && c.jobId !== null ? [c.jobId] : [])))];
       try {
         const started = await executor.backups({
           action: "stackForget",
           jobId,
           stackId,
           target,
-          snapshotIds: [...new Set(batch.map((c) => c.snapshotId))],
+          ...(snapshotIds.length > 0 ? { snapshotIds } : {}),
+          ...(jobIds.length > 0 ? { jobIds } : {}),
         });
         const ended = await this.#poll(ctx, jobId, started);
         if (ended.state === "succeeded") {

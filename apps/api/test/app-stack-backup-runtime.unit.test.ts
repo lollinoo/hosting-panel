@@ -1401,6 +1401,96 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(sim.appStackSnapshots(stackId)).toHaveLength(3);
     });
 
+    describe("a copy that lost its snapshot id (#90)", () => {
+      type Forget = Extract<BackupsIpcRequest, { action: "stackForget" }>;
+      const forgets: Forget[] = [];
+      const watching = () => {
+        forgets.length = 0;
+        before = (req) => {
+          if (req.action === "stackForget") forgets.push(req);
+        };
+      };
+
+      /**
+       * A backup whose copy ran to the end in the repository, then the executor restarted and forgot the job: the
+       * copy is closed as interrupted with no snapshot id. Aged past the retention period.
+       */
+      async function lostCopy(stackId: string): Promise<{ backupId: string; jobId: string }> {
+        const { operation, backup } = await request(stackId);
+        after = (req) => {
+          if (req.action !== "stackStart") return;
+          void sim.handle({ action: "status", jobId: req.jobId });
+          sim.simulateRestart();
+        };
+        expectFailed(await apply(operation), "INTERNAL_ERROR", "stack.backup");
+        after = null;
+        const [copy] = await copiesOf(backup.id);
+        expect(copy).toMatchObject({ status: "failed", problem: "interrupted", snapshotId: null });
+        await db()
+          .update(appStackBackups)
+          .set({ startedAt: new Date(START - 30 * DAY) })
+          .where(eq(appStackBackups.id, backup.id));
+        return { backupId: backup.id, jobId: copy!.jobId! };
+      }
+
+      it("the snapshot it left is found by its job's tag and forgotten, then the rows go", async () => {
+        const { stackId } = await stopped();
+        const { backupId, jobId } = await lostCopy(stackId);
+        expect(sim.appStackSnapshots(stackId)).toHaveLength(1);
+        watching();
+
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).toContain(stackId);
+        expect(await apply(await prune(stackId))).toBeUndefined();
+
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]).toMatchObject({ stackId, jobIds: [jobId] });
+        expect(forgets[0]?.snapshotIds).toBeUndefined();
+        expect(sim.appStackSnapshots(stackId)).toEqual([]);
+        expect(await copiesOf(backupId)).toEqual([]);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toEqual([]);
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).not.toContain(stackId);
+      });
+
+      it("a destination that fails keeps the rows: the next clean-up finds the snapshot again", async () => {
+        const { stackId } = await stopped();
+        const { backupId, jobId } = await lostCopy(stackId);
+        const op = await prune(stackId);
+        sim.failNext("unreachable");
+
+        expectFailed(await apply(op), "INTERNAL_ERROR", "stack.prune");
+
+        expect(sim.appStackSnapshots(stackId)).toHaveLength(1);
+        expect(await copiesOf(backupId)).toHaveLength(1);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toHaveLength(1);
+        expect(await listAppStackPruneCandidates(db(), new Date(START))).toContain(stackId);
+
+        watching();
+        expect(await apply(await prune(stackId))).toBeUndefined();
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]).toMatchObject({ jobIds: [jobId] });
+        expect(sim.appStackSnapshots(stackId)).toEqual([]);
+        expect(await listAppStackBackupsForRetention(db(), stackId)).toEqual([]);
+      });
+
+      it("goes in the request of the snapshot ids of the same destination, and a copy with no job id is only a row", async () => {
+        const { stackId } = await stopped();
+        const four = await backups(stackId, 4);
+        const excess = (await copiesOf(four[0]!))[0]!.snapshotId!;
+        const { jobId } = await lostCopy(stackId);
+        const { backupId: unnamed } = await lostCopy(stackId);
+        await db().update(appStackBackupCopies).set({ jobId: null }).where(eq(appStackBackupCopies.backupId, unnamed));
+        watching();
+
+        expect(await apply(await prune(stackId))).toBeUndefined();
+
+        expect(forgets).toHaveLength(1);
+        expect(forgets[0]?.snapshotIds).toEqual([excess]);
+        expect(forgets[0]?.jobIds).toEqual([jobId]);
+        expect(await copiesOf(unnamed)).toEqual([]);
+        expect((await listAppStackBackupsForRetention(db(), stackId)).map((b) => b.id).sort()).toEqual(four.slice(1).sort());
+      });
+    });
+
     it("a deleted application keeps its backups for the retention period, then every copy and row goes", async () => {
       const { stackId } = await stopped();
       await backups(stackId, 2);
