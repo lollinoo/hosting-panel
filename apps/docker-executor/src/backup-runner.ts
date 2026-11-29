@@ -2745,11 +2745,20 @@ export class BackupRunner {
    * first volume that fails: the caller leaves the application stopped, since some volumes are already changed. The
    * failure carries the mark "wrote nothing" only where no volume can have been touched: while the repository is
    * opened, and for the first volume when the container never existed or restic could not open the repository.
+   *
+   * A request may carry a second source, the same backup on another destination. It runs in this same job, once,
+   * only after the first source failed with the mark, and its end is the end of the job: the mark then stays only
+   * when the second source carries it too (ADR-0038 K5).
    */
   private runAppStackRestoreJob(req: AppStackRestoreRequest, entry: JobRecord): Promise<void> {
-    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
+    const restoreFrom = async (
+      ctx: AppStackJobContext,
+      source: { readonly snapshotId: string; readonly target: BackupRepositoryTarget },
+    ): Promise<AppStackJobOutcome> => {
       // No container that mounts a volume exists before the repository is open: a failure there wrote nothing.
-      const opened = await this.openAppStackRepository(req, "restore", ctx).catch(() => null);
+      const opened = await this.openAppStackRepository({ jobId: req.jobId, stackId: req.stackId, target: source.target }, "restore", ctx).catch(
+        () => null,
+      );
       if (opened === null) return appStackRestoreUntouched("other");
       if (!opened.ok) return appStackRestoreUntouched(opened.failure);
       const { repo } = opened;
@@ -2761,7 +2770,7 @@ export class BackupRunner {
             repo,
             ...opened.secrets,
             volumeKey,
-            snapshotId: req.snapshotId,
+            snapshotId: source.snapshotId,
           }),
           ctx.createdRefs,
           BACKUP_RESTORE_FETCH_TIMEOUT_MS,
@@ -2779,6 +2788,15 @@ export class BackupRunner {
         }
       }
       return APP_STACK_JOB_DONE;
+    };
+    const body = async (ctx: AppStackJobContext): Promise<AppStackJobOutcome> => {
+      const first = await restoreFrom(ctx, req);
+      if (first.state === "succeeded" || first.wroteNothing !== true || req.fallback === undefined) return first;
+      // The containers and secret files of the first source go before the second source reuses their names.
+      await this.cleanupContainersAndSecrets(ctx.createdRefs, null, ctx.secretIds);
+      ctx.createdRefs.length = 0;
+      ctx.secretIds.length = 0;
+      return restoreFrom(ctx, req.fallback);
     };
     // The end of a write-back is kept on disk: after a restart "unknown" then means the job never ended (ADR-0038 K6).
     return this.runAppStackJob(req.stackId, entry, body, (outcome) =>
