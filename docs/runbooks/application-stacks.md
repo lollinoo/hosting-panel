@@ -110,8 +110,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    When the executor is back, the next pass settles it. `sudo systemctl restart hp-api` runs recovery at once. A
    recovery that throws leaves one line in the `hp-api` journal, `operation_recovery_failed` with the kind, the
    operation id and the error code, and a pass that fails as a whole leaves `outbox_pass_failed` with the pass and the
-   code (never the text of the error); each is written again only when the code changes
-   (`sudo journalctl -u hp-api | grep -E 'operation_recovery_failed|outbox_pass_failed'`).
+   code (never the text of the error). Each is written again when its code changes, a failed pass also after a pass
+   that worked, and both after the API restarts (`sudo journalctl -u hp-api | grep -E
+   'operation_recovery_failed|outbox_pass_failed'`). An executor that is down leaves no line: recovery waits for it
+   without failing.
 
    If instead the executor answers but its answer cannot be read, or the read fails in another way waiting does not
    cure, for 30 minutes in a row, recovery closes the operation itself (issue #183). It ends `failed` with
