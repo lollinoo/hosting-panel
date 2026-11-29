@@ -375,6 +375,12 @@ describe("private links between a database and an application (ADR-0039)", () =>
   const settled = (applicationId: string, states: string[]) =>
     vi.waitFor(async () => expect(await stateOf(applicationId)).toEqual(states), { timeout: 5000, interval: 25 });
 
+  it("the wait ends before the web tier gives up", () => {
+    // The fake clock follows the imported value, so only this line holds it under the web tier's default budget
+    // (`timeoutMs ?? 8000` in apps/web/src/lib/upstream.ts).
+    expect(LINK_ANSWER_WAIT_MS).toBeLessThan(8_000);
+  });
+
   it("a connect whose pass takes longer than the wait answers with the link pending, and the pass makes it active", async () => {
     const database = await valkey(true);
     const app = await application(true);
