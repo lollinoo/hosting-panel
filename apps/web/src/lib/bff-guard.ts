@@ -1,5 +1,6 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { bffErrorResponse } from "./bff-response";
+import { CSRF_STALE_REASON } from "./csrf-stale";
 import type { SessionData } from "./session";
 import type { NextResponse } from "next/server";
 
@@ -103,11 +104,12 @@ export function validateCsrfAndOrigin(
   }
 
   if (!timingSafeCompare(csrfHeader, session.csrfToken)) {
-    return bffErrorResponse(
-      "PERMISSION_DENIED",
-      "Token CSRF non valido o non corrispondente",
-      403
-    );
+    // A page keeps the token it was rendered with: after a new sign-in it is the session's no more. Only a
+    // caller that has passed the session and the origin checks gets to know the token is the stale one.
+    const message = "Token CSRF non valido o non corrispondente";
+    return bffErrorResponse("PERMISSION_DENIED", message, 403, [
+      { field: "X-CSRF-Token", message, reason: CSRF_STALE_REASON },
+    ]);
   }
 
   return null;

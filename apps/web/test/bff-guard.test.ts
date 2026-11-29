@@ -10,6 +10,17 @@ const body = async (res: Response | null) => {
   const json = await res!.json();
   return { status: res!.status, code: json.error.code as string, message: json.error.message as string };
 };
+// Reads the answer once, so a test can look at its body and its details together.
+const answerOf = async (res: Response | null) => {
+  expect(res).not.toBeNull();
+  const json = await res!.json();
+  return {
+    status: res!.status,
+    code: json.error.code as string,
+    message: json.error.message as string,
+    details: json.error.details as { field?: string; reason?: string }[],
+  };
+};
 const FOREIGN = { status: 403, code: "PERMISSION_DENIED", message: "Origine della richiesta non consentita" };
 
 describe("validateCsrfAndOrigin", () => {
@@ -55,6 +66,28 @@ describe("validateCsrfAndOrigin", () => {
       code: "PERMISSION_DENIED",
       message: "Token CSRF non valido o non corrispondente",
     });
+  });
+
+  // A token the page sent that is not the session's any more (a new sign-in in another tab) is told from a request with no token.
+  it("names a token that is not the session's as stale, with the same code, status and message as before", async () => {
+    const answer = await answerOf(validateCsrfAndOrigin(req({ "X-CSRF-Token": "from-the-old-sign-in" }), session));
+    expect(answer).toMatchObject({ status: 403, code: "PERMISSION_DENIED", message: "Token CSRF non valido o non corrispondente" });
+    expect(answer.details).toHaveLength(1);
+    expect(answer.details[0]).toMatchObject({ field: "X-CSRF-Token", reason: "csrf_token_stale" });
+  });
+
+  it("names no stale token when none was sent, when the Origin is foreign or when there is no session", async () => {
+    const missing = new Request("http://localhost:3000/api/x", { method: "POST", headers: { Origin: "http://localhost:3000" } });
+    expect(await answerOf(validateCsrfAndOrigin(missing, session))).toMatchObject({ status: 403, details: [] });
+    expect((await answerOf(validateCsrfAndOrigin(req({ "X-CSRF-Token": "" }), session))).details).toEqual([]);
+    // The origin is checked first: a cross-site caller learns nothing about the session's token, stale or not.
+    for (const token of ["from-the-old-sign-in", "SENTINEL-csrf"]) {
+      const foreign = await answerOf(validateCsrfAndOrigin(req({ Origin: "http://evil.example.test", "X-CSRF-Token": token }), session));
+      expect(foreign).toEqual({ ...FOREIGN, details: [] });
+    }
+    // The session is checked before everything: with none, a token is no more than a token.
+    const anonymous = await answerOf(validateCsrfAndOrigin(req({ "X-CSRF-Token": "from-the-old-sign-in" }), null));
+    expect(anonymous).toMatchObject({ status: 401, code: "UNAUTHENTICATED", details: [] });
   });
 });
 
