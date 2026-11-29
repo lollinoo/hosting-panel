@@ -3730,6 +3730,7 @@ x-hp-ingress:
       not_newer: "This version is not newer than the installed one.",
       unknown_revision: "This release is not available.",
       already_current: "It is already the release in use.",
+      revision_unusable: "This release holds a setting that is no longer allowed, so it can't be restored. Change that setting instead.",
       unknown_ingress: "This address cannot point at that component.",
       redirect_target: "Choose another address of this application as the destination.",
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",

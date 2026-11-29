@@ -164,6 +164,17 @@ describe("application refusal texts", () => {
     expect(text).not.toBe((m.apps.reasons as Record<string, string>).STACK_IMAGE_NOT_ALLOWED);
   });
 
+  it.each(locales)("%s: a way back to a release that holds a setting that is no longer allowed says why, and what to do instead (#135)", (_n, m) => {
+    const text = appStackRefusalText(m, "VALIDATION_ERROR", "revision_unusable");
+    expect(text).toBe(m.apps.reasons.revision_unusable);
+    expect(appStackChangeRefusalText(m, "VALIDATION_ERROR", "revision_unusable")).toBe(text);
+    expect(text).not.toBe(errorMessage(m, "VALIDATION_ERROR"));
+    expect(text).not.toBe(m.apps.reasons.unknown_revision);
+    expect(text).not.toBe(m.apps.reasons.STACK_PARAMETER_INVALID);
+    // The customer is told to change the setting, and no internal name reaches them.
+    expect(text).not.toMatch(/HP_|STACK_|revision_unusable/);
+  });
+
   it.each(locales)("%s: a setting only the application decides has its own sentence", (_n, m) => {
     const text = appStackRefusalText(m, "VALIDATION_ERROR", "PARAM_VALUE_NOT_CUSTOMER");
     expect(text).toBe(m.apps.reasons.PARAM_VALUE_NOT_CUSTOMER);

@@ -3759,6 +3759,7 @@ x-hp-ingress:
       not_newer: "Questa versione non è più recente di quella installata.",
       unknown_revision: "Questo rilascio non è disponibile.",
       already_current: "È già il rilascio in uso.",
+      revision_unusable: "Questo rilascio contiene un'impostazione non più consentita, quindi non si può ripristinare. Cambia invece quell'impostazione.",
       unknown_ingress: "Questo indirizzo non può puntare a quel componente.",
       redirect_target: "Scegli come destinazione un altro indirizzo di questa applicazione.",
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",

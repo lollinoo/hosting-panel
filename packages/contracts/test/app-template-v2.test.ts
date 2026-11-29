@@ -27,6 +27,7 @@ import {
   type ApprovedStackPlanV2,
   ApprovedStackPlanSchema,
   AppStackPreviewSchema,
+  StoredStackPlanSchema,
   appStackComponentEnvironmentSecretRefs,
   appStackComponentHashInput,
   appStackComponentProfile,
@@ -411,6 +412,24 @@ describe("ApprovedStackPlanSchema: environment secrets", () => {
     ["a password in the clear that ends the piece", "smtp://u:pw@", [at("0.pieces.0.literal")]],
   ])("reads the literal piece of a value as a plan does, with %s (issue #110)", (_, literal, paths) => {
     expect(planPaths(planVariant((_plan, app) => void (app.secretEnvironment[0]!.pieces = [{ literal }, ref("a")])))).toEqual(paths);
+  });
+
+  // Issue #135: the mark of a platform feature in a literal piece is refused by the plan and read by the stored reading.
+  it.each([
+    ["a terminal's mark", "x HP_TERMINAL_SESSION=term_"],
+    ["a task run's mark", "xHP_TASK_RUN=srun_1"],
+  ])("refuses a literal piece with %s, and the stored reading of a plan accepts it (issue #135)", (_, literal) => {
+    const plan = planVariant((_plan, app) => void (app.secretEnvironment[0]!.pieces = [{ literal }, ref("a")]));
+    expect(planPaths(plan)).toEqual([at("0.pieces.0.literal")]);
+    expect(StoredStackPlanSchema.safeParse(plan).success).toBe(true);
+    expect(StoredStackPlanSchema.parse(plan)).toEqual(plan);
+  });
+
+  it("keeps every other rule of a literal piece in the stored reading of a plan (issue #135)", () => {
+    const plan = planVariant((_plan, app) => void (app.secretEnvironment[0]!.pieces = [{ literal: "http://169.254.169.254/ HP_TASK_RUN=srun_1" }, ref("a")]));
+    const read = StoredStackPlanSchema.safeParse(plan);
+    expect(read.success).toBe(false);
+    expect(read.success ? [] : read.error.issues.map((issue) => issue.path.join("."))).toEqual([at("0.pieces.0.literal")]);
   });
 
   it("accepts a URL whose password is the secret reference", () => {
