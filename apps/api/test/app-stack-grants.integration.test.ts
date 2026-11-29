@@ -7,6 +7,7 @@ import {
   builtInAppTemplateItems,
   ensureBuiltInAppTemplates,
   eq,
+  organizations,
   resourceGrants,
   resourceQuotas,
 } from "@hosting-panel/database";
@@ -393,6 +394,28 @@ x-hp-tasks:
       await h.dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, deleted.database));
       const gone = await disconnect(h.a, deleted.application, deleted.linkId);
       expect(gone.status, gone.raw).toBe(200);
+    });
+
+    it("a suspended customer's application still lists the databases the caller may read, and a connect answers the suspension", async () => {
+      const application = await draft(web);
+      const [open, readDenied] = [await draft(valkey), await draft(valkey)];
+      await grant(h.a.userId, readDenied, ["app.read"], "deny");
+      // Every change is refused for such a customer, so no database is `app.update`-able: the page offers what can be read.
+      await h.dbClient.db.update(organizations).set({ status: "suspended" }).where(eq(organizations.id, h.a.orgId));
+      try {
+        const page = await get(h.a, application, "/links");
+        expect(page.status, page.raw).toBe(200);
+        const offered = (page.body.data.candidates as Json[]).map((c) => c.stackId as string);
+        expect(offered).toContain(open);
+        expect(offered).not.toContain(readDenied);
+        const refused = await connect(h.a, application, open);
+        expect([refused.status, code(refused)], refused.raw).toEqual([403, "ORGANIZATION_SUSPENDED"]);
+      } finally {
+        await h.dbClient.db.update(organizations).set({ status: "active" }).where(eq(organizations.id, h.a.orgId));
+      }
+      // Active again: the same page offers the database, and a connect is accepted.
+      expect(((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId)).toContain(open);
+      expect((await connect(h.a, application, open)).status).toBe(201);
     });
 
     it("the list of an application still names the database of a link the caller is denied, and offers only the databases create accepts", async () => {

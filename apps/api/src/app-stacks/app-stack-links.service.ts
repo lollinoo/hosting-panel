@@ -229,7 +229,8 @@ export class AppStackLinksService {
 
   /**
    * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
-   * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place.
+   * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place. A caller
+   * who may not update the application itself is offered the ones they may read.
    */
   async #candidates(
     db: DatabaseExecutor,
@@ -249,11 +250,14 @@ export class AppStackLinksService {
         ),
       )
       .orderBy(asc(appStacks.name), asc(appStacks.id));
+    // Without `app.update` on the application (every caller of a suspended customer) a connect is refused whatever the
+    // database, with its own reason: the update filter would only hide the databases.
+    const mayConnect = may("app.update", stack.id);
     const candidates: AppStackLinksDto["candidates"] = [];
     for (const row of rows) {
       if (candidates.length >= CANDIDATES_MAX) break;
       if (linked.has(row.stack.id) || NOT_OFFERED.has(row.stack.status)) continue;
-      if (!may("app.read", row.stack.id) || !may("app.update", row.stack.id)) continue;
+      if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
       if ((await this.#connection(db, row.stack)) === null) continue;
       candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
     }
