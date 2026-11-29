@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AppFeatureFlags, AppImageAllowlistEntry } from "@hosting-panel/contracts";
 import {
+  allocateHostTransactional,
   appStackBackupCopies,
   appStackBackups,
   appStackComponents,
@@ -16,7 +17,6 @@ import {
   appTemplates,
   auditEvents,
   createDatabaseClient,
-  hostAllocations,
   hosts,
   membershipRoles,
   memberships,
@@ -208,14 +208,8 @@ export async function startAppStackHarness(options?: {
   });
   const orgB = `org_${randomUUID()}`;
   await dbClient.db.insert(organizations).values({ id: orgB, platformInstallationId: inst!.id, name: "Bar Luigi", slug: "bar-luigi" });
-  await dbClient.db.insert(hostAllocations).values({
-    id: `alloc_${randomUUID()}`,
-    hostId,
-    organizationId: orgB,
-    status: "active",
-    hostingMode: "dedicated",
-    dedicatedScope: true,
-  });
+  // The allocation goes through the product operation, as customer A's does, so B has the quota row a real customer has.
+  await allocateHostTransactional(dbClient.db, { hostId, organizationId: orgB, hostingMode: "dedicated" });
   const b = await addUser(orgB, "role_customer_owner", "Luigi");
 
   return {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST } from "@hosting-panel/contracts";
-import { and, appStacks, auditEvents, eq, isNull, operations, resourceQuotas } from "@hosting-panel/database";
+import { and, appStacks, auditEvents, eq, hostAllocations, isNull, operations, resourceQuotas } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
@@ -80,6 +80,36 @@ describe("application stacks: tenancy, quota race and replays (QA M4)", () => {
     await gate;
     return Promise.all(pending);
   }
+
+  describe("B0: both harness customers are charged as a real customer is", () => {
+    const quotaRows = (c: HarnessCustomer) => h.dbClient.db.select().from(resourceQuotas).where(eq(resourceQuotas.organizationId, c.orgId));
+
+    it("each customer has one allocation and exactly one quota row for it", async () => {
+      for (const c of [h.a, h.b]) {
+        const allocations = await h.dbClient.db.select().from(hostAllocations).where(eq(hostAllocations.organizationId, c.orgId));
+        expect(allocations, c.orgId).toHaveLength(1);
+        const rows = await quotaRows(c);
+        expect(rows, c.orgId).toHaveLength(1);
+        expect(rows[0]!.hostAllocationId).toBe(allocations[0]!.id);
+      }
+    });
+
+    it("customer B's install is refused once its processor maximum is below what one component asks for", async () => {
+      const room = { maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) };
+      const before = await quotaRows(h.b);
+      await h.dbClient.db.update(resourceQuotas).set({ maxCpuMilli: 1 }).where(eq(resourceQuotas.organizationId, h.b.orgId));
+      try {
+        const refused = await create(h.b, { templateVersionId: web, name: "qa-charge-b", deploy: true });
+        expectRefusal(refused, 409, "QUOTA_EXCEEDED", { field: "cpuMilli", reason: "cpu_limit_reached" });
+        expect((await quotaRows(h.b))[0]).toMatchObject({ usedCpuMilli: before[0]!.usedCpuMilli });
+      } finally {
+        await h.dbClient.db.update(resourceQuotas).set(room).where(eq(resourceQuotas.organizationId, h.b.orgId));
+      }
+      const accepted = await create(h.b, { templateVersionId: web, name: "qa-charge-b", deploy: true });
+      expect(accepted.status, accepted.raw).toBe(202);
+      expect((await quotaRows(h.b))[0]!.usedCpuMilli).toBeGreaterThan(before[0]!.usedCpuMilli);
+    });
+  });
 
   describe("B1: the whole customer matrix", () => {
     it("a foreign stack id is a 404 with the fixed sentence on every stack and domain route, under both paths, and writes nothing", async () => {
