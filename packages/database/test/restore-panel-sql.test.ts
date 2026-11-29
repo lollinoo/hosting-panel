@@ -96,6 +96,39 @@ const SEED = `
   INSERT INTO app_stack_domains (id, stack_id, organization_id, component_key, internal_port, hostname, status, cert_status,
     removal_requested_at) VALUES ('dom_gone','stk_run','o','app',8080,'gone.example','active','active','2026-11-01T00:00:00Z');
 
+  -- Issue #131: what enqueueing a request wrote is already the stack's desired revision (the new one for an upgrade, the
+  -- chosen one for a rollback) and the deployment remembers the revision it replaced.
+  INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status) VALUES
+    ('stk_up','o','a','tpl','atv','up','updating'),
+    ('stk_rb','o','a','tpl','atv','rb','updating'),
+    ('stk_in','o','a','tpl','atv','in','deploying'),
+    ('stk_re','o','a','tpl','atv','re','deploying'),
+    ('stk_old','o','a','tpl','atv','old','updating');
+  INSERT INTO app_stack_revisions (id, stack_id, organization_id, revision_number, template_version_id, plan, plan_hash,
+    component_count, cpu_milli, memory_bytes) VALUES
+    ('rev_up1','stk_up','o',1,'atv','{}','${"e".repeat(64)}',1,500,1), ('rev_up2','stk_up','o',2,'atv','{}','${"e".repeat(64)}',1,900,1),
+    ('rev_rb1','stk_rb','o',1,'atv','{}','${"e".repeat(64)}',1,500,1), ('rev_rb2','stk_rb','o',2,'atv','{}','${"e".repeat(64)}',1,900,1),
+    ('rev_in1','stk_in','o',1,'atv','{}','${"e".repeat(64)}',1,500,1),
+    ('rev_re1','stk_re','o',1,'atv','{}','${"e".repeat(64)}',1,500,1), ('rev_re2','stk_re','o',2,'atv','{}','${"e".repeat(64)}',1,900,1),
+    ('rev_old1','stk_old','o',1,'atv','{}','${"e".repeat(64)}',1,500,1), ('rev_old2','stk_old','o',2,'atv','{}','${"e".repeat(64)}',1,900,1),
+    ('rev_old3','stk_old','o',3,'atv','{}','${"e".repeat(64)}',1,900,1);
+  UPDATE app_stacks SET desired_revision_id = CASE id WHEN 'stk_up' THEN 'rev_up2' WHEN 'stk_rb' THEN 'rev_rb1'
+    WHEN 'stk_in' THEN 'rev_in1' WHEN 'stk_re' THEN 'rev_re2' ELSE 'rev_old3' END WHERE id IN ('stk_up','stk_rb','stk_in','stk_re','stk_old');
+  INSERT INTO app_stack_parameters (stack_id, organization_id, parameter_key, public_value) VALUES ('stk_up','o','title','"New"');
+  INSERT INTO app_stack_components (stack_id, organization_id, component_key, health) VALUES ('stk_up','o','web','healthy'), ('stk_up','o','extra','healthy');
+  INSERT INTO operations (id, organization_id, kind, status, resource_type, resource_id, started_at) VALUES
+    ('op_up','o','stack.upgrade','processing','app_stack','stk_up','2026-11-01T02:00:00Z'),
+    ('op_rb','o','stack.rollback','queued','app_stack','stk_rb', NULL),
+    ('op_in','o','stack.deploy','processing','app_stack','stk_in','2026-11-01T02:00:00Z'),
+    ('op_re','o','stack.deploy','processing','app_stack','stk_re','2026-11-01T02:00:00Z'),
+    ('op_old','o','stack.upgrade','unknown','app_stack','stk_old','2026-11-01T02:00:00Z');
+  INSERT INTO app_stack_deployments (id, stack_id, organization_id, operation_id, revision_id, replaced_revision_id, status) VALUES
+    ('dep_up','stk_up','o','op_up','rev_up2','rev_up1','running'),
+    ('dep_rb','stk_rb','o','op_rb','rev_rb1','rev_rb2','queued'),
+    ('dep_in','stk_in','o','op_in','rev_in1',NULL,'running'),
+    ('dep_re','stk_re','o','op_re','rev_re2','rev_re1','running'),
+    ('dep_old','stk_old','o','op_old','rev_old2','rev_old1','unknown');
+
   INSERT INTO app_stack_backups (id, stack_id, organization_id, kind, status, operation_id, volume_keys, size_bytes, problem,
     finished_at, restore_operation_id, restore_status, restore_problem, restored_at) VALUES
     ('sbak_run','stk_run','o','manual','running','op_sb_run','["data"]',NULL,NULL,NULL,NULL,NULL,NULL,NULL),
@@ -272,10 +305,38 @@ describe.each([
     expect(
       await rows(pg, `SELECT id, updated_at = '2026-11-01T00:00:00Z' AS same FROM app_stacks WHERE deleted_at IS NOT NULL`),
     ).toEqual([{ id: "stk_gone", same: true }]);
-    expect(await rows(pg, "SELECT id FROM app_stack_revisions")).toEqual([{ id: "rev_run" }]);
+    expect((await rows<{ id: string }>(pg, "SELECT id FROM app_stack_revisions ORDER BY id")).map((r) => r.id)).toEqual([
+      "rev_in1", "rev_old1", "rev_old2", "rev_old3", "rev_rb1", "rev_rb2", "rev_re1", "rev_re2", "rev_run", "rev_up1", "rev_up2",
+    ]);
     expect(await rows(pg, "SELECT id, version FROM app_stack_secrets ORDER BY id")).toEqual([
       { id: "sec_gone", version: 1 },
       { id: "sec_run", version: 1 },
+    ]);
+  });
+
+  it("marks an upgrade or a rollback in flight for the API to take back and leaves every other deployment as it was (issue #131)", async () => {
+    // The request wrote the desired revision and replaced one: only the API takes it back, so the script only marks it.
+    for (const id of ["dep_up", "dep_rb"]) expect(byId("ad", id), id).toMatchObject({ status: "failed", problem: "PANEL_RESTORED" });
+    expect(byId("ad", "dep_up")?.x).not.toBeNull();
+    // Nothing to take back: a first install replaced nothing, a deploy is not an upgrade, and a request whose revision is
+    // no longer the desired one was overtaken.
+    for (const id of ["dep_in", "dep_re", "dep_old", "dep_run"]) {
+      expect(byId("ad", id), id).toMatchObject({ status: "failed", problem: "OPERATION_INTERRUPTED" });
+    }
+    for (const id of ["op_up", "op_rb", "op_in", "op_re", "op_old"]) {
+      expect(byId("op", id), id).toMatchObject({ status: "failed", problem: "OPERATION_INTERRUPTED" });
+    }
+    // The script writes no revision, parameter, component or version of a stack: the stack still names the new revision.
+    expect(await rows(pg, "SELECT id, desired_revision_id, template_version_id FROM app_stacks WHERE id IN ('stk_up','stk_rb') ORDER BY id")).toEqual([
+      { id: "stk_rb", desired_revision_id: "rev_rb1", template_version_id: "atv" },
+      { id: "stk_up", desired_revision_id: "rev_up2", template_version_id: "atv" },
+    ]);
+    expect(await rows(pg, "SELECT parameter_key, public_value FROM app_stack_parameters WHERE stack_id = 'stk_up'")).toEqual([
+      { parameter_key: "title", public_value: "New" },
+    ]);
+    expect((await rows<{ component_key: string }>(pg, "SELECT component_key FROM app_stack_components WHERE stack_id = 'stk_up' ORDER BY 1")).map((r) => r.component_key)).toEqual([
+      "extra",
+      "web",
     ]);
   });
 

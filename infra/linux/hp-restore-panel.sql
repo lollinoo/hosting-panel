@@ -52,8 +52,14 @@ UPDATE backup_targets SET last_test_at = NULL, last_test_outcome = NULL, last_te
  WHERE kind = 'local';
 UPDATE sites SET status = 'degraded', updated_at = now() WHERE status IN ('deploying', 'maintenance');
 -- Application stacks: the new host has no containers, volumes or routes. Revisions, secrets and deleted stacks stay.
-UPDATE app_stack_deployments SET status = 'failed', problem = 'OPERATION_INTERRUPTED', ended_at = COALESCE(ended_at, now())
- WHERE status IN ('queued','running','unknown');
+-- An upgrade or rollback in flight already wrote the new desired revision: it is only marked here (PANEL_RESTORED), and
+-- the API takes it back to the revision it replaced when it starts, with the code it uses for a request that changed nothing.
+UPDATE app_stack_deployments d SET status = 'failed', ended_at = COALESCE(d.ended_at, now()),
+       problem = CASE WHEN d.replaced_revision_id IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM operations o WHERE o.id = d.operation_id AND o.kind IN ('stack.upgrade','stack.rollback'))
+                       AND EXISTS (SELECT 1 FROM app_stacks s WHERE s.id = d.stack_id AND s.desired_revision_id = d.revision_id)
+                      THEN 'PANEL_RESTORED' ELSE 'OPERATION_INTERRUPTED' END
+ WHERE d.status IN ('queued','running','unknown');
 UPDATE app_stack_components SET health = 'missing', health_observed_at = NULL, updated_at = now() WHERE health <> 'missing';
 UPDATE app_stack_volumes SET status = 'missing', updated_at = now() WHERE status IN ('pending','present','retained');
 -- Links between a database and an application (ADR-0039): nothing is attached on the new host, so none is active.
