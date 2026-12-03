@@ -299,12 +299,22 @@ export class AppStackHealthExecRunner {
   }
 
   /**
-   * One try of the kill of a run, outside the deadline and with a limit of its own. Not confirmed: this container gets
-   * no other command until the clean-up of a later due check answers, or it starts again.
+   * One try of the kill of a run, outside the deadline and with a limit of its own. The kill is an exec too (a create,
+   * an upgrade, the wait for the script and the read of its end), and its own limit bounds only the wait: the limit here
+   * bounds the whole try, and a kill still going at it is let go of. Not confirmed: this container gets no other command
+   * until the clean-up of a later due check answers, or it starts again.
    */
   private async stop(memory: ContainerMemory, containerId: string, runId: string): Promise<void> {
-    const outcome = await killMarkedProcesses(this.deps.target, containerId, runId, this.killTimeoutMs);
-    if (outcome !== "done" && outcome !== "gone") memory.killUnconfirmed = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => resolve("late"), this.killTimeoutMs);
+    });
+    try {
+      const outcome = await Promise.race([killMarkedProcesses(this.deps.target, containerId, runId, this.killTimeoutMs), late]);
+      if (outcome !== "done" && outcome !== "gone") memory.killUnconfirmed = true;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Resolves when the output ended, when the connection broke, or at the time limit. The output is read and dropped. */

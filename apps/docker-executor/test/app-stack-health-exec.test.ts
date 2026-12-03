@@ -69,7 +69,10 @@ interface Script {
   hold?: (method: string, path: string, body: unknown) => Promise<void> | undefined;
 }
 
-async function setup(script: Script = {}, limits?: { readonly remembered?: number; readonly deadlineMs?: number }) {
+async function setup(
+  script: Script = {},
+  limits?: { readonly remembered?: number; readonly deadlineMs?: number; readonly killTimeoutMs?: number },
+) {
   const holder: { daemon?: MockDockerDaemon } = {};
   const daemon = await startMockDockerDaemon({
     execUpgrade: true,
@@ -563,6 +566,44 @@ describe("one deadline for a run", () => {
     expect(await runner.check(request())).toBe("failed");
     expect(killRuns(daemon)).toHaveLength(2);
     expect(killRuns(daemon)[1]).toMatch(MARK_PATTERN);
+  });
+
+  it("bounds the one try of the kill after the deadline as a whole, and owes the clean-up when it does not answer", async () => {
+    const KILL_MS = 200;
+    let commands = 0;
+    let kills = 0;
+    let letKillThrough = (): void => undefined;
+    const killGate = new Promise<void>((resolve) => {
+      letKillThrough = resolve;
+    });
+    const { daemon, runner, clock } = await setup(
+      {
+        hold: (method, path, body) => {
+          if (method !== "POST" || !path.endsWith("/exec")) return undefined;
+          // The first command's create never answers; of the kills, the clean-up answers and the kill at the deadline
+          // stalls in its own create, which its own limit (the wait for the script) does not cover.
+          if ((body as { Cmd: string[] }).Cmd[2] !== APP_STACK_TASK_KILL_SCRIPT) {
+            commands += 1;
+            return commands === 1 ? new Promise<void>(() => undefined) : undefined;
+          }
+          kills += 1;
+          return kills === 2 ? killGate : undefined;
+        },
+      },
+      { deadlineMs: DEADLINE_MS, killTimeoutMs: KILL_MS },
+    );
+    const startedAt = Date.now();
+    expect(await runner.check(request())).toBe("failed");
+    const took = Date.now() - startedAt;
+    expect(took).toBeGreaterThanOrEqual(DEADLINE_MS + KILL_MS - 20);
+    expect(took).toBeLessThan(DEADLINE_MS + KILL_MS + 700);
+    // The kill answers late. At the next due check the clean-up of the container comes first, then the check runs.
+    letKillThrough();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(killRuns(daemon).at(-1)).toBe(APP_STACK_HEALTH_EXEC_MARK_PREFIX);
+    expect(commandRuns(daemon)).toHaveLength(1);
   });
 
   it("ends a clean-up that never answers at the deadline and starts no command", async () => {
