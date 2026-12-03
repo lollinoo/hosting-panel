@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  appFirstRunInBrowser,
   APP_STACK_PROCESS_MARK_PATTERN,
   APP_STACK_SECRET_MIN_LENGTH,
   APP_TEMPLATE_LIMITS,
@@ -164,7 +165,11 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   const params = entry.parameters.filter((p) => p.customer);
   const secretKeys = params.filter((p) => p.type === "secret").map((p) => p.key);
   const entries = buildAppParameterEntries(params, inputs);
-  const domainEntries = buildDomainEntries(domains, entry.ingress);
+  // An application that opens its setup in the browser takes no address at its install: it is added behind a password
+  // from the application's page (#51, ADR-0036 §8.11), so the wizard has no addresses step and sends none.
+  const afterInstall = appFirstRunInBrowser(entry.id);
+  const steps: readonly WizardStep[] = afterInstall ? WIZARD_STEPS.filter((s) => s !== "domains") : WIZARD_STEPS;
+  const domainEntries = afterInstall ? [] : buildDomainEntries(domains, entry.ingress);
   const detailHref = (id: string) => "/apps/" + encodeURIComponent(id);
   const targetText = (to: { componentKey: string; port: number }) => format(t.target, { component: to.componentKey, port: to.port });
 
@@ -212,7 +217,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
     if (Object.keys(errors).length > 0) return;
     // Rows and the sent list keep the same indexes, so a refusal on domains.<i> points at row i.
     if (step === "domains") setDomains(domains.filter((r) => r.hostname.trim() !== ""));
-    setStep(WIZARD_STEPS[WIZARD_STEPS.indexOf(step) + 1]!);
+    setStep(steps[steps.indexOf(step) + 1]!);
   };
 
   async function install() {
@@ -405,7 +410,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
 
   return (
     <div className="space-y-6">
-      <WizardSteps current={view} />
+      <WizardSteps current={view} steps={steps} />
       <h1 className="text-2xl font-bold tracking-tight">{entry.name}</h1>
       <section aria-labelledby="app-step-title" className="space-y-4">
         <h2 id="app-step-title" className="text-lg font-medium">
@@ -491,6 +496,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         {view === "review" && (
           <>
             {summary}
+            {afterInstall && <p className="text-sm text-muted-foreground">{t.addressAfterInstall}</p>}
             <p className="text-sm text-muted-foreground">{t.dataNote}</p>
             <p className="text-sm text-muted-foreground">{t.backupNote}</p>
           </>
@@ -527,7 +533,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
             <Link href="/apps/new">{t.back}</Link>
           </Button>
         ) : (
-          <Button type="button" variant="outline" disabled={busy} onClick={() => setStep(WIZARD_STEPS[WIZARD_STEPS.indexOf(step) - 1]!)}>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => setStep(steps[steps.indexOf(step) - 1]!)}>
             {t.back}
           </Button>
         )}

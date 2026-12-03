@@ -5,6 +5,7 @@ import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_BUILT_IN_TEMPLATES,
   APP_STACK_PROCESS_MARKS,
   APP_STACK_SECRET_ENV_LIMITS,
   APP_STACK_SECRET_MIN_LENGTH,
@@ -611,6 +612,48 @@ describe("AppWizard install", () => {
 /** What the customer can press or follow, in page order. */
 const actions = (tree: ReactNode) => els(tree).filter((e) => typeof e.props.onClick === "function" || typeof e.props.href === "string").map(textOf);
 const editable = (tree: ReactNode) => els(tree).filter((e) => typeof e.props.onChange === "function").map((e) => e.props.id);
+
+describe("AppWizard of an application that opens its setup in the browser (#51)", () => {
+  const WORDPRESS = APP_BUILT_IN_TEMPLATES.find((tpl) => tpl.slug === "wordpress-mariadb")!;
+  const WP: CustomerAppTemplateDto = { ...NO_SECRETS, id: WORDPRESS.templateId, name: "WordPress", ingress: [{ componentKey: "wordpress", port: 80 }] };
+  const named = { 1: "my-blog" };
+
+  it("has no addresses step: Next from the settings goes to the review and Back from the review to the settings; the steps list leaves it out", () => {
+    const forward = wizard(named, {}, WP);
+    click(forward.tree, t.next);
+    expect(forward.sets).toEqual([
+      [5, {}],
+      [0, "review"],
+    ]);
+    const back = wizard({ ...named, 0: "review" }, {}, WP);
+    click(back.tree, t.back);
+    expect(back.sets).toEqual([[0, "configure"]]);
+    expect(html(wizard(named, {}, WP).tree)).not.toContain(t.step.domains);
+    // Any other application keeps it.
+    expect(html(wizard(named, {}, NO_SECRETS).tree)).toContain(t.step.domains);
+    const other = wizard(named, {}, NO_SECRETS);
+    click(other.tree, t.next);
+    expect(other.sets).toContainEqual([0, "domains"]);
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("the review says the address is added after the install, behind a password, and another application does not say it (%s)", (_l, m) => {
+    const note = m.apps.wizard.addressAfterInstall;
+    expect(note.length).toBeGreaterThan(40);
+    expect(html(wizard({ ...named, 0: "review" }, {}, WP, m).tree, m)).toContain(note);
+    expect(html(wizard({ ...named, 0: "review" }, {}, NO_SECRETS, m).tree, m)).not.toContain(note);
+    expect(html(wizard({ ...named, 0: "configure" }, {}, WP, m).tree, m)).not.toContain(note);
+  });
+
+  it("installs with no address, whatever rows were typed before", async () => {
+    answer({ [BASE]: [accepted(202)] });
+    const { tree } = wizard({ ...named, 0: "review", 4: [{ hostname: "blog.example.test", target: 0 }] }, {}, WP);
+    await click(tree, t.install);
+    expect(calls()[0]!.body).toEqual({ templateVersionId: WP.versionId, name: "my-blog", parameters: [], domains: [], deploy: true });
+  });
+});
 
 describe("AppWizard after the application is created", () => {
   const ready = { 0: "review", 1: " team-notes ", 2: { port: "9000" }, 3: ["admin_password", "api_token"], 4: [{ hostname: "Notes.Example.test", target: 0 }] };
