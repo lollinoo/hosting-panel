@@ -168,6 +168,8 @@ describe("controller routes and docs/api/openapi.yaml agree", () => {
       "POST /v1/admin/app-templates/{templateId}/archive",
       "GET /v1/admin/app-templates/{templateId}/usage",
       "GET /v1/admin/app-stacks",
+      "GET /v1/admin/app-stacks/{stackId}/backup-targets",
+      "PUT /v1/admin/app-stacks/{stackId}/backup-targets",
       "GET /v1/organizations/{orgId}/app-templates",
       "GET /v1/organizations/{orgId}/app-templates/{templateId}",
       "POST /v1/organizations/{orgId}/app-stacks",

@@ -204,6 +204,27 @@ export const SiteBackupPolicyDtoSchema = z
   .strict();
 export type SiteBackupPolicyDto = z.infer<typeof SiteBackupPolicyDtoSchema>;
 
+/**
+ * The destinations a server administrator chose for one application (ADR-0038 K13). One or two distinct ids, the first
+ * one is priority 1; `null` means no choice of its own: the application uses the destinations of the default policy.
+ * Ids only, so a name, a path or a bucket never travels with it.
+ */
+export const SetAppStackBackupTargetsInputSchema = z
+  .object({
+    targetIds: z
+      .array(BackupTargetIdSchema)
+      .min(1)
+      .max(MAX_BACKUP_POLICY_TARGETS)
+      .refine(areDistinct, NOT_DISTINCT)
+      .nullable(),
+  })
+  .strict();
+export type SetAppStackBackupTargetsInput = z.infer<typeof SetAppStackBackupTargetsInputSchema>;
+
+/** What the administrator's page reads back: the choice as it is stored, a destination archived since included. */
+export const AppStackBackupTargetsDtoSchema = SetAppStackBackupTargetsInputSchema;
+export type AppStackBackupTargetsDto = z.infer<typeof AppStackBackupTargetsDtoSchema>;
+
 /** One copy of a site backup on one destination; no snapshot id for customers. */
 export const SiteBackupCopyDtoSchema = z
   .object({
