@@ -227,10 +227,15 @@ export class NotificationDispatchService {
           await putNotificationChannelAlert(tx, channel.id, { ...row, severity: alert.severity });
         }
       }
+      // Every alert this pass saw, whoever it is for: a customer's row that is among them but not in `open` did not end.
+      const present = new Set(seen.alerts.map(notificationAlertKey));
       for (const row of told) {
         if (open.has(row.alertKey)) continue;
         if (!hears(row.kind)) {
           // Its group was turned off: nothing is said.
+          forgotten.push(row.alertKey);
+        } else if (channel.organizationId !== null && present.has(row.alertKey)) {
+          // Still open, but no longer this customer's (its site moved to another one): it is not over, so nothing is said.
           forgotten.push(row.alertKey);
         } else if (seen.unseen.has(row.alertKey) || seen.unseen.has(row.kind)) {
           // Whoever reports it did not answer: it is not there, and it is not over.

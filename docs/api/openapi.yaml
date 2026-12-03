@@ -6044,7 +6044,11 @@ paths:
       summary: Deploy an application with its current settings, or with new ones (app.control; audited as app.stack.deploy)
       description: >-
         A new revision is built only when the settings or the plan changed (a rotated secret changes the plan);
-        otherwise the current revision is deployed again. A required secret that is not set is refused
+        otherwise the current revision is deployed again. A new revision on a version that is no longer published
+        (a newer version is the default, or the template is disabled or archived) is refused (`VALIDATION_ERROR`,
+        `details[0].reason: STACK_TEMPLATE_UNPUBLISHED`), except one that differs from the current plan only in its
+        private values: the version of a replaced one, or an optional one the installed version declares that is set
+        for the first time. A required secret that is not set is refused
         (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). A stored setting that holds the mark of a
         platform feature (`HP_TERMINAL_SESSION=` or `HP_TASK_RUN=`, stored before the rule that refuses it) does not
         stop the application from opening; a deploy that keeps it is refused (`details[0].field: parameters.<key>`,

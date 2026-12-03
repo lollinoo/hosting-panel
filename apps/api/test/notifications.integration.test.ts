@@ -443,6 +443,75 @@ describe("notifications (ADR-0040)", () => {
       expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(9);
     });
 
+    /** The site of the first customer is moved to the second one, the way the move step does: the owner and the allocation change. */
+    async function moveSite(siteId: string, toOrgId: string): Promise<void> {
+      const [host] = await dbClient.db.select({ id: hosts.id }).from(hosts);
+      const allocationId = `alloc_${randomUUID()}`;
+      await dbClient.db.insert(hostAllocations).values({ id: allocationId, hostId: host!.id, organizationId: toOrgId, status: "active", hostingMode: "dedicated", dedicatedScope: true });
+      await dbClient.db.update(sites).set({ organizationId: toOrgId, hostAllocationId: allocationId }).where(eq(sites.id, siteId));
+    }
+    const channelOf = async (orgId: string) =>
+      (await dbClient.db.select({ id: notificationChannels.id }).from(notificationChannels).where(eq(notificationChannels.organizationId, orgId)))[0]!.id;
+
+    it("a site moved to another customer while its alert is open is not told as over to the old customer, and is new to the new one", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const anna = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      const moved = await createSite(mario.orgId, "Sito Mario", "mario.example.test");
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      expect((await save(anna.base, anna.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: OTHER_HOOK })).status).toBe(200);
+      const marioChannel = await channelOf(mario.orgId);
+      const annaChannel = await channelOf(anna.orgId);
+      const key = `backup_failed:${moved.siteId}`;
+
+      seen.alerts = [backupFailed(moved.siteId, "Sito Mario")];
+      await tick(at(0));
+      await tick(at(2));
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[0]!)).toEqual([["backup_failed", "opened"]]);
+      expect((await told()).map((r) => [r.channelId, r.alertKey, r.announcedAt !== null])).toEqual([[marioChannel, key, true]]);
+
+      // The problem is still open on the server; the site is now the other customer's.
+      await moveSite(moved.siteId, anna.orgId);
+      await tick(at(4));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+      expect(outbound.to(OTHER_HOOK)).toEqual([]);
+      expect((await told()).map((r) => [r.channelId, r.alertKey, r.announcedAt !== null])).toEqual([[annaChannel, key, false]]);
+
+      // The new customer hears of it as of any new alert, and the old one still hears nothing.
+      await tick(at(6));
+      expect(outbound.to(OTHER_HOOK)).toHaveLength(1);
+      expect(eventsOf(outbound.to(OTHER_HOOK)[0]!)).toEqual([["backup_failed", "opened"]]);
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+
+      // When it ends, the new customer is told so, and the old one still hears nothing.
+      seen.alerts = [];
+      await tick(at(8));
+      expect(eventsOf(outbound.to(OTHER_HOOK)[1]!)).toEqual([["backup_failed", "closed"]]);
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+      expect(await told()).toEqual([]);
+      const toOld = (await deliveries()).filter((d) => d.channelId === marioChannel);
+      expect(toOld.map((d) => [d.openedCount, d.closedCount])).toEqual([[1, 0]]);
+    });
+
+    it("an alert that ends is still told as over to the customer that was told of it, also when its site moved at the same time", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const anna = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      const moved = await createSite(mario.orgId, "Sito Mario", "mario.example.test");
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      seen.alerts = [backupFailed(moved.siteId, "Sito Mario")];
+      await tick(at(0));
+      await tick(at(2));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+
+      await moveSite(moved.siteId, anna.orgId);
+      seen.alerts = [];
+      await tick(at(4));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(2);
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[1]!)).toEqual([["backup_failed", "closed"]]);
+      expect(await told()).toEqual([]);
+    });
+
     it("forgets without a word the alerts of a group that is turned off", async () => {
       await start();
       await adminWebhook({ groups: ["server", "backups"] });

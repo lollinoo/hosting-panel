@@ -145,6 +145,12 @@ export interface EnqueueAppStackOperationInput {
    * applied revision, the one whose routes it publishes, also when a newer one is desired.
    */
   readonly routesOnly?: boolean;
+  /**
+   * stack.deploy with a revision: its plan differs from the desired one only in its private values (the caller checked
+   * the two plans), so it keeps the installed version of the template, published or not, as a rollback does (ADR-0035
+   * AP5). Refused for any other version. Ignored for the other kinds.
+   */
+  readonly privateValuesOnly?: boolean;
   /** stack.delete: sets retention_policy of every volume of the stack (true → 'destroy', false → 'retain'); ignored otherwise. */
   readonly destroyData: boolean;
 }
@@ -566,8 +572,9 @@ export async function enqueueAppStackOperationTransactional(
     const revisionKind = (APP_STACK_REVISION_KINDS as readonly AppStackOperationKind[]).includes(input.kind);
     const next = revisionKind ? input.revision : null;
     // Header lock order: the template row before the stack row.
+    const keepsVersion = input.kind === "stack.deploy" && input.privateValuesOnly === true;
     const published =
-      next && input.kind !== "stack.rollback"
+      next && input.kind !== "stack.rollback" && !keepsVersion
         ? await getPublishedAppTemplateVersion(tx, { templateVersionId: next.templateVersionId, lock: true })
         : null;
     const [stack] = await tx
@@ -595,9 +602,13 @@ export async function enqueueAppStackOperationTransactional(
     const now = new Date();
     let revision: AppStackRevisionRow | null = null;
     if (next) {
-      if (input.kind === "stack.rollback") {
+      if (input.kind === "stack.rollback" || keepsVersion) {
         if (!(await getAppTemplateVersion(tx, { templateId: stack.templateId, versionId: next.templateVersionId }))) {
           throw new AppStackRepositoryError("TEMPLATE_MISMATCH", "That version belongs to another application.");
+        }
+        // A deploy never moves an application to another version: a plan of one is refused here as any unpublished version.
+        if (keepsVersion && next.templateVersionId !== stack.templateVersionId) {
+          throw new AppStackRepositoryError("TEMPLATE_UNPUBLISHED", "This version is not available.");
         }
       } else if (!published) {
         throw new AppStackRepositoryError("TEMPLATE_UNPUBLISHED", "This version is not available.");
