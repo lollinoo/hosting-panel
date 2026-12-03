@@ -63,7 +63,7 @@ Molte immagini leggono le password solo dall'ambiente. Nel v2 una voce `secret:`
 - Il valore viaggia solo nella chiamata IPC firmata `create` (campo transitorio `secretContents`, inviato solo se il piano ne ha bisogno) e in quella di avvio; l'esecutore lo scrive in `Config.Env` del container e non lo restituisce mai: legge `Config.Env` solo nel lettore dei log, per sapere che cosa mascherare, e nessuna ispezione che espone lo contiene.
 - Ruotare un segreto = nuova versione → nuovo piano → il componente è ricreato (l'hash del componente copre i pezzi).
 - Il mascheramento dei log prende i valori dei segreti d'ambiente dal container stesso (§8.1), così non cambia dopo un riavvio dell'host, che svuota la directory dei segreti su tmpfs. All'avvio l'esecutore scrive comunque ogni segreto del componente in quella directory, e il lettore maschera anche quei valori; nel container sono montati solo quelli di tipo file. Se i valori da mascherare non si possono stabilire, il lettore rifiuta la chiamata invece di restituire righe in chiaro.
-- Una voce senza riferimenti a segreti conserva le regole del v1 (nomi e valori che sembrano segreti sono rifiutati).
+- Una voce senza riferimenti a segreti conserva le regole del v1 (nomi e valori che sembrano segreti sono rifiutati), salvo l'eccezione dichiarata `plain: true` (§4, 6).
 
 Limite accettato: chi può eseguire `docker inspect` sull'host (root) legge l'ambiente di un container; è lo stesso livello di fiducia che già legge i file dei segreti su tmpfs.
 
@@ -108,7 +108,13 @@ Funzione pura in `packages/policy-engine`: Compose in ingresso, bozza v2 più un
 3. Un controllo di salute `exec` diventa una sonda TCP. L'importatore legge ancore, alias, chiavi di fusione e scalari a blocchi (§8.4), ma non le etichette `!reset` e `!override`.
 4. Nessuna variabile «URL dello stack» dentro un modello: WordPress prende l'indirizzo dalla richiesta.
 5. Registri privati non supportati.
-6. Un valore sotto un nome che sembra un segreto deve essere un segreto: non c'è un'eccezione per i falsi positivi.
+6. Un valore sotto un nome che sembra un segreto deve essere un segreto, con una sola eccezione dichiarata (#49, `plain: true`):
+   - **Che cosa è.** Una voce d'ambiente v2 `{ name, value, plain: true }` (solo il valore `true`) può avere un nome da segreto, come `MARIADB_RANDOM_ROOT_PASSWORD`, quando il valore è un testo letterale di **forma chiusa**: una parola d'interruttore (`true`, `false`, `yes`, `no`, `on`, `off`, senza distinguere maiuscole e minuscole), `0`, `1`, oppure un numero intero di al più 9 cifre. Un percorso, un'unità (`10s`), un decimale, un segnaposto `${chiave}` o qualunque altro testo non sono ammessi (`ENV_PLAIN_VALUE_INVALID`).
+   - **Chi la dichiara.** Solo un amministratore del server, che scrive o importa il modello: la dichiarazione è nel sorgente della versione, che il validatore controlla a ogni salvataggio. Nessun valore del cliente la raggiunge, perché il valore non ammette segnaposto.
+   - **Perché non è un segreto.** Un valore di quella forma non contiene informazione da proteggere: dice se un'impostazione è accesa o quanti secondi, tentativi o byte vale. Per questo non è cifrato né mascherato nei log e il piano lo porta come un valore d'ambiente ordinario, come `PORT`: nessun livello dopo il validatore legge `plain`.
+   - **Che cosa toglie.** Solo `ENV_NAME_SECRET_LIKE`. Un nome non valido o riservato (`HP_`, `LD_`, `DOCKER_`, `*_FILE`, `PATH`), un valore che sembra una credenziale o un indirizzo con una password restano rifiutati. `plain` è rifiutato in v1, su una voce `secret:`, con un valore diverso da `true` e su un nome che non sembra un segreto (`ENV_PLAIN_NOT_NEEDED`), così il contrassegno non si diffonde.
+   - **Il limite.** Resta il rischio che un amministratore dichiari `plain` un numero che è davvero una password. La forma chiusa lo limita (al più 9 cifre, nessun testo) e la dichiarazione è scritta e visibile nel sorgente; non lo esclude.
+   - **L'importatore.** Un'impostazione in forma chiusa sotto un nome da segreto è tenuta con `plain: true` e una riga `ENV_SETTING_KEPT` nel rapporto; un percorso, un'unità, un decimale e `enable`/`disable` restano tolti con `ENV_SETTING_DROPPED`, come prima.
 
 ## 5. Minacce (aggiunte a ADR-0035 §6)
 
@@ -219,7 +225,7 @@ Lo script `infra/linux/accept-app-stack-wordpress.mjs` è stato eseguito il 2026
 8. Il controllo di salute non è cercato per segreti; un percorso con un segreto resterebbe nella bozza.
 9. La ricerca anonima dei digest conta nei limiti di frequenza del registro; un tempo scaduto fa fallire tutta l'importazione.
 10. «Importa un altro file» scarta le modifiche non salvate della bozza.
-11. I parametri di una bozza importata hanno come etichetta il nome della variabile, e una categoria scritta nell'intestazione del file che il pannello non conosce è mostrata com'è.
+11. I parametri di una bozza importata hanno come etichetta il nome della variabile, e una categoria scritta nell'intestazione del file che il pannello non conosce è mostrata com'è. Dal #49 la pagina d'importazione ha un passo «Parametri» per scrivere le etichette e per lasciare al cliente un segreto che l'importatore avrebbe generato, il pulsante di creazione resta spento finché un parametro ha ancora come etichetta il nome di una variabile del file, e una categoria senza testo nel pannello è segnalata accanto alla bozza con la scelta di importare di nuovo; il validatore non cambia, e una categoria sconosciuta resta ammessa.
 12. I segreti generati (alla creazione e a un upgrade) non contano nel limite orario dei segreti che il cliente può cambiare: la riga è segnata `generated` dalla migrazione `0034` (`ADR-0035` §2.6, issue #50). Una riga scritta prima della `0034` resta contata per al più un'ora.
 13. Un segreto di tipo file lungo fino a 24 576 byte, impostato sotto una versione precedente e poi usato più volte in un valore d'ambiente dopo un upgrade, può superare i 32 768 byte: la creazione è rifiutata con `STACK_PLAN_INVALID` prima che qualcosa sia rimosso.
 14. WordPress resta aperto alla prima configurazione finché qualcuno non la completa: chi raggiunge l'indirizzo per primo sceglie l'utente amministratore. Dal #51 il pannello non lascia aprire a tutti il primo indirizzo (§8.11); resta il caso dell'applicazione che il cliente apre a tutti prima di aver fatto la configurazione, che è una sua scelta, e il limite di §8.11 per i modelli importati.
@@ -241,7 +247,7 @@ Ogni seguito è una issue del repository; nessuno fa parte di questa PR.
 | #46 | L'indirizzo pubblico dell'applicazione dentro un modello | §4, 4 |
 | #47 | Limite di spazio per lo strato scrivibile del profilo `standard` | §4, 1 |
 | #48 | Immagini da registri che chiedono un accesso | §4, 5 |
-| #49 | Aiuti alla revisione di una bozza importata: eccezione per un'impostazione sotto un nome da segreto, credenziali esterne, etichette e categorie | §4, 6 e 11 |
+| #49 | Aiuti alla revisione di una bozza importata: eccezione per un'impostazione sotto un nome da segreto, credenziali esterne, etichette e categorie | §4, 6 e 11: consegnato |
 | #51 | Chiudere la finestra della prima configurazione di un WordPress appena installato | §4, 14: consegnato, §8.11 |
 
 Restano limiti scritti, senza issue: il 2 (è la scelta del §2.5) e i limiti 7, 8, 9, 10, 13 e 15. Una capability in più per il profilo `standard` (per esempio `KILL`) si valuta solo quando un'immagine la chiede: oggi nessuna delle due immagini misurate ne ha bisogno.
