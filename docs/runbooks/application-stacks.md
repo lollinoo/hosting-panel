@@ -1441,14 +1441,18 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 3. **A category the panel has no name for.** A category written in the header of the file that is none of the panel's
    is shown as written in the catalog. The page warns about it next to the draft: choose one of the known categories
    and press **Import again with this category**, or keep it. The new import keeps the choices of the last **Apply**.
-4. **A switch or a number under a name that looks like a secret.** A variable such as `MARIADB_RANDOM_ROOT_PASSWORD:
-   "yes"` or `PASSWORD_MIN_LENGTH: 8` has a name the template check reads as a secret's, and a plain value under such a
-   name is refused. When the value is a switch (`true`, `false`, `yes`, `no`, `on`, `off`, any case, and `0` or `1`) or
-   a whole number of at most nine digits, the importer keeps it and writes `plain: true` on the entry, with one
-   `ENV_SETTING_KEPT` line in the report. `plain: true` is a declaration that the value is no secret, nothing more:
-   the template check refuses it for any other value, and for a name that does not look like a secret's. Read each
-   `ENV_SETTING_KEPT` line and make sure the value is a setting. A path, an amount with a unit (`15m`), a decimal and
-   words such as `enabled` stay dropped, with `ENV_SETTING_DROPPED`.
+4. **A switch or a number under a name that looks like a secret.** A variable such as `PASSWORD_AUTH_ENABLED: "yes"`
+   or `PASSWORD_MIN_LENGTH: 8` has a name the template check reads as a secret's, and a plain value under such a name
+   is refused. When the value is a switch (`true`, `false`, `yes`, `no`, `on`, `off`, any case, and `0` or `1`) or a
+   whole number of at most nine digits, and the last word of the name is no secret word (`PASSWORD`, `TOKEN`, `KEY`,
+   `COOKIE` and the like), the importer keeps it and writes `plain: true` on the entry, with one `ENV_SETTING_KEPT`
+   line in the report. `plain: true` is a declaration that the value is no secret, nothing more: the template check
+   refuses it for any other value, and for a name that does not look like a secret's. Read each `ENV_SETTING_KEPT`
+   line and make sure the value is a setting (a number under `PASSWORD_ADMIN` is kept too, and can be a password).
+   A switch under a name that ends in a secret word (`DB_PASSWORD: "1"`, `MARIADB_RANDOM_ROOT_PASSWORD: "yes"`) is
+   dropped with `ENV_SETTING_DROPPED`, because it can be the secret itself: when it is a setting, add
+   the entry yourself, with `plain: true`, in the source of the draft. A path, an amount with a unit (`15m`), a decimal
+   and words such as `enabled` stay dropped, with `ENV_SETTING_DROPPED`.
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.

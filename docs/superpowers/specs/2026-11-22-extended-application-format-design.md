@@ -227,7 +227,8 @@ As built (the tests in `packages/policy-engine/test` pin each point):
 - **A setting under a secret-looking name** (a switch, a number or a path, for example
   `MARIADB_RANDOM_ROOT_PASSWORD: "yes"`) is dropped with a note: a template cannot carry a plain value under such a
   name, and a generated secret would mean something else. Since #49 a switch or a whole number is kept instead, with
-  `plain: true` on the entry and an `ENV_SETTING_KEPT` note (ADR-0036 §4, item 6); a path, a unit and a decimal are
+  `plain: true` on the entry and an `ENV_SETTING_KEPT` note (ADR-0036 §4, item 6), unless the last word of the name
+  is a secret word (`DB_PASSWORD: "1"`, `MARIADB_RANDOM_ROOT_PASSWORD: "yes"`); a path, a unit and a decimal are
   still dropped.
 - **External credentials** written in the file become random generated values: the administrator replaces the
   parameter in the draft with one the customer fills in.
