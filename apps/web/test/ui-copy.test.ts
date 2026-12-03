@@ -91,7 +91,7 @@ describe("admin hard-coded Italian is gone", () => {
   // JSX text nodes (between tags, around {expressions}) and literal accessible-name attributes.
   const jsxText = [/(?<![=/-])>([^<>{}]*)</g, /(?<![=/-])>([^<>{}]*)\{/g, /\}([^<>{}]*)</g];
   // Generics, arrows and statements between braces also sit between > and <; they are code.
-  const isCode = (t: string) => /[;]|^\s*[()=,.:?]|\b(?:return|const|case|default|else)\b/.test(t);
+  const isCode = (t: string) => /[;]|^\s*[()=,.:?]|\b(?:return|const|case|default|else|function|satisfies)\b/.test(t);
   const attrs = /\b(?:title|placeholder|aria-label|alt)="([^"]*)"/g;
 
   it("keeps copy out of JSX text and title/placeholder/aria-label literals", () => {
