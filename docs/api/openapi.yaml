@@ -2338,6 +2338,11 @@ paths:
       tags: [Managed Sites]
       operationId: actManagedSite
       summary: Start, stop or restart a site, or retry a failed provision (service.stop / service.restart / site.create)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -7289,6 +7294,11 @@ paths:
       tags: [Admin Sites]
       operationId: adminSiteAction
       summary: Retry a failed site operation; other actions are refused here (audited as admin.site.retry)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"

@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { PLATFORM_OPS_ORG_ID } from "@hosting-panel/contracts";
 import {
+  and,
   auditEvents,
   createDatabaseClient,
   eq,
@@ -214,7 +215,7 @@ describe("1.2 a change after a delete that failed halfway (#322)", () => {
   const phpUrl = (siteId: string) => `/v1/organizations/${PLATFORM_OPS_ORG_ID}/managed-sites/${siteId}/runtime`;
   const revisionCount = async (svcId: string) =>
     (await dbClient.db.select().from(stackRevisions).where(eq(stackRevisions.serviceInstanceId, svcId))).length;
-  const kindCount = async (kind: "service.deploy" | "site.reassign") =>
+  const kindCount = async (kind: "service.deploy" | "site.provision" | "site.reassign") =>
     (await dbClient.db.select().from(operations).where(eq(operations.kind, kind))).length;
   const reasonOf = (res: { body: Json }) => [res.body.error?.code, res.body.error?.details?.[0]?.reason];
   const supportVisit = async (siteId: string) =>
@@ -240,6 +241,16 @@ describe("1.2 a change after a delete that failed halfway (#322)", () => {
       resourceType: "site",
       resourceId: siteId,
     });
+
+  /** A setup that failed, as the "Try again" button of a degraded site needs it. */
+  const failSetup = (siteId: string) =>
+    dbClient.db
+      .update(operations)
+      .set({ status: "failed" })
+      .where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.provision")));
+  const customerActions = (siteId: string) => `/v1/organizations/${PLATFORM_OPS_ORG_ID}/managed-sites/${siteId}/actions`;
+  const adminActions = (siteId: string) => `/v1/admin/sites/${siteId}/actions`;
+  const siteStatus = async (siteId: string) => (await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.status;
 
   it("refuses a PHP change, an image update and an owner change, and builds nothing", async () => {
     const { siteId, svcId } = await failedDelete();
@@ -337,6 +348,57 @@ describe("1.2 a change after a delete that failed halfway (#322)", () => {
     expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.organizationId).toBe(PLATFORM_OPS_ORG_ID);
     expect(sim.deployedSpecs.length).toBe(deploys);
     expect(running(svcId)).toBe(true);
+  });
+
+  it("refuses Try again, from the site's page and from the administrator's, and builds nothing", async () => {
+    const { siteId, svcId } = await failedDelete();
+    await failSetup(siteId);
+    const deploys = sim.deployedSpecs.length;
+    const setups = await kindCount("site.provision");
+
+    for (const path of [customerActions(siteId), adminActions(siteId)]) {
+      const retry = await call("POST", path, { action: "retry" });
+      expect([retry.status, ...reasonOf(retry)], path).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    }
+
+    await run();
+    expect(await kindCount("site.provision")).toBe(setups);
+    expect(sim.deployedSpecs.length).toBe(deploys);
+    expect(sim.getSimulatedContainerInspect(svcId)).toBeNull();
+    expect(await siteStatus(siteId)).toBe("degraded");
+  });
+
+  it("a repeat with the key of a Try again accepted before the delete still answers that one", async () => {
+    const { siteId } = await start();
+    await supportVisit(siteId);
+    await failSetup(siteId);
+    await dbClient.db.update(sites).set({ status: "degraded" }).where(eq(sites.id, siteId));
+    const key = randomUUID();
+    const first = await call("POST", customerActions(siteId), { action: "retry" }, key);
+    expect(first.status).toBe(202);
+    await askedToDelete(siteId);
+
+    const again = await call("POST", customerActions(siteId), { action: "retry" }, key);
+
+    expect([again.status, again.body.data?.operationId]).toEqual([202, first.body.data.operationId]);
+    expect(await kindCount("site.provision")).toBe(2);
+  });
+
+  it("a Try again queued before the delete was asked builds nothing", async () => {
+    const { siteId } = await start();
+    await supportVisit(siteId);
+    await failSetup(siteId);
+    await dbClient.db.update(sites).set({ status: "degraded" }).where(eq(sites.id, siteId));
+    const retry = await call("POST", customerActions(siteId), { action: "retry" });
+    expect(retry.status).toBe(202);
+    await askedToDelete(siteId);
+    const deploys = sim.deployedSpecs.length;
+
+    await run();
+
+    expect(await opOf(retry.body.data.operationId as string)).toMatchObject({ status: "failed", errorCode: "NOT_FOUND" });
+    expect(sim.deployedSpecs.length).toBe(deploys);
+    expect(await siteStatus(siteId)).toBe("degraded");
   });
 });
 

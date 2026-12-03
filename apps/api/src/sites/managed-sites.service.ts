@@ -88,6 +88,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { assertNoDeleteAsked } from "./delete-requested.js";
 import { LogReadGate } from "./log-read-gate.js";
 import { coverageError, heldNameError, restoreCertificateThrottle } from "./site-domains.service.js";
 import { siteLimitError } from "./site-limit.js";
@@ -135,12 +136,6 @@ const refusal = (message: string, reason: string, field?: string): ControlPlaneE
 /** A delete refused because something still holds the site: 409 with the reason the screens put into words. */
 const lockedDelete = (message: string, reason: "restore_settling" | "backup_running"): ControlPlaneError =>
   new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason }] });
-
-/** A change refused because the site's delete was asked, even if it failed halfway: 409 with the reason (R195 1.2, #322). */
-const deleteRequested = (): ControlPlaneError => {
-  const message = "This site was asked to be deleted. Delete it again to finish; it is not changed in the meantime.";
-  return new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason: "delete_requested" }] });
-};
 
 /** The transaction has rolled back cleanly: a template that cannot render for these values is a refusal, not a crash. */
 const renderRefusal = (err: unknown): unknown =>
@@ -469,6 +464,8 @@ export class ManagedSitesService {
       ? await this.#replay(organizationId, idempotencyKey, siteId)
       : null;
     if (replay) return replay;
+    // A failed delete leaves the site degraded, which Try again accepts: it would build the site again (#322).
+    await assertNoDeleteAsked(this.dbClient.db, siteId);
 
     const db = this.dbClient.db;
     const type = findApiSiteType(site.siteType);
@@ -1053,7 +1050,7 @@ export class ManagedSitesService {
         outboxPayload: { fromOrganizationId: from, toOrganizationId },
       });
       // After the enqueue, so a repeat of a move accepted before the delete still answers it; a new move aborts the transaction.
-      if (!enqueued.idempotentReplay) await this.#assertNoDeleteAsked(t, siteId);
+      if (!enqueued.idempotentReplay) await assertNoDeleteAsked(t, siteId);
       if (!enqueued.idempotentReplay && redeployOnly) {
         await updateOperationStepTransactional(t, enqueued.operation.id, "move_ownership", "skipped", "Already done");
       }
@@ -1083,15 +1080,10 @@ export class ManagedSitesService {
     return this.act(siteId, owner, "retry", actorId, idempotencyKey, write);
   }
 
-  /** A site somebody asked to delete is not rebuilt or moved, even when the delete failed halfway (R195 1.2, #322). */
-  async #assertNoDeleteAsked(db: HostingPanelDatabase, siteId: string): Promise<void> {
-    if (await latestSiteOperation(db, { siteId, kind: "site.delete" })) throw deleteRequested();
-  }
-
   /** The current revision of a service that is meant to run: what a redeploy builds on. */
   async #runningRevision(svc: typeof serviceInstances.$inferSelect, whenStopped: ControlPlaneError) {
     // A deploy would build again a site whose delete failed halfway: Restart and Start are not allowed to either (R195 1.2).
-    await this.#assertNoDeleteAsked(this.dbClient.db, svc.siteId);
+    await assertNoDeleteAsked(this.dbClient.db, svc.siteId);
     // A deploy would start a site its owner stopped.
     if (svc.desiredStatus === "stopped") throw whenStopped;
     const [current] = svc.currentRevisionId
