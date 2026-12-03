@@ -11,6 +11,7 @@ import {
   ApprovedStackPlanSchema,
   appFirstRunInBrowser,
   appStackAllowedActions,
+  appStackComponentProfile,
   appStackDisplayText,
   appStackLockKey,
   appStackPlanImageProblems,
@@ -25,6 +26,7 @@ import {
   type AppStackDetailDto,
   type AppStackOperationKind,
   type AppStackPlanDiffDto,
+  type AppStackRunProfile,
   type AppStackSecretStateDto,
   type AppStackSummaryDto,
   type AppTemplateParameterEntry,
@@ -168,6 +170,7 @@ const ACTIONS: Readonly<Record<AppStackOperationKind, string>> = {
   "stack.upgrade": APP_AUDIT_ACTIONS.stackUpgrade,
   "stack.rollback": APP_AUDIT_ACTIONS.stackRollback,
   "stack.delete": APP_AUDIT_ACTIONS.stackDelete,
+  "stack.recreate_component": APP_AUDIT_ACTIONS.stackRecreateComponent,
 };
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
@@ -636,6 +639,29 @@ export class AppStacksService {
     return this.#enqueue(ctx, stack, "stack.delete", input, null, input.destroyData);
   }
 
+  /**
+   * An administrator's, never the customer's (ADR-0041): the container of one standard component of what runs is created
+   * again from its own image, and its dependants restart. The stored plan is read as the runtime reads it, so a component
+   * the page names is one the operation finds.
+   */
+  public async recreateComponent(ctx: AppStackRequestContext, stack: AppStackRow, componentKey: string): Promise<AppStackWriteResult> {
+    const plan = await this.#appliedPlan(stack, await this.#desired(stack));
+    const component = plan?.components.find((c) => c.key === componentKey);
+    if (!component) throw appNotFound();
+    // A strict component has a read-only root: a new container would free nothing.
+    if (appStackComponentProfile(component) !== "standard") {
+      const message = "Only a part of the application that can write to its own files can be recreated.";
+      throw appRefusal("NOT_SUPPORTED", message, { field: "componentKey", message, reason: "component_strict" });
+    }
+    return this.#enqueue(ctx, stack, "stack.recreate_component", { componentKey }, null, false, [], [], false, componentKey);
+  }
+
+  /** The run profile of each component of what runs; "strict" for a component with no applied plan, which nothing recreates. */
+  public async runProfiles(stack: AppStackRow): Promise<ReadonlyMap<string, AppStackRunProfile>> {
+    const plan = await this.#appliedPlan(stack, await this.#desired(stack));
+    return new Map((plan?.components ?? []).map((c) => [c.key, appStackComponentProfile(c)]));
+  }
+
   public async deployments(stack: AppStackRow, page: PaginationParams): Promise<Paged<AppStackDeploymentDto>> {
     const db = this.dbClient.db;
     const scope = { organizationId: stack.organizationId, stackId: stack.id };
@@ -741,6 +767,7 @@ export class AppStacksService {
     generate: readonly AppSecretToGenerate[] = [],
     typed: readonly TypedSecret[] = [],
     privateValuesOnly = false,
+    componentKey?: string,
   ): Promise<AppStackWriteResult> {
     const action = ACTIONS[kind];
     const requestHash = canonicalRequestHash({ route: action, organizationId: ctx.organizationId, stackId: stack.id, body });
@@ -755,6 +782,7 @@ export class AppStacksService {
         revision,
         destroyData,
         privateValuesOnly,
+        ...(componentKey === undefined ? {} : { componentKey }),
       });
       if (!r.idempotentReplay) {
         // After the queue accepted the request: a locked or replayed one stores nothing.
@@ -779,6 +807,7 @@ export class AppStacksService {
             templateVersionId: r.stack.templateVersionId,
             status: r.stack.status,
             ...(kind === "stack.delete" ? { destroyData } : {}),
+            ...(componentKey === undefined ? {} : { componentKey }),
             ...(generated.length > 0 ? { generatedParameterKeys: generated } : {}),
           },
         });

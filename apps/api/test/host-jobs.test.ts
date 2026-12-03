@@ -185,8 +185,8 @@ describe("SITE_WORK_KINDS", () => {
     expect([...SITE_WORK_KINDS].sort()).toEqual([
       "panel.backups.create", "site.backups.create", "site.backups.download", "site.backups.prune",
       "site.backups.restore", "site.wordpress.import", "site.wordpress.update",
-      "stack.backup", "stack.delete", "stack.deploy", "stack.download", "stack.prune", "stack.restart", "stack.restore", "stack.rollback",
-      "stack.start", "stack.stop", "stack.task", "stack.upgrade",
+      "stack.backup", "stack.delete", "stack.deploy", "stack.download", "stack.prune", "stack.recreate_component", "stack.restart",
+      "stack.restore", "stack.rollback", "stack.start", "stack.stop", "stack.task", "stack.upgrade",
     ]);
   });
 });

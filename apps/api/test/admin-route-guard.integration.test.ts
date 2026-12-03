@@ -308,6 +308,7 @@ describe("every administrator route refuses a customer before it does anything",
       ["GET", "/v1/admin/app-stacks/:stackId"],
       ["GET", "/v1/admin/app-stacks/:stackId/components/:componentKey/logs"],
       ["POST", "/v1/admin/app-stacks/:stackId/components/:componentKey/terminal"],
+      ["POST", "/v1/admin/app-stacks/:stackId/components/:componentKey/recreate"],
       ["PATCH", "/v1/admin/organizations/:orgId/app-stack-limit"],
       ["PATCH", "/v1/admin/organizations/:orgId/resource-limits"],
     ]) {

@@ -119,6 +119,8 @@ describe("application stacks: lifecycle through HTTP (QA M4)", () => {
       }
       case "stack.rollback":
         throw new Error("rollback runs on a stack with two revisions");
+      case "stack.recreate_component":
+        throw new Error("only the administrator's route queues it (admin-app-stacks.integration.test.ts)");
     }
   }
 
@@ -136,7 +138,8 @@ describe("application stacks: lifecycle through HTTP (QA M4)", () => {
     expect(expectedTarget("stack.delete", "deleting")).toBeNull();
   });
 
-  const MATRIX_KINDS = APP_STACK_OPERATION_KINDS.filter((k) => k !== "stack.rollback");
+  // The customer's routes only: the administrator's recreation has no customer route (ADR-0041).
+  const MATRIX_KINDS = APP_STACK_OPERATION_KINDS.filter((k) => k !== "stack.rollback" && k !== "stack.recreate_component");
   it.each(MATRIX_KINDS)("%s from every status: 202 with the table's status, or 409 RESOURCE_LOCKED naming the status, writing nothing", async (kind) => {
     for (const [index, status] of APP_STACK_STATUSES.entries()) {
       const target = expectedTarget(kind, status);
