@@ -145,21 +145,24 @@ describe("outbox stack lane (RT5)", () => {
     runtime.apply.mockReset();
   });
 
-  it("claims a backup and a restore through a lane of their own, a clean-up through another, and runs them with AppStackRuntime", async () => {
+  it("claims a backup, a restore and a download through a lane of their own, a clean-up through another, and runs them with AppStackRuntime", async () => {
     runtime.apply.mockImplementation(succeed);
     const backup = await enqueueStack("stack.backup");
     const restore = await enqueueStack("stack.restore");
+    const download = await enqueueStack("stack.download");
     const prune = await enqueueStack("stack.prune");
     claims.length = 0;
 
     await worker.processPendingOnce();
 
     const taker = (id: string) => claims.filter((c) => c.operationIds.includes(id)).map((c) => c.filter);
-    expect(taker(backup.operation.id)).toEqual([{ includeKinds: ["stack.backup", "stack.restore"] }]);
-    expect(taker(restore.operation.id)).toEqual([{ includeKinds: ["stack.backup", "stack.restore"] }]);
+    const lane = { includeKinds: ["stack.backup", "stack.restore", "stack.download"] };
+    expect(taker(backup.operation.id)).toEqual([lane]);
+    expect(taker(restore.operation.id)).toEqual([lane]);
+    expect(taker(download.operation.id)).toEqual([lane]);
     expect(taker(prune.operation.id)).toEqual([{ includeKinds: ["stack.prune"] }]);
     expect(runtime.apply.mock.calls.map((c) => (c[0] as { id: string }).id).sort()).toEqual(
-      [backup.operation.id, restore.operation.id, prune.operation.id].sort(),
+      [backup.operation.id, restore.operation.id, download.operation.id, prune.operation.id].sort(),
     );
     runtime.apply.mockReset();
   });

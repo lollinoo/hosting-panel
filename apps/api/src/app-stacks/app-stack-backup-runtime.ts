@@ -19,6 +19,7 @@ import {
   eq,
   failRunningAppStackBackupCopies,
   getAppStack,
+  getAppStackBackupByArchiveOperation,
   getAppStackBackupByOperation,
   getAppStackIncompleteDataMark,
   getAppStackRestoreSource,
@@ -28,6 +29,7 @@ import {
   operationSteps,
   renewOperationLease,
   resolveDispatchTarget,
+  settleAppStackArchive,
   settleAppStackBackupAggregate,
   settleAppStackBackupCopy,
   settleAppStackBackupStopTransactional,
@@ -98,6 +100,7 @@ export const APP_STACK_BACKUP_STEP_DONE_TEXT: Readonly<Record<AppStackBackupStep
   unpublish: "Web addresses withdrawn",
   stop: "Components stopped",
   copy: "Backup saved",
+  prepare: "Archive prepared",
   restore: "Data restored",
   expire: "Old backups removed",
   settle: "Done",
@@ -107,6 +110,7 @@ export const APP_STACK_BACKUP_FAILED_TEXT: Readonly<Record<AppStackBackupOperati
   "stack.backup": "The backup did not finish.",
   "stack.restore": "The restore did not finish.",
   "stack.prune": "Old backups could not be removed.",
+  "stack.download": "The archive could not be prepared.",
 };
 
 /** How a restore ends on the backup it read: what settleAppStackRestore writes besides the operation it belongs to. */
@@ -158,6 +162,15 @@ export async function writeAppStackBackupUnconfirmed(
   const scope = { organizationId: op.organizationId, stackId: op.resourceId };
   const current = await getAppStack(tx, scope);
   if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
+}
+
+/**
+ * The same for a download (#61): the archive fails as interrupted, as for a job the executor no longer knows, so nobody is
+ * offered a file that may not exist. The application is not touched: a download never changed it. The worker's give-up
+ * and the break-glass unlock both close with this.
+ */
+export async function writeStackDownloadUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  await settleAppStackArchive(tx, operationId, { status: "failed", readyUntil: null, problem: "interrupted" });
 }
 
 export function isAppStackBackupKind(kind: string): kind is AppStackBackupOperationKind {
@@ -230,6 +243,12 @@ function copyOutcome(job: BackupJobStatus): AppStackBackupCopySettlement {
   return { status: "failed", problem: job.state === "succeeded" ? "other" : "interrupted" };
 }
 
+/** When the executor drops the archive a job made; null when its answer carries no date that reads. */
+function archiveReadyUntil(job: BackupJobStatus): Date | null {
+  const at = job.archive?.expiresAt ? new Date(job.archive.expiresAt) : null;
+  return at !== null && !Number.isNaN(at.getTime()) ? at : null;
+}
+
 const ambiguous = () => new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
 
 export class AppStackBackupRuntime {
@@ -245,11 +264,11 @@ export class AppStackBackupRuntime {
     const st: Progress = { backup: null, unpublished: false, applying: false };
     try {
       if (ctx.kind === "stack.prune") await this.#prune(ctx);
+      else if (ctx.kind === "stack.download") await this.#download(ctx);
       else await this.#run(ctx, st);
     } catch (err) {
       if (isAmbiguousFailure(err)) {
-        // A clean-up belongs to no customer: nothing of the application moves.
-        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        await this.#park(ctx);
         throw ambiguous();
       }
       const failure = err instanceof BackupStepFailure ? err : new BackupStepFailure(refusalProblem(err));
@@ -257,7 +276,7 @@ export class AppStackBackupRuntime {
         await this.#fail(ctx, st, failure);
       } catch {
         // Whether the close was written is not known: recovery reads the jobs and the containers and settles it.
-        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        await this.#park(ctx);
         throw ambiguous();
       }
       throw new ControlPlaneError(failure.code, APP_STACK_BACKUP_FAILED_TEXT[ctx.kind]);
@@ -279,6 +298,7 @@ export class AppStackBackupRuntime {
       await this.#settle(ctx, { ...interrupted, resume: false });
       return "settled";
     }
+    if (kind === "stack.download") return this.#recoverDownload(ctx, reads);
     const scope = { organizationId: op.organizationId, stackId: op.resourceId };
     const backup = await getAppStackBackupByOperation(db, op.id);
 
@@ -389,6 +409,71 @@ export class AppStackBackupRuntime {
     return "settled";
   }
 
+  /**
+   * The operation is left in doubt and the application is marked `unknown` with it, to be checked. A download only
+   * reads a copy in the repository and never touched the application, so it leaves it as it is.
+   */
+  async #park(ctx: Ctx): Promise<void> {
+    if (ctx.kind === "stack.download") return;
+    await parkAppStackOperationUnknown(this.#deps.db, ctx.op, null);
+  }
+
+  /**
+   * Settles a download from one read of its job, by the operation's id: ended well, the archive is ready; ended badly or
+   * not known any more, it failed; still running, it waits, up to the time a poll is allowed. A job that cannot be read
+   * for the whole bound closes the operation as not confirmed (issue #183). Nothing is sent again.
+   */
+  async #recoverDownload(ctx: Ctx, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
+    const { op } = ctx;
+    const read = await this.#read(op.id);
+    if ("err" in read) {
+      const giveUp = reads?.failed(op.id, read.err) ?? null;
+      if (giveUp === null) return "pending";
+      const closed = await this.#settle(ctx, {
+        outcome: "failed",
+        failedStep: null,
+        resume: false,
+        unconfirmed: giveUp,
+        write: (tx) => writeStackDownloadUnconfirmed(tx, op.id),
+      });
+      return closed ? "unconfirmed" : "pending";
+    }
+    reads?.answered(op.id);
+    let job = read.job;
+    if (job.state === "running") {
+      const began = (op.startedAt ?? op.submittedAt).getTime();
+      if (this.#deps.clock.now() - began <= APP_STACK_BACKUP_POLL_DEADLINE_MS) return "pending";
+      job = { ...job, state: "failed", failure: "timeout" };
+    }
+    await this.#settleDownload(ctx, job);
+    return "settled";
+  }
+
+  /** The end of a download's job as the archive's row and the operation's end. */
+  #settleDownload(ctx: Ctx, job: BackupJobStatus): Promise<boolean> {
+    const { op } = ctx;
+    if (job.state === "succeeded") {
+      return this.#settle(ctx, {
+        outcome: "succeeded",
+        resume: false,
+        write: async (tx) => {
+          await settleAppStackArchive(tx, op.id, { status: "ready", readyUntil: archiveReadyUntil(job), problem: null });
+        },
+      });
+    }
+    const interrupted = job.state !== "failed";
+    const problem = interrupted ? "interrupted" : normalizeBackupProblem(job.failure);
+    return this.#settle(ctx, {
+      outcome: "failed",
+      ...(interrupted ? { code: "OPERATION_INTERRUPTED" as const } : {}),
+      failedStep: null,
+      resume: false,
+      write: async (tx) => {
+        await settleAppStackArchive(tx, op.id, { status: "failed", readyUntil: null, problem });
+      },
+    });
+  }
+
   #port(): StackExecutorPort | null {
     const { executor, config } = this.#deps;
     return appStackBackupsAvailable(executor, config.runtimeBackend) ? (executor as DockerExecutorPort & StackExecutorPort) : null;
@@ -470,6 +555,10 @@ export class AppStackBackupRuntime {
       resume: kind !== "stack.prune" && backup !== null && backup.resumeAfter && !st.applying,
       write: async (tx) => {
         if (kind === "stack.prune") return;
+        if (kind === "stack.download") {
+          await settleAppStackArchive(tx, op.id, { status: "failed", readyUntil: null, problem: failure.problem });
+          return;
+        }
         if (backup) {
           await failRunningAppStackBackupCopies(tx, backup.id, failure.problem);
           await settleAppStackBackupAggregate(tx, backup.id);
@@ -631,6 +720,46 @@ export class AppStackBackupRuntime {
       throw new BackupStepFailure(ended.state === "failed" ? normalizeBackupProblem(ended.failure) : "interrupted");
     }
     await updateOperationStepTransactional(db, op.id, "restore", "succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.restore);
+  }
+
+  /**
+   * stack.download (#61): the tar archive of one backup. The job reads the snapshot in the repository and writes one file
+   * in the executor's archives folder: it never reads or mounts a volume of the application, so the application is not
+   * stopped, not asked anything and not started again; the lock only keeps another action off it meanwhile.
+   */
+  async #download(ctx: Ctx): Promise<void> {
+    const { db, executor, config } = this.#deps;
+    const { op } = ctx;
+    const { snapshotId, target } = await this.#step(ctx, "validate", async () => {
+      if (!this.#port()) throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+      // The mark the request left: another archive of the application may have taken its place since.
+      const row = await getAppStackBackupByArchiveOperation(db, op.id);
+      if (!row || row.stackId !== op.resourceId || row.archiveStatus !== "preparing" || row.archiveTargetId === null) {
+        throw new BackupStepFailure("other");
+      }
+      const copy = ((await listAppStackBackupCopies(db, [row.id])).get(row.id) ?? []).find(
+        (c) => c.targetId === row.archiveTargetId && c.status === "succeeded" && c.snapshotId !== null,
+      );
+      if (!copy?.snapshotId) throw new BackupStepFailure("backup_copy_missing");
+      const dispatch = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
+      if (dispatch === null) throw new BackupStepFailure("other");
+      return { snapshotId: copy.snapshotId, target: dispatch };
+    });
+    const ended = await this.#step(ctx, "prepare", async () => {
+      let started: BackupJobStatus;
+      try {
+        started = await executor.backups({ action: "stackArchive", jobId: op.id, stackId: op.resourceId, target, snapshotId });
+      } catch (err) {
+        throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
+      }
+      const job = await this.#poll(ctx, op.id, started);
+      if (job.state !== "succeeded") {
+        throw new BackupStepFailure(job.state === "failed" ? normalizeBackupProblem(job.failure) : "interrupted");
+      }
+      return job;
+    });
+    ctx.current = "settle";
+    await this.#settleDownload(ctx, ended);
   }
 
   /** stack.prune: closes rows an interrupted action left open, then removes what the retention rule lets go. */

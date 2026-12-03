@@ -107,7 +107,8 @@ const WORDPRESS_LANE_KINDS = [...WORDPRESS_OPERATION_KINDS, WORDPRESS_IMPORT_KIN
 const HOST_LANE_KINDS = [HOST_JOB_KIND, PANEL_CONTAINER_APPLY_KIND] as const satisfies readonly OperationKind[];
 const STACK_LANE_KINDS: readonly OperationKind[] = APP_STACK_OPERATION_KINDS;
 // An application's backup or restore can run for hours: in the stack lane it would hold up every other application.
-const STACK_BACKUP_LANE_KINDS = ["stack.backup", "stack.restore"] as const satisfies readonly OperationKind[];
+// The preparation of a backup's tar archive (#61) reads a whole repository snapshot: it runs here, not in the stack lane.
+const STACK_BACKUP_LANE_KINDS = ["stack.backup", "stack.restore", "stack.download"] as const satisfies readonly OperationKind[];
 // A queued clean-up holds its application's lock, so the nightly ones never wait behind a backup (ADR-0038 K6).
 const STACK_PRUNE_LANE_KINDS = ["stack.prune"] as const satisfies readonly OperationKind[];
 /** Every kind AppStackRuntime runs and recovers, whatever its lane; the lock `stack:<id>` keeps one per application. */
