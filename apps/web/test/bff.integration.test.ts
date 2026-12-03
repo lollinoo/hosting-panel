@@ -1068,7 +1068,7 @@ describe("Next.js 16 Encrypted JWE BFF Security Boundary & 3-Console Integration
           "Idempotency-Key": "idem-svc-01",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ name: "backend", serviceTemplateId: "tpl-1" }),
+        body: JSON.stringify({ name: "backend", serviceTemplateId: "tpl-1", configuration: {} }),
       }),
       { params: Promise.resolve({ orgId: "org-acme", siteId: "site-01" }) }
     );

@@ -123,6 +123,7 @@ describe("application backups: DTO and inputs", () => {
     restore: { status: "failed", problem: "interrupted", at: "2026-11-23T11:00:00.000Z" },
     restorable: true,
     incompleteData: false,
+    lacksCurrentData: true,
   };
 
   it("a backup row names no destination, address, path or key", () => {
@@ -132,6 +133,13 @@ describe("application backups: DTO and inputs", () => {
     expect(AppStackBackupsDtoSchema.parse({ backups: [dto], unavailableReason: "no_destination", goBackTo: dto.id }).backups).toHaveLength(1);
     expect(AppStackBackupsDtoSchema.safeParse({ backups: [], unavailableReason: "other", goBackTo: null }).success).toBe(false);
     expect(AppStackBackupsDtoSchema.safeParse({ backups: [], unavailableReason: null, goBackTo: "../other" }).success).toBe(false);
+  });
+
+  it("says whether the backup lacks data the application has now, as a boolean and never as a name (#268)", () => {
+    expect(AppStackBackupDtoSchema.parse({ ...dto, lacksCurrentData: false }).lacksCurrentData).toBe(false);
+    for (const lacksCurrentData of [undefined, null, "data", ["data"]]) {
+      expect(AppStackBackupDtoSchema.safeParse({ ...dto, lacksCurrentData }).success, String(lacksCurrentData)).toBe(false);
+    }
   });
 
   it("a restore asks for the application's name and nothing else", () => {

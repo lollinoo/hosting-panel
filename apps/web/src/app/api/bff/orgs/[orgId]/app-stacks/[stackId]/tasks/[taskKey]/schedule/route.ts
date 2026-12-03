@@ -8,6 +8,6 @@ export async function PUT(req: Request, context: { params: Promise<{ orgId: stri
   const segmentError = validatePathSegments({ orgId, stackId, taskKey });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/tasks/${taskKey}/schedule`, "PUT", undefined, {
-    body: (b) => SetAppStackTaskScheduleInputSchema.safeParse(b).success,
+    body: (b) => SetAppStackTaskScheduleInputSchema.safeParse(b),
   });
 }

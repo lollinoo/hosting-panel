@@ -17,6 +17,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import {
   bothChoiceIds,
@@ -259,6 +260,11 @@ export function backupErrorText(
   const code = parsedCode?.success ? parsedCode.data : null;
   const topMessage = errObj && typeof errObj.message === "string" ? errObj.message : "";
   const rawDetails = errObj && Array.isArray(errObj.details) ? errObj.details : [];
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever else the refusal says.
+  const firstReason = isPlainRecord(rawDetails[0]) && typeof rawDetails[0].reason === "string" ? rawDetails[0].reason : undefined;
+  if (refusalCode(typeof errObj?.code === "string" ? errObj.code : undefined, firstReason) === CSRF_STALE_CODE) {
+    return { kind: "error", message: errorMessage(m, CSRF_STALE_CODE) };
+  }
 
   const hasDetail = (key: string) =>
     topMessage === key ||

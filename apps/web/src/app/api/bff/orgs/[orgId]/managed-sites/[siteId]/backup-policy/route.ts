@@ -11,5 +11,5 @@ export const GET = (req: Request, context: SiteCtx) =>
 export const PATCH = (req: Request, context: SiteCtx) =>
   forwardSiteCall(req, context, "backup-policy", "PATCH", {
     timeoutMs: TIMEOUT_MS,
-    body: (b) => SetSiteBackupPolicyInputSchema.safeParse(b).success,
+    body: (b) => SetSiteBackupPolicyInputSchema.safeParse(b),
   });

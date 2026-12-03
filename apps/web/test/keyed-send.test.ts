@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
 import { appStackChangeRefusalText, appStackRefusalText } from "@/components/app-stacks/app-stack-view";
+import { targetErrorText } from "@/components/admin/backup-targets";
+import { adminSiteErrorText } from "@/components/admin/change-owner-dialog";
 import { importErrorText } from "@/components/customer/tls-import-dialog";
 import { errorMessage, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { firewallErrorText } from "@/lib/admin-firewall";
 import { restartErrorText } from "@/lib/admin-restart";
+import { domainErrorText } from "@/lib/domain-view";
+import { fileErrorText } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
+import { deleteErrorMessage } from "@/lib/site-delete";
+import { tlsErrorText } from "@/lib/tls-view";
 
 const STALE = {
   en: "This page is out of date after a new sign-in. Reload it to continue.",
@@ -36,6 +42,18 @@ const callers: [string, (m: Messages, sent: { code: string; reason?: string }) =
   ["firewallErrorText", (m, s) => firewallErrorText(m, s.code, s.reason)],
   ["restartErrorText", (m, s) => restartErrorText(m, "site", s.code, s.reason)],
   ["importErrorText", (m, s) => importErrorText(m, s.code, s.reason)],
+  // The helpers of the senders that read a keyedSend refusal and end in errorMessage (#249).
+  ["deleteErrorMessage", (m, s) => deleteErrorMessage(m, s.code, s.reason)],
+  ["targetErrorText", (m, s) => targetErrorText(m, s.code)],
+  ["adminSiteErrorText", (m, s) => adminSiteErrorText(m, s)],
+  [
+    "tlsErrorText ?? domainErrorText ?? errorMessage",
+    (m, s) => {
+      const details = s.reason ? [{ reason: s.reason }] : [];
+      return tlsErrorText(m, s.code, details) ?? domainErrorText(m.site.domains, s.code, details) ?? errorMessage(m, s.code);
+    },
+  ],
+  ["fileErrorText", (m, s) => fileErrorText(m, s.code, "files", s.reason ? [{ reason: s.reason }] : [])],
 ];
 
 describe("keyedSend after the guard's refusal of a stale CSRF token", () => {

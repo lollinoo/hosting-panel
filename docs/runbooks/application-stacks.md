@@ -742,6 +742,10 @@ approval.
    Actions on other applications are not held up: backups and restores
    run in a worker lane of their own, one at a time (a second one waits for its turn), and the nightly clean-ups in
    another. The copy holds the data volumes only: no image, no settings, no web address and none of the **Valori riservati**.
+   The data of a database the application uses (a linked database, ADR-0039) are not in it either: that database is an
+   application of its own, saved and restored from its own page, and the **Backup** section of the application says so
+   when it has a linked database. The two are backed up separately: to bring such an application back as a whole,
+   restore on each page the backups made closest together in time.
 
    A job container that never exits blocks start, restart, install, update and removal of that application for good,
    and the customer only reads that the action could not finish. The way out (server administrator), either:
@@ -770,7 +774,9 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   is written; a backup none of whose volumes exist any more cannot be restored. A volume the application has today and the
+   backup lacks (added after it) is left as it is: the list flags such a backup (`lacksCurrentData`, never a volume name)
+   and the restore dialog says that this data is not in the backup and stays as it is now. When the backup has a good copy on two
    destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
    destination did not answer the executor's own check, or restic refused its key or found no repository on the first
    volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
@@ -869,7 +875,11 @@ approval.
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a
    person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
-   refused with its reason), at most 50 of the first 500 of the customer's databases by name. A link joins two
+   refused with its reason), at most 50, by name. The search reads the customer's databases 500 at a time, up to 5,000
+   in all, and checks at most 500 of them for an address. A database the person may not use counts toward the 5,000
+   but takes no check and no place in the list; one that cannot take a link takes a check. A database with 5,000
+   others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
+   be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
@@ -1039,8 +1049,13 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
     setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
     it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
-    start works again once it is the current one. A private value saved before this rule that holds such text is
-    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    start works again once it is the current one. That deploy is compared with the stored plan like any other deploy;
+    if it fails once the new containers are being created and before the addresses are published, the marked revision
+    stays the applied one, the containers it created for the changed components are removed and the application is
+    `failed`, as after any failed deploy (a failure while publishing the addresses applies the new revision and leaves
+    it `degraded`); the new revision stays the one asked for and the customer presses **Reinstalla** once the cause is
+    fixed. A private value saved before this rule that holds such
+    text is replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
     expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2

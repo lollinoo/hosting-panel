@@ -10,6 +10,6 @@ export async function PATCH(req: Request, context: Ctx) {
   const segmentError = validatePathSegments({ orgId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/organizations/${orgId}/resource-limits`, "PATCH", undefined, {
-    body: (b) => UpdateOrganizationResourceLimitsInputSchema.safeParse(b).success,
+    body: (b) => UpdateOrganizationResourceLimitsInputSchema.safeParse(b),
   });
 }

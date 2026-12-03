@@ -762,7 +762,13 @@ export class SiteRestoreApplier {
       if (urlResult.exitCode !== 0) {
         addressFailed = true;
       }
-    } catch {
+    } catch (err) {
+      // The executor refuses a site job while one of the same kind runs, and the restore holds the site: that is this
+      // job, sent again while the first send still runs (issue #254, as #238 for the password job). It is not a failure
+      // of this send: the step stays running and recovery sends the job again once the first has ended.
+      if (extractKnownErrorCode(err) === "RESOURCE_LOCKED") {
+        throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Restore outcome is unknown; recovery will settle job state.");
+      }
       // Restore data is already on disk and DB; URL mismatch is non-fatal (E7).
       addressFailed = true;
     }

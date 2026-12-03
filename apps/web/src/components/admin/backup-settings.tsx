@@ -38,6 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 
@@ -210,8 +211,9 @@ export function backupApiErrorText(
 ): string {
   const t = m.admin.backups;
   const errObj = (json as { error?: { code?: unknown; details?: unknown } } | null)?.error;
-  const code = typeof errObj?.code === "string" ? errObj.code : "";
   const details = Array.isArray(errObj?.details) ? (errObj.details as ApiErrorDetail[]) : [];
+  // A page kept open across a new sign-in only needs a reload: a code of its own, so no branch below takes it for another refusal.
+  const code = refusalCode(typeof errObj?.code === "string" ? errObj.code : undefined, details[0]?.reason);
 
   // Fetch timeouts produce status 504 with INTERNAL_ERROR in upstream.ts; show the ambiguous test message.
   if (scope === "test" && (status === 504 || code === "OPERATION_AMBIGUOUS")) {

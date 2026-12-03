@@ -10,6 +10,6 @@ export async function DELETE(
   const segmentError = validatePathSegments({ orgId, stackId, linkId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/links/${linkId}`, "DELETE", undefined, {
-    body: (b) => b === undefined || AppStackActionInputSchema.safeParse(b).success,
+    body: (b) => b === undefined || AppStackActionInputSchema.safeParse(b),
   });
 }

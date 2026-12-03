@@ -3,6 +3,7 @@ import {
   APP_IMAGE_ALLOWLIST,
   AppStackOperationPayloadSchema,
   ApprovedStackPlanSchema,
+  StoredStackPlanSchema,
   appStackComponentSecretRefs,
   appStackPlanEnvironmentSecretRefs,
   appStackPlanImageProblems,
@@ -107,15 +108,21 @@ export function appStackPort(deps: AppStackRuntimeDeps): StackExecutorPort | nul
   return isStackExecutor(executor) && executor.isRuntimeAvailable && deps.config.runtimeBackend !== "disabled" ? executor : null;
 }
 
-/** The revision's plan when it parses and names this stack, this revision and its own hash; else null. */
+/**
+ * The revision's plan when it parses and names this stack, this revision and its own hash; else null. `reading`: the whole
+ * rule ("approved", for everything that runs or reaches the executor) or the stored one ("stored", issue #248), which
+ * does not refuse the mark of a platform feature in a plan stored before that rule: only for a plan that is compared
+ * and shown, never sent (ADR-0041).
+ */
 export async function readAppStackPlan(
   db: HostingPanelDatabase,
   ref: { readonly stackId: string; readonly organizationId: string },
   revisionId: string | null,
+  reading: "approved" | "stored" = "approved",
 ): Promise<ApprovedStackPlan | null> {
   if (revisionId === null) return null;
   const revision = await getAppStackRevision(db, { ...ref, revisionId });
-  const parsed = ApprovedStackPlanSchema.safeParse(revision?.plan);
+  const parsed = (reading === "stored" ? StoredStackPlanSchema : ApprovedStackPlanSchema).safeParse(revision?.plan);
   if (!revision || !parsed.success) return null;
   const plan = parsed.data;
   const own =
@@ -342,8 +349,8 @@ export class AppStackRuntime {
     return stack;
   }
 
-  #planOf(ctx: StackContext, revisionId: string | null): Promise<ApprovedStackPlan | null> {
-    return readAppStackPlan(this.#deps.db, ctx.ref, revisionId);
+  #planOf(ctx: StackContext, revisionId: string | null, reading: "approved" | "stored" = "approved"): Promise<ApprovedStackPlan | null> {
+    return readAppStackPlan(this.#deps.db, ctx.ref, revisionId, reading);
   }
 
   /** The pinned (parameterKey, version) pairs of the plan, decrypted: the ones delivered as files and, in a version 2
@@ -363,7 +370,11 @@ export class AppStackRuntime {
 
   async #validate(ctx: StackContext, st: RolloutState, deploy: boolean): Promise<void> {
     st.stack = await this.#begin(ctx, deploy, st);
-    if (deploy) st.previous = await this.#planOf(ctx, st.stack.appliedRevisionId);
+    // The plan that runs is only compared with the new one (what to replace, restart or remove) and shown as health: no
+    // call sends it to the executor (`#status` sends the ids of the stack), so it is read as stored, and a plan the whole
+    // rule refuses (the mark of a platform feature, issue #135) is still the one the deploy replaces (issue #248). The
+    // plan that is sent stays on the whole rule.
+    if (deploy) st.previous = await this.#planOf(ctx, st.stack.appliedRevisionId, "stored");
     st.plan = await this.#planOf(
       ctx,
       deploy ? (ctx.revisionId ?? st.stack.desiredRevisionId) : (st.stack.appliedRevisionId ?? st.stack.desiredRevisionId),

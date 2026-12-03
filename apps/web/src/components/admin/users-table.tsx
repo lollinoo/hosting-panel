@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { TempPasswordBody } from "./create-customer-dialog";
 
@@ -54,7 +55,7 @@ export function UsersTable({
         body,
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok) return setError(errorMessage(m, data?.error?.code ?? ""));
+      if (!res.ok) return setError(errorMessage(m, refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason)));
       setPending(null);
       if (kind === "resetPassword" && typeof data?.data?.temporaryPassword === "string") {
         setTemp({ password: data.data.temporaryPassword, who: user.name });

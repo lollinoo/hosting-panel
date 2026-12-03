@@ -9,6 +9,6 @@ export async function POST(req: Request, context: { params: Promise<{ orgId: str
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/plan`, "POST", undefined, {
     timeoutMs: 20_000,
-    body: (b) => PlanAppStackInputSchema.safeParse(b).success,
+    body: (b) => PlanAppStackInputSchema.safeParse(b),
   });
 }

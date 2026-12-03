@@ -12,7 +12,7 @@ async function forward(req: Request, context: Ctx, method: "PATCH" | "DELETE") {
   return forwardToUpstream(req, `v1/admin/site-templates/${templateId}`, method, undefined, {
     timeoutMs: 20_000,
     // The archive takes no body; the page sends none.
-    body: (b: unknown) => (method === "PATCH" ? UpdateSiteTemplateInputSchema.safeParse(b).success : emptyBody(b)),
+    body: (b: unknown) => (method === "PATCH" ? UpdateSiteTemplateInputSchema.safeParse(b) : emptyBody(b)),
   });
 }
 

@@ -9,6 +9,7 @@ import {
   forwardSiteCall,
 } from "@/lib/bff-files";
 import { validatePathSegments } from "@/lib/bff-guard";
+import type { BodyCheck } from "@/lib/bff-response";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { fetchUpstream } from "@/lib/upstream";
 
@@ -20,8 +21,8 @@ const BACKUP_MUTATION_TIMEOUT_MS = 20_000;
 const BACKUP_DOWNLOAD_CHUNK_TIMEOUT_MS = 40_000;
 const FALLBACK_ARCHIVE_NAME = "backup.zip";
 
-function isDownloadPrepareBody(body: unknown): boolean {
-  return body === undefined || PrepareDownloadInputSchema.safeParse(body).success;
+function isDownloadPrepareBody(body: unknown): BodyCheck {
+  return body === undefined || PrepareDownloadInputSchema.safeParse(body);
 }
 
 function redirect303(location: string): Response {

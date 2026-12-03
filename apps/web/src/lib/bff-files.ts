@@ -8,7 +8,7 @@ import {
 } from "@hosting-panel/contracts";
 import { validateCsrfAndOrigin, validatePathSegments } from "./bff-guard";
 import { bffUpstreamResponse, readBoundedJsonBody } from "./bff-proxy";
-import { bffErrorResponse } from "./bff-response";
+import { bffBodyRefusal, bffErrorResponse, type BodyCheck } from "./bff-response";
 import { getSessionFromRequest } from "./server-session";
 import { fetchUpstream } from "./upstream";
 
@@ -21,7 +21,7 @@ export type SiteCtx = { params: Promise<Record<string, string>> };
 export interface ForwardSiteCallOptions {
   timeoutMs: number;
   query?: (u: URLSearchParams) => string | null;
-  body?: (b: unknown) => boolean;
+  body?: (b: unknown) => BodyCheck;
   idempotency?: boolean;
 }
 
@@ -113,9 +113,8 @@ export async function forwardSiteCall(
     if (!read.ok) return read.response;
     body = read.body;
 
-    if (opts.body && !opts.body(body)) {
-      return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
-    }
+    const refused = opts.body ? bffBodyRefusal(opts.body(body)) : null;
+    if (refused) return refused;
   }
 
   let querySuffix = "";

@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { errorMessage, format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { TlsImportDialog } from "@/components/customer/tls-import-dialog";
+import { refusalCode } from "@/lib/csrf-stale";
 import { domainErrorText, domainView, type DomainLabel } from "@/lib/domain-view";
 import { keyedSend } from "@/lib/keyed-send";
 import { certificatesCovering, certificatesCoveringHosts, expiryText, tlsErrorText, usableVersion } from "@/lib/tls-view";
@@ -136,8 +137,8 @@ export function DomainsPanel({
         setData(json.data);
         return true;
       }
-      const code: string = json?.error?.code ?? "";
       const details = json?.error?.details ?? [];
+      const code = refusalCode(json?.error?.code, details[0]?.reason);
       setError(errorText?.(code, details) ?? tlsErrorText(m, code, details) ?? domainErrorText(t, code, details) ?? errorMessage(m, code));
       onRefused?.(code, details);
     } catch {
