@@ -591,10 +591,12 @@ names only the key of a task, and the command is read from the template version 
    ```bash
    node infra/linux/accept-app-stack-wordpress.mjs --imported
    ```
-   The built-in run is made for the newest version of the template (procedure 15); without root it ends with
-   `RESULT 26/26 passed, 1 skipped`. With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
+   The built-in run is made for the newest version of the template (procedure 15); without root it ended with
+   `RESULT 26/26 passed, 1 skipped` before the first address was put behind a password (`ADR-0036` §8.11: the steps
+   `first-setup-needs-the-password` and `protection-removed-after-setup` add two to each total, and the first run on a
+   real Engine sets the new ones). With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
    `address-follows-host`, `address-follows-https` and `uploads-limit` fail (`no-redirect-loop` is expected to fail
-   too, so `RESULT 22/26`): that run reproduces what version 2 fixes:
+   too, so `RESULT 22/26` before those two steps): that run reproduces what version 2 fixes:
    ```bash
    HP_ACCEPT_WORDPRESS_VERSION=1 node infra/linux/accept-app-stack-wordpress.mjs
    ```
