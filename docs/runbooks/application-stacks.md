@@ -591,8 +591,10 @@ names only the key of a task, and the command is read from the template version 
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.organization_id, s.name, s.status from app_stacks s where s.deleted_at is null and exists (select 1 from app_stack_secrets x where x.stack_id = s.id)"
    ```
 4. On each, the customer (or a hosting administrator of the organisation) presses **Riavvia** (`stack.restart`): it
-   writes the secret files again, then restarts every component. **Avvia** does not rewrite the files of a component
-   that is already running.
+   writes the secret files again, then restarts every component. **Avvia** (`stack.start`) also repairs a component
+   that has secret files and that Docker reads as restarting in a loop, or whose secret files are missing: it writes
+   the files and restarts it (the answer is `restarted`). A running component with all its files, and one without
+   secret files, is left as it is.
 
 ## 8a. After an update that changes how application containers are built
 
