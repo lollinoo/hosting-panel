@@ -40,7 +40,7 @@ export class AdminTlsCertificatesController {
     await this.certificates.deleteCertificate({
       organizationId,
       certificateId,
-      audit: (event) => this.authz.recordAudit(auth, req, { organizationId, ...event }),
+      audit: (tx, event) => this.authz.recordAudit(auth, req, { organizationId, ...event }, tx),
     });
   }
 }

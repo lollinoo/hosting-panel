@@ -53,7 +53,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { SiteDomainsService } from "../sites/site-domains.service.js";
-import { checkAssignment, enqueueSiteTlsOperation, type TlsChange } from "./tls-assignment.js";
+import { checkAssignment, enqueueSiteTlsOperation, type AssignmentPlan, type TlsChange } from "./tls-assignment.js";
 import { TlsCertificateValidator, TlsValidationGate } from "./tls-certificate-validator.js";
 import { manualExpiryAlerts } from "./tls-expiry.js";
 
@@ -69,8 +69,11 @@ export const TLS_VERSIONS_PER_CERTIFICATE = 20;
 const HOUR_MS = 3_600_000;
 const NOT_FOUND_MESSAGE = "Requested organization or resource was not found.";
 
-/** Writes one audit row (the controller adds actor, request context and organisation). */
-export type TlsAuditFn = (event: {
+/**
+ * Writes one audit row on `tx`, the transaction of the change it records (the controller adds actor, request context
+ * and organisation). The row and the change are saved together or not at all.
+ */
+export type TlsAuditFn = (tx: DatabaseExecutor, event: {
   readonly action: string;
   readonly targetType: string;
   readonly targetId: string;
@@ -287,7 +290,7 @@ export class TlsCertificatesService {
 
     const stored = await this.#withOrganizationLock(organizationId, async (tx) => {
       await this.#assertCaps(tx, organizationId, input.actor, null);
-      return insertTlsCertificateWithVersion(tx, {
+      const inserted = await insertTlsCertificateWithVersion(tx, {
         organizationId,
         name: input.body.name,
         createdForSiteId: siteId,
@@ -297,23 +300,24 @@ export class TlsCertificatesService {
         idempotencyKey: input.idempotencyKey,
         requestHash,
       });
+      if (!inserted.replayed) {
+        await input.audit(tx, {
+          action: "site.tls_certificate.import",
+          targetType: "tls_certificate",
+          targetId: inserted.certificateId,
+          details: {
+            certificateId: inserted.certificateId,
+            versionId: inserted.versionId,
+            fingerprintSha256: material.fingerprintSha256,
+            siteId,
+            notAfter: material.notAfter.toISOString(),
+            wildcard: material.wildcard,
+            sanCount: material.sanDns.length,
+          },
+        });
+      }
+      return inserted;
     });
-    if (!stored.replayed) {
-      await input.audit({
-        action: "site.tls_certificate.import",
-        targetType: "tls_certificate",
-        targetId: stored.certificateId,
-        details: {
-          certificateId: stored.certificateId,
-          versionId: stored.versionId,
-          fingerprintSha256: material.fingerprintSha256,
-          siteId,
-          notAfter: material.notAfter.toISOString(),
-          wildcard: material.wildcard,
-          sanCount: material.sanDns.length,
-        },
-      });
-    }
     return this.get(organizationId, stored.certificateId);
   }
 
@@ -341,9 +345,9 @@ export class TlsCertificatesService {
     await this.#assertCaps(this.dbClient.db, organizationId, input.actor, input.certificateId);
     const material = await this.gate.run(organizationId, () => this.validator.validate(input.body));
 
-    const stored = await this.#withOrganizationLock(organizationId, async (tx) => {
+    await this.#withOrganizationLock(organizationId, async (tx) => {
       await this.#assertCaps(tx, organizationId, input.actor, input.certificateId);
-      return insertTlsCertificateVersion(tx, {
+      const stored = await insertTlsCertificateVersion(tx, {
         organizationId,
         certificateId: input.certificateId,
         createdByUserId: input.actor.userId,
@@ -352,25 +356,25 @@ export class TlsCertificatesService {
         idempotencyKey: input.idempotencyKey,
         requestHash,
       });
+      if (!stored.replayed) {
+        await input.audit(tx, {
+          action: "site.tls_certificate.replace",
+          targetType: "tls_certificate",
+          targetId: input.certificateId,
+          details: {
+            certificateId: input.certificateId,
+            versionId: stored.versionId,
+            versionNumber: stored.versionNumber,
+            previousVersionId: (currentVersion(record) ?? null)?.id ?? null,
+            fingerprintSha256: material.fingerprintSha256,
+            siteId,
+            notAfter: material.notAfter.toISOString(),
+            wildcard: material.wildcard,
+            sanCount: material.sanDns.length,
+          },
+        });
+      }
     });
-    if (!stored.replayed) {
-      await input.audit({
-        action: "site.tls_certificate.replace",
-        targetType: "tls_certificate",
-        targetId: input.certificateId,
-        details: {
-          certificateId: input.certificateId,
-          versionId: stored.versionId,
-          versionNumber: stored.versionNumber,
-          previousVersionId: (currentVersion(record) ?? null)?.id ?? null,
-          fingerprintSha256: material.fingerprintSha256,
-          siteId,
-          notAfter: material.notAfter.toISOString(),
-          wildcard: material.wildcard,
-          sanCount: material.sanDns.length,
-        },
-      });
-    }
     return this.get(organizationId, input.certificateId);
   }
 
@@ -392,7 +396,10 @@ export class TlsCertificatesService {
     return { certificateId: holder.certificateId };
   }
 
-  /** Serialises imports of one organisation, so the caps cannot be raced. */
+  /**
+   * Serialises imports of one organisation, so the caps cannot be raced: the lock is held to the commit, and the audit
+   * row the hourly cap counts is written inside this transaction, so the next import counts it.
+   */
   async #withOrganizationLock<T>(organizationId: string, work: (tx: DatabaseClient["db"]) => Promise<T>): Promise<T> {
     try {
       return await this.dbClient.db.transaction(async (tx) => {
@@ -408,8 +415,8 @@ export class TlsCertificatesService {
    * `certificateId` null = a new certificate: 100 per organisation (everyone). A new version of an existing one: 20 per
    * certificate (everyone, QUOTA_EXCEEDED: a count, not a rate). Customers only: 10 imports or new versions per
    * organisation and hour, counted from the audit trail (so import + delete + import still counts) and from the
-   * surviving version rows (an import whose audit row is not written yet), whichever is larger. Called under the
-   * organisation lock for the answer that counts.
+   * surviving version rows (a floor, should an audit row be missing), whichever is larger. Called under the
+   * organisation lock for the answer that counts: the rows of the imports before it are committed by then.
    */
   async #assertCaps(ex: DatabaseExecutor, organizationId: string, actor: TlsActor, certificateId: string | null): Promise<void> {
     if (certificateId === null) {
@@ -649,11 +656,22 @@ export class TlsCertificatesService {
         ...(input.eviction ? { evictAcme: true } : {}),
         ...(input.challenge ? { challenge: input.challenge } : {}),
       });
-      return { plan, operationId: enqueued.operation.id, replay: enqueued.idempotentReplay };
+      // The rows are written with the operation, and only for a new request: a repeat under the key writes none.
+      if (enqueued.idempotentReplay) return null;
+      await this.#auditChange(tx, input, plan, enqueued.operation.id);
+      return plan;
     });
-    if (queued === null || queued.replay) return current(false);
+    if (queued === null) return current(false);
+    return current(true, queued.domains.map((d) => ({ domainId: d.domainId, siteId: d.siteId, hostname: d.hostname })));
+  }
 
-    const { plan, operationId } = queued;
+  /** The assign and unassign rows of one queued request, on the transaction that queued it. */
+  async #auditChange(
+    tx: DatabaseExecutor,
+    input: { readonly eviction: Eviction | null; readonly challenge?: CertChallenge; readonly audit: TlsAuditFn },
+    plan: AssignmentPlan,
+    operationId: string,
+  ): Promise<void> {
     const eviction = input.eviction
       ? { evictAcme: true, evicted: plan.evictAcmeHosts, collateralHosts: plan.collateralHosts }
       : {};
@@ -671,7 +689,7 @@ export class TlsCertificatesService {
       return [...groups.values()];
     };
     for (const { siteId: affected, versionId, domainIds } of byVersion((d) => d.versionId, true)) {
-      await input.audit({
+      await input.audit(tx, {
         action: "site.tls_certificate.assign",
         targetType: "site",
         targetId: affected,
@@ -686,14 +704,13 @@ export class TlsCertificatesService {
       });
     }
     for (const { siteId: affected, versionId, domainIds } of byVersion((d) => d.fromVersionId, false)) {
-      await input.audit({
+      await input.audit(tx, {
         action: "site.tls_certificate.unassign",
         targetType: "site",
         targetId: affected,
         details: { operationId, siteId: affected, domainIds, versionId, ...(input.challenge ? { challenge: input.challenge } : {}) },
       });
     }
-    return current(true, plan.domains.map((d) => ({ domainId: d.domainId, siteId: d.siteId, hostname: d.hostname })));
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -723,32 +740,30 @@ export class TlsCertificatesService {
     readonly audit: TlsAuditFn;
   }): Promise<void> {
     const { organizationId, certificateId } = input;
-    let removed: { versionIds: string[]; fingerprints: string[] };
     try {
-      removed = await this.dbClient.db.transaction(async (tx) => {
+      await this.dbClient.db.transaction(async (tx) => {
         await lockTlsPublishState(tx);
         const record = await getTlsCertificate(tx, organizationId, certificateId);
         if (!record) throw notFound();
         if (record.versions.some((v) => v.status === "applying" || v.status === "active")) throw inUse();
         if (await this.#namedByOpenOperation(tx, organizationId, record.versions.map((v) => v.id))) throw inUse();
-        const result = await deleteTlsCertificate(tx, { organizationId, certificateId });
+        const removed = await deleteTlsCertificate(tx, { organizationId, certificateId });
         await bumpTlsDesiredGeneration(tx);
-        return result;
+        await input.audit(tx, {
+          action: "site.tls_certificate.delete",
+          targetType: "tls_certificate",
+          targetId: certificateId,
+          details: {
+            certificateId,
+            versionIds: removed.versionIds,
+            fingerprints: removed.fingerprints,
+            ...(input.siteId ? { siteId: input.siteId } : {}),
+          },
+        });
       });
     } catch (err) {
       throw repositoryError(err);
     }
-    await input.audit({
-      action: "site.tls_certificate.delete",
-      targetType: "tls_certificate",
-      targetId: certificateId,
-      details: {
-        certificateId,
-        versionIds: removed.versionIds,
-        fingerprints: removed.fingerprints,
-        ...(input.siteId ? { siteId: input.siteId } : {}),
-      },
-    });
   }
 
   /** Does a non-terminal site.tls.apply operation of the organisation carry one of these versions in its payload? */

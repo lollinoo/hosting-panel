@@ -478,8 +478,8 @@ describe("TLS-04: manual certificates across tenants", () => {
   describe("one request across the sites of an organisation (service)", () => {
     const actorId = async () => (await dbClient.db.select().from(users).where(eq(users.email, "mario@hotel.it")))[0]!.id;
     const service = () => app.nestApp.get(TlsCertificatesService, { strict: false });
-    const events: Array<Parameters<TlsAuditFn>[0]> = [];
-    const audit: TlsAuditFn = async (event) => void events.push(event);
+    const events: Array<Parameters<TlsAuditFn>[1]> = [];
+    const audit: TlsAuditFn = async (_tx, event) => void events.push(event);
     beforeEach(() => void (events.length = 0));
 
     async function twoSites() {

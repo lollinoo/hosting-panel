@@ -13,6 +13,7 @@ import {
   outboxEvents,
   platformInstallations,
   readTlsVersionKey,
+  sql,
   tlsCertificateVersions,
   tlsCertificates,
   tlsPublishState,
@@ -161,6 +162,17 @@ describe("manual TLS certificate routes", () => {
   const tlsOps = () => dbClient.db.select().from(operations).where(eq(operations.kind, "site.tls.apply"));
   const audits = (action: string) => dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, action));
   const generation = async () => (await dbClient.db.select().from(tlsPublishState))[0]!.desiredGeneration;
+  // An audit insert made to fail, the way a refused row is made without a switch in production code (the database is
+  // new for each test, so the trigger needs no clean-up).
+  const refuseAudit = async (action: string | null) => {
+    await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+    if (action === null) return;
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+  };
   const importOk = async (dns: string[], over: { as?: string; org?: string; site?: string } = {}) => {
     const res = await call("POST", certs(over.org, over.site), uploadOf(leafFor(dns)), over.as ?? tokenA);
     expect(res.body.error ?? null).toBeNull();
@@ -644,6 +656,164 @@ describe("manual TLS certificate routes", () => {
       expect(await dbClient.db.select().from(tlsCertificates)).toHaveLength(1);
       expect(await audits("site.tls_certificate.delete")).toHaveLength(0);
     });
+  });
+
+  // #333: each row is written in the transaction of the change it records. A row that cannot be written leaves no
+  // change behind, and a repeat under the same key writes no second row.
+  describe.each([
+    {
+      who: "customer",
+      certsPath: () => certs(),
+      tlsPath: (domainId: string) => `/v1/organizations/${orgA}/managed-sites/${siteA}/domains/${domainId}/tls`,
+      as: () => tokenA,
+    },
+    {
+      who: "administrator",
+      certsPath: () => adminCerts(),
+      tlsPath: (domainId: string) => `/v1/admin/sites/${siteA}/domains/${domainId}/tls`,
+      as: () => adminToken,
+    },
+  ])("the $who's routes save the audit row with the change (#333)", ({ certsPath, tlsPath, as }) => {
+    const send = (method: string, path: string, body: unknown, key: string) => call(method, path, body, as(), { key });
+    const noName = (leaf: IssuedCert) => (({ name: _n, ...rest }) => rest)(uploadOf(leaf));
+    const rowsOf = async (action: string) => (await audits(action)).length;
+    const versionCount = async () => (await dbClient.db.select().from(tlsCertificateVersions)).length;
+
+    it("an import whose row cannot be written stores nothing; the same key then works, and a repeat writes no second row", async () => {
+      const body = uploadOf(leafFor(["hotel.it"]));
+      await refuseAudit("site.tls_certificate.import");
+
+      const refused = await send("POST", certsPath(), body, "import-key");
+
+      expect(refused.status).toBe(500);
+      expect(await dbClient.db.select().from(tlsCertificates)).toEqual([]);
+      expect(await versionCount()).toBe(0);
+      expect(await rowsOf("site.tls_certificate.import")).toBe(0);
+
+      await refuseAudit(null);
+      const first = await send("POST", certsPath(), body, "import-key");
+      const again = await send("POST", certsPath(), body, "import-key");
+      expect([first.status, again.status]).toEqual([201, 201]);
+      expect(again.body.data.id).toBe(first.body.data.id);
+      expect(await dbClient.db.select().from(tlsCertificates)).toHaveLength(1);
+      expect(await rowsOf("site.tls_certificate.import")).toBe(1);
+    });
+
+    it("a new version whose row cannot be written stores nothing; the same key then works, and a repeat writes no second row", async () => {
+      const { certificateId } = await importOk(["hotel.it"]);
+      const body = noName(leafFor(["hotel.it"]));
+      const path = `${certsPath()}/${certificateId}/versions`;
+      await refuseAudit("site.tls_certificate.replace");
+
+      const refused = await send("POST", path, body, "version-key");
+
+      expect(refused.status).toBe(500);
+      expect(await versionCount()).toBe(1);
+      expect(await rowsOf("site.tls_certificate.replace")).toBe(0);
+
+      await refuseAudit(null);
+      expect((await send("POST", path, body, "version-key")).status).toBe(201);
+      expect((await send("POST", path, body, "version-key")).status).toBe(201);
+      expect(await versionCount()).toBe(2);
+      expect(await rowsOf("site.tls_certificate.replace")).toBe(1);
+    });
+
+    it("an assignment whose row cannot be written queues nothing; the same key then works, and a repeat writes no second row", async () => {
+      const { versionId } = await importOk(["www.hotel.it"]);
+      const path = tlsPath((await domainRow("www.hotel.it")).id);
+      const body = { mode: "manual", versionId };
+      await refuseAudit("site.tls_certificate.assign");
+
+      const refused = await send("POST", path, body, "assign-key");
+
+      expect(refused.status).toBe(500);
+      expect(await tlsOps()).toEqual([]);
+      expect(await dbClient.db.select().from(outboxEvents).where(eq(outboxEvents.eventType, "operation.queued.site.tls.apply"))).toEqual([]);
+      const [version] = await dbClient.db.select().from(tlsCertificateVersions).where(eq(tlsCertificateVersions.id, versionId));
+      expect(version!.status).toBe("pending");
+      expect(await rowsOf("site.tls_certificate.assign")).toBe(0);
+
+      await refuseAudit(null);
+      expect((await send("POST", path, body, "assign-key")).status).toBe(202);
+      expect((await send("POST", path, body, "assign-key")).status).toBe(202);
+      const [op] = await tlsOps();
+      expect(await tlsOps()).toHaveLength(1);
+      const [row] = await audits("site.tls_certificate.assign");
+      expect(await rowsOf("site.tls_certificate.assign")).toBe(1);
+      expect(row!.details).toMatchObject({ outcome: "succeeded", operationId: op!.id, versionId });
+    });
+
+    it("a return to automatic certificates whose row cannot be written queues nothing; the same key then works, and a repeat writes no second row", async () => {
+      const { versionId } = await plant(orgA, ["www.hotel.it"], { status: "active" });
+      await dbClient.db
+        .update(domains)
+        .set({ certMode: "manual", manualCertificateVersionId: versionId, certStatus: "active" })
+        .where(eq(domains.hostname, "www.hotel.it"));
+      const path = tlsPath((await domainRow("www.hotel.it")).id);
+      await refuseAudit("site.tls_certificate.unassign");
+
+      const refused = await send("POST", path, { mode: "acme" }, "unassign-key");
+
+      expect(refused.status).toBe(500);
+      expect(await tlsOps()).toEqual([]);
+      expect(await rowsOf("site.tls_certificate.unassign")).toBe(0);
+
+      await refuseAudit(null);
+      expect((await send("POST", path, { mode: "acme" }, "unassign-key")).status).toBe(202);
+      expect((await send("POST", path, { mode: "acme" }, "unassign-key")).status).toBe(202);
+      expect(await tlsOps()).toHaveLength(1);
+      expect(await rowsOf("site.tls_certificate.unassign")).toBe(1);
+    });
+
+    it("a delete whose row cannot be written deletes nothing; the same delete then works, and a repeat is a 404 that writes no row", async () => {
+      const { certificateId } = await importOk(["www.hotel.it"]);
+      const path = `${certsPath()}/${certificateId}`;
+      const before = await generation();
+      await refuseAudit("site.tls_certificate.delete");
+
+      const refused = await send("DELETE", path, undefined, "delete-key");
+
+      expect(refused.status).toBe(500);
+      expect(await dbClient.db.select().from(tlsCertificates)).toHaveLength(1);
+      expect(await versionCount()).toBe(1);
+      expect(await generation()).toBe(before);
+      expect(await rowsOf("site.tls_certificate.delete")).toBe(0);
+
+      await refuseAudit(null);
+      expect((await send("DELETE", path, undefined, "delete-key")).status).toBe(204);
+      expect((await send("DELETE", path, undefined, "delete-key")).status).toBe(404);
+      expect(await rowsOf("site.tls_certificate.delete")).toBe(1);
+    });
+  });
+
+  it("the administrator's delete by id saves its row with the delete (#333)", async () => {
+    const { certificateId } = await importOk(["www.hotel.it"]);
+    await refuseAudit("site.tls_certificate.delete");
+
+    const refused = await call("DELETE", `/v1/admin/tls-certificates/${certificateId}`, undefined, adminToken);
+
+    expect(refused.status).toBe(500);
+    expect(await dbClient.db.select().from(tlsCertificates)).toHaveLength(1);
+    expect(await audits("site.tls_certificate.delete")).toHaveLength(0);
+  });
+
+  // The hourly cap counts the audit rows of imports and new versions. Each row is written in the transaction of its
+  // import, which holds the organisation lock until it commits: the next import starts counting after that commit.
+  it("the hourly cap counts the rows written with the imports and the new versions (#333)", async () => {
+    const first = await importOk(["h0.hotel.it"]);
+    for (let i = 1; i < 5; i += 1) await importOk([`h${i}.hotel.it`]);
+    for (let i = 0; i < 5; i += 1) {
+      const res = await call("POST", `${certs()}/${first.certificateId}/versions`, (({ name: _n, ...rest }) => rest)(uploadOf(leafFor(["h0.hotel.it"]))));
+      expect(res.status).toBe(201);
+    }
+    expect((await audits("site.tls_certificate.import")).length + (await audits("site.tls_certificate.replace")).length).toBe(10);
+
+    const importRefused = await call("POST", certs(), uploadOf(leafFor(["z.hotel.it"])));
+    const versionRefused = await call("POST", `${certs()}/${first.certificateId}/versions`, (({ name: _n, ...rest }) => rest)(uploadOf(leafFor(["h0.hotel.it"]))));
+
+    expect([importRefused.status, importRefused.body.error.code]).toEqual([429, "RATE_LIMITED"]);
+    expect([versionRefused.status, versionRefused.body.error.code]).toEqual([429, "RATE_LIMITED"]);
+    expect(await audits("site.tls_certificate.import")).toHaveLength(5);
   });
 
   describe("administrator", () => {

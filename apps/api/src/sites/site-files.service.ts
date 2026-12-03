@@ -23,6 +23,7 @@ import {
   serviceInstances,
   sites,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type {
@@ -394,26 +395,32 @@ export class SiteFilesService {
       site,
     );
 
-    const enqueued = await enqueueOperationTransactional(this.dbClient.db, {
-      organizationId: site.organizationId,
-      kind: spec.kind,
-      resourceType: "site",
-      resourceId: site.id,
-      requestedByUserId: actor.id,
-      idempotencyKey: spec.idempotencyKey,
-      lockKey: `site:${site.id}`,
-      steps: [...spec.steps],
-      outboxPayload: spec.outboxPayload,
+    // The operation and its row are saved together: a run is never queued without its row, and a repeat adds none.
+    const operationId = await this.dbClient.db.transaction(async (tx) => {
+      const enqueued = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
+        organizationId: site.organizationId,
+        kind: spec.kind,
+        resourceType: "site",
+        resourceId: site.id,
+        requestedByUserId: actor.id,
+        idempotencyKey: spec.idempotencyKey,
+        lockKey: `site:${site.id}`,
+        steps: [...spec.steps],
+        outboxPayload: spec.outboxPayload,
+      });
+      if (!enqueued.idempotentReplay) {
+        await this.#recordFileAudit(
+          site,
+          actor,
+          spec.auditSuffix,
+          { ...spec.auditDetails, operationId: enqueued.operation.id },
+          tx,
+        );
+      }
+      return enqueued.operation.id;
     });
 
-    if (!enqueued.idempotentReplay) {
-      await this.#recordFileAudit(site, actor, spec.auditSuffix, {
-        ...spec.auditDetails,
-        operationId: enqueued.operation.id,
-      });
-    }
-
-    return { siteId: site.id, operationId: enqueued.operation.id };
+    return { siteId: site.id, operationId };
   }
 
   async #callExecutor<R extends SiteFilesRequest>(
@@ -450,9 +457,10 @@ export class SiteFilesService {
     actor: SiteFilesActor,
     actionSuffix: "upload" | "folder.create" | "move" | "delete" | "archive" | "extract",
     details: Record<string, unknown>,
+    db: DatabaseExecutor = this.dbClient.db,
   ): Promise<void> {
     const prefix = actor.actionPrefix ?? "site.files";
-    await appendAuditEvent(this.dbClient.db, {
+    await appendAuditEvent(db, {
       actorId: actor.id,
       actorType: "user",
       organizationId: site.organizationId,
