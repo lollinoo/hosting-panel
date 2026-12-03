@@ -25,7 +25,13 @@ export function updatesErrorText(m: Messages, code: string, reason?: string): st
   const e = m.admin.updates.errors;
   switch (code) {
     case "RESOURCE_LOCKED":
-      return reason === "host_job_running" ? m.admin.updates.panel.locked : reason === "site_work_running" ? e.siteWork : e.busy;
+      return reason === "host_job_running"
+        ? m.admin.updates.panel.locked
+        : reason === "site_work_running"
+          ? e.siteWork
+          : reason === "delete_requested"
+            ? e.deleteRequested
+            : e.busy;
     case "VALIDATION_ERROR":
       return reason === "already_current" ? e.alreadyCurrent : reason === "stopped" ? e.stopped : e.other;
     case "PANEL_CONTAINER_ABSENT": return e.absent;

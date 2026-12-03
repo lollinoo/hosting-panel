@@ -8,10 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
-import { errorMessage } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
-import { deleteErrorMessage } from "@/lib/site-delete";
+import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
 type Sent = { ok: true; operationId: string } | { ok: false; code: string; field?: string; reason?: string };
@@ -104,7 +103,7 @@ export function SiteActions({
     if (!sent.ok) {
       // The one refusal that has its own sentence: the version is outside the site's template (issue #274).
       const notOffered = sent.code === "VALIDATION_ERROR" && sent.field === "phpVersion" && sent.reason === "not_in_options";
-      setOutcome({ tone: "error", text: notOffered ? t.phpNotOffered : errorMessage(m, sent.code) });
+      setOutcome({ tone: "error", text: notOffered ? t.phpNotOffered : siteChangeErrorMessage(m, sent.code, sent.reason) });
       setBusy(null);
       return;
     }

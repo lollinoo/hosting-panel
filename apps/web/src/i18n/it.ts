@@ -419,6 +419,7 @@ export const it = {
       phpHint: "Il sito si riavvia per qualche secondo.",
       phpStopped: "Avvia prima il sito, poi cambia la versione di PHP.",
       phpNotOffered: "Questa versione di PHP non è disponibile per questo sito.",
+      deleteRequested: "Questo sito è in fase di eliminazione, quindi non si può modificare. Eliminalo di nuovo per completare l'operazione.",
       dangerTitle: "Zona pericolosa",
       dangerHint: "L'eliminazione di un'applicazione non si può annullare.",
       delete: "Elimina l'applicazione",
@@ -1821,6 +1822,7 @@ export const it = {
       pins: "Le immagini dei container e dei siti sono quelle fissate da questa versione del pannello: non si interroga nessun registro. Immagini più nuove arrivano con una nuova versione del pannello.",
       errors: {
         siteWork: "È in corso il backup, il ripristino, l'aggiornamento di WordPress o l'importazione di un sito, e questo lavoro non deve partire nello stesso momento. Aspetta che finisca, poi riprova.",
+        deleteRequested: "Di questo sito è stata chiesta l'eliminazione, quindi non viene aggiornato. Eliminalo di nuovo dalla sua pagina per completare l'operazione, oppure lascialo com'è.",
         busy: "Questo elemento sta già cambiando per un'altra operazione, per esempio un riavvio o un aggiornamento precedente. Aspetta che finisca, ricarica la pagina e riprova.",
         alreadyCurrent: "Questo sito usa già l'immagine di questa versione: non c'è niente da aggiornare. Ricarica la pagina per vedere l'elenco attuale.",
         stopped: "Questo sito è fermo, e un aggiornamento lo avvierebbe di nuovo. Chiedi al suo proprietario di avviarlo dalla pagina del sito, poi aggiornalo qui.",

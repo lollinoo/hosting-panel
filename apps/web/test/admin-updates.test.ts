@@ -158,6 +158,7 @@ describe("pure rules", () => {
       const table: Array<[string, string | undefined, string]> = [
         ["RESOURCE_LOCKED", "host_job_running", m.admin.updates.panel.locked],
         ["RESOURCE_LOCKED", "site_work_running", e.siteWork],
+        ["RESOURCE_LOCKED", "delete_requested", e.deleteRequested],
         ["RESOURCE_LOCKED", undefined, e.busy],
         ["VALIDATION_ERROR", "already_current", e.alreadyCurrent],
         ["VALIDATION_ERROR", "stopped", e.stopped],
@@ -183,6 +184,14 @@ describe("pure rules", () => {
       expect(updatesErrorText(m, "SOME_NEW_CODE")).not.toContain("SOME_NEW_CODE");
     }
     expect(JOB_FOLLOW_MS).toBe(30 * 60_000);
+  });
+
+  it("an update of a site whose delete was asked says the site is being deleted, not that another change runs (#322)", () => {
+    expect(en.admin.updates.errors.deleteRequested).toMatch(/delet/i);
+    expect(itMsgs.admin.updates.errors.deleteRequested).toMatch(/elimin/i);
+    for (const m of [en, itMsgs]) {
+      expect(updatesErrorText(m, "RESOURCE_LOCKED", "delete_requested")).not.toBe(m.admin.updates.errors.busy);
+    }
   });
 });
 
