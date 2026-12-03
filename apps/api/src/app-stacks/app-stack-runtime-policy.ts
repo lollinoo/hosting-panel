@@ -170,9 +170,13 @@ export function appStackProblemOf(err: unknown): AppStackRuntimeProblem {
  * True when a refusal of the executor's create call says that nothing was removed or created before it (#111): its
  * details carry the executor's mark. Read only from an error of that one call; the mark is never shown to a customer
  * and never stored (appStackProblemOf reads details[0].reason and the code only, so it does not move the problem).
+ * The simulated engine has no wire, so its refusal carries the mark on the error itself (`beforeChange`, as the
+ * executor's own error has before it is sent): read as well, and only the boolean `true` counts (#324).
  */
 export function appStackCreateRefusedBeforeChange(err: unknown): boolean {
-  const details: unknown = (err as { details?: unknown } | null | undefined)?.details;
+  const e = err as { details?: unknown; beforeChange?: unknown } | null | undefined;
+  if (e?.beforeChange === true) return true;
+  const details: unknown = e?.details;
   return (
     Array.isArray(details) &&
     details.some((d: { field?: unknown; message?: unknown } | null | undefined) => d?.field === APP_STACK_REFUSED_BEFORE_CHANGE.field && d?.message === APP_STACK_REFUSED_BEFORE_CHANGE.message)

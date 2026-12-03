@@ -466,8 +466,8 @@ describe("application stack upgrade then rollback end to end on the simulator (Q
     });
 
     // The engine's three policy refusals that are not about the list of software (#325): the upgrade fails with the
-    // refusal's own problem and sentence, and the version that runs is still the one it had (the simulator has no wire,
-    // so the executor's "nothing was changed" mark does not reach the panel here: the unit tests cover that part).
+    // refusal's own problem and sentence, and the version that runs is still the one it had and still runs: the simulator
+    // has no wire, so it marks the refusal on the error itself, and the panel reads that mark as it reads the wire's (#324).
     it.each([
       ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
       ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
@@ -491,7 +491,7 @@ describe("application stack upgrade then rollback end to end on the simulator (Q
       expect(APP_STACK_FAILURE[problem].text).not.toMatch(/not allowed|does not allow/i);
       const deployments = await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stackId)).orderBy(asc(appStackDeployments.startedAt));
       expect(deployments.at(-1)).toMatchObject({ status: "failed", problem });
-      expect(await stackRow(stackId)).toMatchObject({ appliedRevisionId: rev1!.id });
+      expect(await stackRow(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev1!.id });
       expect(snapshot(stackId).containers.worker!.state).toBe("running");
     });
 

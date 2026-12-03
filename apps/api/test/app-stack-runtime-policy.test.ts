@@ -228,6 +228,13 @@ describe("fixed texts, problems and codes", () => {
     ["another stage", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "stage", message: "after_change" }]), false],
     ["the same words under another field", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "note", message: "before_change" }]), false],
     ["the words in a reason or a message", new ExecutorIpcClientError("before_change", "HOST_POLICY_DENIED", 403, false, [{ field: "stage", message: "x", reason: "before_change" }]), false],
+    // The simulated engine has no wire: its refusal carries the mark on the error itself, as it carries its reason (#324).
+    ["the mark on the error itself", Object.assign(new Error("refused"), { code: "HOST_POLICY_DENIED", beforeChange: true }), true],
+    ["the mark on the error itself and no details", Object.assign(new Error("refused"), { details: [], beforeChange: true }), true],
+    ["the mark on the error itself is false", Object.assign(new Error("refused"), { beforeChange: false }), false],
+    ["the mark on the error itself as the word true", Object.assign(new Error("refused"), { beforeChange: "true" }), false],
+    ["the mark on the error itself as a number", Object.assign(new Error("refused"), { beforeChange: 1 }), false],
+    ["the mark on the error itself as an object", Object.assign(new Error("refused"), { beforeChange: {} }), false],
     ["details that are not a list", Object.assign(new Error("x"), { details: APP_STACK_REFUSED_BEFORE_CHANGE }), false],
     ["a plain error", new Error("before_change"), false],
     ["not an error", null, false],
