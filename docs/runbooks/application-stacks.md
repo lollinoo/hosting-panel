@@ -743,7 +743,8 @@ approval.
    another. The copy holds the data volumes only: no image, no settings, no web address and none of the **Valori riservati**.
    The data of a database the application uses (a linked database, ADR-0039) are not in it either: that database is an
    application of its own, saved and restored from its own page, and the **Backup** section of the application says so
-   when it has a linked database. A full restore of such an application is two restores of the same time, one on each page.
+   when it has a linked database. The two are backed up separately: to bring such an application back as a whole,
+   restore on each page the backups made closest together in time.
 
    A job container that never exits blocks start, restart, install, update and removal of that application for good,
    and the customer only reads that the action could not finish. The way out (server administrator), either:
