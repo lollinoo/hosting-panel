@@ -9789,7 +9789,9 @@ paths:
         "409":
           description: >-
             Site deploying/maintenance (`RESOURCE_LOCKED`, reason `not_ready`) or another operation
-            is running on the site (`RESOURCE_LOCKED`)
+            is running on the site (`RESOURCE_LOCKED`), or another password reset of this site is
+            running (`RESOURCE_LOCKED`, reason `busy`: the executor refused before the job started, so
+            nothing changed; the attempt is audited `failed`, never `unknown`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: >-

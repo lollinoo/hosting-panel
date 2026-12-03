@@ -138,6 +138,7 @@ export const it = {
       retry: "Riprova",
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
+      pollStopped: "Non riusciamo più a leggere l'avanzamento. Ricarica la pagina per vedere a che punto è.",
     },
     title: "Applicazioni",
     visit: "Visita il sito",
@@ -232,6 +233,7 @@ export const it = {
       add: "Aggiungi",
       adding: "Aggiunta...",
       pending: "Stiamo aggiornando gli indirizzi del tuo sito. Ci vuole un momento.",
+      followSlow: "Ci vuole più tempo del solito. Prosegue da solo: ricarica la pagina più tardi per vedere a che punto sono i tuoi indirizzi.",
       conflict: "Questo indirizzo web è già usato da un altro sito. Toglilo prima dall'altro sito, oppure chiedi al tuo amministratore.",
       conflictHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine. Se continua a non funzionare, chiedi al tuo amministratore.",
       errors: {
@@ -1234,6 +1236,7 @@ export const it = {
       },
       errors: {
         notReady: "Il sito è in fase di preparazione o modifica. Riprova quando è pronto.",
+        resetBusy: "Un'altra reimpostazione della password di questo sito è in corso. Riprova quando è finita.",
         itemUnknown: "Questo elemento non è più presente sul sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",
         adminUnknown:
           "Questa persona non è più un amministratore del sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",
@@ -2012,6 +2015,7 @@ export const it = {
       pollTitle: "Avviso sull'operazione",
       pollFailed: "Impossibile aggiornare lo stato dell'operazione.",
       pollOffline: "Connessione temporaneamente non disponibile.",
+      slow: "Ci vuole più tempo del solito. L'operazione prosegue da sola: ricarica la pagina più tardi per vedere a che punto è.",
       loading: "Lettura dello stato iniziale...",
       noSteps: "Operazione registrata ({status}). Nessun passaggio dettagliato.",
     },

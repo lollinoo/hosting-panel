@@ -279,6 +279,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public acmeEnabled = true;
   /** Test hook awaited inside runSiteJob. */
   public onJob?: (req: SiteJobRequest) => Promise<void>;
+  /** One job of a kind runs per site at a time, as in the real adapter. */
+  private readonly runningSiteJobs = new Set<string>();
   /** Test hook awaited inside deployService. */
   public onDeploy?: (spec: ApprovedServiceSpec) => Promise<void>;
   private readonly failingJobs: { kind: SiteJobKind; exitCode: number; outputTail: string; stdout?: string }[] = [];
@@ -514,26 +516,35 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
     this.assertEngineAvailable();
     assertValidSiteJobRequest(req);
-    this.jobs.push(req);
-    await this.onJob?.(req);
-    const idx = this.failingJobs.findIndex((f) => f.kind === req.kind);
-    const failure = idx >= 0 ? this.failingJobs.splice(idx, 1)[0] : undefined;
-    const run = failure ?? { exitCode: 0, outputTail: "", ...this.simulateWordpressJob(req) };
-    const exitCode = run.exitCode;
-    if (exitCode === 0) {
-      if (req.kind === "db.provision") {
-        this.databases.provision(req.siteId);
-      } else if (req.kind === "db.drop") {
-        this.databases.drop(req.siteId);
-      }
+    const lockKey = `${req.siteId}:${req.kind}`;
+    if (this.runningSiteJobs.has(lockKey)) {
+      throw new ExecutorCodedError("This setup step is already running for the site", "RESOURCE_LOCKED");
     }
-    const result = run.stdout === undefined ? undefined : parseWordpressJobResult(req.kind, run.stdout);
-    return {
-      jobId: req.jobId,
-      exitCode,
-      outputTail: run.outputTail,
-      ...(result !== undefined ? { result } : {}),
-    };
+    this.runningSiteJobs.add(lockKey);
+    try {
+      this.jobs.push(req);
+      await this.onJob?.(req);
+      const idx = this.failingJobs.findIndex((f) => f.kind === req.kind);
+      const failure = idx >= 0 ? this.failingJobs.splice(idx, 1)[0] : undefined;
+      const run = failure ?? { exitCode: 0, outputTail: "", ...this.simulateWordpressJob(req) };
+      const exitCode = run.exitCode;
+      if (exitCode === 0) {
+        if (req.kind === "db.provision") {
+          this.databases.provision(req.siteId);
+        } else if (req.kind === "db.drop") {
+          this.databases.drop(req.siteId);
+        }
+      }
+      const result = run.stdout === undefined ? undefined : parseWordpressJobResult(req.kind, run.stdout);
+      return {
+        jobId: req.jobId,
+        exitCode,
+        outputTail: run.outputTail,
+        ...(result !== undefined ? { result } : {}),
+      };
+    } finally {
+      this.runningSiteJobs.delete(lockKey);
+    }
   }
 
   /** The effect and stdout of inspect, update and reset on the site's stored state, and the import load's answer. */

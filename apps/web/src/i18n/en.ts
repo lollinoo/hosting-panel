@@ -137,6 +137,7 @@ export const en: Messages = {
       retry: "Try again",
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
+      pollStopped: "We can no longer read the progress. Reload the page to see where it stands.",
     },
     title: "Applications",
     visit: "Visit site",
@@ -231,6 +232,7 @@ export const en: Messages = {
       add: "Add",
       adding: "Adding...",
       pending: "Updating your site's addresses. This takes a moment.",
+      followSlow: "This is taking longer than usual. It continues on its own: reload the page later to see where your addresses stand.",
       conflict: "This web address is already used by another site. Remove it from the other site first, or ask your administrator.",
       conflictHeld: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site. If it still doesn't work, ask your administrator.",
       errors: {
@@ -1215,6 +1217,7 @@ export const en: Messages = {
       },
       errors: {
         notReady: "The site is being set up or changed right now. Try again when it's ready.",
+        resetBusy: "Another password reset of this site is running. Try again when it ends.",
         itemUnknown: "This item is no longer on the site. Press \"Check now\" to see the current list.",
         adminUnknown: "This person is no longer an administrator of the site. Press \"Check now\" to see the current list.",
         uncertain: "We couldn't confirm that it started. Wait a minute and reload the page before trying again.",
@@ -1987,6 +1990,7 @@ export const en: Messages = {
       pollTitle: "Operation notice",
       pollFailed: "Unable to refresh the operation status.",
       pollOffline: "Connection temporarily unavailable.",
+      slow: "This is taking longer than usual. The operation continues on its own: reload the page later to see where it stands.",
       loading: "Reading the initial status...",
       noSteps: "Operation recorded ({status}). No detailed steps.",
     },

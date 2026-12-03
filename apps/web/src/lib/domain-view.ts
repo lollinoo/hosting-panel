@@ -30,6 +30,24 @@ export function domainView(
   return { tone: "muted", label: "securing", hint: null };
 }
 
+/**
+ * What the site's header shows of the domains list: the main address, its certificate label (and so the scheme of the
+ * link), and the first other address still waiting for DNS. The site layout draws it on the server from this one
+ * function, and the Domains tab compares it between two lists to know when the header has to be read again.
+ */
+export function siteHeaderView(domains: readonly SiteDomainDto[], now: Date) {
+  const main = domains.find((d) => d.isPrimary) ?? domains[0];
+  const mainLabel = main ? domainView(main, main, now).label : null;
+  const dnsWaiting = main ? domains.find((d) => !d.isPrimary && domainView(d, main, now).label === "waitingForDns") : undefined;
+  return { main, mainLabel, secure: mainLabel === "secure", dnsWaiting };
+}
+
+/** Two lists with the same key give the same header. */
+export function siteHeaderKey(domains: readonly SiteDomainDto[], now: Date): string {
+  const { main, mainLabel, dnsWaiting } = siteHeaderView(domains, now);
+  return JSON.stringify([main?.id ?? null, main?.hostname ?? null, mainLabel, dnsWaiting?.hostname ?? null]);
+}
+
 type DomainErrors = Messages["site"]["domains"]["errors"];
 
 /** The customer text for a domain API error, or null to fall back to the generic one. */
