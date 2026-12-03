@@ -5439,7 +5439,10 @@ paths:
       operationId: adminImportComposeAppTemplate
       summary: Read a Docker Compose file into a draft application template without saving it (server administrator only)
       description: >-
-        Always answers 200 for a well-formed request. `report` says what the importer did with each part of the file:
+        Always answers 200 for a well-formed request. The file may use YAML anchors, aliases, the merge key `<<` and
+        block scalars, which are expanded within the template limits (4096 values and keys, 16 levels, 256 alias uses; a
+        file that expands to more is refused with one `YAML_EXPANSION_TOO_LARGE` line); YAML tags are refused.
+        `report` says what the importer did with each part of the file:
         kept with a remark (`info`), `changed`, `dropped` or `refused`. With no refusal, `source` is a draft
         `HCP-STACK/v2` document and `validation` is the verdict `POST /v1/admin/app-templates/validate` gives for it;
         with one, both are `null`. The administrator reviews the draft and saves it with

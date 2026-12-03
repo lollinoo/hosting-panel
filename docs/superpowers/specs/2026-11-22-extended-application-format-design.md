@@ -190,8 +190,9 @@ where `validation` is the strict validator's verdict on the draft; `source` and 
 importer refuses the file. Nothing is stored and nothing is audited: the administrator reviews the draft in the
 existing editor and saves it through the existing routes, which validate again.
 
-Reading: the in-house YAML subset (`parseTemplateYaml`); a file outside the subset (anchors, block scalars, …) is
-refused with the positioned error. Rules:
+Reading: the in-house YAML subset in its Compose mode (`parseComposeYaml`, issue #44), which also reads anchors, aliases,
+merge keys and block scalars within the template limits; a file outside it (tags, an expansion over the limits, …) is
+refused with the positioned error. Template source is still read by `parseTemplateYaml`, which refuses all four. Rules:
 
 | Compose | Result |
 |---|---|
