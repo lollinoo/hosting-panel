@@ -1,5 +1,5 @@
 import type { ErrorCode } from "@hosting-panel/contracts";
-import { count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, isNull } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { organizations, sites } from "./schema.js";
 
@@ -36,7 +36,7 @@ export async function lockSiteLimitUsage(tx: DatabaseExecutor, organizationId: s
   const [org] = await tx
     .select({ maxSites: organizations.maxSites })
     .from(organizations)
-    .where(eq(organizations.id, organizationId))
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)))
     .for("no key update");
   if (!org) {
     throw Object.assign(new Error(`Organization '${organizationId}' not found`), { code: "NOT_FOUND" satisfies ErrorCode });
@@ -75,7 +75,7 @@ export async function updateOrganizationSiteLimitTransactional(
     const [current] = await tx
       .select({ maxSites: organizations.maxSites })
       .from(organizations)
-      .where(eq(organizations.id, input.organizationId))
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deletedAt)))
       .for("no key update");
     if (!current) return null;
     await tx

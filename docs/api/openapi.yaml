@@ -656,6 +656,73 @@ paths:
           description: Two password checks run and 16 wait on the server; this one is refused at once (`RATE_LIMITED`, not retryable). Try again in a minute.
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/customer-account/{organizationId}:
+    delete:
+      tags: [Admin Users]
+      operationId: removeCustomerAccount
+      summary: Remove a customer, so the server can take a new one (audited as admin.customer.delete)
+      description: >-
+        Server administrators only, with the same guard and `Idempotency-Key` rule as `DELETE /v1/admin/sites/{siteId}`.
+        One transaction removes the customer's memberships and their roles, support grants, resource grants, quotas and
+        reservations, notification channels, encrypted secrets, the rows of its stack tombstones (applications already
+        deleted) and its host allocation, which frees the one-customer slot of the server; ends every session of every
+        member; disables every member who has no live membership of another customer (a server administrator who
+        also held a membership is not disabled and keeps the sessions); marks the organization removed and writes the
+        audit row. Nothing is sent to the executor. The organization row, the users and every audit row stay: the
+        activity log still reads them, and a removed person's email stays taken. The customer is hidden from every list
+        and every read of it answers `NOT_FOUND`. The backups of the customer's deleted sites and applications stay in
+        the backup repository under their own retention.
+      parameters:
+        - in: path
+          name: organizationId
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteCustomerInput"
+      responses:
+        "200":
+          description: The customer was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [organizationId]
+                    properties:
+                      organizationId:
+                        type: string
+        "400":
+          description: >-
+            `VALIDATION_ERROR`: the `Idempotency-Key` header is missing (`details[0].reason: MISSING_IDEMPOTENCY_KEY`), or
+            `confirmName` is not exactly the name of the customer (`details[0].field: confirmName`). Nothing is removed.
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: The caller is not a server administrator (`PERMISSION_DENIED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            No such customer, the platform's own organization, or a customer that was already removed (`NOT_FOUND`):
+            a second call answers this.
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            The customer still has something that runs (`RESOURCE_LOCKED`). `details[].reason` lists every one that holds,
+            in this order: `has_sites` (delete its sites first), `has_applications` (delete its applications first),
+            `has_certificates` (delete its certificates first), `operation_open` (an operation of the customer is
+            queued, processing, accepted, reconciling or unknown: wait until it ends). Nothing is removed.
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/administrators:
     post:
       tags: [Admin Users]
@@ -10781,6 +10848,20 @@ components:
         createdAt:
           type: string
           format: date-time
+        organizationId:
+          type: string
+          nullable: true
+          description: >-
+            Only in the answer of the list. The customer the person belongs to now; null for a server administrator and
+            for a person whose customer was removed.
+
+    DeleteCustomerInput:
+      type: object
+      required: [confirmName]
+      properties:
+        confirmName:
+          type: string
+          description: The exact name of the customer.
 
     ReadMeta:
       type: object

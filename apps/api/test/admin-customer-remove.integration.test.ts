@@ -1,0 +1,506 @@
+import { randomUUID } from "node:crypto";
+import {
+  auditEvents,
+  createDatabaseClient,
+  encryptedSecrets,
+  eq,
+  hostingAdminScopes,
+  membershipRoles,
+  memberships,
+  notificationChannels,
+  operations,
+  organizations,
+  platformInstallations,
+  quotaReservations,
+  resourceGrants,
+  resourceQuotas,
+  sql,
+  supportAccessGrants,
+  tlsCertificates,
+  userSessions,
+  users,
+  type DatabaseClient,
+} from "@hosting-panel/database";
+import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { hashPassword } from "../src/auth/password.js";
+import { totpCodeAt } from "../src/auth/totp.js";
+import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { skipPasswordChange } from "./fixtures/password-change.js";
+
+// Issue #14: an administrator removes a customer, and the server takes a new one. The organization row stays as a
+// tombstone (deleted_at), so the audit rows that name it stay; everything that gives a person or a program a way in is
+// removed in one transaction with the audit row; a customer that still owns a site, an application, a certificate or has
+// an open operation is refused with what to remove first.
+
+const KEY = Buffer.alloc(32, 9);
+const PW = "correct horse battery";
+const SETUP = { installationName: "Test", hostHostname: "panel.test", hostIpv4: "10.0.0.1" };
+const NAME = "Hotel Mario";
+const SITE = {
+  name: "Hotel Bella",
+  domain: "hotel.it",
+  title: "Hotel Bella Vista",
+  adminUser: "admin",
+  adminEmail: "admin@hotel.it",
+  adminPassword: "canary-Pass-123456",
+};
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+describe("an administrator removes a customer (issue #14)", () => {
+  let dbClient: DatabaseClient;
+  let app: ControlPlaneAppHandle;
+  let adminId: string;
+  let adminToken: string;
+  let orgId: string;
+  let ownerId: string;
+  let ownerToken: string;
+  // A collaborator of the customer only, and one who also belongs to another customer that stays.
+  let soloId: string;
+  let soloToken: string;
+  let bothId: string;
+  let bothToken: string;
+  const OTHER = "org_other_customer";
+
+  async function login(email: string, password: string, totpSecret?: string): Promise<string> {
+    const res = await fetch(`${app.baseUrl!}/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        password,
+        ...(totpSecret ? { totpCode: totpCodeAt(totpSecret, Math.floor(Date.now() / 30_000)) } : {}),
+      }),
+    });
+    return ((await res.json()) as Json).data.accessToken as string;
+  }
+
+  async function call(
+    method: string,
+    path: string,
+    as: string | null,
+    body?: unknown,
+    headers: Record<string, string> = { "Idempotency-Key": randomUUID() },
+  ): Promise<{ status: number; body: Json }> {
+    const res = await fetch(`${app.baseUrl!}${path}`, {
+      method,
+      headers: { ...(as ? { Authorization: `Bearer ${as}` } : {}), "Content-Type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const raw = await res.text();
+    return { status: res.status, body: raw ? (JSON.parse(raw) as Json) : {} };
+  }
+
+  const remove = (id: string, as: string | null, body: unknown = { confirmName: NAME }) =>
+    call("DELETE", `/v1/admin/customer-account/${id}`, as, body);
+
+  /** A member with a password, added the way the invitation flow leaves one: a user, a membership, a role. */
+  async function addMember(email: string, role: string, org: string): Promise<{ id: string; token: string }> {
+    const id = `usr_${randomUUID()}`;
+    await dbClient.db.insert(users).values({ id, email, name: email, passwordHash: await hashPassword(PW) });
+    await join(id, org, role);
+    return { id, token: await login(email, PW) };
+  }
+  async function join(userId: string, org: string, role: string): Promise<void> {
+    const membershipId = `mem_${randomUUID()}`;
+    await dbClient.db.insert(memberships).values({ id: membershipId, organizationId: org, userId });
+    await dbClient.db.insert(membershipRoles).values({ id: `mrl_${randomUUID()}`, membershipId, roleId: role });
+  }
+
+  const count = async (table: string, org = orgId): Promise<number> =>
+    ((await dbClient.db.execute(sql.raw(`SELECT count(*)::int AS n FROM ${table} WHERE organization_id = '${org}'`))).rows[0] as { n: number }).n;
+  /** Every table the removal empties, with its rows of the customer. */
+  const REMOVED = [
+    "memberships",
+    "host_allocations",
+    "resource_quotas",
+    "quota_reservations",
+    "resource_grants",
+    "support_access_grants",
+    "encrypted_secrets",
+    "notification_channels",
+    "hosting_admin_scopes",
+  ] as const;
+  const removedCounts = async (org = orgId) => Object.fromEntries(await Promise.all(REMOVED.map(async (t) => [t, await count(t, org)])));
+  const live = async (): Promise<boolean> =>
+    (await dbClient.db.select({ at: organizations.deletedAt }).from(organizations).where(eq(organizations.id, orgId)))[0]!.at === null;
+  const audit = async () => (await dbClient.db.select().from(auditEvents)).sort((a, b) => a.id.localeCompare(b.id));
+  const userRow = async (id: string) => (await dbClient.db.select().from(users).where(eq(users.id, id)))[0]!;
+  const sessionsOpen = async (id: string): Promise<number> =>
+    (await dbClient.db.select().from(userSessions).where(eq(userSessions.userId, id))).filter((s) => s.revokedAt === null).length;
+
+  async function seedStaleRows(): Promise<void> {
+    const key = ((await dbClient.db.execute(sql`SELECT key FROM permissions LIMIT 1`)).rows as { key: string }[])[0]!.key;
+    const [installation] = await dbClient.db.select().from(platformInstallations);
+    const [quota] = await dbClient.db.select().from(resourceQuotas).where(eq(resourceQuotas.organizationId, orgId));
+    await dbClient.db.insert(resourceGrants).values({
+      id: `rgr_${randomUUID()}`,
+      organizationId: orgId,
+      principalUserId: soloId,
+      resourceId: "site_x",
+      permission: key as never,
+    });
+    await dbClient.db.insert(supportAccessGrants).values({
+      id: `sag_${randomUUID()}`,
+      organizationId: orgId,
+      operatorUserId: adminId,
+      approvedByUserId: ownerId,
+      permissions: [key as never],
+      reason: "look at the site",
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await dbClient.db.insert(encryptedSecrets).values({
+      id: `sec_${randomUUID()}`,
+      organizationId: orgId,
+      secretKey: "SMTP_PASSWORD",
+      ciphertextBase64: "c",
+      ivBase64: "i",
+      authTagBase64: "t",
+    });
+    await dbClient.db.insert(notificationChannels).values({
+      id: `nch_${randomUUID()}`,
+      organizationId: orgId,
+      kind: "webhook",
+      groups: ["availability"],
+      displayHost: "hooks.example",
+      configCiphertextBase64: "c",
+      configIvBase64: "i",
+      configAuthTagBase64: "t",
+    });
+    await dbClient.db.insert(quotaReservations).values({
+      id: `qrs_${randomUUID()}`,
+      organizationId: orgId,
+      resourceQuotaId: quota!.id,
+      idempotencyKey: `res_${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+    await dbClient.db.insert(hostingAdminScopes).values({
+      id: `has_${randomUUID()}`,
+      userId: adminId,
+      organizationId: orgId,
+      installationId: installation!.id,
+    });
+  }
+
+  async function operation(status: string, resourceType = "site"): Promise<void> {
+    await dbClient.db.insert(operations).values({
+      id: `op_${randomUUID()}`,
+      organizationId: orgId,
+      kind: "site.deploy",
+      status: status as never,
+      resourceType: resourceType as never,
+      resourceId: `site_${randomUUID()}`,
+    });
+  }
+
+  async function application(deleted: boolean): Promise<void> {
+    const id = randomUUID().slice(0, 8);
+    const hash = `'${"a".repeat(64)}'`;
+    const run = (text: string) => dbClient.db.execute(sql.raw(text));
+    await run(`INSERT INTO app_templates (id, slug, name, category) VALUES ('atpl_${id}','t-${id}','T ${id}','web')`);
+    await run(
+      `INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
+        VALUES ('atv_${id}','atpl_${id}',1,'x',1,'{}',${hash})`,
+    );
+    await run(
+      `INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status, deleted_at)
+        SELECT 'stk_${id}', '${orgId}', id, 'atpl_${id}', 'atv_${id}', 'App ${id}', '${deleted ? "deleted" : "running"}', ${deleted ? "NOW()" : "NULL"}
+        FROM host_allocations WHERE organization_id = '${orgId}'`,
+    );
+  }
+
+  /** The reasons of a refusal, in the order the answer lists them. */
+  const reasons = (res: { body: Json }): string[] => (res.body.error.details as Json[]).map((d) => d.reason as string);
+
+  beforeEach(async () => {
+    dbClient = createDatabaseClient({ mode: "pglite" });
+    await dbClient.migrate();
+    await setupInstallation(dbClient.db, SETUP);
+    const admin = await createServerAdmin(dbClient.db, KEY, { email: "admin@x.it", name: "Admin", password: PW });
+    adminId = admin.userId;
+    app = await createControlPlaneApp({
+      listen: true,
+      host: "127.0.0.1",
+      port: 0,
+      databaseClient: dbClient,
+      secretsMasterKey: KEY,
+      runtimeBackend: "local-simulator",
+      dockerExecutor: new InMemoryDockerSimulatorAdapter(),
+      autoProcessOutbox: false,
+      outboxPollIntervalMs: null,
+      driftReconcileIntervalMs: null,
+      recoverUnknownOnStart: false,
+    });
+    adminToken = await login("admin@x.it", PW, admin.totpSecretBase32);
+    const created = await call("POST", "/v1/admin/customer-account", adminToken, {
+      organizationName: NAME,
+      ownerEmail: "mario@hotel.it",
+      ownerName: "Mario",
+    });
+    orgId = created.body.data.organizationId as string;
+    ownerId = created.body.data.userId as string;
+    await skipPasswordChange(dbClient.db, "mario@hotel.it");
+    ownerToken = await login("mario@hotel.it", created.body.data.temporaryPassword as string);
+    // Another customer that stays: it holds no host allocation, only members.
+    const [installation] = await dbClient.db.select().from(platformInstallations);
+    await dbClient.db
+      .insert(organizations)
+      .values({ id: OTHER, platformInstallationId: installation!.id, name: "Other", slug: "other-0001" });
+    ({ id: soloId, token: soloToken } = await addMember("solo@hotel.it", "role_customer_collaborator", orgId));
+    ({ id: bothId, token: bothToken } = await addMember("both@hotel.it", "role_customer_collaborator", orgId));
+    await join(bothId, OTHER, "role_customer_collaborator");
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await dbClient.close();
+  });
+
+  it("refuses a person who is not a server administrator, and removes nothing", async () => {
+    const before = await removedCounts();
+    expect((await remove(orgId, ownerToken)).status).toBe(403);
+    expect((await remove(orgId, soloToken)).status).toBe(403);
+    expect((await remove(orgId, null)).status).toBe(401);
+    expect(await live()).toBe(true);
+    expect(await removedCounts()).toEqual(before);
+    expect((await userRow(ownerId)).userStatus).toBe("active");
+  });
+
+  it("refuses a request without an Idempotency-Key, as the delete of a site does", async () => {
+    const res = await call("DELETE", `/v1/admin/customer-account/${orgId}`, adminToken, { confirmName: NAME }, {});
+    expect(res.status).toBe(400);
+    expect(res.body.error.details[0].reason).toBe("MISSING_IDEMPOTENCY_KEY");
+    expect(await live()).toBe(true);
+  });
+
+  it("refuses a name that is not the customer's name, whatever else is sent, and removes nothing", async () => {
+    const before = await removedCounts();
+    for (const body of [{ confirmName: "hotel mario" }, { confirmName: "" }, {}, null]) {
+      const res = await remove(orgId, adminToken, body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    }
+    const bodyless = await call("DELETE", `/v1/admin/customer-account/${orgId}`, adminToken);
+    expect(bodyless.status).toBe(400);
+    const wrong = await remove(orgId, adminToken, { confirmName: "Hotel Luigi" });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error.details[0]).toMatchObject({ field: "confirmName" });
+    expect(wrong.body.error.message).toBe("Type the exact name of the customer to remove it.");
+    expect(await live()).toBe(true);
+    expect(await removedCounts()).toEqual(before);
+  });
+
+  it("accepts the name with spaces around it, as a site's name is accepted", async () => {
+    expect((await remove(orgId, adminToken, { confirmName: `  ${NAME}  ` })).status).toBe(200);
+  });
+
+  it("answers 404 to an id that is no customer: unknown, the platform's own, or an id of another kind", async () => {
+    for (const id of ["org_nobody", "org_platform_ops", adminId]) {
+      const res = await remove(id, adminToken);
+      expect(res.status, id).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
+    }
+    expect(await live()).toBe(true);
+  });
+
+  it("refuses a customer that still has a site, and says to delete the sites first", async () => {
+    const site = await call("POST", "/v1/admin/sites", adminToken, { ...SITE, ownerOrganizationId: orgId });
+    expect(site.status).toBe(202);
+    await app.outboxWorker.processPendingOnce();
+    const before = await removedCounts();
+    const res = await remove(orgId, adminToken);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("RESOURCE_LOCKED");
+    expect(reasons(res)).toEqual(["has_sites"]);
+    expect(res.body.error.message).toMatch(/delete.*sites.*first/i);
+    expect(await live()).toBe(true);
+    expect(await removedCounts()).toEqual(before);
+    expect((await userRow(ownerId)).userStatus).toBe("active");
+    expect(await sessionsOpen(ownerId)).toBeGreaterThan(0);
+  });
+
+  it("refuses a customer that still has an application, a certificate or an open operation, each with its reason", async () => {
+    await application(false);
+    let res = await remove(orgId, adminToken);
+    expect([res.status, reasons(res)]).toEqual([409, ["has_applications"]]);
+    expect(res.body.error.message).toMatch(/applications.*first/i);
+
+    await dbClient.db.insert(tlsCertificates).values({ id: `cert_${randomUUID()}`, organizationId: orgId, name: "hotel.it" });
+    res = await remove(orgId, adminToken);
+    expect(reasons(res)).toEqual(["has_applications", "has_certificates"]);
+
+    for (const status of ["queued", "processing", "accepted", "reconciling", "unknown"]) {
+      await operation(status);
+    }
+    res = await remove(orgId, adminToken);
+    expect(res.status).toBe(409);
+    expect(reasons(res)).toEqual(["has_applications", "has_certificates", "operation_open"]);
+    expect(await live()).toBe(true);
+    expect(await count("memberships")).toBe(3);
+  });
+
+  it("refuses for an open operation alone, of any kind of resource, and not for a closed one", async () => {
+    for (const status of ["queued", "processing", "accepted", "reconciling", "unknown"]) {
+      await operation(status, "host");
+      const res = await remove(orgId, adminToken);
+      expect([status, res.status, reasons(res)]).toEqual([status, 409, ["operation_open"]]);
+      await dbClient.db.delete(operations).where(eq(operations.organizationId, orgId));
+    }
+    for (const status of ["succeeded", "failed", "cancelled"]) await operation(status);
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+  });
+
+  it("removes the customer: what lets a person in or a program act is gone, the row, the history and the audit rows stay", async () => {
+    await seedStaleRows();
+    await application(true);
+    await operation("succeeded");
+    expect(await count("app_stacks")).toBe(1);
+    const before = await removedCounts();
+    for (const table of REMOVED) expect(before[table], table).toBeGreaterThan(0);
+    const auditBefore = await audit();
+    const operationsBefore = await dbClient.db.select().from(operations).where(eq(operations.organizationId, orgId));
+
+    const res = await remove(orgId, adminToken);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ organizationId: orgId });
+
+    expect(await removedCounts()).toEqual(Object.fromEntries(REMOVED.map((t) => [t, 0])));
+    expect(await count("app_stacks")).toBe(0);
+    // Other customers' rows and the member of two customers' other membership are untouched.
+    expect(await count("memberships", OTHER)).toBe(1);
+    // The organization stays, marked, with its name; closed operations stay.
+    const [row] = await dbClient.db.select().from(organizations).where(eq(organizations.id, orgId));
+    expect(row!.deletedAt).toBeInstanceOf(Date);
+    expect(row!.name).toBe(NAME);
+    expect(await dbClient.db.select().from(operations).where(eq(operations.organizationId, orgId))).toEqual(operationsBefore);
+    // The audit log: every row as before, and one new row written by the removal.
+    const auditAfter = await audit();
+    const added = auditAfter.filter((r) => !auditBefore.some((b) => b.id === r.id));
+    expect(auditAfter.filter((r) => auditBefore.some((b) => b.id === r.id))).toEqual(auditBefore);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({
+      action: "admin.customer.delete",
+      actorId: adminId,
+      organizationId: orgId,
+      targetType: "organization",
+      targetId: orgId,
+    });
+    expect(added[0]!.details).toMatchObject({ outcome: "succeeded", organizationName: NAME });
+    // The activity log still reads every row of the customer, by its id.
+    const log = await call("GET", `/v1/admin/audit?organizationId=${orgId}&limit=100`, adminToken);
+    expect(log.status).toBe(200);
+    expect((log.body.data as Json[]).map((r) => r.action)).toEqual(
+      expect.arrayContaining(["admin.customer_account.create", "admin.customer.delete"]),
+    );
+    expect((log.body.data as Json[]).filter((r) => r.organizationId === orgId)).toHaveLength(
+      auditAfter.filter((r) => r.organizationId === orgId).length,
+    );
+  });
+
+  it("ends every session of every member, disables a member who belongs to no other customer, and keeps the others", async () => {
+    expect(await sessionsOpen(ownerId)).toBeGreaterThan(0);
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    for (const id of [ownerId, soloId, bothId]) expect(await sessionsOpen(id), id).toBe(0);
+    expect((await userRow(ownerId)).userStatus).toBe("disabled");
+    expect((await userRow(soloId)).userStatus).toBe("disabled");
+    // The one who also belongs to a customer that stays is still active, with that membership.
+    expect((await userRow(bothId)).userStatus).toBe("active");
+    expect(await count("memberships", OTHER)).toBe(1);
+    // The server administrator is no member and is not touched.
+    expect((await userRow(adminId)).userStatus).toBe("active");
+    expect(await sessionsOpen(adminId)).toBeGreaterThan(0);
+  });
+
+  it("stops the old sessions and the sign-in of the members, and the removed customer's routes answer 404", async () => {
+    const own = `/v1/organizations/${orgId}/sites`;
+    expect((await call("GET", own, ownerToken)).status).toBe(200);
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    for (const token of [ownerToken, soloToken, bothToken]) {
+      expect((await call("GET", own, token)).status).toBe(401);
+    }
+    for (const email of ["mario@hotel.it", "solo@hotel.it"]) {
+      const res = await call("POST", "/v1/auth/login", null, { email, password: PW });
+      expect([401, 403], email).toContain(res.status);
+      expect(res.body.data?.accessToken).toBeUndefined();
+    }
+    // The member of another customer signs in again, and the removed customer is not theirs any more.
+    const again = await login("both@hotel.it", PW);
+    expect((await call("GET", own, again)).status).toBe(404);
+    expect((await call("GET", `/v1/organizations/${orgId}`, adminToken)).status).toBe(404);
+    expect((await call("GET", own, adminToken)).status).toBe(404);
+    const limits: Record<string, Json> = {
+      "site-limit": { maxSites: 1 },
+      "app-stack-limit": { maxAppStacks: 1 },
+      "resource-limits": { maxCpuMilli: 1000, maxMemoryBytes: 1073741824 },
+    };
+    for (const [limit, body] of Object.entries(limits)) {
+      expect((await call("PATCH", `/v1/admin/organizations/${orgId}/${limit}`, adminToken, body)).status, limit).toBe(404);
+    }
+  });
+
+  it("hides the customer from every administrator list, and lists its former members as belonging to no customer", async () => {
+    const users0 = (await call("GET", "/v1/admin/users", adminToken)).body.data as Json[];
+    expect(users0.find((u) => u.id === ownerId)!.organizationId).toBe(orgId);
+    expect((await call("GET", "/v1/admin/sites", adminToken)).body.data.customers.map((c: Json) => c.organizationId)).toContain(orgId);
+
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+
+    const sites = await call("GET", "/v1/admin/sites", adminToken);
+    expect(sites.body.data.customers.map((c: Json) => c.organizationId)).not.toContain(orgId);
+    expect(JSON.stringify(sites.body)).not.toContain(NAME);
+    const allocations = await call("GET", "/v1/allocations", adminToken);
+    expect((allocations.body.data as Json[]).map((a) => a.organizationId)).not.toContain(orgId);
+    const listed = (await call("GET", "/v1/admin/users", adminToken)).body.data as Json[];
+    expect(listed.find((u) => u.id === ownerId)).toMatchObject({ status: "disabled", organizationId: null });
+    expect(listed.find((u) => u.id === bothId)).toMatchObject({ status: "active", organizationId: OTHER });
+    expect(listed.find((u) => u.id === adminId)!.organizationId).toBeNull();
+  });
+
+  it("answers 404 to a second removal, and the server takes a new customer afterwards, while the old address stays taken", async () => {
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    const second = await remove(orgId, adminToken);
+    expect(second.status).toBe(404);
+    expect(second.body.error.code).toBe("NOT_FOUND");
+
+    const same = await call("POST", "/v1/admin/customer-account", adminToken, {
+      organizationName: NAME,
+      ownerEmail: "mario@hotel.it",
+      ownerName: "Mario",
+    });
+    expect(same.status).toBe(400);
+    const created = await call("POST", "/v1/admin/customer-account", adminToken, {
+      organizationName: NAME,
+      ownerEmail: "new@hotel.it",
+      ownerName: "New",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.organizationId).not.toBe(orgId);
+    expect(await count("host_allocations", created.body.data.organizationId as string)).toBe(1);
+    // The new customer can be removed in turn, and its slot is free again.
+    expect((await remove(created.body.data.organizationId, adminToken)).status).toBe(200);
+  });
+
+  it("writes the removal and its audit row together: a row that cannot be written leaves the customer as it was", async () => {
+    await seedStaleRows();
+    const before = await removedCounts();
+    const auditBefore = await audit();
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = 'admin.customer.delete' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+    const res = await remove(orgId, adminToken);
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(await live()).toBe(true);
+    expect(await removedCounts()).toEqual(before);
+    expect(await audit()).toEqual(auditBefore);
+    for (const id of [ownerId, soloId, bothId]) expect((await userRow(id)).userStatus).toBe("active");
+    expect(await sessionsOpen(ownerId)).toBeGreaterThan(0);
+    expect((await call("GET", `/v1/organizations/${orgId}/sites`, ownerToken)).status).toBe(200);
+    // Once the audit row can be written, the same request goes through.
+    await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_fail_audit ON audit_events"));
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+  });
+});

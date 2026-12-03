@@ -71,6 +71,7 @@ import {
   eq,
   hostAllocations,
   inArray,
+  isNull,
   listEncryptedSecretsMetadata,
   membershipRoles,
   memberships,
@@ -368,7 +369,7 @@ export class OrganizationsController {
     const [org] = await this.dbClient.db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, orgId))
+      .where(and(eq(organizations.id, orgId), isNull(organizations.deletedAt)))
       .limit(1);
 
     if (!org) {
