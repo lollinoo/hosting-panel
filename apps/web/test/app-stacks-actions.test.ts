@@ -1019,8 +1019,8 @@ describe("AppStackDelete", () => {
   // #267: the copies of the data in the application's backups outlive the volumes until they expire (ADR-0038 K7), so the
   // warning about the data being gone for good is followed by a sentence on them, and only when the box is ticked.
   const BACKUPS_NOTE = {
-    en: "Copies of this application's data in its backups stay on the server's backup storage until they expire, then they are removed; they cannot be restored from the panel.",
-    it: "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup del server fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
+    en: "Copies of this application's data in its backups stay in the backup storage until they expire, then they are removed; they cannot be restored from the panel.",
+    it: "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
   } as const;
 
   it.each(locales)("issue #267: with the data box ticked the dialog says its backups keep copies until they expire (%s)", (l, m) => {
