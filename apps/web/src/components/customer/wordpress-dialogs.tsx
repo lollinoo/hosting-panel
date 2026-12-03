@@ -21,7 +21,8 @@ function updateTexts(
   state: SiteWordpressStateDto,
 ): { title: string; body: string } {
   if (target.scope === "all") {
-    return { title: t.update.titleAll, body: format(t.update.bodyAll, { count: pendingWordpressUpdates(state) }) };
+    const count = pendingWordpressUpdates(state);
+    return { title: t.update.titleAll, body: format(count === 1 ? t.update.bodyAllOne : t.update.bodyAll, { count }) };
   }
   const unknown = t.tables.unknown;
   if (target.scope === "core") {
