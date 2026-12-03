@@ -745,6 +745,9 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(await shown(failing1.id)).toEqual([["app", 5 * GIB], ["cache", null]]);
       expect((await layers(failing1.id)).map((c) => stampedAt(c.at, NOW))).toEqual([true, true]);
       expect(await shown(other.id)).toEqual([["app", 4 * GIB], ["cache", null]]);
+      // The rule that nothing is stopped for a size holds for a failed read too: it only moves a time.
+      expect(sizeReads()).toEqual([failing1.id, other.id]);
+      expect(mutatingCalls()).toEqual([]);
     });
 
     it("a stack with a row its applied plan has no component for is measured once, then waits its turn like the others", async () => {
