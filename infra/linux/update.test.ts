@@ -27,12 +27,15 @@ function sh(cmd: string) {
   if (r.status !== 0) throw new Error(r.stderr);
 }
 /** hosting-panel-<v>-linux-x64.tar.gz (+ .sha256) in a fresh dir; `content` is the version inside. */
-function makeArchive(version: string, content = version, marker = "", features?: string) {
+function makeArchive(version: string, content = version, marker = "", features?: string, node?: string) {
   const d = tmp();
   mkdirSync(join(d, "src", `hosting-panel-${content}`), { recursive: true });
   writeFileSync(join(d, "src", `hosting-panel-${content}`, "VERSION"), `${content}\n`);
   if (marker) writeFileSync(join(d, "src", `hosting-panel-${content}`, marker), "");
-  if (features !== undefined) writeFileSync(join(d, "src", `hosting-panel-${content}`, "RELEASE.json"), `${JSON.stringify({ version: content, features }, null, 2)}\n`);
+  if (features !== undefined || node !== undefined) {
+    const meta = { version: content, features: features ?? "", ...(node === undefined ? {} : { node }) };
+    writeFileSync(join(d, "src", `hosting-panel-${content}`, "RELEASE.json"), `${JSON.stringify(meta, null, 2)}\n`);
+  }
   const name = `hosting-panel-${version}-linux-x64.tar.gz`;
   sh(`cd "${d}" && tar -czf "${name}" -C src "hosting-panel-${content}" && sha256sum "${name}" > "${name}.sha256"`);
   return join(d, name);
@@ -654,5 +657,219 @@ esac
     const f = fixture("0.1.0");
     expect(update(["--version", "x"], f.env).code).toBe(2);
     expect(update(["--bogus"], f.env).code).toBe(2);
+  });
+});
+
+describe("update.sh installs the Node.js its release names (issue #302)", () => {
+  const OLD = "26.0.0";
+  const NEW = "26.1.0";
+  const stubNode = (v: string, broken = false) => `#!/usr/bin/env bash\n${broken ? "exit 1" : `[[ "$1" == --version ]] && echo v${v}`}\nexit 0\n`;
+
+  /**
+   * A server whose /usr/bin/node (a link under test) runs `installed`, with `current` 0.1.0 naming it. `dist` is the
+   * stub nodejs.org: the versions it serves, each with the way it is spoiled (none, a wrong checksum, a binary that
+   * does not run). Every restart logs where the link pointed, every bootstrap what was there, every curl its arguments.
+   */
+  function nodeFixture(installed: string, opts: { dist?: Record<string, { badSum?: boolean; broken?: boolean }>; healthFailsFor?: string; releases?: Record<string, string> } = {}) {
+    const f = fixture("0.1.0", Object.keys(opts.releases ?? {}), opts.healthFailsFor ?? "");
+    const nodeDir = join(f.d, "opt");
+    const link = join(f.d, "usr-bin-node");
+    const distDir = join(f.d, "dist");
+    const name = (n: string, body: string) => {
+      writeFileSync(join(f.d, n), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+      return join(f.d, n);
+    };
+    const meta = (v: string, node: string) => writeFileSync(join(f.root, "releases", v, "RELEASE.json"), `${JSON.stringify({ version: v, features: "", node }, null, 2)}\n`);
+    meta("0.1.0", installed);
+    for (const [v, node] of Object.entries(opts.releases ?? {})) meta(v, node);
+    const put = (v: string) => {
+      mkdirSync(join(nodeDir, `node-v${v}`, "bin"), { recursive: true });
+      writeFileSync(join(nodeDir, `node-v${v}`, "bin", "node"), stubNode(v), { mode: 0o755 });
+    };
+    put(installed);
+    symlinkSync(join(nodeDir, `node-v${installed}`, "bin", "node"), link);
+    for (const [v, how] of Object.entries(opts.dist ?? {})) {
+      const top = `node-v${v}-linux-x64`;
+      const tarball = `${top}.tar.xz`;
+      mkdirSync(join(f.d, "nodesrc", top, "bin"), { recursive: true });
+      writeFileSync(join(f.d, "nodesrc", top, "bin", "node"), stubNode(v, how.broken), { mode: 0o755 });
+      mkdirSync(join(distDir, `v${v}`), { recursive: true });
+      sh(`cd "${f.d}/nodesrc" && tar -cJf "${distDir}/v${v}/${tarball}" "${top}"`);
+      const sum = how.badSum ? "0".repeat(64) : spawnSync("sha256sum", [join(distDir, `v${v}`, tarball)], { encoding: "utf8" }).stdout.split(" ")[0];
+      writeFileSync(join(distDir, `v${v}`, "SHASUMS256.txt"), `${sum}  ${tarball}\n`);
+    }
+    const atRestart = join(f.d, "node-at-restart.log");
+    const bootstrapLog = join(f.d, "node-bootstrap.log");
+    const curlLog = join(f.d, "curl.log");
+    mkdirSync(join(f.d, "bin"));
+    writeFileSync(join(f.d, "bin", "curl"), `#!/usr/bin/env bash\necho "$*" >> "${curlLog}"\nexec /usr/bin/curl "$@"\n`, { mode: 0o755 });
+    const env = {
+      ...f.env,
+      HP_NODE_LINK: link,
+      HP_NODE_DIR: nodeDir,
+      HP_NODE_DIST: `file://${distDir}`,
+      PATH: `${join(f.d, "bin")}:${process.env.PATH}`,
+      HP_SYSTEMCTL: name("systemctl-node", `echo "$*" >> "${f.log}"\nif [[ "$1" == restart ]]; then readlink "${link}" >> "${atRestart}"; fi`),
+      HP_BOOTSTRAP_CMD: name("bootstrap-node", `echo "$1 folders=$(ls "${nodeDir}" | tr '\\n' ' ') link=$(readlink "${link}")" >> "${bootstrapLog}"`)
+    };
+    const target = (v: string) => join(nodeDir, `node-v${v}`, "bin", "node");
+    const restarts = () => (existsSync(atRestart) ? readFileSync(atRestart, "utf8").split("\n").filter(Boolean) : []);
+    const downloads = () => (existsSync(curlLog) ? readFileSync(curlLog, "utf8").split("\n").filter(Boolean) : []);
+    const running = () => spawnSync(link, ["--version"], { encoding: "utf8" }).stdout.trim();
+    const bootstraps = () => (existsSync(bootstrapLog) ? readFileSync(bootstrapLog, "utf8") : "");
+    return { ...f, env, nodeDir, link, target, restarts, downloads, running, bootstraps };
+  }
+  const release = (node?: string, version = "0.2.0") => makeArchive(version, version, "", "", node);
+
+  it("installs the Node.js of the release before the bootstrap and points /usr/bin/node at it with the current switch", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} } });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(0);
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(readlinkSync(f.link)).toBe(f.target(NEW));
+    expect(f.running()).toBe(`v${NEW}`);
+    // The folder is there when the bootstrap runs, the link still on the old one; the restart sees the new one.
+    expect(f.bootstraps()).toContain(`node-v${NEW}`);
+    expect(f.bootstraps().split("\n")[0]).toContain(`link=${f.target(OLD)}`);
+    expect(f.restarts()).toEqual([f.target(NEW)]);
+    // The previous release names the old one and is kept: so is its folder.
+    expect(existsSync(f.target(OLD))).toBe(true);
+    expect(r.out).toContain(`Node.js v${NEW}`);
+  });
+
+  it("a failed health check points /usr/bin/node back before the previous release restarts (exit 6)", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} }, healthFailsFor: "0.2.0" });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(6);
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(readlinkSync(f.link)).toBe(f.target(OLD));
+    expect(f.running()).toBe(`v${OLD}`);
+    expect(f.restarts()).toEqual([f.target(NEW), f.target(OLD)]);
+  });
+
+  it("an unhealthy rollback has the link back too (exit 7)", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} }, healthFailsFor: "*" });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(7);
+    expect(f.restarts()).toEqual([f.target(NEW), f.target(OLD)]);
+    expect(f.running()).toBe(`v${OLD}`);
+  });
+
+  it("a download failure stops the update before current is switched, with nothing restarted", () => {
+    const f = nodeFixture(OLD, { dist: {} });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).toContain(`Node.js v${NEW}`);
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(f.running()).toBe(`v${OLD}`);
+    expect(readFileSync(f.log, "utf8")).toBe("");
+    expect(f.bootstraps()).toBe("");
+    expect(readdirSync(f.nodeDir)).toEqual([`node-v${OLD}`]);
+  });
+
+  it("a checksum failure stops it the same way (exit 4) and leaves no folder behind", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: { badSum: true } } });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(4);
+    expect(r.err).toContain("checksum");
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(f.running()).toBe(`v${OLD}`);
+    expect(readFileSync(f.log, "utf8")).toBe("");
+    expect(f.bootstraps()).toBe("");
+    expect(readdirSync(f.nodeDir)).toEqual([`node-v${OLD}`]);
+  });
+
+  it("a Node.js that does not run stops it before the restart, the link and current unchanged", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: { broken: true } } });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).toContain(`v${NEW}`);
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(readlinkSync(f.link)).toBe(f.target(OLD));
+    expect(f.restarts()).toEqual([]);
+  });
+
+  it("an update to a release that names the installed Node.js downloads nothing", () => {
+    const f = nodeFixture(OLD, { dist: {} });
+    const r = update(["--archive", release(OLD)], f.env);
+    expect(r.code, r.err).toBe(0);
+    expect(f.downloads()).toEqual([]);
+    expect(readlinkSync(f.link)).toBe(f.target(OLD));
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(r.out).toContain(`Node.js v${OLD} is already installed`);
+  });
+
+  it("a release that names no Node.js leaves /usr/bin/node alone", () => {
+    const f = nodeFixture(OLD, { dist: {} });
+    const r = update(["--archive", release()], f.env);
+    expect(r.code, r.err).toBe(0);
+    expect(f.downloads()).toEqual([]);
+    expect(readlinkSync(f.link)).toBe(f.target(OLD));
+    expect(r.out).toContain("names no Node.js");
+  });
+
+  it("a release that names something that is not a version stops the update at once", () => {
+    const f = nodeFixture(OLD, { dist: {} });
+    const r = update(["--archive", release("latest")], f.env);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).toContain("not x.y.z");
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+  });
+
+  it("refuses to replace a /usr/bin/node that is a file, before anything is switched", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} } });
+    rmSync(f.link);
+    writeFileSync(f.link, stubNode("25.0.0"), { mode: 0o755 });
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(1);
+    expect(r.err).toContain("not a link");
+    expect(readFileSync(f.link, "utf8")).toBe(stubNode("25.0.0"));
+    expect(cur(f.root)).toBe("releases/0.1.0");
+    expect(f.downloads()).toEqual([]);
+  });
+
+  it("keeps the folder of every Node.js a kept release names and removes the others", () => {
+    // Kept after the update to 0.2.0: 0.2.0, 0.1.0 and the newest other one, 0.0.3.
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} }, releases: { "0.0.1": "25.7.0", "0.0.2": "25.7.0", "0.0.3": "25.8.0" } });
+    for (const v of ["25.7.0", "25.8.0"]) {
+      mkdirSync(join(f.nodeDir, `node-v${v}`, "bin"), { recursive: true });
+      writeFileSync(join(f.nodeDir, `node-v${v}`, "bin", "node"), stubNode(v), { mode: 0o755 });
+    }
+    mkdirSync(join(f.nodeDir, "node-keep-me"));
+    const r = update(["--archive", release(NEW)], f.env);
+    expect(r.code, r.err).toBe(0);
+    expect(existsSync(join(f.root, "releases/0.0.2"))).toBe(false);
+    expect(readdirSync(f.nodeDir).sort()).toEqual([`node-v${OLD}`, `node-v${NEW}`, "node-keep-me", "node-v25.8.0"].sort());
+  });
+
+  it("--dry-run --archive prints the Node.js it would install, and downloads and changes nothing", () => {
+    const f = nodeFixture(OLD, { dist: { [NEW]: {} } });
+    const r = update(["--archive", release(NEW), "--dry-run"], f.env);
+    expect(r.out).toContain(`would install Node.js v${NEW}`);
+    expect(r.out).toContain(`node-v${NEW}-linux-x64.tar.xz`);
+    expect(f.downloads()).toEqual([]);
+    expect(readlinkSync(f.link)).toBe(f.target(OLD));
+    expect(readdirSync(f.nodeDir)).toEqual([`node-v${OLD}`]);
+  });
+
+  it("--dry-run --archive says when the Node.js of the release is already installed", () => {
+    const f = nodeFixture(OLD, { dist: {} });
+    const r = update(["--archive", release(OLD), "--dry-run"], f.env);
+    expect(r.out).toContain(`Node.js v${OLD} is already installed`);
+    expect(f.downloads()).toEqual([]);
+  });
+
+  it("--dry-run without --archive says what to pass to see the Node.js version", () => {
+    const f = nodeFixture(OLD);
+    const r = update(["--version", "0.2.0", "--dry-run"], f.env);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain("Node.js");
+    expect(r.out).toContain("pass --archive to print its version");
+  });
+
+  it("refuses the Node.js test overrides as root", () => {
+    if (process.getuid?.() !== 0) return;
+    for (const o of ["HP_NODE_LINK", "HP_NODE_DIR", "HP_NODE_DIST"]) expect(update(["--archive", release()], { [o]: "/x" }).code).toBe(2);
   });
 });

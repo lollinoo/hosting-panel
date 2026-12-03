@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { errorMessage, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { useMessages } from "@/i18n/provider";
 
 type Progress = Pick<OperationDto, "id" | "status" | "steps">;
@@ -37,6 +38,7 @@ export function SiteProgress({
   const done = op ? isTerminalOperationStatus(op.status) : false;
   const failed = op?.status === "failed" || op?.status === "cancelled";
   const refreshed = useRef(false);
+  const keys = useRef<KeptKeys>({});
 
   useEffect(() => {
     if (!opId || done) return;
@@ -73,11 +75,14 @@ export function SiteProgress({
     setRetrying(true);
     setError(null);
     try {
+      // The key is kept after a 5xx or a lost reply, so a second click replays the first instead of repeating it.
+      const payload = JSON.stringify({ action: "retry" });
       const res = await fetch(`/api/bff/orgs/${orgId}/managed-sites/${siteId}/actions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ action: "retry" }),
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": keyFor(keys.current, "retry", payload) },
+        body: payload,
       });
+      settleKey(keys.current, "retry", res.status);
       const body = await res.json().catch(() => null);
       if (res.status === 202 && body?.data?.operationId) {
         setOp({ id: body.data.operationId, status: "accepted", steps: [] });

@@ -41,6 +41,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "${SCRIPT_DIR}/lib/release.sh"
 # shellcheck source=lib/common.sh
 . "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=lib/node.sh
+. "${SCRIPT_DIR}/lib/node.sh"
 
 STATE_DIR="${HP_INSTALL_STATE_DIR:-/etc/hosting-panel}"
 ROOT="${HP_INSTALL_ROOT:-/opt/hosting-panel}"
@@ -441,34 +443,19 @@ main() {
   if ((dry_run)); then
     plan "would install Node ${node_version} from https://nodejs.org/dist/v<v>/node-v<v>-linux-x64.tar.xz (verified against SHASUMS256.txt) into /opt/node-v<v>, symlink /usr/bin/node (skip if node --version matches)"
   else
-    node_version="$(tar -xzOf "${archive}" "hosting-panel-${version}/RELEASE.json" |
-      sed -n 's/.*"node": *"\([0-9.]*\)".*/\1/p' | head -n1)" || node_version=""
-    [[ "${node_version}" =~ ${_hp_semver_re} ]] || die 1 "RELEASE.json has no valid node version"
-    if [[ "$(/usr/bin/node --version 2>/dev/null || true)" == "v${node_version}" ]]; then
+    local nrc=0
+    node_version="$(tar -xzOf "${archive}" "hosting-panel-${version}/RELEASE.json" | release_node_version)" || nrc=$?
+    ((nrc == 0)) || die 1 "RELEASE.json has no valid node version"
+    if node_installed "${node_version}"; then
       info "Node v${node_version} already installed"
     else
-      local nd tarball="node-v${node_version}-linux-x64.tar.xz"
-      nd="$(mktemp -d)"
-      curl -fsSL --retry 3 --connect-timeout 15 -o "${nd}/${tarball}" "https://nodejs.org/dist/v${node_version}/${tarball}"
-      curl -fsSL --retry 3 --connect-timeout 15 -o "${nd}/SHASUMS256.txt" "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt"
-      if ! (cd "${nd}" && grep "  ${tarball}\$" SHASUMS256.txt | sha256sum -c --status); then
-        rm -rf -- "${nd}"
-        die 4 "Node tarball checksum mismatch (${tarball})"
-      fi
-      rm -rf -- "/opt/node-v${node_version}.tmp"
-      mkdir -p "/opt/node-v${node_version}.tmp"
-      tar -xJf "${nd}/${tarball}" --strip-components=1 --no-same-owner -C "/opt/node-v${node_version}.tmp"
-      rm -rf -- "/opt/node-v${node_version}" "${nd}"
-      mv -T "/opt/node-v${node_version}.tmp" "/opt/node-v${node_version}"
-      chmod -R go+rX "/opt/node-v${node_version}"
-      ln -sfn "/opt/node-v${node_version}/bin/node" /usr/bin/node
+      # The same functions hp-update uses (lib/node.sh): download and checksum, then the link, which is checked to run.
+      nrc=0
+      node_fetch "${node_version}" || nrc=$?
+      ((nrc == 0)) || die "$((nrc == 4 ? 4 : 1))" "Node v${node_version} could not be installed."
+      node_activate "${node_version}" || die 1 "/usr/bin/node does not run as v${node_version}"
       info "Installed Node v${node_version}"
     fi
-    # Fail here, not at step 11, if the binary cannot run (e.g. a missing shared library).
-    local node_ran
-    node_ran="$(/usr/bin/node --version 2>&1)" || node_ran="${node_ran:-exit $?}"
-    [[ "${node_ran}" == "v${node_version}" ]] ||
-      die 1 "/usr/bin/node does not run as v${node_version}: ${node_ran}"
   fi
 
   # ---------------------------------------------------------------- 5
