@@ -26,7 +26,7 @@ import {
   urlPasswordsIn,
 } from "./compose-import-secrets.js";
 import { classifyComposeVariable, scanComposeValue, type ComposeScan } from "./compose-import-variables.js";
-import { envNameProblem, envValueProblem } from "./site-template-env.js";
+import { envNameProblem, envValueProblem, isClosedSetting } from "./site-template-env.js";
 
 /** One variable of the file with a name the platform accepts; `written` is its value as the file gives it. */
 export interface ComposeEnvEntry {
@@ -36,7 +36,8 @@ export interface ComposeEnvEntry {
   readonly scan: ComposeScan;
 }
 
-export type DraftEnvEntry = { readonly name: string; readonly value: string } | { readonly name: string; readonly secret: string };
+/** `plain` declares a closed-form setting (a switch or a whole number) under a name the template check reads as a secret's. */
+export type DraftEnvEntry = { readonly name: string; readonly value: string; readonly plain?: true } | { readonly name: string; readonly secret: string };
 
 export interface DraftEnvironment {
   readonly entries: readonly DraftEnvEntry[];
@@ -235,10 +236,21 @@ export function convertComposeEnvironment(
       continue;
     }
     if (reserved && isSetting(entry)) {
+      // Only a literal in the closed form stays: a variable would make a parameter, and a path or a unit is not one the template check accepts as plain.
+      const literal = literalOf(entry);
+      if (literal !== null && isClosedSetting(literal)) {
+        out.push({ name, value: literal, plain: true });
+        report.changed(
+          "ENV_SETTING_KEPT",
+          entry.path,
+          `The name of ${name} looks like a secret's and its value is plainly a setting (a switch or a whole number): it is kept as written and declared 'plain: true'. Check that it is no secret.`,
+        );
+        continue;
+      }
       report.dropped(
         "ENV_SETTING_DROPPED",
         entry.path,
-        `The name of ${name} looks like a secret's and its value is plainly a setting (a switch, a number or a path): a template cannot carry a plain value under such a name, and a generated secret would mean something else, so the variable is dropped.`,
+        `The name of ${name} looks like a secret's and its value is plainly a setting (a path, an amount with a unit or a decimal, or a word like enabled): a template carries a plain value under such a name only as a switch or a whole number, and a generated secret would mean something else, so the variable is dropped.`,
       );
       continue;
     }

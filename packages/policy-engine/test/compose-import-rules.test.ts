@@ -267,14 +267,14 @@ describe("environment", () => {
     expect(specOf(result).parameters.map((parameter) => parameter.key)).toEqual(["database_password", "broker_password"]);
   });
 
-  it("drops a setting under a name the platform keeps for secrets, and keeps one under a name that only looks alike", () => {
+  it("keeps a closed-form setting under a name the platform keeps for secrets, declared plain; drops the rest; keeps one under a name that only looks alike", () => {
     const result = run(
       web(
         "environment:",
         '  MYSQL_ALLOW_EMPTY_PASSWORD: "no"',
         "  PASSWORD_MIN_LENGTH: 8",
         "  SSH_KEY: /data/key",
-        "  API_TOKEN_TTL: 30",
+        "  API_TOKEN_TTL: 30m",
         "  ACCESS_TOKEN_EXPIRE_MINUTES: 30",
         "  SESSION_COOKIE_NAME: sid",
         '  BYPASS_MODE: "on"',
@@ -282,18 +282,21 @@ describe("environment", () => {
     );
     expect(specOf(result).parameters).toEqual([]);
     expect(serviceOf(result).environment).toEqual([
+      { name: "MYSQL_ALLOW_EMPTY_PASSWORD", value: "no" },
+      { name: "PASSWORD_MIN_LENGTH", value: "8" },
+      { name: "ACCESS_TOKEN_EXPIRE_MINUTES", value: "30" },
       { name: "SESSION_COOKIE_NAME", value: "sid" },
       { name: "BYPASS_MODE", value: "on" },
     ]);
     expect(notes(result).filter((note) => note.includes(".environment"))).toEqual([
-      "dropped ENV_SETTING_DROPPED services.web.environment.MYSQL_ALLOW_EMPTY_PASSWORD",
-      "dropped ENV_SETTING_DROPPED services.web.environment.PASSWORD_MIN_LENGTH",
+      "changed ENV_SETTING_KEPT services.web.environment.MYSQL_ALLOW_EMPTY_PASSWORD",
+      "changed ENV_SETTING_KEPT services.web.environment.PASSWORD_MIN_LENGTH",
       "dropped ENV_SETTING_DROPPED services.web.environment.SSH_KEY",
       "dropped ENV_SETTING_DROPPED services.web.environment.API_TOKEN_TTL",
-      "dropped ENV_SETTING_DROPPED services.web.environment.ACCESS_TOKEN_EXPIRE_MINUTES",
+      "changed ENV_SETTING_KEPT services.web.environment.ACCESS_TOKEN_EXPIRE_MINUTES",
     ]);
     expect(result.report.find((note) => note.code === "ENV_SETTING_DROPPED")?.message).toBe(
-      "The name of MYSQL_ALLOW_EMPTY_PASSWORD looks like a secret's and its value is plainly a setting (a switch, a number or a path): a template cannot carry a plain value under such a name, and a generated secret would mean something else, so the variable is dropped.",
+      "The name of SSH_KEY looks like a secret's and its value is plainly a setting (a path, an amount with a unit or a decimal, or a word like enabled): a template carries a plain value under such a name only as a switch or a whole number, and a generated secret would mean something else, so the variable is dropped.",
     );
   });
 

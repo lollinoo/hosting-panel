@@ -82,6 +82,7 @@ export function emitDraft(draft: Draft): string {
     for (const entry of service.environment) {
       put(3, `- name: ${quote(entry.name)}`);
       put(4, "value" in entry ? `value: ${quote(entry.value)}` : `secret: ${quote(entry.secret)}`);
+      if ("plain" in entry && entry.plain === true) put(4, "plain: true");
     }
     list(2, "volumes", service.mounts);
     list(2, "expose", service.expose);

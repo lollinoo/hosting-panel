@@ -33,7 +33,8 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "ENV_PASSTHROUGH_DROPPED", // dropped
   "ENV_DUPLICATE_DROPPED", // dropped
   "ENV_VALUE_DROPPED", // dropped
-  "ENV_SETTING_DROPPED", // dropped: a plain setting under a name the platform keeps for secrets
+  "ENV_SETTING_KEPT", // changed: a switch or a whole number under a name the platform keeps for secrets, declared 'plain: true'
+  "ENV_SETTING_DROPPED", // dropped: any other plain setting under such a name (a path, a unit, a decimal)
   "ENV_VARIABLE_SYNTAX", // dropped
   "ENV_URL_VARIABLE_DROPPED", // dropped
   "ENV_TOO_MANY", // refused
