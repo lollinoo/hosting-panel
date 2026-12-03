@@ -172,6 +172,8 @@ function mapSecretError(err: AppStackSecretError): ControlPlaneError {
     }
     case "RATE_LIMITED":
       return new ControlPlaneError("RATE_LIMITED", "Too many secret values were set on this application in the last hour. Try again later.", {
+        // One detail, because the web reads `details[0].reason`: the wait is up to an hour, not "shortly".
+        details: [{ message: "10 secret values per application and hour.", reason: "secret_hourly_limit" }],
         retryable: true,
         retryAfterMs: err.retryAfterMs,
       });

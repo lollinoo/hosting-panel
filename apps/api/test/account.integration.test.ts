@@ -180,6 +180,24 @@ describe("self-service account API", () => {
     expect(JSON.stringify(audits)).not.toContain(secretBase32);
   });
 
+  it("setting up or enabling two-step verification when it is already on names the reason totp_already_enabled", async () => {
+    const secret = generateTotpSecret();
+    await seed("usr_a", { totpSecret: secret });
+    const a = await loginToken("usr_a", PASSWORD, codeNow(secret));
+    // One detail with no field, because the web reads `details[0].reason`: there is nothing to highlight.
+    const reason = [{ message: expect.any(String), reason: "totp_already_enabled" }];
+    for (const [path, body] of [
+      ["/v1/me/totp/setup", undefined],
+      ["/v1/me/totp/enable", { code: codeNow(secret, 1) }],
+    ] as const) {
+      const res = await call(a, "POST", path, body);
+      expect(res.status, path).toBe(400);
+      const error = ((await res.json()) as { error: { code: string; details: unknown[] } }).error;
+      expect(error.code, path).toBe("VALIDATION_ERROR");
+      expect(error.details, path).toEqual(reason);
+    }
+  });
+
   it("server admin cannot disable totp", async () => {
     const secret = generateTotpSecret();
     await seed("usr_admin", { admin: true, totpSecret: secret });

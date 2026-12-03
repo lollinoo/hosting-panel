@@ -184,7 +184,8 @@ describe("mapAppStackError", () => {
       status: 429,
       code: "RATE_LIMITED",
       message: "Too many secret values were set on this application in the last hour. Try again later.",
-      details: [],
+      // One detail, because the web reads `details[0].reason`: the wait is up to an hour, not "shortly" (#312).
+      details: [{ message: "10 secret values per application and hour.", reason: "secret_hourly_limit" }],
       retryable: true,
     });
     expect(limited.retryAfterMs).toBe(90_000);

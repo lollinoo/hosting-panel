@@ -269,7 +269,8 @@ describe("application stacks HTTP API (H5)", () => {
     for (let i = 1; i <= 10; i += 1) expect((await setSecret(stackId, `value-${String(i)}`)).status).toBe(200);
     const before = await h.counts();
     const res = await setSecret(stackId, "value-11");
-    expectRefusal(res, 429, "RATE_LIMITED");
+    expectRefusal(res, 429, "RATE_LIMITED", { reason: "secret_hourly_limit" });
+    expect(res.body.error.details).toHaveLength(1);
     expect(res.body.error.retryable).toBe(true);
     expect(res.raw).not.toContain("app_secret");
     expect(await h.counts()).toEqual(before);
