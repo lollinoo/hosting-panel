@@ -406,6 +406,12 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     leaves the route file as it was), or after a stop that failed before it withdrew the routes, the routes are not
     refreshed and the address stays marked until a start, a restart, a stop or the deletion of the application
     succeeds.
+11. **Health checks by a command (`app-health-exec`, `ADR-0036` §2.12).** The same command exits with **code 8** when
+    the target release does not list `app-health-exec` and a template version has a service whose health check is
+    `exec`, or the plan of a revision of an application that is not deleted has a component with one. The previous
+    release lists `app-format-v2` and would pass that gate, but it refuses the `exec` kind: the application would lose its
+    observed health, its actions would fail on a plan that release cannot read, and the template version would turn
+    invalid. Procedure 21 step 6 says what blocks and the ways out.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -1592,3 +1598,47 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 21. Administrator: a component whose health is checked by a command
+
+A version 2 template may check a component's health with a command run inside its container (`kind: exec`, `ADR-0036`
+§2.12), as the MariaDB image of the WordPress template can with `healthcheck.sh`. The command is written in the
+template and nobody else can set it: the panel sends it to the executor from the validated template version of the
+installed revision, never from a plan or a customer request. The executor runs it with no user, no working directory,
+no terminal and no input, and reads only how it ended: exit code 0 is `passed`, anything else is `failed`. What the
+command prints is read and thrown away, never stored, logged or shown.
+
+1. **What you see.** The component reads `healthy` or `unhealthy` on the application page like any other check; the
+   source of its last reading is `exec`. A command runs at most once every `intervalSeconds`, never two at the same
+   time in one container; between two runs the page keeps the last result.
+2. **`failed` and the cause.** A check that ends with a non-zero code, that exceeds its `timeoutSeconds` (the executor
+   then kills it), that cannot start, or whose command is missing from the request, reads `failed`. The panel does not
+   say which: read the component's log (procedure 13) and run the command by hand with the administrator's terminal
+   (procedure 14).
+3. **An image without `/bin/sh`.** The executor kills a command that outlives its limit with a small shell script, so
+   it never starts a command in an image that has no `/bin/sh` (a `scratch` or distroless image): the check reads
+   `failed` for as long as the container runs. The fix is in the template, not in the panel: publish a version whose
+   check for that component is `tcp` or `http`, or whose image has a shell, then upgrade the application.
+4. **A command that does not stop.** If the executor cannot confirm that it killed a command, it starts no other one
+   in that container and the component reads `failed`. At the next check that is due (one interval later, never at each
+   read of the page) it tries the clean-up again before anything else; when the clean-up answers, or the container is
+   gone, the checks resume by themselves, so a stalled container engine that recovers needs no action. If the clean-up
+   keeps failing the component stays `failed`: **Riavvia** starts the container again and the checks resume.
+   A single run, from its clean-up to its end, is bounded by a deadline of 40 seconds (the kill after it has 10 more),
+   so a slow container engine never holds the read of the application status for longer than its 60 seconds: a check
+   that does not finish in time reads `failed`, as one that exceeded its `timeoutSeconds` does.
+5. **Version 1 templates and Compose imports.** A version 1 template cannot have an `exec` check (it is refused when
+   published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
+   report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned
+   into a `tcp` or `http` check as before.
+6. **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+   `app-health-exec` and either a template version has a service with an `exec` check, or the plan of a revision of an
+   application that is not deleted has a component with one: an older release refuses the kind, so such an application
+   would lose its observed health, its actions would fail on a plan that release cannot read, and the version would turn
+   invalid. Template versions are never deleted, so the only way back is `--allow-feature-loss` (the data stays
+   unreachable until the panel is upgraded again). See them:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id where v.compiled_schema @> jsonb_build_object('services', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, r.revision_number from app_stack_revisions r join app_stacks s on s.id = r.stack_id where s.deleted_at is null and r.plan @> jsonb_build_object('components', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   ```
+   The automatic rollback of a failed update stays ungated: no migration changed.

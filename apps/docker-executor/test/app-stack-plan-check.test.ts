@@ -1,4 +1,4 @@
-import type { ApprovedStackPlan } from "@hosting-panel/contracts";
+import type { ApprovedStackPlan, ApprovedStackPlanV1 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import { describe, expect, it } from "vitest";
 import {
@@ -22,7 +22,7 @@ import {
 import { TEST_ALLOWLIST, appStackTestPlan, appStackTestPlanV2, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
-const [web, worker] = plan.components as [ApprovedStackPlan["components"][number], ApprovedStackPlan["components"][number]];
+const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
 const ID = plan.stackId;
 const DIGEST = `sha256:${"d".repeat(64)}`;
 

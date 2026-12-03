@@ -40,11 +40,13 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
       expect(adr, s).toContain(s);
     }
     const harness = read("HARNESS.md");
-    const rule = harness.split("\n").find((line) => line.includes("`ADR-0042`; guarded by"));
+    const rule = harness.split("\n").find((line) => line.includes("`ADR-0042`") && line.includes("; guarded by `packages/policy-engine/test/app-template-tasks.test.ts`"));
     expect(rule, "the HARNESS rule on tasks").toBeDefined();
     const guards = [...rule!.matchAll(/`((?:packages|apps|infra)\/[^`]+)`/g)].map((m) => m[1]!);
-    expect(guards).toHaveLength(5);
+    // The five of the tasks, and the two of the command of a health check (issue #45): one in the executor, one in the API.
+    expect(guards).toHaveLength(7);
     for (const file of guards) expect(existsSync(join(root, file)), file).toBe(true);
+    expect(guards).toEqual(expect.arrayContaining(["apps/docker-executor/test/app-stack-health-exec.test.ts", "apps/api/test/app-stack-health-commands.unit.test.ts"]));
     expect(harness).toContain("0031_app_stack_tasks.sql");
     const runbook = read("docs/runbooks/application-stacks.md");
     for (const s of ["## 4a. Tasks of an application (ADR-0042)", "x-hp-tasks", "app_stack_task_runs", "app-tasks", "infra/linux/accept-app-tasks.mjs"]) {

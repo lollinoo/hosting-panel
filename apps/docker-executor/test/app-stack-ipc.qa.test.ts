@@ -157,7 +157,7 @@ describe("the 1 MiB body cap on the stack routes", () => {
   it("applies the cap to a stack GET as well", async () => {
     const { executor, fns } = stackStub();
     const { socketPath } = await serve(executor);
-    const res = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/status?organizationId=${plan.organizationId}`, {
+    const res = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/writable-sizes?organizationId=${plan.organizationId}`, {
       bodyText: jsonOfSize(MAX_BODY + 1),
       signed: false,
     });
@@ -317,12 +317,16 @@ describe("path parameters", () => {
     const { executor, fns } = stackStub();
     const { socketPath } = await serve(executor);
     for (const bad of BAD_IDS) {
-      for (const tail of [`/status?organizationId=${org}`, `/components/web/logs?organizationId=${org}&tail=5`]) {
+      for (const tail of [`/writable-sizes?organizationId=${org}`, `/components/web/logs?organizationId=${org}&tail=5`]) {
         const res = await raw(socketPath, "GET", `/v1/app-stacks/${bad}${tail}`);
         // 400 when the segment reaches the schema, 404 when the URL parser collapses a dot segment out of the route.
         expect([400, 404], `${bad}${tail}`).toContain(res.status);
         expect(res.text).not.toContain(`"data"`);
       }
+      // The status is a POST since #45: the same refusal, with the organization in the body.
+      const status = await raw(socketPath, "POST", `/v1/app-stacks/${bad}/status`, { body: { organizationId: org } });
+      expect([400, 404], `${bad}/status`).toContain(status.status);
+      expect(status.text).not.toContain(`"data"`);
     }
     expectNoStackCall(fns);
   });
@@ -341,8 +345,13 @@ describe("path parameters", () => {
     const { executor, fns } = stackStub();
     const { socketPath } = await serve(executor);
     for (const bad of ["ORG_ACME", "org%2Facme", "org_acme%00", "..", "", "%E0%A4%A"]) {
-      const res = await raw(socketPath, "GET", `/v1/app-stacks/${id}/status?organizationId=${bad}`);
+      const res = await raw(socketPath, "GET", `/v1/app-stacks/${id}/writable-sizes?organizationId=${bad}`);
       expect([res.status, res.json.error?.code], bad).toEqual([400, "VALIDATION_ERROR"]);
+    }
+    // The status takes it from the body: the same values, as they are, are refused too.
+    for (const bad of ["ORG_ACME", "org%2Facme", "org_acme%00", "..", "", "%E0%A4%A", 7, null]) {
+      const res = await raw(socketPath, "POST", `/v1/app-stacks/${id}/status`, { body: { organizationId: bad } });
+      expect([res.status, res.json.error?.code], String(bad)).toEqual([400, "VALIDATION_ERROR"]);
     }
     expectNoStackCall(fns);
   });
@@ -365,7 +374,7 @@ describe("path parameters", () => {
     const { executor, fns } = stackStub();
     fns.getAppStackStatus.mockResolvedValue({ ok: true });
     const { socketPath } = await serve(executor);
-    const res = await raw(socketPath, "GET", `/v1/app-stacks/stk%5f0123456789abcdef/status?organizationId=${org}`);
+    const res = await raw(socketPath, "POST", `/v1/app-stacks/stk%5f0123456789abcdef/status`, { body: { organizationId: org } });
     expect(res.status).toBe(200);
     expect(fns.getAppStackStatus.mock.calls[0]?.[0]).toEqual(ref);
   });

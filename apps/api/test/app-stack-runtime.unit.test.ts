@@ -4,7 +4,7 @@ import {
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type AppStackPlanComponentV2,
   type AppStackRouteWire,
   type ApprovedStackPlan,
@@ -75,7 +75,7 @@ const START = Date.UTC(2026, 10, 22, 12);
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 type Json = Record<string, unknown>;
 
-function component(key: string, patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: NGINX,
@@ -118,7 +118,7 @@ describe("AppStackRuntime (RT3)", () => {
   const runtime = (executor: DockerExecutorPort = fake, cfg: ControlPlaneRuntimeConfig = config) =>
     new AppStackRuntime(dbClient, executor, cfg, clock);
 
-  function revision(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+  function revision(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
     const revisionId = newAppEntityId("srev");
     const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
     const base = { schemaVersion: 1 as const, stackId, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: versionId, revisionId, components, volumes, ingress };
@@ -137,7 +137,7 @@ describe("AppStackRuntime (RT3)", () => {
     };
   }
 
-  async function create(components: AppStackPlanComponent[], ingress = INGRESS, make = revision) {
+  async function create(components: AppStackPlanComponentV1[], ingress = INGRESS, make = revision) {
     n += 1;
     const stackId = newAppEntityId("stk");
     const rev = make(stackId, components, ingress);
@@ -656,7 +656,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("prepareAppStack", "definite");
 
       expectFailure(await run(rollback), "DOCKER_ENGINE_UNAVAILABLE");
@@ -681,7 +681,7 @@ describe("AppStackRuntime (RT3)", () => {
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       fake.calls.length = 0;
-      const back = revision(stackId, rev.plan.components as AppStackPlanComponent[]);
+      const back = revision(stackId, rev.plan.components as AppStackPlanComponentV1[]);
       const rollback = await enqueue(stackId, "stack.rollback", back);
 
       expect(await run(rollback)).toBeUndefined();
@@ -946,7 +946,7 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
       fake.calls.length = 0;
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("prepareAppStack", "definite");
 
       expectFailure(await run(rollback), "DOCKER_ENGINE_UNAVAILABLE");
@@ -1134,7 +1134,7 @@ describe("AppStackRuntime (RT3)", () => {
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       fake.calls.length = 0;
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("pullAppStackImage", "definite", UNCOVERED);
 
       expectFailure(await run(rollback), UNCOVERED);
@@ -1183,7 +1183,9 @@ describe("AppStackRuntime (RT3)", () => {
   describe("a deploy, upgrade or rollback that fails in the API before the executor is asked to create (#186)", () => {
     // A version 2 plan whose web component has an environment secret: its create step reads the private values itself.
     const DB_PASSWORD = { name: "DB_PASSWORD", pieces: [{ parameterKey: "db_password", version: 1 }] };
-    const v2 = (c: AppStackPlanComponent, secretEnvironment: AppStackPlanComponentV2["secretEnvironment"] = []): AppStackPlanComponentV2 => ({
+    // A version 2 component that checks by a port, so it is also one of a version 1 plan's type.
+    type PortChecked = AppStackPlanComponentV2 & Pick<AppStackPlanComponentV1, "healthcheck">;
+    const v2 = (c: AppStackPlanComponentV1, secretEnvironment: AppStackPlanComponentV2["secretEnvironment"] = []): PortChecked => ({
       ...c,
       profile: "strict",
       secretEnvironment,
@@ -1191,7 +1193,7 @@ describe("AppStackRuntime (RT3)", () => {
     const WEB_V2 = v2({ ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] }, [DB_PASSWORD]);
     const touched = () => trace().filter((c) => /^(create|start|restart|remove)AppStack|^publishAppStackRoutes/.test(c));
 
-    function revisionV2(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+    function revisionV2(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
       const revisionId = newAppEntityId("srev");
       const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
       const base = {
@@ -1404,7 +1406,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("createAppStackComponents", "definite", REFUSED, MARKED);
 
       expectFailure(await run(rollback), REFUSED);
@@ -1539,7 +1541,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
 
       expectParked(await parkedBySettle(rollback));

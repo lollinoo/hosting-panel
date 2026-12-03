@@ -49,6 +49,8 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import type { DnsLookup } from "../sites/dns-check.js";
@@ -60,6 +62,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import {
   APP_STACK_MEASURE_BATCH,
@@ -133,6 +136,7 @@ export class AppStackObserverService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(AppStackLinksApplier) private readonly links: AppStackLinksApplier | null = null,
+    @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions | null = null,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -306,13 +310,14 @@ export class AppStackObserverService {
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
-        // The stored plan: this read sends the executor the ids of the stack, never a plan (getAppStackStatus below), and
-        // only the keys of its components are used, so a plan the whole rule refuses still has its health read (issue #247).
+        // The stored plan: this read sends the executor the ids of the stack and the commands of the health checks the
+        // template version gives (readAppStackStatus below), never a plan, and only the keys and health checks of its
+        // components are used, so a plan the whole rule refuses still has its health read (issue #247).
         const plan = await this.#observedPlan(stack);
         if (plan === null) return;
         // The reading is as old as the moment its read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
-        const observed = await port.getAppStackStatus({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null);
+        const observed = await readAppStackStatus({ db, validation: this.validation ?? undefined }, port, stack, plan).catch(() => null);
         await db.transaction(async (tx) => {
           // Lock the row, then look again in a second statement (a single locking select would test the old snapshot): a
           // stop, a delete or an operation that committed during the read is seen, one that comes later waits for this commit.

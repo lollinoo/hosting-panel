@@ -43,6 +43,7 @@ import {
   type AppStackRefIpcRequest,
   type AppStackRemoveIpcRequest,
   type AppStackRoutesIpcRequest,
+  type AppStackStatusIpcRequest,
   type AppStackStopIpcRequest,
   type AppStackTaskReadIpcRequest,
   type AppStackTaskRunIpcRequest,
@@ -1448,7 +1449,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public removeAppStack(req: AppStackRemoveIpcRequest) { return this.appStacks.removeAppStack(req); }
   public removeAppStackComponents(req: AppStackComponentsRemoveIpcRequest) { return this.appStacks.removeAppStackComponents(req); }
   public syncAppStackLinks(req: AppStackLinksIpcRequest) { return this.appStacks.syncAppStackLinks(req); }
-  public getAppStackStatus(req: AppStackRefIpcRequest) { return this.appStacks.getAppStackStatus(req); }
+  public getAppStackStatus(req: AppStackStatusIpcRequest) { return this.appStacks.getAppStackStatus(req); }
   public getAppStackWritableSizes(req: AppStackRefIpcRequest) { return this.appStacks.getAppStackWritableSizes(req); }
   public getAppStackComponentLogs(req: AppStackLogsIpcRequest) { return this.appStacks.getAppStackComponentLogs(req); }
   public runAppStackTask(req: AppStackTaskRunIpcRequest) { return this.appStackTasks.runAppStackTask(req); }

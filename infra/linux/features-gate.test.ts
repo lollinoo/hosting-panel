@@ -20,7 +20,7 @@ const M29 = "0029_notifications.sql";
 const M31 = "0031_app_stack_tasks.sql";
 const M37 = "0037_app_stack_backup_schedule.sql";
 const M40 = "0040_app_stack_backup_targets.sql";
-const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets"];
+const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec"];
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -66,8 +66,8 @@ describe("panel_features_in_use", () => {
   it("prints the in-use features; the password only in PGPASSWORD and ON_ERROR_STOP set", () => {
     const r = run({ inUse: ALL });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\n");
-    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(13);
+    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\n");
+    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(14);
     for (const c of r.calls.split("\n").filter(Boolean)) {
       expect(c).toMatch(/^-X -qtA -v ON_ERROR_STOP=1 -h 127\.0\.0\.1 -U hosting_panel -d hosting_panel -c /);
     }
@@ -90,6 +90,7 @@ describe("panel_features_in_use", () => {
     expect(run({ inUse: ["app-backup-schedule"] }).out).toBe("app-backup-schedule\n");
     // "app-backup-schedule" and "app-backup-targets" share a prefix, and "app-backup-targets" ends like "backup-targets"
     expect(run({ inUse: ["app-backup-targets"] }).out).toBe("app-backup-targets\n");
+    expect(run({ inUse: ["app-health-exec"] }).out).toBe("app-health-exec\n");
     expect(run({ inUse: [] }).out).toBe("");
   });
 
@@ -128,6 +129,23 @@ describe("panel_features_in_use", () => {
     );
   });
 
+  it("asks a health check by a command in two places: any template version, then the revisions of the stacks that are not deleted (ADR-0036 2.12)", () => {
+    const { calls } = run({});
+    const exec = (key: string, member: string) =>
+      `${key} @> jsonb_build_object('${member}', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))`;
+    // a version holding one, whatever its use (as for the tasks: versions are never deleted)
+    expect(calls).toContain(`select 'app-health-exec' where exists (select 1 from public.app_template_versions where ${exec("compiled_schema", "services")})`);
+    // the plan of a revision of a stack that is not deleted
+    expect(calls).toContain(
+      `or exists (select 1 from public.app_stack_revisions r join public.app_stacks s on s.id = r.stack_id where s.deleted_at is null and ${exec("r.plan", "components")})`,
+    );
+    // one question for both, and nothing a shell would read
+    const line = calls.split("\n").find((l) => l.includes("'app-health-exec'"));
+    expect(line).toBeDefined();
+    expect(line).not.toContain('"');
+    expect(line).not.toMatch(/[$`]/);
+  });
+
   it("counts the copies of applications on an archived destination only once their table is recorded (0027)", () => {
     const appCopies = "public.app_stack_backup_copies c where c.target_id = t.id and c.status = 'succeeded'";
     expect(run({ applied: [M21, M22, M24, M25, M26] }).calls).not.toContain("app_stack_backup_copies");
@@ -157,8 +175,8 @@ describe("panel_features_in_use", () => {
     expect(only24.calls.split("\n").filter(Boolean)).toHaveLength(2);
     const only25 = run({ applied: [M25], inUse: all });
     // Both application gates read tables of the same migration.
-    expect(only25.out).toBe("app-stacks\napp-format-v2\n");
-    expect(only25.calls.split("\n").filter(Boolean)).toHaveLength(3);
+    expect(only25.out).toBe("app-stacks\napp-format-v2\napp-health-exec\n");
+    expect(only25.calls.split("\n").filter(Boolean)).toHaveLength(4);
     const only26 = run({ applied: [M26], inUse: all });
     expect(only26.out).toBe("app-routing-options\n");
     expect(only26.calls.split("\n").filter(Boolean)).toHaveLength(2);
@@ -173,45 +191,47 @@ describe("panel_features_in_use", () => {
     expect(only29.calls.split("\n").filter(Boolean)).toHaveLength(2);
     const without25 = run({ applied: [M21, M22, M24], inUse: all });
     expect(without25.out).toBe("manual-tls\nbackup-targets\nsite-templates\n");
+    // the checks by a command are read from tables of 0025: nothing is asked without it
+    expect(without25.calls).not.toContain("app-health-exec");
     // The release before the routing options: its stacks are asked about, the options it never had are not.
     const before26 = run({ applied: [M21, M22, M24, M25], inUse: all });
-    expect(before26.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\n");
+    expect(before26.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-health-exec\n");
     expect(before26.calls).not.toContain("app_stack_domains");
     // a panel that never ran 0027 is not asked about a table it does not have
     const before27 = run({ applied: [M21, M22, M24, M25, M26], inUse: all });
-    expect(before27.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\n");
+    expect(before27.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-health-exec\n");
     expect(before27.calls).not.toContain("'app-stack-backups'");
-    expect(before27.calls.split("\n").filter(Boolean)).toHaveLength(7);
+    expect(before27.calls.split("\n").filter(Boolean)).toHaveLength(8);
     // A panel that never ran 0028 has no such table: the question is not asked at all.
     const before28 = run({ applied: [M21, M22, M24, M25, M26, M27], inUse: all, failOn: "public.app_stack_links" });
     expect(before28.code, before28.err).toBe(0);
-    expect(before28.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\n");
+    expect(before28.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-health-exec\n");
     // A panel that never ran 0029 has no such table: the question is not asked at all.
     const before29 = run({ applied: [M21, M22, M24, M25, M26, M27, M28], inUse: all, failOn: "public.notification_channels" });
     expect(before29.code, before29.err).toBe(0);
-    expect(before29.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\n");
+    expect(before29.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\napp-health-exec\n");
     // The previous release's database has no 0031: tasks are neither asked nor in use.
     const before31 = run({ applied: [M21, M22, M24, M25, M26, M27, M28, M29], inUse: all });
-    expect(before31.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\n");
+    expect(before31.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-health-exec\n");
     expect(before31.calls).not.toContain("'app-tasks'");
-    expect(before31.calls.split("\n").filter(Boolean)).toHaveLength(10);
+    expect(before31.calls.split("\n").filter(Boolean)).toHaveLength(11);
     const only31 = run({ applied: [M31], inUse: all });
     expect(only31.out).toBe("app-tasks\n");
     expect(only31.calls.split("\n").filter(Boolean)).toHaveLength(2);
     // The previous release's database has no 0036: the switch and the nightly kind are neither asked nor in use.
     const before36 = run({ applied: [M21, M22, M24, M25, M26, M27, M28, M29, M31], inUse: all });
-    expect(before36.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\n");
+    expect(before36.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-health-exec\n");
     expect(before36.calls).not.toContain("app_stack_backup_schedules");
-    expect(before36.calls.split("\n").filter(Boolean)).toHaveLength(11);
+    expect(before36.calls.split("\n").filter(Boolean)).toHaveLength(12);
     const only37 = run({ applied: [M37], inUse: all });
     expect(only37.out).toBe("app-backup-schedule\n");
     expect(only37.calls.split("\n").filter(Boolean)).toHaveLength(2);
     // The previous release's database has no 0040: the choice is neither asked nor in use.
     const before40 = run({ applied: [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37], inUse: all, failOn: "app_stack_backup_targets t" });
     expect(before40.code, before40.err).toBe(0);
-    expect(before40.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\n");
+    expect(before40.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-health-exec\n");
     expect(before40.calls).not.toContain("'app-backup-targets'");
-    expect(before40.calls.split("\n").filter(Boolean)).toHaveLength(12);
+    expect(before40.calls.split("\n").filter(Boolean)).toHaveLength(13);
     const only40 = run({ applied: [M40], inUse: all });
     expect(only40.out).toBe("app-backup-targets\n");
     expect(only40.calls.split("\n").filter(Boolean)).toHaveLength(2);
@@ -231,6 +251,10 @@ describe("panel_features_in_use", () => {
     expect(run({ failOn: "jsonb_array_length", inUse: ["app-tasks"] }).code).not.toBe(0);
     expect(run({ failOn: "z.enabled", inUse: ["app-backup-schedule"] }).code).not.toBe(0);
     expect(run({ failOn: "public.app_stack_backup_targets t", inUse: ["app-backup-targets"] }).code).not.toBe(0);
+    // both questions of the health checks by a command travel in one query: either one failing refuses the downgrade
+    expect(run({ failOn: "jsonb_build_object", inUse: ["app-health-exec"] }).code).not.toBe(0);
+    expect(run({ failOn: "compiled_schema @>", inUse: ["app-health-exec"] }).code).not.toBe(0);
+    expect(run({ failOn: "r.plan @>", inUse: ["app-health-exec"] }).code).not.toBe(0);
     const bad = run({ url: `postgresql://hosting_panel:${PW}@db.example.com:5432/hosting_panel` });
     expect(bad.code).not.toBe(0);
     expect(bad.calls).toBe("");
@@ -451,7 +475,7 @@ describe("release_features", () => {
   };
   it("reads the features line build-release.mjs writes", () => {
     const json = JSON.stringify({ version: "1.0.0", node: "26.13.1", features: RELEASE_FEATURES.join(" ") }, null, 2);
-    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets");
+    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec");
   });
   it("is empty when the key is absent or empty", () => {
     expect(parse(`${JSON.stringify({ version: "1.0.0" }, null, 2)}\n`)).toBe("");

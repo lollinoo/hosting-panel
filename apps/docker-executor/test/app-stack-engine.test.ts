@@ -13,6 +13,7 @@ import {
   appStackVolumeLabels,
   buildAppStackContainerCreatePayload,
   writeAppStackComponentSecrets,
+  type AppStackHealthExecCheck,
   type AppStackHealthProbe,
 } from "../src/app-stacks/index.js";
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
@@ -49,7 +50,13 @@ afterEach(async () => {
 const mutations = (log: readonly string[]) => log.filter((line) => !line.startsWith("GET "));
 
 async function setup(
-  options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe; hostRoutes?: HostRouteReader } = {},
+  options: {
+    pullMissingImages?: boolean;
+    secretsRootDir?: string;
+    probe?: AppStackHealthProbe;
+    healthExec?: AppStackHealthExecCheck;
+    hostRoutes?: HostRouteReader;
+  } = {},
 ) {
   const fake = createAppStackFakeEngine();
   const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-engine-"));
@@ -75,6 +82,7 @@ async function setup(
   const logLines: ServiceLogLine[] = [];
   const readLogs = vi.fn(async () => logLines);
   const probe = vi.fn<AppStackHealthProbe>(options.probe ?? (async () => "passed"));
+  const healthExec = vi.fn<AppStackHealthExecCheck>(options.healthExec ?? (async () => "passed"));
   const request = vi.fn(fake.request);
   // No route of the machine that runs the test is read: the subnets below are the ones the range gives to an empty host.
   const hostRoutes = options.hostRoutes ?? noRoutes;
@@ -88,13 +96,14 @@ async function setup(
     proxy,
     readLogs,
     probe,
+    ...(options.healthExec ? { healthExec } : {}),
     now: () => new Date("2026-11-22T03:00:00.000Z"),
   });
   fake.images.set("traefik:test", { repoDigests: [] });
   await fake.request("POST", `/containers/create?name=${PROXY}`, { Image: "traefik:test" });
   fake.log.length = 0;
   fake.bodies.clear();
-  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine, hostRoutes };
+  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, healthExec, request, engine, hostRoutes };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -1655,6 +1664,97 @@ describe("getAppStackStatus (5.16)", () => {
     const h = await setup();
     await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
     await expect(h.engine.getAppStackStatus(REF)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+  });
+
+  describe("a component that checks its health by a command (#45)", () => {
+    const COMMAND = ["healthcheck.sh", "--connect"];
+    const withCommand = { ...REF, healthCommands: [{ componentKey: "web", command: COMMAND, intervalSeconds: 10 }] };
+    /** The web container checks by a command: its label says so, with the time limit it keeps. */
+    const checksByCommand = (h: Harness) => {
+      h.fake.containers.get(WEB)!.Labels[APP_STACK_LABELS.health] = "exec:4";
+    };
+
+    it("hands the check the container it listed, its start, the limit of its label and the command of the request, and never probes a port", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      const result = await h.engine.getAppStackStatus(withCommand);
+      expect(AppStackStatusIpcResultSchema.parse(result)).toEqual(result);
+      expect(result.components.map((c) => [c.componentKey, c.health, c.probe])).toEqual([
+        ["web", "healthy", "passed"],
+        ["worker", "healthy", "none"],
+      ]);
+      expect(h.healthExec).toHaveBeenCalledTimes(1);
+      expect(h.healthExec).toHaveBeenCalledWith({
+        containerId: idOf(h, WEB),
+        startedAt: h.fake.containers.get(WEB)!.State.StartedAt,
+        timeoutSeconds: 4,
+        command: COMMAND,
+        intervalSeconds: 10,
+      });
+      expect(h.probe).not.toHaveBeenCalled();
+      // The engine only reads: whatever runs a command is not this call.
+      expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
+    });
+
+    it("reports a command that failed as unhealthy, and a check that could not be made the same", async () => {
+      const failed = await setup({ healthExec: async () => "failed" });
+      await deployed(failed);
+      checksByCommand(failed);
+      expect((await failed.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+
+      // No check wired at all: never healthy for a health nothing checked, and never a port probe instead.
+      const none = await setup();
+      await deployed(none);
+      checksByCommand(none);
+      expect((await none.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      expect(none.probe).not.toHaveBeenCalled();
+    });
+
+    it("runs nothing for a label that says exec when the request has no command for it", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      for (const req of [REF, { ...REF, healthCommands: [] }, { ...REF, healthCommands: [{ componentKey: "worker", command: COMMAND, intervalSeconds: 10 }] }]) {
+        const result = await h.engine.getAppStackStatus(req);
+        expect(result.components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      }
+      expect(h.healthExec).not.toHaveBeenCalled();
+      expect(h.probe).not.toHaveBeenCalled();
+    });
+
+    it("lets the label decide: a command for a component whose label says http is not run, and the port is probed as before", async () => {
+      const h = await setup({ healthExec: async () => "failed" });
+      await deployed(h);
+      const result = await h.engine.getAppStackStatus(withCommand);
+      expect(result.components[0]).toMatchObject({ health: "healthy", probe: "passed" });
+      expect(h.healthExec).not.toHaveBeenCalled();
+      expect(h.probe).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks nothing in a component that is not running, and ignores a command for a key with no container", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      h.fake.containers.get(WEB)!.State = { ...h.fake.containers.get(WEB)!.State, Status: "exited", Running: false, ExitCode: 1 };
+      const result = await h.engine.getAppStackStatus({
+        ...withCommand,
+        healthCommands: [...withCommand.healthCommands, { componentKey: "ghost", command: COMMAND, intervalSeconds: 10 }],
+      });
+      expect(result.components[0]).toMatchObject({ state: "exited", health: "stopped", probe: "not_run" });
+      expect(result.components).toHaveLength(2);
+      expect(h.healthExec).not.toHaveBeenCalled();
+    });
+
+    it("keeps a malformed exec label as a failed check", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      for (const label of ["exec", "exec:", "exec:0", "exec:31", "exec:4:/x", "EXEC:4"]) {
+        h.fake.containers.get(WEB)!.Labels[APP_STACK_LABELS.health] = label;
+        expect((await h.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      }
+      expect(h.healthExec).not.toHaveBeenCalled();
+    });
   });
 });
 

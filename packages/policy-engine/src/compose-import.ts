@@ -273,13 +273,13 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
       report.changed("INGRESS_FROM_VARIABLE", request.path, `The service is published by an ingress entry on port ${port}, as its platform URL variable asks.`);
     }
     const healthPath = [...path, "healthcheck"];
-    const healthcheck = convertHealthcheck(report, readComposeHealthcheck(report, own(raw, "healthcheck"), healthPath), healthPath, {
+    const healthcheck = convertHealthcheck(report, readComposeHealthcheck(report, registry, own(raw, "healthcheck"), healthPath), healthPath, {
       ingressPort: routes[0] ?? null,
       image: image ?? "",
       expose: filePorts,
     });
     const limits = convertLimits(report, raw, path);
-    const expose = distinct([...filePorts, ...routes, ...(healthcheck === null ? [] : [healthcheck.port])]);
+    const expose = distinct([...filePorts, ...routes, ...(healthcheck === null || healthcheck.kind === "exec" ? [] : [healthcheck.port])]);
     for (const port of expose.filter((candidate) => !filePorts.includes(candidate))) {
       const user = routes.includes(port) ? "the ingress entry" : "the health check";
       report.info("EXPOSE_ADDED", [...path, "expose"], `Port ${port} is not among the ports the file gives the service: it is added to 'expose', because ${user} of the service uses it.`);

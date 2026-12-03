@@ -24,6 +24,7 @@ import {
 import { AppForeignIdSchema } from "./stack-ids.js";
 import {
   AppStackHealthcheckSchema,
+  AppStackHealthcheckV2Schema,
   appStackArgvExecutableProblem,
   appStackArgvItemProblem,
   appStackContainerPathProblem,
@@ -79,8 +80,12 @@ export const AppStackPlanSecretEnvEntrySchema = z
   .strict();
 export type AppStackPlanSecretEnvEntry = z.infer<typeof AppStackPlanSecretEnvEntrySchema>;
 
-/** A component of a version 2 plan: the v1 component, the name of its run profile and its environment secrets. */
+/**
+ * A component of a version 2 plan: the v1 component, the name of its run profile and its environment secrets. Its
+ * health check may also be by a command (ADR-0036 section 2.12), which the plan holds as a kind and a timing only.
+ */
 export const AppStackPlanComponentV2Schema = AppStackPlanComponentSchema.extend({
+  healthcheck: AppStackHealthcheckV2Schema.nullable(),
   profile: z.enum(APP_STACK_RUN_PROFILES),
   secretEnvironment: z.array(AppStackPlanSecretEnvEntrySchema).max(APP_TEMPLATE_LIMITS.environment),
 }).strict();
@@ -260,7 +265,7 @@ function appStackPlanRefine(plan: PlanShape, ctx: z.RefinementCtx, reading: Plan
 
     ascending(component.expose, (a, b) => a < b, (x) => at("expose", x), "Exposed ports must be sorted and unique");
     exposeTotal += component.expose.length;
-    if (component.healthcheck && !component.expose.includes(component.healthcheck.port)) {
+    if (component.healthcheck && component.healthcheck.kind !== "exec" && !component.expose.includes(component.healthcheck.port)) {
       refuse(at("healthcheck", "port"), "The health check port is not exposed");
     }
 
@@ -406,6 +411,7 @@ export const AppStackPreviewSecretEnvEntrySchema = z
   })
   .strict();
 export const AppStackPreviewComponentSchema = AppStackPlanComponentSchema.extend({
+  healthcheck: AppStackHealthcheckV2Schema.nullable(),
   secretFiles: z
     .array(z.object({ envName: AppStackEnvNameSchema, parameterKey: AppTemplateParameterKeySchema }).strict())
     .max(APP_TEMPLATE_LIMITS.environment),

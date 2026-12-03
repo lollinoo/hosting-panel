@@ -12,6 +12,7 @@ import {
   type DatabaseExecutor,
   type operations,
 } from "@hosting-panel/database";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { appStackPort, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
@@ -96,7 +97,7 @@ export async function recoverAppStackOperation(
 
   let observed: ObservedAppStack;
   try {
-    observed = await port.getAppStackStatus(scope);
+    observed = await readAppStackStatus(deps, port, scope, plan);
   } catch (err) {
     await parkAppStackOperationUnknown(db, op, deployment.id);
     const giveUp = reads?.failed(op.id, err) ?? null;

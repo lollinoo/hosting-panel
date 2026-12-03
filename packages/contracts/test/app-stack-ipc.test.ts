@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import * as appTemplates from "../src/app-templates/index.js";
 import { APP_STACK_REASONS } from "../src/app-templates/issues.js";
-import { APP_STACK_PLAN_MAX_BYTES } from "../src/app-templates/limits.js";
+import { APP_STACK_PLAN_MAX_BYTES, APP_TEMPLATE_LIMITS } from "../src/app-templates/limits.js";
 import type { ApprovedStackPlan } from "../src/app-templates/plan.js";
 import {
   APP_STACK_EXECUTOR_REASON_CODES,
@@ -29,6 +29,7 @@ import {
   AppStackRoutesIpcResultSchema,
   AppStackSecretFileContentSchema,
   AppStackSecretFileContentsSchema,
+  AppStackStatusIpcRequestSchema,
   AppStackStatusIpcResultSchema,
   AppStackStopIpcRequestSchema,
   AppStackStopIpcResultSchema,
@@ -465,5 +466,56 @@ describe("application stack IPC wire", () => {
     const keyObject = Object.fromEntries(WIRE_KEY_NAMES.map((key) => [key, "value"]));
     expect(findForbiddenPublicDtoKeys(keyObject)).toEqual([]);
     expect(findPlaintextSecretKeys(keyObject)).toEqual([]);
+  });
+});
+
+describe("status request (ADR-0036 section 2.12)", () => {
+  const HEALTH = { componentKey: "app", command: ["/usr/local/bin/ready", "--quick"], intervalSeconds: 15 };
+  const parse = (value: unknown) => AppStackStatusIpcRequestSchema.safeParse(value);
+
+  it("accepts the reference alone, which is the whole request of a stack that checks by no command", () => {
+    expect(parse(REF).success).toBe(true);
+    expect(parse({ ...REF, healthCommands: [] }).success).toBe(true);
+  });
+
+  it("accepts the commands of the components that check by one, and gives them back as they were sent", () => {
+    const request = { ...REF, healthCommands: [HEALTH, { ...HEALTH, componentKey: "cache", intervalSeconds: 300 }] };
+    expect(AppStackStatusIpcRequestSchema.parse(request)).toEqual(request);
+    expect(JSON.stringify(AppStackStatusIpcRequestSchema.parse(request).healthCommands?.[0])).toBe(JSON.stringify(HEALTH));
+  });
+
+  it.each([
+    ["an extra key on the request", { ...REF, healthCommands: [HEALTH], extra: 1 }],
+    ["an extra key on a command", { ...REF, healthCommands: [{ ...HEALTH, timeoutSeconds: 3 }] }],
+    ["no component key", { ...REF, healthCommands: [{ command: HEALTH.command, intervalSeconds: 15 }] }],
+    ["an empty command", { ...REF, healthCommands: [{ ...HEALTH, command: [] }] }],
+    ["a shell as the program", { ...REF, healthCommands: [{ ...HEALTH, command: ["/bin/sh", "-c", "true"] }] }],
+    ["65 items", { ...REF, healthCommands: [{ ...HEALTH, command: Array.from({ length: 65 }, () => "a") }] }],
+    ["an item of 1025 characters", { ...REF, healthCommands: [{ ...HEALTH, command: ["a".repeat(1025)] }] }],
+    ["a task run mark", { ...REF, healthCommands: [{ ...HEALTH, command: ["/usr/local/bin/ready", "HP_TASK_RUN=hchk_1"] }] }],
+    ["a control character", { ...REF, healthCommands: [{ ...HEALTH, command: ["/usr/local/bin/ready\n"] }] }],
+    ["an interval below 5", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 4 }] }],
+    ["an interval above 300", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 301 }] }],
+    ["a fractional interval", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 7.5 }] }],
+    ["one component twice", { ...REF, healthCommands: [HEALTH, HEALTH] }],
+    [
+      "more commands than a plan has components",
+      {
+        ...REF,
+        healthCommands: Array.from({ length: APP_TEMPLATE_LIMITS.services + 1 }, (_, i) => ({ ...HEALTH, componentKey: `c${String(i)}` })),
+      },
+    ],
+    ["a command that is not a list", { ...REF, healthCommands: [{ ...HEALTH, command: "/usr/local/bin/ready" }] }],
+  ])("refuses %s", (_name, request) => {
+    expect(parse(request).success).toBe(false);
+  });
+
+  it("keeps the reference of the other requests exactly as it was: no command is read there", () => {
+    expect(AppStackRefIpcRequestSchema.safeParse({ ...REF, healthCommands: [HEALTH] }).success).toBe(false);
+  });
+
+  it("never echoes a command in an issue", () => {
+    const result = parse({ ...REF, healthCommands: [{ ...HEALTH, command: ["/bin/sh", "-c", "SENTINEL-COMMAND-TEXT"] }] });
+    expect(JSON.stringify(result.error?.issues) + String(result.error?.message)).not.toContain("SENTINEL-COMMAND-TEXT");
   });
 });

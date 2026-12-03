@@ -247,9 +247,10 @@ describe("application stack IPC routes", () => {
     expect(unsigned.json.error?.code).toBe("UNAUTHENTICATED");
 
     const nonce = "nonce-app-stack-replay-1";
-    const first = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/status?organizationId=${plan.organizationId}`, { nonce });
+    const statusBody = { organizationId: plan.organizationId };
+    const first = await raw(socketPath, "POST", `/v1/app-stacks/${plan.stackId}/status`, { body: statusBody, nonce });
     expect(first.status).toBe(200);
-    const replay = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/status?organizationId=${plan.organizationId}`, { nonce });
+    const replay = await raw(socketPath, "POST", `/v1/app-stacks/${plan.stackId}/status`, { body: statusBody, nonce });
     expect(replay.status).toBe(409);
     expect(replay.json.error?.code).toBe("IDEMPOTENCY_CONFLICT");
     expect(fns.prepareAppStack).not.toHaveBeenCalled();
@@ -272,8 +273,10 @@ describe("application stack IPC routes", () => {
       ["GET", "/v1/app-stacks/x"],
       ["POST", "/v1/app-stacks/deploy"],
       ["GET", "/v1/app-stacks/pull"],
-      ["POST", `/v1/app-stacks/${plan.stackId}/status`],
+      // The status is a POST since #45 (its body carries the commands of the checks): the GET it was is gone.
+      ["GET", `/v1/app-stacks/${plan.stackId}/status`],
       ["POST", `/v1/app-stacks/${plan.stackId}/writable-sizes`],
+      ["POST", `/v1/app-stacks/${plan.stackId}/status/more`],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs/more`],
     ] as const) {
       const res = await raw(socketPath, method, path, method === "POST" ? { body: {} } : {});
@@ -394,8 +397,6 @@ describe("application stack IPC routes", () => {
     const id = plan.stackId;
     const org = plan.organizationId;
     for (const path of [
-      `/v1/app-stacks/${id}/status?organizationId=${org}&organizationId=${org}`,
-      `/v1/app-stacks/${id}/status`,
       `/v1/app-stacks/${id}/writable-sizes?organizationId=${org}&organizationId=${org}`,
       `/v1/app-stacks/${id}/writable-sizes`,
       `/v1/app-stacks/BAD%2Fid/writable-sizes?organizationId=${org}`,
@@ -405,7 +406,6 @@ describe("application stack IPC routes", () => {
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}&tail=501`,
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}`,
       `/v1/app-stacks/${id}/components/Web_1/logs?organizationId=${org}&tail=5`,
-      `/v1/app-stacks/BAD%2Fid/status?organizationId=${org}`,
     ]) {
       const res = await raw(socketPath, "GET", path);
       expect([res.status, res.json.error?.code], path).toEqual([400, "VALIDATION_ERROR"]);
@@ -414,6 +414,77 @@ describe("application stack IPC routes", () => {
     expect(fns.getAppStackStatus).not.toHaveBeenCalled();
     expect(fns.getAppStackWritableSizes).not.toHaveBeenCalled();
     expect(fns.getAppStackComponentLogs).not.toHaveBeenCalled();
+  });
+
+  describe("the status read is a POST that carries the commands of the checks (#45)", () => {
+    const statusPath = `/v1/app-stacks/${plan.stackId}/status`;
+    const command = { componentKey: "web", command: ["healthcheck.sh", "--connect"], intervalSeconds: 10 };
+
+    it("sends the commands in the signed body, never in the path or a query, and hands the executor the parsed request", async () => {
+      const { executor, fns } = stackStub();
+      const { client } = await serve(executor);
+      const seen: Array<[string | undefined, string | null | undefined]> = [];
+      const real = http.request.bind(http);
+      vi.spyOn(http, "request").mockImplementation(((opts: http.RequestOptions, cb: never) => {
+        seen.push([opts.method, opts.path]);
+        return real(opts, cb);
+      }) as never);
+      await client.getAppStackStatus({ ...ref, healthCommands: [command] });
+      await client.getAppStackStatus(ref);
+      expect(seen).toEqual([
+        ["POST", statusPath],
+        ["POST", statusPath],
+      ]);
+      expect(fns.getAppStackStatus.mock.calls.map(([req]) => req)).toEqual([{ ...ref, healthCommands: [command] }, ref]);
+    });
+
+    it("is refused unsigned and answered once for a signed body that is wrong, before any executor call", async () => {
+      const { executor, fns } = stackStub();
+      const { socketPath } = await serve(executor);
+      const org = plan.organizationId;
+      const unsigned = await raw(socketPath, "POST", statusPath, { body: { organizationId: org }, signed: false });
+      expect([unsigned.status, unsigned.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
+      for (const body of [
+        {},
+        [],
+        "text",
+        { organizationId: org, stackId: "stk_fedcba987654321001234567" },
+        { organizationId: org, extra: true },
+        { organizationId: org, healthCommands: "web" },
+        { organizationId: org, healthCommands: [{ ...command, intervalSeconds: 4 }] },
+        { organizationId: org, healthCommands: [{ ...command, command: [] }] },
+        { organizationId: org, healthCommands: [{ ...command, command: ["sh", "-c", "true"] }] },
+        { organizationId: org, healthCommands: [{ ...command, extra: 1 }] },
+        { organizationId: org, healthCommands: [command, command] },
+      ]) {
+        const res = await raw(socketPath, "POST", statusPath, { body });
+        expect([res.status, res.json.error?.code], JSON.stringify(body)).toEqual([400, "VALIDATION_ERROR"]);
+      }
+      const badId = await raw(socketPath, "POST", "/v1/app-stacks/BAD%2Fid/status", { body: { organizationId: org } });
+      expect([badId.status, badId.json.error?.code]).toEqual([400, "VALIDATION_ERROR"]);
+      expect(fns.getAppStackStatus).not.toHaveBeenCalled();
+      // The same stack in the body as in the path is no mismatch.
+      const same = await raw(socketPath, "POST", statusPath, { body: { organizationId: org, stackId: plan.stackId } });
+      expect(same.status).toBe(200);
+    });
+
+    it("a lost answer is DOCKER_ENGINE_UNAVAILABLE and the request is sent once, as the GET was (never ambiguous, never replayed)", async () => {
+      const socketPath = socketPathFor();
+      let hits = 0;
+      const silent = http.createServer(() => {
+        hits += 1;
+      });
+      await new Promise<void>((resolve) => silent.listen(socketPath, () => resolve()));
+      cleanup.push(async () => {
+        silent.closeAllConnections();
+        await new Promise<void>((resolve) => silent.close(() => resolve()));
+        await rm(socketPath, { force: true });
+      });
+      const client = new SignedDockerExecutorIpcClient({ signingKey: SIGNING_KEY, socketPath, timeoutMs: 150 });
+      const lost = await failure(client.getAppStackStatus({ ...ref, healthCommands: [command] }));
+      expect([lost.code, lost.statusCode, lost.ambiguousOutcome]).toEqual(["DOCKER_ENGINE_UNAVAILABLE", 503, false]);
+      expect(hits).toBe(1);
+    });
   });
 
   it("the image lookup takes exactly one well-formed reference", async () => {
@@ -522,7 +593,7 @@ describe("application stack IPC routes", () => {
       ["POST", "/v1/app-stacks/remove", 180_000],
       ["POST", "/v1/app-stacks/remove-components", 180_000],
       ["POST", "/v1/app-stacks/links", 60_000],
-      ["GET", `/v1/app-stacks/${plan.stackId}/status?${q}`, 60_000],
+      ["POST", `/v1/app-stacks/${plan.stackId}/status`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/writable-sizes?${q}`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs?${q}&tail=50`, 35_000],
       ["GET", lookupPath, 40_000],

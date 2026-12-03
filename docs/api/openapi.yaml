@@ -16801,8 +16801,8 @@ components:
             stored time of the last check
         source:
           type: string
-          enum: [tcp, http, running_state]
-          description: The component's health check, or `running_state` when it declares none
+          enum: [tcp, http, exec, running_state]
+          description: The component's health check (`exec` is a command run in its container), or `running_state` when it declares none
 
     AppStackTaskRunId:
       type: string

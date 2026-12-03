@@ -26,6 +26,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -604,12 +605,13 @@ export class SimulatedAppStacks implements StackExecutorPort {
     });
   }
 
-  public getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     return this.run("status", { method: "getAppStackStatus", stackId: req.stackId }, false, async () => {
       const stack = this.own(req.stackId, req.organizationId);
+      const commanded = new Set((req.healthCommands ?? []).map((entry) => entry.componentKey));
       const components = [...(stack?.containers ?? [])]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, c]) => this.observe(key, c));
+        .map(([key, c]) => this.observe(key, c, commanded.has(key)));
       const routes = parsePersistedAppStackRoutesFromYaml(stack?.routeYaml ?? "");
       return {
         stackId: req.stackId,
@@ -752,10 +754,21 @@ export class SimulatedAppStacks implements StackExecutorPort {
     return container;
   }
 
-  private observe(key: string, c: SimContainer): AppStackComponentObservation {
+  /** `commanded`: the status request carried a command for this component. No command is run here: a check by a command
+   *  has the outcome a test set for the container (default passed), and without a command in the request it failed. */
+  private observe(key: string, c: SimContainer, commanded: boolean): AppStackComponentObservation {
     const running = c.state === "running";
     const health = running ? decodeAppStackHealthLabel(c.labels[APP_STACK_LABELS.health]) : undefined;
-    const probe = health === undefined ? "not_run" : health === null ? "failed" : health.kind === "none" ? "none" : (this.probes.get(c.name) ?? "passed");
+    const probe =
+      health === undefined
+        ? "not_run"
+        : health === null
+          ? "failed"
+          : health.kind === "none"
+            ? "none"
+            : health.kind === "exec" && !commanded
+              ? "failed"
+              : (this.probes.get(c.name) ?? "passed");
     return {
       componentKey: key,
       state: c.state,

@@ -37,6 +37,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -221,7 +222,7 @@ export const APP_STACK_STOP_TIMEOUT_MS = 150_000; // <= 8 x stop t=10
 export const APP_STACK_ROUTES_TIMEOUT_MS = 300_000; // may run ensureIngressProxy (= DEPLOY_TIMEOUT_MS)
 export const APP_STACK_REMOVE_TIMEOUT_MS = 180_000;
 export const APP_STACK_LINKS_TIMEOUT_MS = 60_000; // <= 8 applications: one inspect, one attach or detach each
-export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // GET; probes run in parallel, each <= 30 s
+export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // POST that reads (#45); probes and checks by a command run in parallel, each run <= 40 s of deadline (clean-up, create, upgrade, wait) + one kill <= 10 s
 export const APP_STACK_SIZES_TIMEOUT_MS = 60_000; // GET; one list with sizes (the Engine measures each layer)
 export const APP_STACK_LOGS_TIMEOUT_MS = 35_000; // GET
 export const APP_STACK_RESOLVE_TIMEOUT_MS = 40_000; // GET; engine registry lookup budget 30 s
@@ -841,10 +842,16 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: AppStackLinksIpcResultSchema }).parse(json).data;
   }
 
-  public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
-    const query = new URLSearchParams({ organizationId: req.organizationId });
-    const pathWithQuery = `/v1/app-stacks/${encodeURIComponent(req.stackId)}/status?${query}`;
-    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_STATUS_TIMEOUT_MS);
+  /**
+   * A read that is a POST (#45): the commands of the checks travel in its body, and a command never travels in a query.
+   * It changes nothing a caller could be unsure of, so it is treated exactly as the GET was: a lost or unreadable
+   * answer is `DOCKER_ENGINE_UNAVAILABLE`, never `OPERATION_AMBIGUOUS`, and the unknown state stays unknown (an
+   * unreadable status is "the observer could not tell", never "failed" and never a change). It is not sent twice.
+   */
+  public async getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
+    const { stackId, ...body } = req;
+    const path = `/v1/app-stacks/${encodeURIComponent(stackId)}/status`;
+    const json = await this.sendSignedJsonRequest("POST", path, body, APP_STACK_STATUS_TIMEOUT_MS, { read: true });
     return z.object({ data: AppStackStatusIpcResultSchema }).parse(json).data;
   }
 
@@ -922,7 +929,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     pathWithQuery: string,
     bodyObject?: unknown,
     perCallTimeoutMs?: number,
-    options: { readonly unreadableChangeIsLost?: boolean } = {},
+    options: { readonly unreadableChangeIsLost?: boolean; readonly read?: boolean } = {},
   ): Promise<unknown> {
     const bodyBuffer =
       bodyObject !== undefined ? Buffer.from(JSON.stringify(bodyObject), "utf8") : undefined;
@@ -946,7 +953,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     }
 
     const response = await new Promise<{ statusCode: number; body: Buffer }>((resolve, reject) => {
-      const isMutating = method !== "GET";
+      // A POST that only reads (the status, #45) is not a change: nothing to be unsure of if its answer is lost.
+      const isMutating = method !== "GET" && options.read !== true;
       let socketConnected = false;
       let writeStarted = false;
       let timedOut = false;

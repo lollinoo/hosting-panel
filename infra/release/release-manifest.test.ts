@@ -150,7 +150,7 @@ describe("releaseImages", () => {
 
 describe("RELEASE_FEATURES", () => {
   it("lists the gated features as sed-safe identifiers", () => {
-    expect(RELEASE_FEATURES).toEqual(["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets"]);
+    expect(RELEASE_FEATURES).toEqual(["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec"]);
     for (const f of RELEASE_FEATURES) expect(f).toMatch(/^[a-z0-9-]+$/);
   });
 });

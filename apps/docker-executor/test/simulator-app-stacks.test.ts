@@ -5,6 +5,7 @@ import {
   AppStackStatusIpcResultSchema,
   AppStackWritableSizesIpcResultSchema,
   type ApprovedStackPlan,
+  type ApprovedStackPlanV1,
   type AppStackRouteWire,
 } from "@hosting-panel/contracts";
 import { isStackExecutor } from "@hosting-panel/executor-contracts";
@@ -21,7 +22,7 @@ import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter, type InMemoryDo
 import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
-const [web, worker] = plan.components as [ApprovedStackPlan["components"][number], ApprovedStackPlan["components"][number]];
+const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
 const ID = plan.stackId;
 const ref = { stackId: ID, organizationId: plan.organizationId };
 const SECRET = { parameterKey: "shared_key", version: 1, content: "s3cr3t-content" };

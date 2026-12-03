@@ -7,7 +7,8 @@ export const APP_STACK_HTTP_PROBE_BODY_MAX_BYTES = 65_536;
 export type AppStackProbeTarget = {
   readonly address: string;
   readonly componentKey: string;
-  readonly health: Exclude<AppStackHealthLabel, { kind: "none" }>;
+  /** A check by a command is not a probe of a port: the engine hands it to the runner of commands. */
+  readonly health: Exclude<AppStackHealthLabel, { kind: "none" } | { kind: "exec" }>;
 };
 export type AppStackHealthProbe = (target: AppStackProbeTarget) => Promise<"passed" | "failed">;
 
