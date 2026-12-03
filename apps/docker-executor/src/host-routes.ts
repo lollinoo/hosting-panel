@@ -6,6 +6,13 @@ import { readFile } from "node:fs/promises";
  */
 export const HOST_ROUTES_FILE = "/proc/net/route";
 
+/**
+ * A route shorter than this is a split of the default route, not a network of the host: a VPN that takes all traffic
+ * sends it through `0.0.0.0/1` and `128.0.0.0/1`, which cover every block. Keeping them would leave no block free, while
+ * the route Docker adds for its own network is more specific and wins over them, as it wins over the default route.
+ */
+export const HOST_ROUTE_MIN_PREFIX = 8;
+
 /** The first and last address of a route's network, as unsigned numbers. */
 export type HostRouteSpan = readonly [first: number, last: number];
 
@@ -112,7 +119,7 @@ export function createHostRouteReader(options?: HostRouteReaderOptions): HostRou
     }
     const { routes, malformed } = parseProcNetRoute(text);
     if (malformed > 0) logOnce({ event: "host_routes_malformed", count: malformed });
-    return routes.filter((route) => route.prefix > 0).map((route): HostRouteSpan => [route.first, route.last]);
+    return routes.filter((route) => route.prefix >= HOST_ROUTE_MIN_PREFIX).map((route): HostRouteSpan => [route.first, route.last]);
   };
 }
 

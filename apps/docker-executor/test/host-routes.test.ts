@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHostRouteReader, HOST_ROUTES_FILE, parseProcNetRoute } from "../src/host-routes.js";
+import { createHostRouteReader, HOST_ROUTE_MIN_PREFIX, HOST_ROUTES_FILE, parseProcNetRoute } from "../src/host-routes.js";
 
 /** What the kernel writes: tab-separated, the header ends in blanks, destination and mask are little-endian hex. */
 const HEADER = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       ";
@@ -13,6 +13,11 @@ const DEFAULT = line("eth0", "00000000", "00000000", "0003");
 const DOCKER = line("docker0", "000011AC", "0000FFFF"); // 172.17.0.0/16
 const VPN = line("tun0", "000A10AC", "00FFFFFF"); // 172.16.10.0/24
 const HOST = line("eth0", "0100A8C0", "FFFFFFFF"); // 192.168.0.1/32
+// A VPN that takes all traffic splits the default route in two: 0.0.0.0/1 and 128.0.0.0/1.
+const TUNNEL_LOW = line("tun0", "00000000", "00000080");
+const TUNNEL_HIGH = line("tun0", "00000080", "00000080");
+// 10.0.0.0/8, the shortest route still taken for a network of the host.
+const WIDE = line("tun1", "0000000A", "000000FF");
 
 describe("parseProcNetRoute", () => {
   it("reads the little-endian destination and mask of each route, and skips the header", () => {
@@ -88,6 +93,16 @@ describe("createHostRouteReader", () => {
       [0xc0a8_0000, 0xc0a8_ffff],
       [0xac10_0a00, 0xac10_0aff],
       [0xc0a8_0001, 0xc0a8_0001],
+    ]);
+    expect(logs).toEqual([]);
+  });
+
+  it("takes no route shorter than /8: a VPN that takes all traffic leaves every block free, a /8 network does not", async () => {
+    expect(HOST_ROUTE_MIN_PREFIX).toBe(8);
+    const spans = await reader(() => Promise.resolve(table(TUNNEL_LOW, TUNNEL_HIGH, WIDE, VPN)))();
+    expect(spans).toEqual([
+      [0x0a00_0000, 0x0aff_ffff],
+      [0xac10_0a00, 0xac10_0aff],
     ]);
     expect(logs).toEqual([]);
   });

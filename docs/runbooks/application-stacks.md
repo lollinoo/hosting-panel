@@ -85,8 +85,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    about 2000 sites. A VPN, a LAN or a network of the host that uses an address inside `172.16.0.0/16` does not appear
    in that list, and Docker itself does not refuse a block that covers it (it checks an explicit subnet only against
    its own networks). So the executor reads the routing table of the host (`/proc/net/route`, a file read) before it
-   picks a block and skips every block that overlaps a route, except the default route and a route that Docker made
-   for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
+   picks a block and skips every block that overlaps a route, except the default route, a route shorter than `/8` (a
+   VPN that takes all traffic splits the default route into `0.0.0.0/1` and `128.0.0.0/1`) and a route that Docker
+   made for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
    before for that file or line and writes one line to its log (`host_routes_unreadable` or `host_routes_malformed`,
    without the path or the line); the read never stops a deploy. A block that Docker refuses as overlapping (another
    network created at the same moment) is replaced by the next one, up to 8 times.
