@@ -54,7 +54,7 @@ import {
 import { appTemplateKeyVerdict, type AppTemplateKeyLevelName, type AppTemplateRefusalCode } from "./app-template-keys.js";
 import { orderAppTemplateServices } from "./app-template-graph.js";
 import { parseImageReference } from "./image-reference.js";
-import { envNameProblem, envValueProblem } from "./site-template-env.js";
+import { envNameProblem, envValueProblem, isClosedSetting } from "./site-template-env.js";
 import { scanInterpolation, type InterpolationPiece } from "./site-template-interpolation.js";
 
 export interface AppTemplateValidationOptions {
@@ -580,6 +580,10 @@ const NAME_PROBLEM_MESSAGES = {
   ENV_NAME_SECRET_LIKE: "The name looks like a secret: declare a 'secret' parameter and use an entry 'secret: <key>' with a *_FILE name.",
 } as const;
 
+const PLAIN_NOT_NEEDED_MESSAGE = "'plain: true' is only for a plain 'value' under a name that looks like a secret: leave it out.";
+const PLAIN_VALUE_MESSAGE =
+  "A value declared 'plain: true' is a switch (true, false, yes, no, on, off) or a whole number of at most 9 digits: anything else under such a name is a 'secret' parameter.";
+
 const VALUE_PROBLEM_MESSAGES = {
   ENV_VALUE_INVALID: "The value contains a control character or a line break.",
   ENV_VALUE_SECRET_LIKE: "The value looks like a secret or a credential: use a 'secret' parameter.",
@@ -599,7 +603,10 @@ function validateEnvironment(ctx: Context, raw: unknown, path: TemplatePath): Ap
     const name = own(entry, "name");
     const value = own(entry, "value");
     const secret = own(entry, "secret");
+    // v2 only: a v1 source has been refused the key already.
+    const plain = ctx.version === APP_TEMPLATE_SPEC_VERSION_2 ? own(entry, "plain") : undefined;
     const namePath = [...entryPath, "name"];
+    if (plain !== undefined && plain !== true) issues.mismatch([...entryPath, "plain"], "true (leave the key out for a value that is not declared plain)");
     if ((value === undefined) === (secret === undefined)) {
       issues.add("ENV_ENTRY_INVALID", entryPath, "An entry has a 'name' and exactly one of 'value' or 'secret'.");
     }
@@ -609,9 +616,10 @@ function validateEnvironment(ctx: Context, raw: unknown, path: TemplatePath): Ap
     if (names.has(name)) issues.add("ENV_NAME_DUPLICATE", namePath, "The variable is set twice.");
     names.add(name);
     if (value !== undefined && secret === undefined) {
-      const typed = validateEnvValue(ctx, name, value, entryPath);
+      const typed = validateEnvValue(ctx, name, value, entryPath, plain === true);
       if (typed !== null) environment.push({ name, value: typed });
     } else if (secret !== undefined && value === undefined) {
+      if (plain === true) issues.add("ENV_PLAIN_NOT_NEEDED", [...entryPath, "plain"], PLAIN_NOT_NEEDED_MESSAGE);
       if (ctx.version === APP_TEMPLATE_SPEC_VERSION_2 && !name.endsWith("_FILE")) {
         // v2: the secret itself is the variable's value. Its name may look like a secret; it is never a reserved one.
         if (secretEnvNameProblem(name) !== null) {
@@ -647,7 +655,8 @@ function textAroundSecrets(pieces: readonly InterpolationPiece[], isSecret: (var
   return stretches;
 }
 
-function validateEnvValue(ctx: Context, name: string, value: unknown, entryPath: TemplatePath): string | null {
+/** `plain` is the entry's declaration (ADR-0036 §4, 6): it waives the secret-like name, for a value in the closed form only. */
+function validateEnvValue(ctx: Context, name: string, value: unknown, entryPath: TemplatePath, plain: boolean): string | null {
   const { issues } = ctx;
   const namePath = [...entryPath, "name"];
   const path = [...entryPath, "value"];
@@ -658,8 +667,13 @@ function validateEnvValue(ctx: Context, name: string, value: unknown, entryPath:
     ctx.version === APP_TEMPLATE_SPEC_VERSION_2 && scan?.ok === true
       ? scan.pieces.filter((piece) => "variable" in piece && isSecret(piece.variable)).length
       : 0;
-  const nameProblem = secretReferences > 0 ? secretEnvNameProblem(name) : name === "PORT" ? null : envNameProblem(name);
+  const nameProblem = secretReferences > 0 || plain ? secretEnvNameProblem(name) : name === "PORT" ? null : envNameProblem(name);
   if (nameProblem !== null) issues.add(nameProblem, namePath, NAME_PROBLEM_MESSAGES[nameProblem]);
+  // A declaration nothing needs is refused, so the flag cannot spread; a value outside the closed form is no setting.
+  if (plain && nameProblem === null && envNameProblem(name) !== "ENV_NAME_SECRET_LIKE") {
+    issues.add("ENV_PLAIN_NOT_NEEDED", [...entryPath, "plain"], PLAIN_NOT_NEEDED_MESSAGE);
+  }
+  if (plain && typeof value === "string" && !isClosedSetting(value)) issues.add("ENV_PLAIN_VALUE_INVALID", path, PLAIN_VALUE_MESSAGE);
   if (typeof value !== "string" || scan === null) {
     issues.add("ENV_VALUE_NOT_STRING", path, "The value must be a string: quote it.");
     return null;

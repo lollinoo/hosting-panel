@@ -52,6 +52,13 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /sk-[A-Za-z0-9]{20,}/,
 ];
 
+/**
+ * The closed form of a setting that may be declared plain under a name that looks like a secret (ADR-0036 §4, 6): a
+ * switch word, or a whole number of at most 9 digits. No path, unit, decimal or placeholder: nothing that could be a secret.
+ */
+const CLOSED_SETTING = /^(?:true|false|yes|no|on|off|[0-9]{1,9})$/i;
+export const isClosedSetting = (literal: string): boolean => CLOSED_SETTING.test(literal);
+
 /** Checks the literal text of a value, before any `${NAME}` is filled in. */
 export function envValueProblem(literal: string): EnvValueProblem | null {
   // The specific problems first: a multi-line private key is a secret, not just "a control character".
