@@ -26,7 +26,7 @@ import { AppStacksService } from "./app-stacks.service.js";
 
 /**
  * The server administrator's view of one customer's application (ADR-0041): its page and the logs of a component, and
- * the backup destinations the administrator chose for it (ADR-0038 K13).
+ * the backup destinations the administrator chose for it (ADR-0038 K14).
  * Both are read by the customer's own code, so the administrator sees what the customer sees: the same components
  * in the same order, the same effective health, the same log lines with the same secrets masked.
  */

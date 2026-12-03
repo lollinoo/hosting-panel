@@ -137,7 +137,7 @@ describe("BackupTargets (destinations tab)", () => {
     expect(canDeleteTarget({ ...S3, usage: { policies: [], copies: 0, applications: 0 } })).toBe(false); // legacy
     expect(canDeleteTarget(S3_ARCHIVED)).toBe(true);
     expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 3, applications: 0 } })).toBe(false);
-    // An application that chose it keeps it (ADR-0038 K13): archived or not, the page does not offer Delete.
+    // An application that chose it keeps it (ADR-0038 K14): archived or not, the page does not offer Delete.
     expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 0, applications: 1 } })).toBe(false);
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, S3_ARCHIVED], localRootConfigured: true } }));
     const row = (name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";

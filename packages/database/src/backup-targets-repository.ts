@@ -334,7 +334,7 @@ export async function updateBackupTarget(
 /**
  * Archives a target (never deletes: copies keep pointing at it) and takes it out of every policy. Idempotent. The
  * choices of applications are not touched: an application that chose it keeps the choice and has no destination until
- * the administrator changes it (ADR-0038 K13), never a silent fall back to the default.
+ * the administrator changes it (ADR-0038 K14), never a silent fall back to the default.
  */
 export async function archiveBackupTarget(tx: DatabaseExecutor, id: string): Promise<void> {
   await tx
@@ -364,7 +364,7 @@ export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NU
  * panel knows of, and a destination that no longer answers could never be cleaned of it (ADR-0038 K7). Those rows go in
  * the same transaction as the target; whatever such a job may have written stays on the destination, outside the panel.
  *
- * The destinations an administrator chose for an application that is deleted do not count either (ADR-0038 K13): the delete
+ * The destinations an administrator chose for an application that is deleted do not count either (ADR-0038 K14): the delete
  * of an application takes its choice away, but a delete settled by a release before that left the rows, and they go here,
  * in the same transaction, before the check.
  */
@@ -695,7 +695,7 @@ export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, 
 }
 
 /**
- * The targets a new backup of an application goes to (ADR-0038 K13). With a choice of its own: the usable ones of those, in
+ * The targets a new backup of an application goes to (ADR-0038 K14). With a choice of its own: the usable ones of those, in
  * their order, and none when none is usable: never a fall back to default_site, the administrator left it out on purpose.
  * With no choice: the usable ones of default_site, as before.
  */

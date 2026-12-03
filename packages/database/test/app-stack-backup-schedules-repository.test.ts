@@ -465,7 +465,7 @@ describe("@hosting-panel/database — application backups every night", () => {
       expect(await alertFor(stack.id)).toMatchObject({ reason: "no_space" });
       await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-05", skip: null });
       expect(await alertFor(stack.id)).toBeUndefined();
-      // No destination of its own can be used (ADR-0038 K13): the administrator is told, until a night saves it.
+      // No destination of its own can be used (ADR-0038 K14): the administrator is told, until a night saves it.
       await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-06", skip: "no_destination" });
       expect(await alertFor(stack.id)).toMatchObject({ stackId: stack.id, reason: "no_destination" });
       expect((await alertFor(stack.id))?.at).toBeInstanceOf(Date);

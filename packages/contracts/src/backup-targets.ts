@@ -121,7 +121,7 @@ export const AdminBackupTargetDtoSchema = z
       .object({
         policies: z.array(z.enum(BACKUP_POLICY_SCOPES)),
         copies: BytesSchema,
-        /** Applications that are not deleted and chose this destination (ADR-0038 K13): while it is not 0 the destination cannot be deleted. */
+        /** Applications that are not deleted and chose this destination (ADR-0038 K14): while it is not 0 the destination cannot be deleted. */
         applications: BytesSchema,
       })
       .strict(),
@@ -207,7 +207,7 @@ export const SiteBackupPolicyDtoSchema = z
 export type SiteBackupPolicyDto = z.infer<typeof SiteBackupPolicyDtoSchema>;
 
 /**
- * The destinations a server administrator chose for one application (ADR-0038 K13). One or two distinct ids, the first
+ * The destinations a server administrator chose for one application (ADR-0038 K14). One or two distinct ids, the first
  * one is priority 1; `null` means no choice of its own: the application uses the destinations of the default policy.
  * Ids only, so a name, a path or a bucket never travels with it.
  */

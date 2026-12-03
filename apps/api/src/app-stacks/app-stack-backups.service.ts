@@ -86,7 +86,7 @@ export class AppStackBackupsService {
     return this.#enqueue(ctx, stack, requester, backupId, { backupId });
   }
 
-  /** The destinations are the application's own (ADR-0038 K13): the customer is told only that there is none, never which. */
+  /** The destinations are the application's own (ADR-0038 K14): the customer is told only that there is none, never which. */
   async #unavailableReason(stackId: string, presentVolumes: number): Promise<AppStackBackupUnavailableReason | null> {
     if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return "not_available";
     if (presentVolumes === 0) return "no_data";

@@ -55,7 +55,7 @@ type Tx = Parameters<Parameters<DatabaseClient["db"]["transaction"]>[0]>[0];
 interface Usage {
   copies: number;
   policies: BackupPolicyScope[];
-  /** Applications that are not deleted and chose the destination (ADR-0038 K13). */
+  /** Applications that are not deleted and chose the destination (ADR-0038 K14). */
   applications: number;
 }
 
@@ -144,7 +144,7 @@ async function usageByTarget(db: HostingPanelDatabase | Tx, targetId?: string): 
     GROUP BY target_id`);
   const policies = await db.execute(sql`SELECT DISTINCT pt.target_id AS "targetId", p.scope AS scope
     FROM backup_policy_targets pt JOIN backup_policies p ON p.id = pt.policy_id${only("pt.target_id")}`);
-  // The choice of an application that is deleted does not count: the delete of a destination removes it (ADR-0038 K13).
+  // The choice of an application that is deleted does not count: the delete of a destination removes it (ADR-0038 K14).
   const chosen = await db.execute(sql`SELECT ast.target_id AS "targetId", COUNT(*)::int AS n
     FROM app_stack_backup_targets ast JOIN app_stacks s ON s.id = ast.stack_id
     WHERE s.deleted_at IS NULL${targetId === undefined ? sql`` : sql` AND ast.target_id = ${targetId}`}

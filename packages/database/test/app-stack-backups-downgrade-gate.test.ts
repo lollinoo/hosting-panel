@@ -160,7 +160,7 @@ describe("hp-update downgrade gate app-backup-schedule", () => {
   });
 });
 
-// ADR-0038 K13: the feature of the destinations chosen for one application (migration 0040).
+// ADR-0038 K14: the feature of the destinations chosen for one application (migration 0040).
 describe("hp-update downgrade gate app-backup-targets", () => {
   const targets = () => ask(TARGETS_SQL);
   const stack = (id: string) =>

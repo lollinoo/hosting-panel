@@ -101,7 +101,7 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0040_app_stack_backup_targets.sql' <<<"${applied}"; then
-    # the backup destinations chosen for an application that is not deleted (ADR-0038 K13): an older release does not
+    # the backup destinations chosen for an application that is not deleted (ADR-0038 K14): an older release does not
     # read the table and would save that application to the default destinations, the ones the administrator left out
     # on purpose, with nothing to say so. The choice of a deleted application is not counted: nothing reads it
     out="$(_hp_features_psql "${pw}" "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)")" || return 1

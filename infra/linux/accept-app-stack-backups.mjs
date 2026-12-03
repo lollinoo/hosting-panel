@@ -779,7 +779,7 @@ async function main() {
   let archiveBytes = null;
 
   /**
-   * The destinations of an application (ADR-0038 K13): its stored choice of one or two, or, with no choice at all, the
+   * The destinations of an application (ADR-0038 K14): its stored choice of one or two, or, with no choice at all, the
    * default one. The panel decides that and names one destination in each job it asks for; this script cannot see the
    * decision (the database and API tests cover it), only what the executor does with it. The one rule it needs:
    */

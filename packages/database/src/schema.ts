@@ -1490,7 +1490,7 @@ export const appStackBackupSchedules = pgTable(
   (t) => [stackOrg("fk_app_stack_backup_schedules_stack_org", t)],
 );
 
-// The destinations an administrator chose for one application (0040, ADR-0038 K13): one or two rows, priority 1 first. No
+// The destinations an administrator chose for one application (0040, ADR-0038 K14): one or two rows, priority 1 first. No
 // row = the application uses the default policy's. A chosen destination is archived or switched off, never deleted.
 export const appStackBackupTargets = pgTable(
   "app_stack_backup_targets",

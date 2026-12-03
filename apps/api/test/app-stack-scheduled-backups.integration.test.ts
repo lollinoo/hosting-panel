@@ -502,7 +502,7 @@ describe("application backups every night (ADR-0038 K12)", () => {
       }
     });
 
-    describe("the destinations chosen for an application (ADR-0038 K13)", () => {
+    describe("the destinations chosen for an application (ADR-0038 K14)", () => {
       let counter = 0;
       /** A second destination, made for the test that asks: a server holds one local destination only. */
       async function remote(): Promise<string> {

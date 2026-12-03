@@ -128,7 +128,7 @@ export const RESERVED_IDEMPOTENCY_KEY_PREFIXES: readonly string[] = [
  * and none names an object. `no_space`: the destination would refuse the copy, so the application was not stopped.
  * `queue_failed`: queuing its backup failed for a reason the phase does not know; the phase goes on with the next one.
  * `no_destination`: the administrator chose destinations for this application and none of them can be used now (switched
- * off, archived, its settings gone): it is not saved anywhere else (ADR-0038 K13), and the administrator is told.
+ * off, archived, its settings gone): it is not saved anywhere else (ADR-0038 K14), and the administrator is told.
  */
 export const APP_STACK_BACKUP_SKIP_REASONS = [
   "operation_in_progress",

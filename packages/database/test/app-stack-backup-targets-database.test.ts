@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveMigrationsDirectory } from "../src/index.js";
 
-// The destinations chosen for one application (ADR-0038 K13, migration 0040, issue #62). Additive: a table nobody of the
+// The destinations chosen for one application (ADR-0038 K14, migration 0040, issue #62). Additive: a table nobody of the
 // previous release names, and a wider check on the skip of a night. The previous release keeps running on the new schema.
 const dir = resolveMigrationsDirectory();
 const M0040 = "0040_app_stack_backup_targets.sql";

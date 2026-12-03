@@ -122,7 +122,7 @@ describe("panel_features_in_use", () => {
       "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null)" +
         " or exists (select 1 from public.app_stack_backups where kind = 'scheduled')",
     );
-    // ADR-0038 K13: the destinations chosen for an application that is not deleted.
+    // ADR-0038 K14: the destinations chosen for an application that is not deleted.
     expect(calls).toContain(
       "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)",
     );

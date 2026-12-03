@@ -1,4 +1,4 @@
--- The backup destinations a server administrator chose for one application (ADR-0038 K13, issue #62). Additive: one new
+-- The backup destinations a server administrator chose for one application (ADR-0038 K14, issue #62). Additive: one new
 -- table and a wider check on the skip of a night, so the previous release keeps running after an automatic rollback: it
 -- never names the table and never writes the new skip. What it cannot do is honour a choice (it saves every application
 -- to the destinations of the default policy), and it cannot delete a destination an application chose: the foreign key

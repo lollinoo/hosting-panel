@@ -100,7 +100,7 @@ export class AppStackNightlyBackupsService {
     // would be of no use to an application that cannot be saved now.
     const held = await this.#held(due, runDay);
     if (held !== null) return held;
-    // Each application is saved where its own destinations say (ADR-0038 K13), so they are read one application at a time.
+    // Each application is saved where its own destinations say (ADR-0038 K14), so they are read one application at a time.
     const targets = await resolveAppStackBackupTargets(this.dbClient.db, due.stackId);
     if (targets.length === 0) return this.#noDestination(due, runDay);
     // A destination that would refuse the copy for lack of room is found out before the application is stopped for it.

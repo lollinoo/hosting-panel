@@ -848,7 +848,7 @@ export async function updateAppStackDeploymentTransactional(
       })
       .where(eq(appStackVolumes.stackId, stack.id));
     await db.delete(appStackComponents).where(eq(appStackComponents.stackId, stack.id));
-    // The backup destinations an administrator chose for it (ADR-0038 K13) go in this transaction: the row stays (deleted_at),
+    // The backup destinations an administrator chose for it (ADR-0038 K14) go in this transaction: the row stays (deleted_at),
     // so the cascade of the foreign key never fires, and the choice would keep the destination from ever being deleted.
     await db.delete(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stack.id));
   }

@@ -8,7 +8,7 @@ import {
   findPlaintextSecretKeys,
 } from "../src/index.js";
 
-// The destinations a server administrator chose for one application (ADR-0038 K13, issue #62): ids and nothing else.
+// The destinations a server administrator chose for one application (ADR-0038 K14, issue #62): ids and nothing else.
 const ONE = `bkt_${"1".repeat(32)}`;
 const TWO = `bkt_${"2".repeat(32)}`;
 const THREE = `bkt_${"3".repeat(32)}`;

@@ -15,7 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APP_TEST_MASTER_KEY, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
-// ADR-0038 K13 through HTTP: the server administrator chooses the destinations of one application, and only the server
+// ADR-0038 K14 through HTTP: the server administrator chooses the destinations of one application, and only the server
 // administrator. The choice is ids and nothing else; the customer's own page does not change.
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -24,7 +24,7 @@ const ACTION = "app_stack.backup_targets.update";
 const route = (stackId: string): string => `/v1/admin/app-stacks/${stackId}/backup-targets`;
 const MISSING = `bkt_${"e".repeat(32)}`;
 
-describe("the backup destinations of one application (ADR-0038 K13)", () => {
+describe("the backup destinations of one application (ADR-0038 K14)", () => {
   let h: AppStackHarness;
   let counter = 0;
 
@@ -246,7 +246,7 @@ describe("the backup destinations of one application (ADR-0038 K13)", () => {
 });
 
 // The targets page and its Delete exist only where backups do (the linux-systemd backend).
-describe("the destinations an application chose count as in use on the backup destinations page (ADR-0038 K13)", () => {
+describe("the destinations an application chose count as in use on the backup destinations page (ADR-0038 K14)", () => {
   let h: AppStackHarness;
   let counter = 0;
 

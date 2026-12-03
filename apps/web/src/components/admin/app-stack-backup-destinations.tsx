@@ -18,7 +18,7 @@ function unusable(target: AdminBackupTargetDto | undefined): boolean {
 }
 
 /**
- * The destinations of one application (ADR-0038 K13): the default ones, or one or two of the server's own. Only the
+ * The destinations of one application (ADR-0038 K14): the default ones, or one or two of the server's own. Only the
  * ids travel; a choice that holds a destination archived or switched off since is kept and says so, never replaced.
  */
 export function AppStackBackupDestinations(p: {

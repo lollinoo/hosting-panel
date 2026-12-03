@@ -5885,7 +5885,7 @@ paths:
       description: >-
         `targetIds` are the destinations the administrator chose, in priority order (the first is priority 1), exactly
         as stored: a destination archived or switched off since is still listed, and the application then has no
-        backup until the choice is changed (`ADR-0038` K13). `null` means no choice of its own: the application is saved
+        backup until the choice is changed (`ADR-0038` K14). `null` means no choice of its own: the application is saved
         to the destinations of the default policy, as every application was before. Ids only; the names come from
         `GET /v1/admin/backup-targets`. The customer's own page does not carry the choice. A deleted application is
         404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
@@ -13255,7 +13255,7 @@ components:
             applications:
               type: integer
               minimum: 0
-              description: Applications that are not deleted and chose this destination (ADR-0038 K13). While it is not 0 the destination cannot be deleted (409 `BACKUP_TARGET_IN_USE`); archiving it keeps the choice and leaves those applications without backups until an administrator chooses again.
+              description: Applications that are not deleted and chose this destination (ADR-0038 K14). While it is not 0 the destination cannot be deleted (409 `BACKUP_TARGET_IN_USE`); archiving it keeps the choice and leaves those applications without backups until an administrator chooses again.
         createdAt:
           type: string
           format: date-time

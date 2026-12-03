@@ -293,7 +293,7 @@ describe("update.sh downgrade gate (features in use)", () => {
     expect(readFileSync(f.log, "utf8")).toBe("");
   });
 
-  it("refuses a downgrade while an application has backup destinations of its own (exit 8), and says how to lift it (ADR-0038 K13)", () => {
+  it("refuses a downgrade while an application has backup destinations of its own (exit 8), and says how to lift it (ADR-0038 K14)", () => {
     const known = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule";
     const f = gated("echo app-backup-targets", `${known} app-backup-targets`);
     // the target knows everything but the choice of the destinations of one application

@@ -39,7 +39,7 @@ import {
   type NewAppStackRevision,
 } from "../src/index.js";
 
-// The destinations an administrator chose for one application (ADR-0038 K13, issue #62): the table, the resolver that
+// The destinations an administrator chose for one application (ADR-0038 K14, issue #62): the table, the resolver that
 // reads it, and what archiving, deleting and moving a destination does to a choice.
 const ORG = "org_bt62";
 const ALLOC = "alloc_bt62";
