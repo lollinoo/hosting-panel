@@ -315,6 +315,37 @@ describe("SimulatedAppStacks test hooks", () => {
     expect(await sim.pullAppStackImage({ plan, image: web.image })).toEqual({ image: web.image, pulled: true });
   });
 
+  const POLICY_FAULTS = [
+    ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
+    ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
+    ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
+  ] as const;
+
+  it.each(POLICY_FAULTS)("%s refuses one create with its own reason, as a policy denial, before it changes anything (#325)", async (fault, reason) => {
+    const sim = simulator();
+    await sim.pullAppStackImage({ plan, image: web.image });
+    await sim.prepareAppStack({ plan });
+    const before = sim.appStacks.getAppStackSnapshot(ID);
+    sim.appStacks.failNextAppStackStep("create", fault);
+    const err = await failure(sim.createAppStackComponents({ plan }));
+    expect(err).toBeInstanceOf(AppStackExecutorError);
+    expect(err).toMatchObject({ reason, code: "HOST_POLICY_DENIED", beforeChange: true });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toEqual(before);
+    expect(sim.appStacks.getAppStackSnapshot(ID)?.containers).toEqual({});
+    expect((await sim.createAppStackComponents({ plan })).components.map((c) => c.outcome)).toEqual(["created", "created"]);
+  });
+
+  it.each(POLICY_FAULTS)("%s refuses one remove with its own reason and leaves the application as it was (#325)", async (fault, reason) => {
+    const sim = simulator();
+    await deploy(sim);
+    const before = sim.appStacks.getAppStackSnapshot(ID);
+    sim.appStacks.failNextAppStackStep("remove", fault);
+    expect(await failure(sim.removeAppStack({ ...ref, removeVolumes: true }))).toMatchObject({ reason, code: "HOST_POLICY_DENIED" });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toEqual(before);
+    expect(Object.keys(sim.appStacks.getAppStackSnapshot(ID)?.containers ?? {})).toEqual(["web", "worker"]);
+    expect((await sim.removeAppStack({ ...ref, removeVolumes: true })).removedComponents.sort()).toEqual(["web", "worker"]);
+  });
+
   it("engine_unavailable refuses one step before doing anything", async () => {
     const sim = simulator();
     sim.appStacks.failNextAppStackStep("prepare", "engine_unavailable");

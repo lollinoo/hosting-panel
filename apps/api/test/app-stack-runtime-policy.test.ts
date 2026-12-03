@@ -147,6 +147,14 @@ function domain(hostname: string, componentKey: string, internalPort: number, pa
 const BANNED = /container|image|volume|service|network|template/i;
 
 describe("fixed texts, problems and codes", () => {
+  it("tells a customer a refusal for a busy application is for later, in words, not an outage (#324)", () => {
+    const { code, text } = APP_STACK_FAILURE.STACK_BUSY;
+    expect(code).toBe("RESOURCE_LOCKED");
+    expect(text).toMatch(/wait/i);
+    expect(text).toMatch(/try again/i);
+    expect(text).not.toMatch(/unavailable|administrator/i);
+  });
+
   it("never names the machinery in a customer text", () => {
     expect(Object.keys(APP_STACK_STEP_DONE_TEXT)).toEqual([...APP_STACK_STEP_KEYS]);
     const texts = [
@@ -183,6 +191,10 @@ describe("fixed texts, problems and codes", () => {
     ["a control-plane reason", new ControlPlaneError("VALIDATION_ERROR", "x", { details: [{ field: "s", message: "x", reason: "STACK_SECRET_MISSING" }] }), "STACK_SECRET_MISSING"],
     ["an image folder no volume covers wins over the code that would read as not allowed", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "image", message: "The image of component web declares the folder /data and no volume of the component is mounted at exactly that folder", reason: "STACK_IMAGE_VOLUME_UNCOVERED" }]), "STACK_IMAGE_VOLUME_UNCOVERED"],
     ["a reason that wins over the code", new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ field: "v", message: "x", reason: "STACK_VOLUME_IN_USE" }]), "STACK_VOLUME_IN_USE"],
+    ["a task that runs is a problem of its own, not an outage", new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ field: "stack", message: "x", reason: "STACK_BUSY" }]), "STACK_BUSY"],
+    // The simulator of the executor has no wire: its refusal carries the reason on the error itself (#324).
+    ["a refusal that carries its reason and no details", Object.assign(new Error("busy"), { code: "RESOURCE_LOCKED", reason: "STACK_BUSY" }), "STACK_BUSY"],
+    ["a reason of the error that is not a problem falls back to the code", Object.assign(new Error("x"), { code: "HOST_POLICY_DENIED", reason: "TLS_VERSION_MISSING" }), "STACK_IMAGE_NOT_ALLOWED"],
     ["an unknown reason falls back to the code", new ExecutorIpcClientError("x", "HOST_POLICY_DENIED", 403, false, [{ field: "t", message: "x", reason: "TLS_VERSION_MISSING" }]), "STACK_IMAGE_NOT_ALLOWED"],
     ["VALIDATION_ERROR", new ControlPlaneError("VALIDATION_ERROR", "x"), "STACK_TEMPLATE_INVALID"],
     ["NOT_SUPPORTED", new ControlPlaneError("NOT_SUPPORTED", "x"), "STACK_UNSUPPORTED_FEATURE"],

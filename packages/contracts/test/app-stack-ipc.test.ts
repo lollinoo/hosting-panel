@@ -394,10 +394,14 @@ describe("application stack IPC wire", () => {
     // An image that declares a folder no mount covers (#98) is refused as a permanent policy denial, never as an outage.
     expect(APP_STACK_EXECUTOR_REASON_CODES.STACK_IMAGE_VOLUME_UNCOVERED).toBe("HOST_POLICY_DENIED");
     expect(APP_STACK_EXECUTOR_REASONS.filter((r) => (APP_STACK_REASONS as readonly string[]).includes(r))).toEqual([
+      "STACK_PLAN_HASH_MISMATCH",
       "STACK_IMAGE_NOT_ALLOWED",
+      "STACK_IMAGE_DIGEST_MISMATCH",
       "STACK_IMAGE_VOLUME_UNCOVERED",
       "STACK_SECRET_MISSING",
+      "STACK_NAMESPACE_CONFLICT",
       "STACK_VOLUME_IN_USE",
+      "STACK_BUSY",
       "STACK_UNSUPPORTED_FEATURE",
     ]);
     expect(AppStackExecutorReasonSchema.safeParse("TLS_FOO").success).toBe(false);

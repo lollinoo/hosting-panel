@@ -159,6 +159,24 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    - `STACK_IMAGE_NOT_ALLOWED`, `STACK_TEMPLATE_INVALID`: the template is at fault; the administrator publishes a fixed
      version and the customer upgrades;
    - `STACK_IMAGE_VOLUME_UNCOVERED`: the template is at fault, see the paragraph below;
+   - `STACK_BUSY`: the executor refused the action because a task, a backup, a restore or another change of the
+     application was running (the operation ends with `RESOURCE_LOCKED`, and the status stays as it was). A stop refused
+     for this reason after the web addresses were withdrawn publishes them again at once, so the application keeps
+     answering and is not marked `degraded` (issue #324); only when that publishing fails too is it `degraded`, as for
+     any failed stop. A delete refused for this reason ends `delete_failed`. Wait for the other work to finish, then
+     repeat the action;
+   - `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_PLAN_HASH_MISMATCH` (issue #325): the executor
+     refused the action as a policy denial (the operation ends with `HOST_POLICY_DENIED`, as it did before) and the
+     customer is told to contact the server administrator; before this change all three read as «the software is not
+     allowed». Nothing the customer does fixes them, and repeating the action does not either. The administrator reads
+     what the executor refused in its journal (`sudo journalctl -u hp-docker-executor --since "1 hour ago"`): for
+     `STACK_NAMESPACE_CONFLICT`, an object on the server (a container, a network or a volume) uses the name or the
+     `io.hostingpanel.stack_id` label of the application, or a private network is still used by another container
+     (procedure 2 step 3 lists what carries the label; remove or rename what is not the application's); for
+     `STACK_IMAGE_DIGEST_MISMATCH`, the software the server holds under the pinned reference is not the one the
+     template pins (pull it again, or republish the template with the right fingerprint); for
+     `STACK_PLAN_HASH_MISMATCH`, the plan that reached the executor does not match its own hash, which is a fault of the
+     panel or of the connection between the two, not of the application: report it with the operation id.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 

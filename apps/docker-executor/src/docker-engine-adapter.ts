@@ -2407,6 +2407,19 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
     const created = JSON.parse(createRes.body.toString("utf8")) as { Id: string };
 
+    // From here the service's container is the panel's own one of this revision, whatever the next steps do:
+    // a failed join, start or route must not leave the drift check comparing it with the previous revision.
+    this.expectedMetadata.set(spec.serviceInstanceId, {
+      serviceInstanceId: spec.serviceInstanceId,
+      siteId: spec.siteId,
+      organizationId: spec.organizationId,
+      image: spec.image,
+      containerName: spec.containerName,
+      specHash: spec.specHash ?? "",
+      revisionNumber: spec.revisionNumber ?? 1,
+      expectedEnv: createPayload.Env,
+    });
+
     if (httpExposed) {
       const edgeNetworkName = getSiteEdgeNetworkName(spec.siteId);
       await this.ensureNetwork(edgeNetworkName, {
@@ -2459,17 +2472,6 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
         ).catch(() => undefined);
       }
     }
-
-    this.expectedMetadata.set(spec.serviceInstanceId, {
-      serviceInstanceId: spec.serviceInstanceId,
-      siteId: spec.siteId,
-      organizationId: spec.organizationId,
-      image: spec.image,
-      containerName: spec.containerName,
-      specHash: spec.specHash ?? "",
-      revisionNumber: spec.revisionNumber ?? 1,
-      expectedEnv: createPayload.Env,
-    });
 
     return {
       operationId: `exec_op_${randomUUID()}`,

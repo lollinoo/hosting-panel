@@ -15,6 +15,7 @@ import {
 import type { AppStackSimFault, AppStackSimStep, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
+import { APP_STACK_FAILURE } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
@@ -393,6 +394,27 @@ describe("application stacks deploy end to end on the simulator (Q1: A14, A15, B
       if (["pull", "prepare", "create"].includes(failedStep)) expect(row.appliedRevisionId).toBeNull();
       expect(row.desiredRevisionId).not.toBeNull();
       expect(row.deletedAt).toBeNull();
+    });
+
+    // The engine's three policy refusals that are not about the list of software (#325): each is its own problem, told to
+    // the customer as a matter for the server administrator, and none is read as "the software is not allowed".
+    const POLICY_FAULTS: readonly (readonly [AppStackSimFault, "STACK_NAMESPACE_CONFLICT" | "STACK_IMAGE_DIGEST_MISMATCH" | "STACK_PLAN_HASH_MISMATCH"])[] = [
+      ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
+      ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
+      ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
+    ];
+
+    it.each(POLICY_FAULTS)("a %s refused at create is the problem %s, with its own sentence and nothing created (#325)", async (fault, problem) => {
+      const stackId = await create(storage, false);
+      sim.appStacks.failNextAppStackStep("create", fault);
+      expect((await deploy(stackId)).status).toBe(202);
+      await drain(stackId);
+
+      await expectFailedRows(stackId, "create", problem, "HOST_POLICY_DENIED", APP_STACK_FAILURE[problem].text);
+      expect(APP_STACK_FAILURE[problem].text).toMatch(/contact the server administrator/i);
+      expect(APP_STACK_FAILURE[problem].text).not.toMatch(/not allowed|does not allow/i);
+      expect(mutationsOf(stackId).map((m) => m.split(":")[0])).not.toContain("container_create");
+      expect((await stackRow(stackId)).appliedRevisionId).toBeNull();
     });
 
     it("a pull that fails leaves the volume rows reserved, not present, and the engine without a volume or a network", async () => {

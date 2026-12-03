@@ -73,7 +73,24 @@ import {
 export type AppStackSimStep =
   | "pull" | "prepare" | "create" | "start" | "restart" | "stop" | "routes" | "unpublish" | "remove" | "remove_components" | "links"
   | "status" | "logs" | "resolve";
-export type AppStackSimFault = "engine_unavailable" | "pull_failed" | "ambiguous_before" | "ambiguous_after";
+/**
+ * What the next call of a step meets. The last three are the engine's refusals as a policy denial (#325): the call is
+ * refused before it changes anything, with the reason of the same name.
+ */
+export type AppStackSimFault =
+  | "engine_unavailable"
+  | "pull_failed"
+  | "ambiguous_before"
+  | "ambiguous_after"
+  | "namespace_conflict"
+  | "image_digest_mismatch"
+  | "plan_hash_mismatch";
+
+const POLICY_FAULTS = {
+  namespace_conflict: ["STACK_NAMESPACE_CONFLICT", "An object on this server uses the name or label of this application stack"],
+  image_digest_mismatch: ["STACK_IMAGE_DIGEST_MISMATCH", "The downloaded software does not match its pinned fingerprint"],
+  plan_hash_mismatch: ["STACK_PLAN_HASH_MISMATCH", "The application plan does not match its hash"],
+} as const;
 
 export interface SimulatedAppStacksOptions {
   readonly secretsRootDir: string | null;
@@ -85,6 +102,8 @@ export interface SimulatedAppStacksOptions {
   readonly onComponentGone?: (stackId: string, componentKey: string) => void;
   /** The simulated runner's holdAppStackLane (ADR-0038 K4); absent, no backup job ever holds a lane. */
   readonly holdBackupLane?: (stackId: string) => (() => void) | null;
+  /** Does a task of this application run? (ADR-0042) Absent, none ever does. */
+  readonly taskRunning?: (stackId: string) => boolean;
 }
 
 type SimState = "created" | "running" | "exited" | "dead";
@@ -138,6 +157,8 @@ function stopOrder(order: readonly string[] | undefined): typeof byStartDesc {
 const notReady = (message: string) => new AppStackExecutorError("STACK_COMPONENT_NOT_READY", message);
 /** The steps the real engine refuses while a backup job holds the application's lane. */
 const OUTSIDE_BACKUPS: ReadonlySet<AppStackSimStep> = new Set(["create", "start", "restart", "remove", "remove_components"]);
+/** The steps the real engine refuses while a task of the application runs (ADR-0042): every change of its containers. */
+const WITHOUT_TASK: ReadonlySet<AppStackSimStep> = new Set(["create", "start", "restart", "stop", "remove", "remove_components"]);
 
 /** In-memory stack engine: the production plan check, names, labels and container builder over a simulated Engine. */
 export class SimulatedAppStacks implements StackExecutorPort {
@@ -167,6 +188,11 @@ export class SimulatedAppStacks implements StackExecutorPort {
   public constructor(private readonly options: SimulatedAppStacksOptions) {
     this.secretsRoot = options.secretsRootDir ?? VIRTUAL_SECRETS_ROOT;
     this.now = options.now ?? (() => new Date());
+  }
+
+  /** A call of this executor is changing the application (the simulated tasks ask before they start a run). */
+  public isChanging(stackId: string): boolean {
+    return this.busy.has(stackId);
   }
 
   public failNextAppStackStep(step: AppStackSimStep, fault: AppStackSimFault): void {
@@ -604,6 +630,14 @@ export class SimulatedAppStacks implements StackExecutorPort {
       throw new ExecutorCodedError("Simulated Docker Engine is currently unreachable", "DOCKER_ENGINE_UNAVAILABLE");
     }
     if (fault === "ambiguous_before") throw ambiguous();
+    if (fault === "namespace_conflict" || fault === "image_digest_mismatch" || fault === "plan_hash_mismatch") {
+      const [reason, message] = POLICY_FAULTS[fault];
+      throw new AppStackExecutorError(reason, message);
+    }
+    // Like the engine: the task is asked before the change lock, and the executor does not trust the API's lock.
+    if (WITHOUT_TASK.has(step) && this.options.taskRunning?.(call.stackId) === true) {
+      throw new AppStackExecutorError("STACK_BUSY", "A task of this application stack is running");
+    }
     if (mutating && this.busy.has(call.stackId)) {
       throw new AppStackExecutorError("STACK_BUSY", "Another change of this application stack is running");
     }

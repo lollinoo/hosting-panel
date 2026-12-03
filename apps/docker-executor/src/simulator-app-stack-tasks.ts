@@ -46,6 +46,8 @@ export interface SimulatedAppStackTasksOptions {
     readonly componentKey: string;
   }) => Promise<{ readonly running: boolean; readonly secretValues: readonly string[] | null } | null>;
   readonly assertEngineAvailable: () => void;
+  /** Is the application's engine changing its containers? (ADR-0042) Absent, it never is. */
+  readonly engineBusy?: (stackId: string) => boolean;
   readonly now?: () => Date;
 }
 
@@ -101,6 +103,11 @@ export class SimulatedAppStackTasks implements StackTaskExecutorPort {
     this.busy.clear();
   }
 
+  /** A task of the application runs here (the simulated engine asks before it changes the application's containers). */
+  public isRunning(stackId: string): boolean {
+    return this.busy.has(stackId);
+  }
+
   /** Ends a run that `ambiguous_running` left going. */
   public settleAppStackTaskRun(runId: string): void {
     const run = this.runs.get(runId);
@@ -131,6 +138,9 @@ export class SimulatedAppStackTasks implements StackTaskExecutorPort {
       return seen.state;
     }
     if (this.busy.has(req.stackId)) throw new AppStackExecutorError("STACK_BUSY", "A task of this application is already running");
+    if (this.options.engineBusy?.(req.stackId) === true) {
+      throw new AppStackExecutorError("STACK_BUSY", "The application is being changed");
+    }
     const component = await this.options.findComponent(req);
     if (component === null || !component.running) {
       throw new AppStackExecutorError("STACK_COMPONENT_NOT_READY", "The component of this task is not running");

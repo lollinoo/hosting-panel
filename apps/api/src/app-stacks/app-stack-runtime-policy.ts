@@ -81,6 +81,10 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_UNSUPPORTED_FEATURE",
   "STACK_HEALTH_TIMEOUT",
   "STACK_VOLUME_IN_USE",
+  "STACK_BUSY",
+  "STACK_NAMESPACE_CONFLICT",
+  "STACK_IMAGE_DIGEST_MISMATCH",
+  "STACK_PLAN_HASH_MISMATCH",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -110,6 +114,26 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
       text: "The application did not become ready in time. Check its logs and try again.",
     },
     STACK_VOLUME_IN_USE: { code: "RESOURCE_LOCKED", text: "The application's data is still in use. Try again in a few minutes." },
+    // The executor refuses a change while a task of the application runs, or a backup, a restore or another change:
+    // the customer is told what to wait for, not that the server failed (#324).
+    STACK_BUSY: {
+      code: "RESOURCE_LOCKED",
+      text: "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again.",
+    },
+    // The executor's three policy refusals that are not about the software's list (#325). Each one is a fault of this
+    // server that only its administrator can look into: never "not allowed", never "try again".
+    STACK_NAMESPACE_CONFLICT: {
+      code: "HOST_POLICY_DENIED",
+      text: "Something else on this server is using a name this application needs, so this action was not done. Contact the server administrator.",
+    },
+    STACK_IMAGE_DIGEST_MISMATCH: {
+      code: "HOST_POLICY_DENIED",
+      text: "The software downloaded for this application is not the one that was approved, so this action was not done. Contact the server administrator.",
+    },
+    STACK_PLAN_HASH_MISMATCH: {
+      code: "HOST_POLICY_DENIED",
+      text: "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
+    },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",
@@ -129,10 +153,15 @@ const PROBLEM_BY_CODE: Readonly<Partial<Record<string, AppStackRuntimeProblem>>>
 const isRuntimeProblem = (value: unknown): value is AppStackRuntimeProblem =>
   (APP_STACK_RUNTIME_PROBLEMS as readonly unknown[]).includes(value);
 
-/** details[0].reason when it is a runtime problem, else by code. Never reads err.message (executor text never travels on). */
+/**
+ * details[0].reason when it is a runtime problem, else by code. Never reads err.message (executor text never travels on).
+ * The simulated engine has no wire between it and the panel, so its refusal carries the reason on the error itself
+ * (`reason`, which the real client's error also has, as details[0].reason): read after the details.
+ */
 export function appStackProblemOf(err: unknown): AppStackRuntimeProblem {
-  const e = err as { code?: unknown; details?: unknown } | null | undefined;
-  const reason: unknown = Array.isArray(e?.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
+  const e = err as { code?: unknown; details?: unknown; reason?: unknown } | null | undefined;
+  const wired: unknown = Array.isArray(e?.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
+  const reason: unknown = wired ?? e?.reason;
   if (isRuntimeProblem(reason)) return reason;
   return (typeof e?.code === "string" ? PROBLEM_BY_CODE[e.code] : undefined) ?? "DOCKER_ENGINE_UNAVAILABLE";
 }
