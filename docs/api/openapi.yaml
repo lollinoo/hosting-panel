@@ -2652,7 +2652,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -3483,7 +3486,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -10788,8 +10794,11 @@ components:
       name: Idempotency-Key
       required: true
       description: >-
-        1 to 255 printable ASCII characters. A key that starts with `app-backup:` is kept for the server's own nightly
-        backups of applications and gets 400 `VALIDATION_ERROR` on any route
+        1 to 255 printable ASCII characters. A key that starts with `app-backup:`, `app-prune:`, `panel-backup:` or
+        `resume:` is kept for the server's own requests (the nightly backups and clean-up of applications, the nightly
+        copy of the panel and the start that follows a backup or a restore) and gets 400 `VALIDATION_ERROR`
+        (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`) on any route; a key that only contains one of them later is
+        accepted
       schema:
         type: string
     IdempotencyKeyRuntimeHeader:
@@ -10798,7 +10807,10 @@ components:
       required: false
       description: >-
         Required when runtime execution is enabled (`runtimeBackend != 'disabled'`). A key that starts with
-        `app-backup:` is kept for the server's own nightly backups of applications and gets 400 `VALIDATION_ERROR`
+        `app-backup:`, `app-prune:`, `panel-backup:` or `resume:` is kept for the server's own requests (the nightly
+        backups and clean-up of applications, the nightly copy of the panel and the start that follows a backup or a
+        restore) and gets 400 `VALIDATION_ERROR` (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`); a key that only
+        contains one of them later is accepted
       schema:
         type: string
     CursorQuery:

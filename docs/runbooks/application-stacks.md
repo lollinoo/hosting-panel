@@ -990,8 +990,13 @@ approval.
       backup or restore of an application is waiting or running on the server. The backup is of kind «Notturno»
       (`scheduled`), has no user, so the customer's hourly limit does not count it, and its key is
       `app-backup:<stackId>:<day>`, so a day never queues one application twice. No request of a user can take a key that
-      starts with `app-backup:` (400 `VALIDATION_ERROR` on `Idempotency-Key`), so a customer cannot use up a night's key
-      in advance. An application whose switch was turned on today is first saved the next night.
+      starts with one of the reserved prefixes the server builds its own keys from (`app-backup:`, `app-prune:`,
+      `panel-backup:`, `resume:`: 400 `VALIDATION_ERROR` on `Idempotency-Key`, reason `INVALID_IDEMPOTENCY_KEY`), so a
+      customer cannot use up a night's key in advance. If one of those keys was nevertheless taken before the rule
+      existed, only that piece of work is skipped (the panel copy or an application's clean-up of that night, with one
+      warn line `panel_backup_not_queued` or `app_stack_prune_not_queued`; the start after a backup or a restore,
+      `app_stack_resume_not_queued`: the backup or restore still ends, the application stays stopped and its owner
+      starts it). An application whose switch was turned on today is first saved the next night.
     - **What is skipped.** The application is not stopped, and the section says the night and the reason of the last
       skip: a customer operation in progress; a status other than running or stopped (degraded, failed, unknown, or
       still being created or deleted); no data volume; or no room: before it queues an application the panel asks each
