@@ -112,6 +112,9 @@ export const en: Messages = {
       domainConflict: "This web address is already used. Check for typos or choose another address.",
       domainHeld: "This web address is still being withdrawn from a site. Try again in a few minutes, or choose another address.",
       fieldInvalid: "Check this field and try again.",
+      adminUserHint: "{min} to {max} characters: letters without accents, digits and . _ @ - ; no spaces.",
+      nameInvalid: "The name cannot be empty or longer than {max} characters.",
+      titleInvalid: "The title cannot be empty or longer than {max} characters.",
       alsoWww: "Also use www.{domain}",
       usage: "{used} of {max} WordPress applications",
       limitReached:
