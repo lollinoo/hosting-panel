@@ -4,6 +4,7 @@ import {
   BUILT_IN_WORDPRESS_SOURCE,
   BUILT_IN_WORDPRESS_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_VERSION_ID,
+  SUPPORTED_PHP_VERSIONS,
   resolveWordpressImage,
 } from "@hosting-panel/contracts";
 import {
@@ -342,6 +343,66 @@ describe("site creation, PHP change and admin view with site templates", () => {
       expect(outside.body.error.code).toBe("VALIDATION_ERROR");
       expect(outside.body.error.details.map((detail: Json) => detail.field)).toEqual(["phpVersion"]);
       expect((await revisions(siteId)).length).toBe(after.revisionNumber);
+    });
+  });
+
+  // Issue #274: the site page offers the versions the change accepts, not the platform's whole list.
+  describe("PHP versions of a site answer", () => {
+    const detailOf = async (siteId: string) => {
+      const res = await call(token, "GET", `/v1/organizations/${orgId}/sites/${siteId}`);
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data as Json;
+    };
+    const managedOf = async (siteId: string) => {
+      const res = await call(token, "GET", `/v1/organizations/${orgId}/managed-sites/${siteId}`);
+      expect(res.status, res.raw).toBe(200);
+      return res.body.data as Json;
+    };
+
+    it("lists the options of the template version on the site page and on the managed site answer", async () => {
+      const templateId = await newTemplate();
+      const custom = await createAndRun({ templateId });
+      for (const answer of [await detailOf(custom), await managedOf(custom)]) {
+        expect(answer.phpVersions).toEqual(["8.4", "8.5"]);
+        expect(answer.phpVersion).toBe("8.4");
+      }
+      // The list the change checks against says the same: the version the page left out is refused.
+      expect((await changePhp(custom, "8.3")).status).toBe(400);
+      expect((await changePhp(custom, "8.5")).status).toBe(202);
+    });
+
+    it("lists the supported versions for a built-in site and for a legacy site without a template version", async () => {
+      const builtIn = await createAndRun();
+      const legacy = await createAndRun({ name: "Legacy", domain: "legacy.it" });
+      await dbClient.db.update(sites).set({ templateVersionId: null }).where(eq(sites.id, legacy));
+      for (const siteId of [builtIn, legacy]) {
+        expect((await detailOf(siteId)).phpVersions).toEqual([...SUPPORTED_PHP_VERSIONS]);
+        expect((await managedOf(siteId)).phpVersions).toEqual([...SUPPORTED_PHP_VERSIONS]);
+      }
+    });
+
+    it("reads the version the site runs, not the template's newer default", async () => {
+      const templateId = await newTemplate();
+      const siteId = await createAndRun({ templateId });
+      const narrower = customSource().replace('options: ["8.4", "8.5"]', 'options: ["8.5"]').replace('default: "8.4"', 'default: "8.5"');
+      const v2 = await call(admin, "POST", `${TEMPLATES}/${templateId}/versions`, { source: narrower, makeDefault: true });
+      expect(v2.status, v2.raw).toBe(201);
+      expect((await detailOf(siteId)).phpVersions).toEqual(["8.4", "8.5"]);
+    });
+
+    it("leaves the field out of the lists: a list does not read one template version per site", async () => {
+      await createAndRun({ templateId: await newTemplate() });
+      await createAndRun({ name: "Second", domain: "second.it" });
+      const managed = await call(token, "GET", `/v1/organizations/${orgId}/managed-sites`);
+      expect(managed.status, managed.raw).toBe(200);
+      expect(managed.body.data).toHaveLength(2);
+      for (const site of managed.body.data as Json[]) expect(Object.keys(site)).not.toContain("phpVersions");
+      const summaries = await call(token, "GET", `/v1/organizations/${orgId}/sites`);
+      expect(summaries.status, summaries.raw).toBe(200);
+      for (const site of summaries.body.data as Json[]) expect(Object.keys(site)).not.toContain("phpVersions");
+      const adminList = await call(admin, "GET", "/v1/admin/sites");
+      expect(adminList.status, adminList.raw).toBe(200);
+      for (const site of adminList.body.data.sites as Json[]) expect(Object.keys(site)).not.toContain("phpVersions");
     });
   });
 

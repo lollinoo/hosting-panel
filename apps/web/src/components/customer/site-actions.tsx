@@ -14,7 +14,7 @@ import { refusalCode } from "@/lib/csrf-stale";
 import { deleteErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
-type Sent = { ok: true; operationId: string } | { ok: false; code: string; reason?: string };
+type Sent = { ok: true; operationId: string } | { ok: false; code: string; field?: string; reason?: string };
 type Outcome = { tone: "ok" | "error"; text: string };
 
 export function SiteActions({
@@ -23,6 +23,7 @@ export function SiteActions({
   siteName,
   status,
   phpVersion,
+  phpVersions,
   csrfToken,
 }: {
   orgId: string;
@@ -30,6 +31,8 @@ export function SiteActions({
   siteName: string;
   status: SiteStatus;
   phpVersion: string;
+  // What the site's own template accepts; an API that does not send it (older) leaves the supported versions.
+  phpVersions?: readonly string[];
   csrfToken: string;
 }) {
   const m = useMessages();
@@ -52,6 +55,11 @@ export function SiteActions({
   const base = `/api/bff/orgs/${orgId}/managed-sites/${siteId}`;
   const canStart = status === "stopped";
   const canStopOrRestart = status === "ready" || status === "degraded";
+  // The current version stays in the list even when the template no longer offers it, so the select never shows a
+  // version the site does not run.
+  const versions = [...new Set([...(phpVersions ?? SUPPORTED_PHP_VERSIONS), phpVersion])].sort((a, b) =>
+    a.localeCompare(b, "en", { numeric: true }),
+  );
 
   // The key is kept after a 5xx or a lost reply, so retrying the same thing replays instead of repeating it.
   async function send(name: string, method: string, url: string, body: unknown): Promise<Sent> {
@@ -68,8 +76,8 @@ export function SiteActions({
         return { ok: true, operationId: data.data.operationId };
       }
       if (renewKeyAfter(res.status)) delete keys.current[name];
-      const reason = data?.error?.details?.[0]?.reason;
-      return { ok: false, code: refusalCode(data?.error?.code, reason), reason };
+      const first = data?.error?.details?.[0];
+      return { ok: false, code: refusalCode(data?.error?.code, first?.reason), field: first?.field, reason: first?.reason };
     } catch {
       return { ok: false, code: "" };
     }
@@ -94,7 +102,9 @@ export function SiteActions({
     setOutcome(null);
     const sent = await send(name, method, url, body);
     if (!sent.ok) {
-      setOutcome({ tone: "error", text: errorMessage(m, sent.code) });
+      // The one refusal that has its own sentence: the version is outside the site's template (issue #274).
+      const notOffered = sent.code === "VALIDATION_ERROR" && sent.field === "phpVersion" && sent.reason === "not_in_options";
+      setOutcome({ tone: "error", text: notOffered ? t.phpNotOffered : errorMessage(m, sent.code) });
       setBusy(null);
       return;
     }
@@ -150,7 +160,7 @@ export function SiteActions({
               disabled={busy !== null}
               className="flex h-9 w-28 rounded-md border border-input bg-transparent px-3 text-sm"
             >
-              {SUPPORTED_PHP_VERSIONS.map((p) => (
+              {versions.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
