@@ -48,14 +48,50 @@ describe("the rows of refused requests are bounded per actor", () => {
     ).length;
 
   it("200 refused requests of one user inside one minute add 120 rows; the next minute and another user still get theirs", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: Date.now() });
     for (let i = 0; i < 200; i += 1) await refuse("usr_elena");
     expect(await deniedRows("usr_elena")).toBe(120);
     await refuse("usr_marco");
     expect(await deniedRows("usr_marco")).toBe(1);
-    vi.setSystemTime(Date.now() + 61_000);
+    vi.advanceTimersByTime(61_000);
     await refuse("usr_elena");
     expect(await deniedRows("usr_elena")).toBe(121);
+  }, 60_000);
+
+  it("a minute opened while the clock ran ahead is over after a real minute, however long the clock was ahead (issue #317)", async () => {
+    (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: start });
+    const before = await deniedRows("usr_marco");
+    // The wall clock runs three hours ahead (the monotonic clock does not move) while the cap is reached.
+    vi.setSystemTime(start + 3 * 3_600_000);
+    for (let i = 0; i < 130; i += 1) await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 120);
+
+    // The clock is set right and two hours pass with no refusal of this user: the minute is long over.
+    vi.setSystemTime(start);
+    vi.advanceTimersByTime(2 * 3_600_000);
+    await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 121);
+    vi.useRealTimers();
+  }, 60_000);
+
+  it("with the clock set back an hour the cap still holds for the rest of its minute, and the next minute opens (issue #317)", async () => {
+    (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: Date.now() });
+    const before = await deniedRows("usr_marco");
+    for (let i = 0; i < 130; i += 1) await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 120);
+
+    // The wall clock is set back an hour: no time has passed, so the minute is still the same one.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 120);
+    // A minute of real time later the cap is open again, not an hour later.
+    vi.advanceTimersByTime(61_000);
+    await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 121);
+    vi.useRealTimers();
   }, 60_000);
 
   it("the first refusal the cap drops in a window writes one log line with the actor's id and nothing of the request", async () => {

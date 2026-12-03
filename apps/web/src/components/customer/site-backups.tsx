@@ -121,11 +121,10 @@ export function siteBackupsBusy(dto: SiteBackupsDto): boolean {
   );
 }
 
-// True only while an archive is ready and not yet expired on the given clock.
-export function isArchiveReady(archive: BackupArchiveDto | null, now: Date = new Date()): boolean {
-  if (!archive || archive.status !== "ready" || archive.readyUntil === null) return false;
-  const readyUntilMs = Date.parse(archive.readyUntil);
-  return Number.isFinite(readyUntilMs) && readyUntilMs > now.getTime();
+// True while the server lists the archive as ready. The server drops an expired archive from the list, so the
+// browser's own clock (which can be set wrong) does not decide whether the download link is shown.
+export function isArchiveReady(archive: BackupArchiveDto | null): boolean {
+  return archive?.status === "ready";
 }
 
 // Optimistically mark a restore as running in local state once the POST returns 202.
@@ -933,7 +932,7 @@ export function SiteBackups({
   }
 
   const now = new Date();
-  const hasReadyArchive = data.backups.some((row) => isArchiveReady(row.archive, now));
+  const hasReadyArchive = data.backups.some((row) => isArchiveReady(row.archive));
   const currentRestoreBanner = restoreBanner(m, data.lastRestore, locale);
   const policyPath = basePath.replace(/\/backups$/, "/backup-policy");
   const restoreSources = restoreTarget ? labelledCopies(t.target, restorableCopies(restoreTarget)) : [];
@@ -1026,8 +1025,7 @@ export function SiteBackups({
                       : null;
 
                   const archive = row.archive;
-                  const rowReady = isArchiveReady(archive, now);
-                  const rowExpired = archive?.status === "ready" && !rowReady;
+                  const rowReady = isArchiveReady(archive);
                   const rowPreparing = archive?.status === "preparing";
                   const rowArchiveProblem =
                     archive?.status === "failed"
@@ -1074,7 +1072,7 @@ export function SiteBackups({
                                 </p>
                               ) : null}
 
-                              {rowReady && archive?.readyUntil ? (
+                              {rowReady ? (
                                 <div className="space-y-1">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <a
@@ -1084,20 +1082,18 @@ export function SiteBackups({
                                     >
                                       {t.download.fetch}
                                     </a>
-                                    <span className="text-xs text-muted-foreground">
-                                      {format(t.download.readyUntil, {
-                                        time: formatDate(archive.readyUntil, locale),
-                                      })}
-                                    </span>
+                                    {archive?.readyUntil ? (
+                                      <span className="text-xs text-muted-foreground">
+                                        {format(t.download.readyUntil, {
+                                          time: formatDate(archive.readyUntil, locale),
+                                        })}
+                                      </span>
+                                    ) : null}
                                   </div>
                                   <p className="text-xs text-muted-foreground">
                                     {t.download.warning}
                                   </p>
                                 </div>
-                              ) : null}
-
-                              {rowExpired ? (
-                                <p className="text-xs text-muted-foreground">{t.download.gone}</p>
                               ) : null}
 
                               {rowArchiveProblem ? (
@@ -1149,7 +1145,7 @@ export function SiteBackups({
                                     </Button>
                                   ) : null}
                                 </div>
-                              ) : !rowPreparing && !rowReady && !rowExpired && !rowArchiveProblem ? (
+                              ) : !rowPreparing && !rowReady && !rowArchiveProblem ? (
                                 "—"
                               ) : null}
                             </div>

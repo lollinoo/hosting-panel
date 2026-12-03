@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import {
   isWordpressSite,
+  isWordpressStateStale,
   isWordpressToolsAvailable,
   SiteWordpressLastUpdateDtoSchema,
   SiteWordpressStateDtoSchema,
@@ -118,11 +119,13 @@ export class SiteWordpressService {
           .sort((x, y) => STEP_ORDER.indexOf(x.key) - STEP_ORDER.indexOf(y.key)),
       };
     }
+    const state = this.#state(stored?.state);
     return {
       backupsConfigured: await this.backupsConfigured(site.id),
-      state: this.#state(stored?.state),
+      state,
       runningOperation,
       lastUpdate: SiteWordpressLastUpdateDtoSchema.safeParse(stored?.lastUpdate).data ?? null,
+      stale: isWordpressStateStale(state, Date.now()),
     };
   }
 

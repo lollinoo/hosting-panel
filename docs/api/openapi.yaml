@@ -9598,9 +9598,10 @@ paths:
       summary: WordPress tab state of a site (`site.read`)
       description: >-
         Returns the last stored check (`state`), the running `site.wordpress.inspect` or
-        `site.wordpress.update` operation and the last finished update. A site that was never
-        checked answers `{backupsConfigured: false|true, state: null, runningOperation: null, lastUpdate: null}`.
-        The same `200` with an empty state (`state`, `runningOperation` and `lastUpdate` null) answers
+        `site.wordpress.update` operation, the last finished update and `stale`, whether the check is
+        missing or at least 12 hours old on the API's clock. A site that was never
+        checked answers `{backupsConfigured: false|true, state: null, runningOperation: null, lastUpdate: null, stale: true}`.
+        The same `200` with an empty state (`state`, `runningOperation` and `lastUpdate` null, `stale` true) answers
         for a site that is not WordPress and on a server without the WordPress tools; only the three
         POST routes answer `422 NOT_SUPPORTED`. A suspended organization still reads its stored state;
         its three POST routes answer `403`.
@@ -13192,7 +13193,7 @@ components:
     SiteWordpressDto:
       type: object
       additionalProperties: false
-      required: [backupsConfigured, state, runningOperation, lastUpdate]
+      required: [backupsConfigured, state, runningOperation, lastUpdate, stale]
       properties:
         backupsConfigured:
           type: boolean
@@ -13227,6 +13228,12 @@ components:
         lastUpdate:
           $ref: "#/components/schemas/SiteWordpressLastUpdateDto"
           nullable: true
+        stale:
+          type: boolean
+          description: >-
+            True when there is no stored check, or it is at least 12 hours old on the API's clock (a check
+            stamped later than the API's clock counts as fresh). The tab starts one check by itself only when
+            this is true and nothing is running; the browser's own clock is not used.
 
     SiteWordpressAcceptedDto:
       type: object

@@ -276,7 +276,6 @@ describe("@hosting-panel/database — 0029 notifications", () => {
       });
       expect(created.id).toMatch(/^ndl_[0-9a-f]{24}$/);
       expect(created.nextAttemptAt?.toISOString()).toBe(T0.toISOString());
-      expect(await listDueNotificationDeliveries(db(), new Date(T0.getTime() - 1), 20)).toEqual([]);
       const due = await listDueNotificationDeliveries(db(), T0, 20);
       expect(due).toHaveLength(1);
       expect(due[0]?.delivery).toEqual(created);
@@ -322,7 +321,6 @@ describe("@hosting-panel/database — 0029 notifications", () => {
       const sooner = await createNotificationDelivery(db(), { channelId: mail, events: [E1], omitted: 0, test: false, recipient: "ops@example.test", locale: "it", now: at(10) });
       expect((await listDueNotificationDeliveries(db(), at(20), 20)).map((d) => d.delivery.id)).toEqual([sooner.id, later.id]);
       expect((await listDueNotificationDeliveries(db(), at(20), 1)).map((d) => d.delivery.id)).toEqual([sooner.id]);
-      expect((await listDueNotificationDeliveries(db(), at(10), 20)).map((d) => d.delivery.id)).toEqual([sooner.id]);
     });
 
     it("a mail to someone taken off the list is not delivered; the others still wait", async () => {
@@ -395,6 +393,66 @@ describe("@hosting-panel/database — 0029 notifications", () => {
       await db().execute(sql`DELETE FROM organizations WHERE id = 'org_b'`);
       expect(await listNotificationChannels(db(), "org_b")).toEqual([]);
       expect((await listNotificationChannels(db(), null)).map((c) => c.kind)).toEqual(["email", "webhook"]);
+    });
+  });
+
+  // Issue #317: a time stamped while the clock ran ahead is read as now once the clock is set right (the #298 way).
+  describe("a clock that ran ahead and was set right", () => {
+    const mailOfServer = async () => (await getNotificationChannel(db(), null, "email"))!.id;
+    const dueIds = async (now: Date) => (await listDueNotificationDeliveries(db(), now, 20)).map((d) => d.delivery.id);
+
+    it("a message stamped later than now is due now, after those on time, and its retry and expiry count from now", async () => {
+      const channelId = await mailOfServer();
+      const message = (recipient: string, stampedAt: Date) =>
+        createNotificationDelivery(db(), { channelId, events: [E1], omitted: 0, test: false, recipient, locale: "it", now: stampedAt });
+      const ahead = await message("ahead@example.test", at(1060));
+      const onTime = await message("ontime@example.test", at(995));
+      const now = at(1000);
+
+      expect(await dueIds(now)).toEqual([onTime.id, ahead.id]);
+      expect(await recordNotificationDelivery(db(), onTime.id, { status: "sent", httpStatus: 250 }, now)).toBe(true);
+
+      // Its first attempt failed: the retry is two minutes after now, and the message is born at now, not an hour later.
+      expect(await recordNotificationDelivery(db(), ahead.id, { status: "retry", problem: "server_error", httpStatus: 503, nextAttemptAt: at(1002) }, now)).toBe(true);
+      const [waiting] = await listNotificationDeliveries(db(), null, { since: at(990), limit: 20 }).then((l) => l.filter((d) => d.id === ahead.id));
+      expect(waiting?.createdAt.toISOString()).toBe(now.toISOString());
+      expect(await dueIds(at(1001))).toEqual([]);
+      expect(await dueIds(at(1002))).toEqual([ahead.id]);
+      expect(await expireNotificationDeliveries(db(), at(999), at(1059))).toBe(0);
+      expect(await expireNotificationDeliveries(db(), at(1000), at(1060))).toBe(1);
+      expect(await dueIds(at(1061))).toEqual([]);
+    });
+
+    it("a message stamped earlier than now keeps its own birth, and a later retry time still waits", async () => {
+      const channelId = await mailOfServer();
+      const born = await createNotificationDelivery(db(), { channelId, events: [E1], omitted: 0, test: false, recipient: "past@example.test", locale: "it", now: at(1100) });
+      expect(await recordNotificationDelivery(db(), born.id, { status: "retry", problem: "server_error", httpStatus: 503, nextAttemptAt: at(1112) }, at(1110))).toBe(true);
+      const [kept] = await listNotificationDeliveries(db(), null, { since: at(1090), limit: 20 }).then((l) => l.filter((d) => d.id === born.id));
+      expect(kept?.createdAt.toISOString()).toBe(at(1100).toISOString());
+      expect(await dueIds(at(1111))).toEqual([]);
+      expect(await dueIds(at(1112))).toEqual([born.id]);
+    });
+
+    it("a channel last tested later than now can be tested", async () => {
+      const id = (await getNotificationChannel(db(), null, "webhook"))!.id;
+      expect(await claimNotificationChannelTest(db(), id, at(2060), 30_000)).toBe(true);
+      expect(await claimNotificationChannelTest(db(), id, at(2000), 30_000)).toBe(true);
+      expect((await getNotificationChannel(db(), null, "webhook"))?.lastTestedAt?.toISOString()).toBe(at(2000).toISOString());
+      // The interval counts from the real test.
+      expect(await claimNotificationChannelTest(db(), id, new Date(at(2000).getTime() + 29_999), 30_000)).toBe(false);
+      expect(await claimNotificationChannelTest(db(), id, new Date(at(2000).getTime() + 30_000), 30_000)).toBe(true);
+    });
+
+    it("a channel last tested a few seconds later than now is still waiting: only a stamp beyond the interval is a clock that ran ahead", async () => {
+      // Two claims at once: the one stamped later took the row first, and the other one reads its stamp a few seconds ahead.
+      const id = (await getNotificationChannel(db(), null, "webhook"))!.id;
+      const later = new Date(at(4000).getTime() + 5_000);
+      expect(await claimNotificationChannelTest(db(), id, later, 30_000)).toBe(true);
+      expect(await claimNotificationChannelTest(db(), id, at(4000), 30_000)).toBe(false);
+      expect(await claimNotificationChannelTest(db(), id, new Date(at(4000).getTime() + 30_000), 30_000)).toBe(false);
+      expect((await getNotificationChannel(db(), null, "webhook"))?.lastTestedAt?.toISOString()).toBe(later.toISOString());
+      // Beyond the interval it is a clock that ran ahead: the test goes.
+      expect(await claimNotificationChannelTest(db(), id, new Date(later.getTime() - 30_001), 30_000)).toBe(true);
     });
   });
 

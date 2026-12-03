@@ -1,5 +1,5 @@
 import {
-  WORDPRESS_STATE_STALE_MS,
+  isWordpressStateStale,
   type SiteWordpressDto,
   type SiteWordpressLastUpdateDto,
   type SiteWordpressStateDto,
@@ -33,12 +33,15 @@ export function pendingWordpressUpdates(state: SiteWordpressStateDto): number {
   );
 }
 
-/** True when the tab should start one check: nothing running and no state or a stale one. */
+/**
+ * True when the tab should start one check: nothing running and no state or a stale one. The API says whether the
+ * state is stale, on its own clock; the browser's clock (`now`) is read only when an older API sent no such field.
+ */
 export function wordpressNeedsCheck(dto: SiteWordpressDto, now: number): boolean {
   if (dto.runningOperation !== null) return false;
   if (dto.state === null) return true;
-  const at = Date.parse(dto.state.checkedAt);
-  return Number.isNaN(at) || now - at >= WORDPRESS_STATE_STALE_MS;
+  const stale: unknown = dto.stale;
+  return typeof stale === "boolean" ? stale : isWordpressStateStale(dto.state, now);
 }
 
 /** Catalog key of a plugin or theme status; keeps the raw hyphenated values out of the page. */

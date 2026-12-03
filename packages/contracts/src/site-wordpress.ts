@@ -99,6 +99,17 @@ export function wordpressJobReason(
 // API part: the DTOs of the WordPress tab (api-wp Contract, R128).
 export const WORDPRESS_STATE_STALE_MS = 12 * 3_600_000;
 
+/**
+ * True when the stored check is missing, unreadable or at least 12 hours old at `nowMs`; a check stamped later than
+ * `nowMs` counts as fresh. The API answers it on its own clock (`stale` in the tab's view): a browser's clock is not
+ * trusted for it.
+ */
+export function isWordpressStateStale(state: { readonly checkedAt: string } | null, nowMs: number): boolean {
+  if (state === null) return true;
+  const at = Date.parse(state.checkedAt);
+  return Number.isNaN(at) || nowMs - at >= WORDPRESS_STATE_STALE_MS;
+}
+
 export function isWordpressSite(site: { readonly siteType: string | null }): boolean {
   return site.siteType === WORDPRESS_SITE_TYPE.key;
 }
@@ -175,6 +186,8 @@ export const SiteWordpressDtoSchema = z
     state: SiteWordpressStateDtoSchema.nullable(),
     runningOperation: SiteWordpressRunningOperationDtoSchema.nullable(),
     lastUpdate: SiteWordpressLastUpdateDtoSchema.nullable(),
+    // The stored check is missing or at least 12 hours old, on the API's clock.
+    stale: z.boolean(),
   })
   .strict();
 export type SiteWordpressDto = z.infer<typeof SiteWordpressDtoSchema>;
