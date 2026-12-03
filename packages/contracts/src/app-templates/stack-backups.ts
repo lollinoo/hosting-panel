@@ -89,8 +89,16 @@ export const APP_STACK_BACKUP_ACTIONS_PER_HOUR = 6;
 export const APP_STACK_BACKUP_ACTION_WINDOW_MS = 3_600_000;
 
 /**
+ * The idempotency keys of an organisation are one list, whoever asks. The nightly phase names its backup by this prefix
+ * (`app-backup:<application>:<run day>`), so a key a customer sends never starts with it: the night's key is never taken
+ * first by a request that is not the night's (ADR-0038 K12).
+ */
+export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
+
+/**
  * Why the nightly phase did not save an application on its night (ADR-0038 K12). A closed list: the tab words each one,
  * and none names an object. `no_space`: the destination would refuse the copy, so the application was not stopped.
+ * `queue_failed`: queuing its backup failed for a reason the phase does not know; the phase goes on with the next one.
  */
 export const APP_STACK_BACKUP_SKIP_REASONS = [
   "operation_in_progress",
@@ -100,6 +108,7 @@ export const APP_STACK_BACKUP_SKIP_REASONS = [
   "no_data",
   "no_space",
   "not_ready",
+  "queue_failed",
 ] as const;
 export type AppStackBackupSkipReason = (typeof APP_STACK_BACKUP_SKIP_REASONS)[number];
 

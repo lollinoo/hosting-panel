@@ -1,7 +1,12 @@
 // The nightly switch of an application (ADR-0038 K12): one row per application, off until someone turns it on. The row
 // says which night the application was last dealt with and, when that night skipped it, why. Nothing here names a
 // destination, a path or a snapshot.
-import { APP_STACK_RESOURCE_TYPE, type AppStackBackupSkipReason, type AppStackStatus } from "@hosting-panel/contracts";
+import {
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  APP_STACK_RESOURCE_TYPE,
+  type AppStackBackupSkipReason,
+  type AppStackStatus,
+} from "@hosting-panel/contracts";
 import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import type { DatabaseExecutor } from "./client.js";
 import { ACTIVE_OPERATION_LOCK_STATUSES } from "./operations-repository.js";
@@ -66,7 +71,15 @@ export async function setAppStackBackupSchedule(
   const lastRunOn = input.enabled ? (policy?.lastNightlyRunOn ?? row.lastRunOn) : row.lastRunOn;
   await db
     .update(appStackBackupSchedules)
-    .set({ enabled: input.enabled, lastRunOn, lastSkip: null, updatedBy: input.updatedBy, updatedAt: new Date() })
+    .set({
+      enabled: input.enabled,
+      // The moment the switch went on: a backup that failed before it is not a night of this life of the switch.
+      ...(input.enabled ? { enabledAt: new Date() } : {}),
+      lastRunOn,
+      lastSkip: null,
+      updatedBy: input.updatedBy,
+      updatedAt: new Date(),
+    })
     .where(eq(appStackBackupSchedules.stackId, input.stackId));
   return { state: { enabled: input.enabled, lastRunOn, lastSkip: null }, changed: true };
 }
@@ -147,8 +160,10 @@ export interface AppStackBackupAlertRow {
 
 /**
  * The switched-on applications whose last night went wrong: the newest backup the night made ended failed, or the night
- * was skipped for lack of space. The next night that saves the application clears it. When both are true the later of
- * the two names the reason.
+ * was skipped for lack of space. A failed backup counts only when it started at or after the moment the switch last went
+ * on, so turning the switch off and on again does not raise what its owner already turned it off for. A failed backup
+ * clears only with a backup that succeeds; a skipped night, only with a night that queues the application. When both are
+ * true the later of the two names the reason.
  */
 export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<AppStackBackupAlertRow[]> {
   const live = await db
@@ -158,6 +173,7 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
       organizationName: organizations.name,
       lastSkip: appStackBackupSchedules.lastSkip,
       markedAt: appStackBackupSchedules.updatedAt,
+      enabledAt: appStackBackupSchedules.enabledAt,
     })
     .from(appStackBackupSchedules)
     .innerJoin(
@@ -188,10 +204,15 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
       ),
     )
     .orderBy(asc(appStackBackups.stackId), desc(appStackBackups.startedAt));
-  const failed = new Map(newest.filter((row) => row.status === "failed").map((row) => [row.stackId, row.finishedAt ?? row.startedAt]));
+  const failed = new Map(newest.filter((row) => row.status === "failed").map((row) => [row.stackId, row]));
   const alerts: AppStackBackupAlertRow[] = [];
   for (const row of live) {
-    const failedAt = failed.get(row.stackId);
+    const failure = failed.get(row.stackId);
+    // A backup of an earlier life of the switch is not this one's night.
+    const failedAt =
+      failure !== undefined && (row.enabledAt === null || failure.startedAt.getTime() >= row.enabledAt.getTime())
+        ? (failure.finishedAt ?? failure.startedAt)
+        : undefined;
     const skippedAt = row.lastSkip === "no_space" ? row.markedAt : undefined;
     if (failedAt === undefined && skippedAt === undefined) continue;
     const skipIsLater = skippedAt !== undefined && (failedAt === undefined || skippedAt.getTime() > failedAt.getTime());
@@ -208,7 +229,7 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
 
 /** The idempotency key of an application's backup on a run day: the same night never queues it twice. */
 export function appStackNightlyBackupKey(stackId: string, runDay: string): string {
-  return `app-backup:${stackId}:${runDay}`;
+  return `${APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX}${stackId}:${runDay}`;
 }
 
 export interface AppStackNightlyTally {

@@ -80,8 +80,8 @@ describe("0036 an application can be saved every night", () => {
   it("the table of the switch exists, off by default, and the previous release's inserts do not meet it", async () => {
     expect(await rows("SELECT to_regclass('public.app_stack_backup_schedules') AS reg")).toEqual([{ reg: "app_stack_backup_schedules" }]);
     await pg.exec("INSERT INTO app_stack_backup_schedules (stack_id, organization_id) VALUES ('stk_a','o')");
-    expect(await rows("SELECT stack_id, enabled, last_run_on, last_skip, updated_by FROM app_stack_backup_schedules")).toEqual([
-      { stack_id: "stk_a", enabled: false, last_run_on: null, last_skip: null, updated_by: null },
+    expect(await rows("SELECT stack_id, enabled, enabled_at, last_run_on, last_skip, updated_by FROM app_stack_backup_schedules")).toEqual([
+      { stack_id: "stk_a", enabled: false, enabled_at: null, last_run_on: null, last_skip: null, updated_by: null },
     ]);
   });
 
@@ -89,7 +89,7 @@ describe("0036 an application can be saved every night", () => {
     expect(await refused("INSERT INTO app_stack_backup_schedules (stack_id, organization_id) VALUES ('stk_a','o')")).toMatch(/duplicate key|pkey/);
     expect(await refused("INSERT INTO app_stack_backup_schedules (stack_id, organization_id) VALUES ('stk_b','o')")).toMatch(/fk_app_stack_backup_schedules_stack_org/);
     expect(await refused("INSERT INTO app_stack_backup_schedules (stack_id, organization_id) VALUES ('stk_missing','o')")).toMatch(/foreign key/);
-    for (const reason of ["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready"]) {
+    for (const reason of ["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready", "queue_failed"]) {
       expect(await refused(`UPDATE app_stack_backup_schedules SET last_run_on = '2026-12-02', last_skip = '${reason}' WHERE stack_id = 'stk_a'`), reason).toBeNull();
     }
     expect(await refused("UPDATE app_stack_backup_schedules SET last_skip = 'a path' WHERE stack_id = 'stk_a'")).toMatch(/last_skip/);

@@ -1468,6 +1468,7 @@ export const appStackBackupSchedules = pgTable(
     stackId: text("stack_id").primaryKey(),
     organizationId: text("organization_id").notNull(),
     enabled: boolean("enabled").notNull().default(false),
+    enabledAt: timestamp("enabled_at", { withTimezone: true }),
     lastRunOn: date("last_run_on", { mode: "string" }),
     lastSkip: text("last_skip").$type<AppStackBackupSkipReason>(),
     updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),

@@ -5,6 +5,7 @@ import {
   APP_AUDIT_ACTIONS,
   APP_STACK_BACKUP_KINDS,
   APP_STACK_BACKUP_SKIP_REASONS,
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
   APP_STACK_STATUSES,
   AppStackBackupDtoSchema,
   AppStackBackupScheduleDtoSchema,
@@ -63,7 +64,11 @@ describe("application backups every night (#59): kinds and skips", () => {
     for (const reason of Object.values(answers)) {
       if (reason !== null) expect(APP_STACK_BACKUP_SKIP_REASONS).toContain(reason);
     }
-    expect(APP_STACK_BACKUP_SKIP_REASONS).toEqual(["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready"]);
+    expect(APP_STACK_BACKUP_SKIP_REASONS).toEqual(["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready", "queue_failed"]);
+  });
+
+  it("the key of the night has a prefix of its own, which a customer's key never takes (ADR-0038 K12)", () => {
+    expect(APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX).toBe("app-backup:");
   });
 });
 

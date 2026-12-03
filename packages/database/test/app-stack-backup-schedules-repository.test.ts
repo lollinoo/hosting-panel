@@ -487,5 +487,41 @@ describe("@hosting-panel/database — application backups every night", () => {
       await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, gone.id));
       expect(await alertFor(gone.id)).toBeUndefined();
     });
+
+    it("does not raise again, when the switch is turned on again, the alert of a backup that failed before", async () => {
+      const stack = await installed({ name: "Riacceso" });
+      await enable(stack);
+      await finish(await scheduled(stack), "failed", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "failed" });
+
+      await enable(stack, false);
+      expect(await alertFor(stack.id)).toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await enable(stack);
+      // The failed backup is older than the switch: it is what the owner turned the switch off for, not a new night.
+      expect(await alertFor(stack.id)).toBeUndefined();
+
+      // A backup the switch's new life made, and that failed, raises it.
+      await finish(await scheduled(stack), "failed", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "failed" });
+    });
+
+    it("sets the moment of the switch each time it goes from off to on, and a repeat leaves it where it is", async () => {
+      const stack = await installed();
+      const enabledAt = async () => (await db().select().from(appStackBackupSchedules).where(eq(appStackBackupSchedules.stackId, stack.id)))[0]!.enabledAt;
+      await enable(stack, false);
+      expect(await enabledAt()).toBeNull();
+      await enable(stack);
+      const first = await enabledAt();
+      expect(first).toBeInstanceOf(Date);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await enable(stack);
+      expect(await enabledAt()).toEqual(first);
+      await enable(stack, false);
+      expect(await enabledAt()).toEqual(first);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await enable(stack);
+      expect((await enabledAt())!.getTime()).toBeGreaterThan(first!.getTime());
+    });
   });
 });
