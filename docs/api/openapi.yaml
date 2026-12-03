@@ -5989,7 +5989,10 @@ paths:
         a secret is set with `POST .../secrets`, never here. A required secret missing from a deploying request is
         refused (`VALIDATION_ERROR`, `details[0].field: parameters.<key>`, `details[0].reason: STACK_SECRET_MISSING`).
         Each web address in `domains` must be an entry point of the template (`details[0].reason: unknown_ingress`)
-        and is audited as `app.stack.domain.assign`. A failure writes nothing. Returns 422 NOT_SUPPORTED (reason
+        and is audited as `app.stack.domain.assign`. An application that opens its first-time setup in the browser (the
+        built-in WordPress, ADR-0036 §8.11) takes no address here: a non-empty `domains` is refused
+        (`VALIDATION_ERROR`, `details[0].field: domains`, `details[0].reason: address_after_install`) and its first
+        address is added after the install, behind a password, with `POST .../domains`. A failure writes nothing. Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false, or when the
         organization has no dedicated server.
       parameters:
@@ -6900,7 +6903,15 @@ paths:
         until its route is withdrawn. On a running application the route refresh is queued in the same request
         (ADR-0037); while a run of a task of the application executes (ADR-0042, at most its time limit) the address is
         saved all the same and nothing is queued: the application's `routesPending` stays true until the panel's first
-        pass after the run publishes it. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        pass after the run publishes it. `protection` puts the new address behind a user name and a password from its
+        first route file; only a verifier of the password is stored, never the password, and it is audited as the user
+        name and `passwordSet: true`. An application that opens its first-time setup in the browser (the built-in
+        WordPress, ADR-0036 §8.11) refuses an address without `protection` while it has no address that is live (not
+        being removed), not a redirect and not behind a password (`VALIDATION_ERROR`, `details[0].field: protection`,
+        `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
+        for each new address, so a customer who removes every address is asked again. Once an address is open to
+        everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
+        affected. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -15184,7 +15195,38 @@ components:
             environment (`ADR-0041`); other `HP_` or `PHP_` text is accepted. Refused with `VALIDATION_ERROR`.
 
     AddAppStackDomainInput:
-      $ref: "#/components/schemas/AppStackDomainEntry"
+      type: object
+      additionalProperties: false
+      required: [hostname, componentKey, port]
+      description: An address of the create body, plus the protection it can be added with
+      properties:
+        hostname:
+          type: string
+          description: Lower-cased; an international name is stored as punycode
+        componentKey:
+          $ref: "#/components/schemas/AppStackKey"
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        compression:
+          type: boolean
+          description: "true creates the address with compression on (ADR-0037); left out, it is off"
+        protection:
+          type: object
+          additionalProperties: false
+          required: [username, password]
+          description: Puts the address behind a user name and a password from its first route file (#51); not accepted in the create body
+          properties:
+            username:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+            password:
+              type: string
+              writeOnly: true
+              minLength: 12
+              maxLength: 128
+              description: Printable ASCII characters, as the routing form of an address asks
 
     AppStackDomainPathRoute:
       type: object
