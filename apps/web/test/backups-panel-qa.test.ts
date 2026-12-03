@@ -375,12 +375,12 @@ describe("QA M3c web: page logic", () => {
     expect(html).toMatch(disabledButton(label("QA Restoring")));
   });
 
-  it("the restore request carries the row's backupId and a fresh key per confirmation; the form guards double clicks (source check)", () => {
+  it("the restore request carries the row's backupId and the site's kept key (issue #303); the form guards double clicks (source check)", () => {
     // No DOM library in apps/web: the click flow cannot run, so the source is checked instead.
     const src = readFileSync(fileURLToPath(new URL("../src/components/admin/backup-settings.tsx", import.meta.url)), "utf8");
     const handler = src.slice(src.indexOf("async function handleConfirmRestore"), src.indexOf("const fieldErrorNode"));
     expect(handler).toMatch(/\{\s*backupId:\s*row\.lastSuccessBackupId[^,]*,\s*confirmName\s*\}/);
-    expect(handler).toMatch(/"Idempotency-Key":\s*crypto\.randomUUID\(\)/);
+    expect(handler).toMatch(/`restore:\$\{row\.siteId\}`/);
     expect(handler).toMatch(/\/restore`/);
     const form = readFileSync(fileURLToPath(new URL("../src/components/customer/restore-backup-dialog.tsx", import.meta.url)), "utf8");
     expect(form).toMatch(/if \(inFlightRef\.current \|\|.*\) return;\s*inFlightRef\.current = true;/);

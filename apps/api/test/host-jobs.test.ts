@@ -43,6 +43,7 @@ describe("enqueueHostJob", () => {
     job,
     actorId,
     idempotencyKey,
+    requestHash: "a".repeat(64),
     audit: {
       action: "admin.os_packages.refresh",
       targetType: "host",
@@ -235,6 +236,7 @@ describe("executeHostJob, recoverHostJob and settleHostJob", () => {
       job,
       actorId,
       idempotencyKey: randomUUID(),
+      requestHash: "a".repeat(64),
       audit: { action, targetType: "host", targetId: null, details: { outcome: "succeeded", ...details }, ipAddress: null, userAgent: null },
     });
     await dbClient.db.update(operations).set({ submittedAt: new Date(Date.now() - 3_000) }).where(eq(operations.id, operationId));

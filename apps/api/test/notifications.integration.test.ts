@@ -413,6 +413,7 @@ describe("notifications (ADR-0040)", () => {
         backupFailed(theirs.siteId, "Sito Anna"),
         // Kinds for the administrator only, also when they name the customer's own site.
         { kind: "backup_site_without_target", severity: "warning", subject: mine.siteId, since: null, details: { siteId: mine.siteId, siteName: "Sito Mario" } } as AdminAlertDto,
+        { kind: "panel_backup_without_target", severity: "warning", subject: "panel", since: null, details: {} } as AdminAlertDto,
         disk(),
         // A certificate the panel does not know, and an alert that names neither a site nor a certificate, are of no customer.
         manualCertificate("warning"),
@@ -439,7 +440,76 @@ describe("notifications (ADR-0040)", () => {
 
       const server = outbound.to(ADMIN_HOOK);
       expect(server).toHaveLength(1);
-      expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(8);
+      expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(9);
+    });
+
+    /** The site of the first customer is moved to the second one, the way the move step does: the owner and the allocation change. */
+    async function moveSite(siteId: string, toOrgId: string): Promise<void> {
+      const [host] = await dbClient.db.select({ id: hosts.id }).from(hosts);
+      const allocationId = `alloc_${randomUUID()}`;
+      await dbClient.db.insert(hostAllocations).values({ id: allocationId, hostId: host!.id, organizationId: toOrgId, status: "active", hostingMode: "dedicated", dedicatedScope: true });
+      await dbClient.db.update(sites).set({ organizationId: toOrgId, hostAllocationId: allocationId }).where(eq(sites.id, siteId));
+    }
+    const channelOf = async (orgId: string) =>
+      (await dbClient.db.select({ id: notificationChannels.id }).from(notificationChannels).where(eq(notificationChannels.organizationId, orgId)))[0]!.id;
+
+    it("a site moved to another customer while its alert is open is not told as over to the old customer, and is new to the new one", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const anna = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      const moved = await createSite(mario.orgId, "Sito Mario", "mario.example.test");
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      expect((await save(anna.base, anna.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: OTHER_HOOK })).status).toBe(200);
+      const marioChannel = await channelOf(mario.orgId);
+      const annaChannel = await channelOf(anna.orgId);
+      const key = `backup_failed:${moved.siteId}`;
+
+      seen.alerts = [backupFailed(moved.siteId, "Sito Mario")];
+      await tick(at(0));
+      await tick(at(2));
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[0]!)).toEqual([["backup_failed", "opened"]]);
+      expect((await told()).map((r) => [r.channelId, r.alertKey, r.announcedAt !== null])).toEqual([[marioChannel, key, true]]);
+
+      // The problem is still open on the server; the site is now the other customer's.
+      await moveSite(moved.siteId, anna.orgId);
+      await tick(at(4));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+      expect(outbound.to(OTHER_HOOK)).toEqual([]);
+      expect((await told()).map((r) => [r.channelId, r.alertKey, r.announcedAt !== null])).toEqual([[annaChannel, key, false]]);
+
+      // The new customer hears of it as of any new alert, and the old one still hears nothing.
+      await tick(at(6));
+      expect(outbound.to(OTHER_HOOK)).toHaveLength(1);
+      expect(eventsOf(outbound.to(OTHER_HOOK)[0]!)).toEqual([["backup_failed", "opened"]]);
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+
+      // When it ends, the new customer is told so, and the old one still hears nothing.
+      seen.alerts = [];
+      await tick(at(8));
+      expect(eventsOf(outbound.to(OTHER_HOOK)[1]!)).toEqual([["backup_failed", "closed"]]);
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+      expect(await told()).toEqual([]);
+      const toOld = (await deliveries()).filter((d) => d.channelId === marioChannel);
+      expect(toOld.map((d) => [d.openedCount, d.closedCount])).toEqual([[1, 0]]);
+    });
+
+    it("an alert that ends is still told as over to the customer that was told of it, also when its site moved at the same time", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const anna = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      const moved = await createSite(mario.orgId, "Sito Mario", "mario.example.test");
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      seen.alerts = [backupFailed(moved.siteId, "Sito Mario")];
+      await tick(at(0));
+      await tick(at(2));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(1);
+
+      await moveSite(moved.siteId, anna.orgId);
+      seen.alerts = [];
+      await tick(at(4));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(2);
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[1]!)).toEqual([["backup_failed", "closed"]]);
+      expect(await told()).toEqual([]);
     });
 
     it("forgets without a word the alerts of a group that is turned off", async () => {
@@ -580,6 +650,46 @@ describe("notifications (ADR-0040)", () => {
       await tick(at(4));
       expect(outbound.calls).toHaveLength(1);
       expect((await deliveries()).map((d) => [d.status, d.attempts, d.problem])).toEqual([["failed", 1, "channel_changed"]]);
+    });
+
+    it("a message stamped while the clock ran ahead goes out at the next pass once the clock is set right (issue #317)", async () => {
+      await start();
+      await adminWebhook();
+      seen.alerts = [disk()];
+      outbound.answer = { problem: "server_error", httpStatus: 503 };
+      // The clock is three hours ahead: the alert is told, its first send fails, and the retry is stamped ahead too.
+      await tick(at(180));
+      await tick(at(182));
+      const state = async () => (await deliveries()).map((d) => [d.status, d.attempts, d.createdAt.toISOString(), d.nextAttemptAt?.toISOString() ?? null]);
+      expect(await state()).toEqual([["pending", 1, at(182).toISOString(), at(184).toISOString()]]);
+
+      // The clock is set right: the message goes out at the next pass, not three hours later.
+      outbound.answer = { problem: null, httpStatus: 200 };
+      await tick(at(2));
+      expect(outbound.calls).toHaveLength(2);
+      expect(outbound.calls[1]!.body["id"]).toBe(outbound.calls[0]!.body["id"]);
+      expect((await deliveries()).map((d) => [d.status, d.attempts])).toEqual([["sent", 2]]);
+    });
+
+    it("a message stamped ahead counts its retries and its hour from the clock set right (issue #317)", async () => {
+      await start();
+      await adminWebhook();
+      seen.alerts = [disk()];
+      outbound.answer = { problem: "server_error", httpStatus: 503 };
+      await tick(at(180));
+      await tick(at(182));
+      await tick(at(2));
+      const state = async () => (await deliveries()).map((d) => [d.status, d.attempts, d.problem, d.createdAt.toISOString(), d.nextAttemptAt?.toISOString() ?? null]);
+      // Born at the pass that found the clock right, so the next try is two minutes after it.
+      expect(await state()).toEqual([["pending", 2, "server_error", at(2).toISOString(), at(4).toISOString()]]);
+      await tick(at(3));
+      expect(outbound.calls).toHaveLength(2);
+      await tick(at(4));
+      expect(await state()).toEqual([["pending", 3, "server_error", at(2).toISOString(), at(12).toISOString()]]);
+      // Still waiting an hour after that birth (not an hour after the stamp), it is not delivered.
+      await tick(at(63));
+      expect((await deliveries()).map((d) => [d.status, d.problem])).toEqual([["failed", "expired"]]);
+      expect(outbound.calls).toHaveLength(3);
     });
 
     it("tries a message again after two, ten and thirty minutes, then it is not delivered", async () => {
@@ -1019,6 +1129,21 @@ describe("notifications (ADR-0040)", () => {
       vi.setSystemTime(Date.now() + 31_000);
       await call("POST", `${ADMIN_BASE}/channels/telegram/test`, adminToken);
       expect(outbound.calls.at(-1)).toMatchObject({ url: `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, body: { chat_id: "@hosting_alerts" } });
+    });
+
+    it("a test stamped while the clock ran ahead does not hold back the next one (issue #317)", async () => {
+      await start();
+      await adminWebhook({ enabled: false });
+      const first = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect(first.status).toBe(200);
+      // The clock was three hours ahead when it was sent.
+      await dbClient.db.update(notificationChannels).set({ lastTestedAt: new Date(Date.now() + 3 * 60 * MIN) });
+      const next = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect([next.status, next.body.data]).toEqual([200, { outcome: "sent", problem: null, httpStatus: 200 }]);
+      expect(outbound.calls).toHaveLength(2);
+      // The thirty seconds count from this test.
+      const soon = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect([soon.status, soon.body.error?.code]).toEqual([429, "RATE_LIMITED"]);
     });
 
     it("sends the test message at once, says whether it went, keeps its outcome, and not more than one every thirty seconds", async () => {

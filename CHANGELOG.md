@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A production api needs its secrets key, no signed request is accepted twice and more fixes (2026-12-03)
+*hosting-panel v0.17.15*
+
+**Bug Fixes & Stability**
+- **api**: A production api needs its secrets key, no signed request is accepted twice and more fixes
+
+---
+
 ### A deleted site's restore leaves nothing behind, every reader reads a plan the same way and more fixes (2026-12-03)
 *hosting-panel v0.17.14*
 

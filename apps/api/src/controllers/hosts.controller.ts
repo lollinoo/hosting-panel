@@ -39,6 +39,7 @@ import {
   operationSteps,
   operations,
   type DatabaseClient,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import {
@@ -48,7 +49,7 @@ import {
 } from "@hosting-panel/host-agent-contracts";
 import { evaluateHostModeTransition } from "@hosting-panel/policy-engine";
 import type { FastifyRequest } from "fastify";
-import { AuthzContextService } from "../auth/authz-context.service.js";
+import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { ensurePlatformOpsOrg } from "../backups/backup-scheduler.service.js";
 import {
   ControlPlaneError,
@@ -57,6 +58,7 @@ import {
   requireIdempotencyKey,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { canonicalRequestHash } from "../common/request-hash.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -436,38 +438,28 @@ export class HostsController {
     const idempotencyKey = requireIdempotencyKey(
       req.headers as Record<string, string | string[] | undefined>,
     );
-    // Host operations belong to the platform, as host jobs and the panel update do: a customer never lists them.
-    await ensurePlatformOpsOrg(this.dbClient.db);
-
-    const enqueued = await enqueueOperationTransactional(this.dbClient.db, {
-      organizationId: PLATFORM_OPS_ORG_ID,
+    const enqueued = await this.enqueueAudited(auth, req, {
       kind: "host.maintenance",
-      resourceType: "host",
-      resourceId: hostId,
-      requestedByUserId: auth.user.id,
+      hostId,
       idempotencyKey,
-      lockKey: `host:${hostId}`,
+      requestHash: canonicalRequestHash({
+        route: "host.maintenance.execute",
+        hostId,
+        action: body.action,
+        reason: body.reason ?? null,
+      }),
       outboxPayload: {
         hostAction: body.action,
         ...(body.reason ? { reason: body.reason } : {}),
       },
-      steps: HOST_OPERATION_STEPS,
-    });
-
-    if (!enqueued.idempotentReplay) {
-      await this.authzService.recordAudit(auth, req, {
-        organizationId: PLATFORM_OPS_ORG_ID,
+      audit: {
         action: "host.maintenance.execute",
-        targetType: "host",
-        targetId: hostId,
         details: {
-          operationId: enqueued.operation.id,
           hostAction: body.action,
           ...(body.reason ? { reason: body.reason } : {}),
         },
-      });
-      this.outboxWorker.triggerAsync();
-    }
+      },
+    });
 
     return {
       data: {
@@ -535,38 +527,28 @@ export class HostsController {
     const idempotencyKey = requireIdempotencyKey(
       req.headers as Record<string, string | string[] | undefined>,
     );
-    // Host operations belong to the platform, as host jobs and the panel update do: a customer never lists them.
-    await ensurePlatformOpsOrg(this.dbClient.db);
-
-    const enqueued = await enqueueOperationTransactional(this.dbClient.db, {
-      organizationId: PLATFORM_OPS_ORG_ID,
+    const enqueued = await this.enqueueAudited(auth, req, {
       kind: "host.security",
-      resourceType: "host",
-      resourceId: hostId,
-      requestedByUserId: auth.user.id,
+      hostId,
       idempotencyKey,
-      lockKey: `host:${hostId}`,
+      requestHash: canonicalRequestHash({
+        route: "host.security.manage",
+        hostId,
+        policyRef: body.policyRef,
+        reason: body.reason ?? null,
+      }),
       outboxPayload: {
         policyRef: body.policyRef,
         ...(body.reason ? { reason: body.reason } : {}),
       },
-      steps: HOST_OPERATION_STEPS,
-    });
-
-    if (!enqueued.idempotentReplay) {
-      await this.authzService.recordAudit(auth, req, {
-        organizationId: PLATFORM_OPS_ORG_ID,
+      audit: {
         action: "host.security.manage",
-        targetType: "host",
-        targetId: hostId,
         details: {
-          operationId: enqueued.operation.id,
           policyRef: body.policyRef,
           ...(body.reason ? { reason: body.reason } : {}),
         },
-      });
-      this.outboxWorker.triggerAsync();
-    }
+      },
+    });
 
     return {
       data: {
@@ -798,5 +780,57 @@ export class HostsController {
     });
 
     return { data: mapAllocationToDto(result.allocation) };
+  }
+
+  /**
+   * A host action is queued and audited in one transaction (ADR-0027 2.1): if the row cannot be written, nothing is
+   * queued, and the same key repeated for the same request writes no second row. The key is bound to the request hash,
+   * so the same key for another action is refused. The worker runs after the commit.
+   */
+  private async enqueueAudited(
+    auth: AuthenticatedRequestContext,
+    req: FastifyRequest,
+    input: {
+      readonly kind: "host.maintenance" | "host.security";
+      readonly hostId: string;
+      readonly idempotencyKey: string;
+      readonly requestHash: string;
+      readonly outboxPayload: Record<string, unknown>;
+      readonly audit: { readonly action: string; readonly details: Record<string, unknown> };
+    },
+  ): Promise<Awaited<ReturnType<typeof enqueueOperationTransactional>>> {
+    const enqueued = await this.dbClient.db.transaction(async (tx) => {
+      // Host operations belong to the platform, as host jobs and the panel update do: a customer never lists them.
+      await ensurePlatformOpsOrg(tx);
+      const result = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
+        organizationId: PLATFORM_OPS_ORG_ID,
+        kind: input.kind,
+        resourceType: "host",
+        resourceId: input.hostId,
+        requestedByUserId: auth.user.id,
+        idempotencyKey: input.idempotencyKey,
+        requestHash: input.requestHash,
+        lockKey: `host:${input.hostId}`,
+        outboxPayload: input.outboxPayload,
+        steps: HOST_OPERATION_STEPS,
+      });
+      if (!result.idempotentReplay) {
+        await this.authzService.recordAudit(
+          auth,
+          req,
+          {
+            organizationId: PLATFORM_OPS_ORG_ID,
+            action: input.audit.action,
+            targetType: "host",
+            targetId: input.hostId,
+            details: { operationId: result.operation.id, ...input.audit.details },
+          },
+          tx,
+        );
+      }
+      return result;
+    });
+    if (!enqueued.idempotentReplay) this.outboxWorker.triggerAsync();
+    return enqueued;
   }
 }

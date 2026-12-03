@@ -29,7 +29,10 @@ tags:
   - name: Auth
     description: Authentication, Dev OIDC token issuance, and token revocation
   - name: Account
-    description: Self-service password, two-factor authentication and language
+    description: >-
+      Self-service password, two-factor authentication and language. A 401 from the password and two-factor routes
+      (`/v1/me/password`, `/v1/me/totp/enable`, `/v1/me/totp/disable`) carries `INVALID_CREDENTIALS` or `TOTP_INVALID`
+      for a wrong answer and `UNAUTHENTICATED` only for an ended session: read `code` before treating it as one.
   - name: Admin Users
     description: Account administration by the server administrator
   - name: Identity
@@ -295,6 +298,8 @@ paths:
                   maxLength: 254
                 password:
                   type: string
+                  minLength: 1
+                  maxLength: 1024
                 totpCode:
                   type: string
                   pattern: "^\\d{6}$"
@@ -328,6 +333,11 @@ paths:
                           status:
                             type: string
                             const: totp_required
+        "400":
+          description: >-
+            `VALIDATION_ERROR`: a malformed address, an empty password or one over 1024 characters, or a `totpCode`
+            that is not six digits
+          $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
@@ -433,8 +443,15 @@ paths:
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong current password; `UNAUTHENTICATED` only when the session has ended.
+            A wrong password does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password locks the account for 15 minutes, as at sign-in. The count has no time
+            window: a right password clears it, and so does the lock. A new password that is too short is refused (400)
+            before the current one is checked, so it counts no try. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -463,6 +480,7 @@ paths:
                       otpauthUri:
                         type: string
         "400":
+          description: "Two-step verification is already on (`VALIDATION_ERROR`, `details[0].reason: totp_already_enabled`, no field)"
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
@@ -485,9 +503,20 @@ paths:
       responses:
         "204":
           description: 2FA enabled
+        "400":
+          description: "Two-step verification is already on (`VALIDATION_ERROR`, `details[0].reason: totp_already_enabled`, no field), also when another tab switched it on while this request was checked; or the body has no `code`, or an empty one (`VALIDATION_ERROR`, `details[0].field: code`)"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the session has ended. A wrong code does not
+            end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong code locks the account for 15 minutes, as at sign-in. The count has no time window:
+            a right sign-in clears it, and it starts fresh once a lock has passed. A right code is never a wrong try: it
+            clears the count and the lock its own try set (not a lock from wrong passwords), also when another tab
+            switched two-step verification on first. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/me/totp/disable:
@@ -510,11 +539,21 @@ paths:
       responses:
         "204":
           description: 2FA disabled
+        "400":
+          description: "`VALIDATION_ERROR`: a body with no `password` or no `code`"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong password, `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the
+            session has ended. A wrong answer does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password, or the 5th wrong code, locks the account for 15 minutes, as at sign-in. The
+            two counts have no time window: a right password clears the first, a right sign-in the second, and a lock that has
+            passed starts the code count fresh. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -767,7 +806,7 @@ paths:
             type: string
       responses:
         "204":
-          description: 2FA reset
+          description: 2FA reset; the customer's open sessions end with it
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
@@ -1230,7 +1269,7 @@ paths:
     get:
       tags: [Service Templates]
       operationId: listServiceTemplates
-      summary: List catalog service templates (template.read)
+      summary: List catalog service templates (server administrators only, template.read)
       parameters:
         - $ref: "#/components/parameters/CursorQuery"
         - $ref: "#/components/parameters/LimitQuery"
@@ -1255,6 +1294,11 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller is not a server administrator. The list is for server administrators only:
+            `template.read` is checked for the whole platform, and the customer roles hold it only inside an organization.
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Service Templates]
@@ -1390,6 +1434,12 @@ paths:
                     $ref: "#/components/schemas/OrganizationDetailDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Anti-BOLA not found if caller lacks access (AC-F1-02)
           $ref: "#/components/responses/ErrorResponse"
@@ -1416,6 +1466,12 @@ paths:
                   data:
                     $ref: "#/components/schemas/OrganizationCapabilitiesDto"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1566,6 +1622,13 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator on
+            a support visit, open or ran out. A visit's permissions do not include `allocation.read`: an open visit is
+            refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran out with
+            `SUPPORT_ACCESS_GRANT_EXPIRED`.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -1592,6 +1655,12 @@ paths:
                     $ref: "#/components/schemas/ResourceQuotaDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `quota.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -1599,7 +1668,16 @@ paths:
     post:
       tags: [Organizations]
       operationId: createQuotaReservation
-      summary: Transactionally reserve quota capacity (site.create or quota.manage)
+      summary: Transactionally reserve quota capacity (site.create or quota.manage, then server administrator)
+      description: >-
+        Server administrators only (ADR 0029): the caller needs `site.create` in the organization (`quota.manage`
+        for a hosting administrator) and then the server-administrator permission, as for `createSite`. A member
+        who is not a server administrator, a customer owner included, gets 403 `PERMISSION_DENIED` with a denied
+        audit row; a caller outside the organization gets 404. The panel's own limits do not use reservations.
+        The key is the body `idempotencyKey`, or the `Idempotency-Key` header when the body has none, and both
+        follow one rule: 1 to 255 printable ASCII characters (`!` to `~`), so no space and no control character;
+        any other key gets 400 `VALIDATION_ERROR`. A key replays only inside its organization: another organization
+        that sends a key already in use gets 409 `IDEMPOTENCY_CONFLICT`, never the first organization's reservation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -1623,12 +1701,18 @@ paths:
                 properties:
                   data:
                     $ref: "#/components/schemas/QuotaReservationDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Quota exceeded under concurrency (AC-F1-07)
+          description: >-
+            Quota exceeded under concurrency (AC-F1-07, `QUOTA_EXCEEDED`), or the key is already in use by another
+            organization (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/members:
@@ -1661,6 +1745,12 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1760,7 +1850,7 @@ paths:
     get:
       tags: [Sites]
       operationId: listSites
-      summary: List sites filtered by caller authorization (site.read)
+      summary: List sites (site.read on the whole organization first, then filtered by caller authorization)
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -1786,6 +1876,12 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller has no `site.read` on the whole organization, as a collaborator. It is checked
+            before the sites are filtered, so a grant on a single site does not help: the caller is refused, not given a
+            shorter list. An administrator whose support visit ran out is refused too.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1840,8 +1936,9 @@ paths:
           description: >-
             The organization already has a site with this `slug` (`ALREADY_EXISTS`, `details[0].reason: slug_taken`);
             `initialDomain` is already another site's, an application's or a server's name or address
-            (`DOMAIN_CONFLICT`) or a manual certificate captures it (`CERTIFICATE_IN_USE`); or the customer's site
-            limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`)
+            (`DOMAIN_CONFLICT`; `details[0].reason: domain_held` for a name an address removed from a site still has
+            in the site's published routes) or a manual certificate captures it (`CERTIFICATE_IN_USE`); or the
+            customer's site limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/sites/{siteId}:
@@ -2137,6 +2234,9 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -2247,7 +2347,9 @@ paths:
         "409":
           description: >-
             Conflict, or the customer's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`)
+            `details[0].reason: site_limit_reached`), or `domain` is still in the published routes of a site it was
+            removed from (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without it
+            is published, in a few minutes or after the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/managed-sites/{siteId}:
@@ -2320,6 +2422,11 @@ paths:
       tags: [Managed Sites]
       operationId: actManagedSite
       summary: Start, stop or restart a site, or retry a failed provision (service.stop / service.restart / site.create)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -2353,6 +2460,15 @@ paths:
       tags: [Managed Sites]
       operationId: changeManagedSiteRuntime
       summary: Change the PHP version of a site (service.deploy)
+      description: >-
+        A site whose delete was asked is not rebuilt, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the change with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`. A replayed key answers the first operation before that check.
+        The new version and revision are written when the request is accepted. When the deploy then fails for
+        sure and the executor still reports the container of the previous revision, the transaction that settles
+        the operation puts the previous version and revision back (the outbox payload records what the
+        request replaced). A deploy whose outcome is unknown, or that failed after the old container was
+        removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -2444,10 +2560,16 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `site.update` on this site, or a body with `tlsVersionId` and missing `site.certificates.manage` on it (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            The name is used elsewhere (`DOMAIN_CONFLICT`; the other owner is never named), or an address removed from
+            a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`,
+            also for the same site; it is free once a route file without it is published, in a few minutes or after
+            the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: With `tlsVersionId`, the certificate does not cover a new name (`CERTIFICATE_HOSTNAME_MISMATCH`) or expires within 24 hours (`CERTIFICATE_EXPIRED`); nothing is created
@@ -2571,11 +2693,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.read` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.read`
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [TLS Certificates]
@@ -2614,7 +2736,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2653,11 +2775,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.read` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.read`
           $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [TLS Certificates]
@@ -2677,7 +2799,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2719,7 +2841,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2828,7 +2950,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (needed only when the request sets or changes `tlsVersionId`); the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site, in both modes (`acme` and `manual`) (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2845,7 +2967,7 @@ paths:
     get:
       tags: [TLS Certificates]
       operationId: adminListTlsCertificates
-      summary: List the imported certificates of the site's organization
+      summary: List the imported certificates of the site's organization (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
       responses:
@@ -2865,16 +2987,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [TLS Certificates]
       operationId: adminImportTlsCertificate
-      summary: "Import a certificate (PEM): validated, stored as a pending version"
+      summary: "Import a certificate (PEM): validated, stored as a pending version (server administrator only)"
       description: >-
         The key is validated (matches the certificate, not encrypted), the chain is checked against the trusted
         root list, and the certificate must cover at least one DNS name and stay valid for 24 hours. Nothing is served
@@ -2907,11 +3029,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -2926,7 +3048,7 @@ paths:
     get:
       tags: [TLS Certificates]
       operationId: adminGetTlsCertificate
-      summary: Read one imported certificate
+      summary: Read one imported certificate (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/CertificateIdParam"
@@ -2945,16 +3067,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [TLS Certificates]
       operationId: adminDeleteTlsCertificate
-      summary: Delete an imported certificate and its versions
+      summary: Delete an imported certificate and its versions (server administrator only)
       description: >-
         `409 CERTIFICATE_IN_USE` while a domain uses a version, a version is applying or active, or an operation
         names one. The key material is removed with the rows.
@@ -2968,11 +3090,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -2981,7 +3103,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminAddTlsCertificateVersion
-      summary: Add a new version (renewal) to an imported certificate
+      summary: Add a new version (renewal) to an imported certificate (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -3009,11 +3131,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -3028,7 +3150,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminActivateTlsVersion
-      summary: Serve a version on domains
+      summary: Serve a version on domains (server administrator only)
       description: >-
         Without `domainIds` every domain of the organization, on any site, that uses another version of the same
         certificate moves to this version (a renewal: a certificate shared by several sites rotates in one request);
@@ -3070,11 +3192,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -3087,7 +3209,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminSetDomainTls
-      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version"
+      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only)"
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -3115,11 +3237,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (needed only when the request sets or changes `tlsVersionId`) (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -3273,6 +3395,11 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            The name is used elsewhere (`DOMAIN_CONFLICT`; the other owner is never named), or an address removed from
+            a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`,
+            also for the same site; it is free once a route file without it is published, in a few minutes or after
+            the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: With `tlsVersionId`, the certificate does not cover a new name (`CERTIFICATE_HOSTNAME_MISMATCH`) or expires within 24 hours (`CERTIFICATE_EXPIRED`); nothing is created
@@ -4582,7 +4709,9 @@ paths:
         "409":
           description: >-
             Conflict, or the owner's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`); a site held by platform-ops is never limited
+            `details[0].reason: site_limit_reached`); a site held by platform-ops is never limited; `domain` is a
+            name an address removed from a site still has in the site's published routes (`DOMAIN_CONFLICT`,
+            `details[0].reason: domain_held`; it is free once a route file without it is published)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}:
@@ -4656,9 +4785,10 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Conflict, or the new owner's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`); the move is also checked again when it runs, and
-            stays with the old owner if the limit is reached by then
+            Conflict, the site's delete was asked, even if it failed halfway (`RESOURCE_LOCKED`,
+            `details[0].reason: delete_requested`), or the new owner's site limit is reached
+            (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`); the move is also checked again when
+            it runs, and stays with the old owner if the limit is reached by then
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/organizations/{orgId}/site-limit:
@@ -5055,8 +5185,14 @@ paths:
         site must not be stopped. Refusals are `VALIDATION_ERROR` with
         `details[0].reason` `stopped`, `other_template`, `already_current`, `not_newer`, or
         `parameters.<key>` (a stored value the new version refuses, or a new parameter without a default);
-        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). The audit row is
-        written with the operation and only when the operation is new.
+        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). A site whose delete
+        was asked is refused with `RESOURCE_LOCKED` and `delete_requested`, even when the delete failed
+        halfway. The audit row is written with the operation and only when the operation is new.
+        The new version and settings are written when the request is accepted. When the deploy then fails
+        for sure and the executor still reports the container of the previous revision, the transaction that
+        settles the operation puts the previous revision, version and settings back (the outbox payload
+        records what the request replaced). A deploy whose outcome is unknown, or that failed after the old
+        container was removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -5084,8 +5220,8 @@ paths:
         "409":
           description: >-
             The target template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), the
-            stored source no longer passes today's policy (`details[0].reason: template_invalid`), or another
-            operation holds the site
+            stored source no longer passes today's policy (`details[0].reason: template_invalid`), the site's
+            delete was asked (`details[0].reason: delete_requested`), or another operation holds the site
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/site-types:
@@ -5845,7 +5981,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
+          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without it is published), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet, or need a dedicated server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6026,10 +6162,14 @@ paths:
     post:
       tags: [App Stacks]
       operationId: deployAppStack
-      summary: Deploy an application with its current settings, or with new ones (app.control; audited as app.stack.deploy)
+      summary: Deploy an application with its current settings, or with new ones (app.control; with `parameters` also app.update; audited as app.stack.deploy)
       description: >-
         A new revision is built only when the settings or the plan changed (a rotated secret changes the plan);
-        otherwise the current revision is deployed again. A required secret that is not set is refused
+        otherwise the current revision is deployed again. A new revision on a version that is no longer published
+        (a newer version is the default, or the template is disabled or archived) is refused (`VALIDATION_ERROR`,
+        `details[0].reason: STACK_TEMPLATE_UNPUBLISHED`), except one that differs from the current plan only in its
+        private values: the version of a replaced one, or an optional one the installed version declares that is set
+        for the first time. A required secret that is not set is refused
         (`VALIDATION_ERROR`, `details[0].reason: STACK_SECRET_MISSING`). A stored setting that holds the mark of a
         platform feature (`HP_TERMINAL_SESSION=` or `HP_TASK_RUN=`, stored before the rule that refuses it) does not
         stop the application from opening; a deploy that keeps it is refused (`details[0].field: parameters.<key>`,
@@ -6062,6 +6202,7 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `app.control` on the application, or a body with `parameters` and missing `app.update` on it (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -6525,6 +6666,9 @@ paths:
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
+        "429":
+          description: "The application already had 10 new values in the last hour (`RATE_LIMITED`, `details[0].reason: secret_hourly_limit`, retryable); `Retry-After` is the wait, up to an hour. Nothing is stored."
+          $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/app-stacks/{stackId}/backups:
     get:
@@ -6742,7 +6886,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), or the application is being deleted (`RESOURCE_LOCKED`)
+          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6972,7 +7116,7 @@ paths:
     post:
       tags: [App Stacks]
       operationId: createAppStackLink
-      summary: Connect an application to a database of the same customer (app.update; audited as app.stack.link.create)
+      summary: Connect an application to a database of the same customer (app.update on the application, app.read and app.update on the database; audited as app.stack.link.create)
       description: >-
         `stackId` is the application. The link starts `pending` and becomes `active` once the database is attached to
         the private network of the application; nothing is restarted, and a link that cannot be applied yet stays
@@ -7007,6 +7151,7 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `app.update` on the application, or missing `app.read` or `app.update` on the database named in the body (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -7236,6 +7381,11 @@ paths:
       tags: [Admin Sites]
       operationId: adminSiteAction
       summary: Retry a failed site operation; other actions are refused here (audited as admin.site.retry)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -7497,6 +7647,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`); the email may have been sent
+          $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
         "409":
@@ -7599,8 +7752,14 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Another connectivity test is already running (`RESOURCE_LOCKED`)
+          $ref: "#/components/responses/ErrorResponse"
         "422":
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`)
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: Docker executor unreachable (`DOCKER_ENGINE_UNAVAILABLE`)
@@ -7824,10 +7983,13 @@ paths:
           description: Destination not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another connectivity test is already running (`RESOURCE_LOCKED`) or the outcome is unknown (`OPERATION_AMBIGUOUS`)
+          description: Another connectivity test is already running (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`)
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: Executor temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
@@ -7945,6 +8107,9 @@ paths:
         A step that is not needed is `skipped`. Audited as `admin.site.backups.restore.requested`
         and `admin.site.backups.restore.finished`. The customers' limit on heavy actions does not apply.
         A replay with the same `Idempotency-Key` and no `backupId` answers the first operation.
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -8980,6 +9145,9 @@ paths:
         operation without any check and writes no second row. The row `admin.update.site_image`
         keeps `outcome`, `requestId`, `operationId`, `siteId`, `organizationId`, `fromImage` and
         `toImage` in `details`; its organisation is the site's owner.
+        When the deploy fails for sure and the container of the previous revision is still there, the site
+        goes back to the previous revision and stays on the Updates list, so the update can be asked again;
+        when the old container is gone or the outcome is unknown, the record stays as written.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -9006,8 +9174,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Another operation holds the site (`RESOURCE_LOCKED`), or the key was used for another
-            request (`IDEMPOTENCY_CONFLICT`)
+            Another operation holds the site (`RESOURCE_LOCKED`), the site's delete was asked, even if it
+            failed halfway (`RESOURCE_LOCKED`, `details[0].reason: delete_requested`), or the key was used
+            for another request (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: The container runtime is disabled (`NOT_SUPPORTED`)
@@ -9276,6 +9445,10 @@ paths:
       tags: [Managed Sites]
       operationId: restoreSiteBackup
       summary: Restore a WordPress site in place from a succeeded backup (`site.backups.manage`, 202 Accepted)
+      description: >-
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -9465,9 +9638,10 @@ paths:
       summary: WordPress tab state of a site (`site.read`)
       description: >-
         Returns the last stored check (`state`), the running `site.wordpress.inspect` or
-        `site.wordpress.update` operation and the last finished update. A site that was never
-        checked answers `{backupsConfigured: false|true, state: null, runningOperation: null, lastUpdate: null}`.
-        The same `200` with an empty state (`state`, `runningOperation` and `lastUpdate` null) answers
+        `site.wordpress.update` operation, the last finished update and `stale`, whether the check is
+        missing or at least 12 hours old on the API's clock. A site that was never
+        checked answers `{backupsConfigured: false|true, state: null, runningOperation: null, lastUpdate: null, stale: true}`.
+        The same `200` with an empty state (`state`, `runningOperation` and `lastUpdate` null, `stale` true) answers
         for a site that is not WordPress and on a server without the WordPress tools; only the three
         POST routes answer `422 NOT_SUPPORTED`. A suspended organization still reads its stored state;
         its three POST routes answer `403`.
@@ -9656,7 +9830,9 @@ paths:
         "409":
           description: >-
             Site deploying/maintenance (`RESOURCE_LOCKED`, reason `not_ready`) or another operation
-            is running on the site (`RESOURCE_LOCKED`)
+            is running on the site (`RESOURCE_LOCKED`), or another password reset of this site is
+            running (`RESOURCE_LOCKED`, reason `busy`: the executor refused before the job started, so
+            nothing changed; the attempt is audited `failed`, never `unknown`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: >-
@@ -11214,6 +11390,10 @@ components:
           default: "0"
         idempotencyKey:
           type: string
+          description: The Idempotency-Key header's rule, printable ASCII with no space.
+          pattern: '^[\x21-\x7E]{1,255}$'
+          minLength: 1
+          maxLength: 255
 
     DomainDto:
       type: object
@@ -11961,12 +12141,18 @@ components:
           enum: [25, 465, 587, 2525]
         username:
           type: string
+          minLength: 1
           maxLength: 256
+          pattern: '^[^\s:\x00-\x1f\x7f]+$'
+          description: 1 to 256 characters with no space, no `:` and no control character (a tab or a line break included)
         password:
           type: string
           minLength: 1
           maxLength: 256
-          description: Write-only; omit to keep the stored password
+          pattern: '^[^\s\0](?:[^\r\n\0]*[^\s\0])?$'
+          description: >-
+            Write-only; omit to keep the stored password. 1 to 256 characters with no line break and no NUL, and no
+            space at either end
         senderDomain:
           type: string
 
@@ -12128,27 +12314,44 @@ components:
       properties:
         endpoint:
           type: string
-          pattern: "^https?:\\/\\/[A-Za-z0-9.-]+(:\\d{1,5})?$"
+          maxLength: 255
+          pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+          description: >-
+            `http://` or `https://`, then a host name of dot-separated labels (letters, digits, `-`) or an IPv6 address in
+            square brackets, and an optional port; at most 255 characters. The pattern does not say what the API also
+            refuses with 400 `VALIDATION_ERROR`: a port outside 1 to 65535, an IPv6 address that is not valid, and a
+            loopback host (`localhost`, a name ending in `.localhost`, `0.0.0.0`, an address of `127.0.0.0/8` in any form
+            the URL parser reads, such as `127.1`, `2130706433` or `0x7f.0.0.1`, `[::]`, `[::1]` and their IPv4-mapped forms).
         region:
           type: string
           pattern: "^[a-z0-9-]{1,64}$"
         bucket:
           type: string
-          pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+          pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
         prefix:
           type: string
           default: ""
-          pattern: "^$|^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(\\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"
+          maxLength: 255
+          pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+          description: >-
+            Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+            at most 255 characters
         accessKeyId:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         secretAccessKey:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
-          description: Write-only S3 secret access key (required on initial setup; omit to keep stored secret)
+          description: >-
+            Write-only S3 secret access key (required on initial setup; omit to keep stored secret). Printable ASCII,
+            1 to 256 characters, with no space and no backtick
         scheduleHourUtc:
           type: integer
           minimum: 0
@@ -12324,25 +12527,42 @@ components:
               default: false
             endpoint:
               type: string
-              pattern: "^https?:\\/\\/[A-Za-z0-9.-]+(:\\d{1,5})?$"
+              maxLength: 255
+              pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+              description: >-
+                `http://` or `https://`, then a host name of dot-separated labels (letters, digits, `-`) or an IPv6 address in
+                square brackets, and an optional port; at most 255 characters. The pattern does not say what the API also
+                refuses with 400 `VALIDATION_ERROR`: a port outside 1 to 65535, an IPv6 address that is not valid, and a
+                loopback host (`localhost`, a name ending in `.localhost`, `0.0.0.0`, an address of `127.0.0.0/8` in any form
+                the URL parser reads, such as `127.1`, `2130706433` or `0x7f.0.0.1`, `[::]`, `[::1]` and their IPv4-mapped forms).
             region:
               type: string
               pattern: "^[a-z0-9-]{1,64}$"
             bucket:
               type: string
-              pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+              pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+              description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
             prefix:
               type: string
               default: ""
+              maxLength: 255
+              pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+              description: >-
+                Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+                at most 255 characters
             accessKeyId:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
             secretAccessKey:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
               writeOnly: true
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         - type: object
           additionalProperties: false
           required: [kind, name]
@@ -12389,19 +12609,36 @@ components:
           const: true
         endpoint:
           type: string
+          maxLength: 255
+          pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+          description: The same rule as on create, loopback hosts and ports outside 1 to 65535 included
         region:
           type: string
+          pattern: "^[a-z0-9-]{1,64}$"
         bucket:
           type: string
+          pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
         prefix:
           type: string
+          maxLength: 255
+          pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+          description: >-
+            Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+            at most 255 characters
         accessKeyId:
           type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         secretAccessKey:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
 
     AdminBackupTarget:
       type: object
@@ -12996,7 +13233,7 @@ components:
     SiteWordpressDto:
       type: object
       additionalProperties: false
-      required: [backupsConfigured, state, runningOperation, lastUpdate]
+      required: [backupsConfigured, state, runningOperation, lastUpdate, stale]
       properties:
         backupsConfigured:
           type: boolean
@@ -13031,6 +13268,12 @@ components:
         lastUpdate:
           $ref: "#/components/schemas/SiteWordpressLastUpdateDto"
           nullable: true
+        stale:
+          type: boolean
+          description: >-
+            True when there is no stored check, or it is at least 12 hours old on the API's clock (a check
+            stamped later than the API's clock counts as fresh). The tab starts one check by itself only when
+            this is true and nothing is running; the browser's own clock is not used.
 
     SiteWordpressAcceptedDto:
       type: object
@@ -13333,6 +13576,9 @@ components:
           maxLength: 120
         adminUser:
           type: string
+          minLength: 3
+          maxLength: 60
+          pattern: "^[A-Za-z0-9._@-]{3,60}$"
         adminEmail:
           type: string
           format: email
@@ -13945,7 +14191,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED]
         message:
           type: string
           minLength: 1
@@ -15293,6 +15539,24 @@ components:
             rollback was refused before anything changed because the application's software keeps data in a folder the
             application does not declare; the operation fails with `HOST_POLICY_DENIED` and only the server
             administrator can fix it, by publishing a version that gives that folder a volume.
+            `STACK_BUSY`: the executor refused the action because a task, a backup, a restore or another change of the
+            application was running (the operation fails with `RESOURCE_LOCKED`); nothing was changed, except for a
+            delete, which may already have withdrawn the web addresses or stopped the application: it ends
+            `delete_failed`, the customer is told so, and asking for the delete again finishes it.
+            `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH` and `STACK_PLAN_HASH_MISMATCH`: the executor
+            refused the action as a policy denial (the operation fails with `HOST_POLICY_DENIED`, as before) because
+            something else on the server uses a name or label of the application, the downloaded software does not
+            match its pinned fingerprint, or the plan does not match its hash; the customer is asked to contact the
+            server administrator.
+            `STACK_SAFETY_REFUSED`: the executor's own hardening check or name check refused the action and sent no
+            reason (the operation fails with `HOST_POLICY_DENIED`, as before); the customer is told that the server
+            refused the change for its own safety checks, that the action was not done, and to contact the server
+            administrator. Until this problem existed such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, which still
+            stands for the executor's refusal of the software itself.
+            A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
+            refused at its removal has already stopped the application, and one refused at a private network has
+            already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
+            application may already be stopped or unreachable, and that asking for the delete again finishes it.
         startedAt:
           type: string
           format: date-time
@@ -16655,7 +16919,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck]
         details:
           type: object
           description: >-
@@ -16669,6 +16933,7 @@ components:
             backup_storage_test_failed `{testedAt, targetId, targetKind: s3|local, problem|null}`;
             backup_target_space_low `{targetId, targetKind: local, availableBytes, totalBytes, testedAt}`;
             backup_site_without_target `{siteId, siteName}`;
+            panel_backup_without_target `{}`;
             backup_partial `{siteId, siteName, backupId, at}`;
             component_down `{component, state: down|degraded, reason|null}`;
             site_container_down `{siteId, siteName, observed}`;
@@ -16777,6 +17042,14 @@ components:
               properties:
                 siteId: { type: string }
                 siteName: { type: string }
+            - title: panel_backup_without_target
+              type: object
+              description: >-
+                The nightly panel copy is set up but the panel policy has no usable destination
+                (none chosen, or the chosen ones are disabled or archived), while some other
+                target is usable, so the copy is skipped every night. `subject` is `panel`, `since`
+                is null and there are no details
+              additionalProperties: false
             - title: backup_partial
               type: object
               description: >-

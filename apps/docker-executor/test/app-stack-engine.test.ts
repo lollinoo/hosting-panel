@@ -1295,6 +1295,20 @@ describe("removeAppStack (5.15)", () => {
     expect(h.fake.log.some((line) => line.startsWith("DELETE /volumes"))).toBe(false);
   });
 
+  it("a refusal at a network, after the containers were removed, is not marked as one before the change (#325)", async () => {
+    const h = await setup();
+    await deployed(h);
+    await foreignContainer(h, "squatter", {}, { HostConfig: { NetworkMode: NET } });
+    const err = await h.engine.removeAppStack({ ...REF, removeVolumes: true }).then(
+      () => undefined,
+      (e: unknown) => e as { readonly reason?: unknown; readonly beforeChange?: unknown },
+    );
+    expect(err).toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+    expect(err?.beforeChange === true).toBe(false);
+    expect(h.fake.containers.has(WEB)).toBe(false);
+    expect(h.fake.containers.has(WORKER)).toBe(false);
+  });
+
   it("refuses everything when a labelled object is not own", async () => {
     const h = await setup();
     await deployed(h);

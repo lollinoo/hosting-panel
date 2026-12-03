@@ -2,6 +2,7 @@ import {
   MAX_APP_STACK_DOMAINS,
   MAX_APP_STACK_LINKS_PER_APPLICATION,
   MAX_APP_STACK_LINKS_PER_DATABASE,
+  isIpcNonceRefusal,
   type AppTemplateIssue,
   type ErrorDetail,
 } from "@hosting-panel/contracts";
@@ -14,8 +15,8 @@ import {
   TlsCoverageError,
 } from "@hosting-panel/database";
 import { appNotFound, appRefusal } from "../app-templates/app-template-errors.js";
-import { ControlPlaneError } from "../common/control-plane.error.js";
-import { coverageError } from "../sites/site-domains.service.js";
+import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
+import { coverageError, heldNameError } from "../sites/site-domains.service.js";
 import { appStackQuotaError } from "./app-stack-limit.js";
 
 /** Same text as site-domains.service.ts (asserted by site tests; keep identical). */
@@ -130,6 +131,9 @@ function mapDomainError(err: AppStackDomainError): ControlPlaneError {
       return appNotFound();
     case "DOMAIN_CONFLICT":
       return new ControlPlaneError("DOMAIN_CONFLICT", APP_DOMAIN_CONFLICT);
+    case "DOMAIN_HELD":
+      // A site address removed while its route file still serves the name: the same refusal as a site add (issue #293).
+      return heldNameError("domains");
     case "DOMAIN_LIMIT": {
       const message = `An application can have at most ${String(MAX_APP_STACK_DOMAINS)} web addresses.`;
       return appRefusal("VALIDATION_ERROR", message, { field: "domains", message, reason: "STACK_QUOTA_EXCEEDED" });
@@ -172,6 +176,8 @@ function mapSecretError(err: AppStackSecretError): ControlPlaneError {
     }
     case "RATE_LIMITED":
       return new ControlPlaneError("RATE_LIMITED", "Too many secret values were set on this application in the last hour. Try again later.", {
+        // One detail, because the web reads `details[0].reason`: the wait is up to an hour, not "shortly".
+        details: [{ message: "10 secret values per application and hour.", reason: "secret_hourly_limit" }],
         retryable: true,
         retryAfterMs: err.retryAfterMs,
       });
@@ -221,6 +227,10 @@ export function mapAppStackError(err: unknown): unknown {
     return new ControlPlaneError("RESOURCE_LOCKED", "Another action is still running on this application. Try again when it ends.", {
       retryable: true,
     });
+  }
+  if (isIpcNonceRefusal(err)) {
+    // The executor refused the API's own call for its nonce: it did nothing, and the caller's key is not at fault.
+    return new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", IPC_NONCE_REFUSED_MESSAGE, { retryable: true });
   }
   if (code === "IDEMPOTENCY_CONFLICT") {
     return new ControlPlaneError("IDEMPOTENCY_CONFLICT", "The idempotency key was already used for a different request.");

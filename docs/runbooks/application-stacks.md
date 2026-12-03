@@ -159,6 +159,50 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    - `STACK_IMAGE_NOT_ALLOWED`, `STACK_TEMPLATE_INVALID`: the template is at fault; the administrator publishes a fixed
      version and the customer upgrades;
    - `STACK_IMAGE_VOLUME_UNCOVERED`: the template is at fault, see the paragraph below;
+   - `STACK_BUSY`: the executor refused the action because a task, a backup, a restore or another change of the
+     application was running (the operation ends with `RESOURCE_LOCKED`, and the status stays as it was). A stop refused
+     for this reason after the web addresses were withdrawn publishes them again at once, so the application keeps
+     answering and is not marked `degraded` (issue #324); only when that publishing fails too is it `degraded`, as for
+     any failed stop. A delete refused for this reason ends `delete_failed`, and unlike the other actions it may have
+     changed something: refused at its stop it has already withdrawn the web addresses, refused at its removal (a backup
+     holds the application) it has already stopped it, so the application may be stopped or unreachable; the sentence
+     the customer reads says so (issue #324). Wait for the other work to finish, then repeat the action: asking for the
+     delete again finishes it;
+   - `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_PLAN_HASH_MISMATCH` (issue #325): the executor
+     refused the action as a policy denial (the operation ends with `HOST_POLICY_DENIED`, as it did before) and the
+     customer is told to contact the server administrator; before this change all three read as «the software is not
+     allowed». Nothing the customer does fixes them, and repeating the action does not either. The executor does not log
+     a refusal, so the administrator reads the problem on the deployment of the history (with the operation id and the
+     kind of action) and looks at the server: for `STACK_NAMESPACE_CONFLICT`, an object on the server (a container, a
+     network or a volume) uses the name or the `io.hostingpanel.stack_id` label of the application, or a private network
+     is still used by another container
+     (procedure 2 step 3 lists what carries the label; remove or rename what is not the application's); for
+     `STACK_IMAGE_DIGEST_MISMATCH`, the software the server holds under the pinned reference is not the one the
+     template pins (pull it again, or republish the template with the right fingerprint); for
+     `STACK_PLAN_HASH_MISMATCH`, the plan that reached the executor does not match its own hash, which is a fault of the
+     panel or of the connection between the two, not of the application: report it with the operation id.
+     A delete refused this way is not «not done»: refused at its stop it has withdrawn the web addresses, refused at its
+     removal it has stopped the application, and refused at a private network (`STACK_NAMESPACE_CONFLICT` above) it has
+     already removed the containers, so it ends `delete_failed` and the customer reads that the application may already
+     be stopped or unreachable and that asking for the delete again finishes it, once the administrator has fixed the
+     cause (issue #325). `STACK_SAFETY_REFUSED` below reads the same way for a delete.
+   - `STACK_SAFETY_REFUSED` (issue #335): the executor refused the action with `HOST_POLICY_DENIED` and sent no reason,
+     which is what its own safety checks do. There are three: the check that every body it creates keeps the hardening
+     it requires, the check of the names and identifiers it uses, and the check of the web addresses it publishes
+     (a hostname or a redirect that is unsafe or reserved, a certificate source it does not accept). Before this change
+     such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, «software this server does not allow», which sent the customer and
+     the administrator looking at the software's list for a fault that is not there; `STACK_IMAGE_NOT_ALLOWED` is now
+     only the refusal of the software itself, which the executor sends with its reason. The operation still ends with
+     `HOST_POLICY_DENIED` (the HTTP status is the same), nothing was changed (a delete refused at its stop or its removal
+     is the exception, see above), and the customer is told that the server refused the change and to contact the
+     administrator; repeating the action does not help. The executor does not log a refusal and does not tell the panel
+     which of the three checks refused, so there is no journal line to read. What
+     the administrator can see is the operation's problem (`STACK_SAFETY_REFUSED` on the deployment of the history, with
+     the operation id and the kind of action) and what the checks judge: the names, keys and web addresses of the
+     application's template version and the compose file it was imported from. Look there for a name or key that is
+     malformed, or for a hostname or redirect that is reserved or not a valid hostname; when the template and the web
+     addresses are in order, the body of a component broke a hardening rule, which is a fault of the executor itself.
+     None of these is something the customer did: report it with the operation id.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 
@@ -1102,3 +1146,30 @@ at 2 MB.
    ```
 4. **What it does not change.** Addresses written inside posts and pages (links, images) keep the old name: WordPress
    stores them in the content. The customer changes them in WordPress.
+
+## 16. Administrator: an old audit row may still hold a piece of a database password
+
+For a server that was installed before the audit repairs. When a site job failed, the audit row of that job kept the
+tail of the job's output in `details.outputTail`. MariaDB quotes the SQL it refuses, so a row written before the
+repairs can hold a piece of a site's database password. A row cannot be changed or deleted (a trigger keeps the audit
+append-only), so the panel masks such text when the row is read: the administrator's audit read
+(`GET /v1/admin/audit`, permission `audit.read`) replaces the password in `IDENTIFIED BY '…'`,
+`IDENTIFIED WITH <plugin> BY '…'`, `PASSWORD('…')` and `SET PASSWORD … = '…'` in every text of `details`, and `--password=…`,
+`-p…` and `MYSQL_PWD=…` in `details.outputTail` only (in another text a word like `-print` is not a password), with
+`[REDACTED]`, up to the closing quote or to the end of the line when the quote was cut off. It cannot find a piece
+cut out of the middle of a password with no statement around it. This check lists the rows that may hold one; it only
+reads, and it is wide on purpose (`-p` followed by any character also matches an option such as `-prod`):
+
+```bash
+cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timestamp from audit_events where details->>'outputTail' ~* '(identified +(with +\w+ +)?by|password *\(|--password|-p[^ ]|mysql_pwd)' order by timestamp"
+```
+
+1. **No row:** nothing to do.
+2. **A row:** read it the way an administrator does, from the row's `timestamp` to one second later, with its `action`
+   (`GET /v1/admin/audit?action=<action>&from=<timestamp>&to=<timestamp + 1 s>`), and look at `details.outputTail`.
+   Do not copy the text into an issue, a chat or a log.
+   - It shows `[REDACTED]` where the statement was and nothing else that looks like part of a password: the mask did its
+     job, nothing more to do for that row.
+   - A piece of a password is still visible: that is the case for the fallback of issue #304 (the read returns the exit
+     code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
+     could read the audit, and report the row's `id` (not its text) on the issue.

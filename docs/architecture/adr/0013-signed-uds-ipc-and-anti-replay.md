@@ -36,7 +36,8 @@ Si adotta un protocollo IPC basato su **HTTP/1.1 JSON su Unix Domain Socket (UDS
      ```
 3. **Finestra Temporale (`±30s`) e Anti-Replay (`60s`)**:
    - Richieste prive di header, con digest del body difforme, con firma non valida (verifica `crypto.timingSafeEqual`) o con `|now - timestamp| > 30_000 ms` vengono rigettate con **`401 UNAUTHORIZED`** (`UNAUTHENTICATED`).
-   - Solo dopo aver provato autenticità crittografica e freschezza temporale, il demone verifica e registra il `nonce` in `IpcNonceReplayCache` (TTL `60_000 ms`, cap massimo `10_000` voci anti-OOM). Qualsiasi riutilizzo di `nonce` viene rifiutato con **`409 CONFLICT`** (`IDEMPOTENCY_CONFLICT`).
+   - Solo dopo aver provato autenticità crittografica e freschezza temporale, il demone verifica e registra il `nonce` in `IpcNonceReplayCache` (TTL `60_000 ms`, cap massimo `10_000` voci anti-OOM). Qualsiasi riutilizzo di `nonce` viene rifiutato con **`409 CONFLICT`** (`IDEMPOTENCY_CONFLICT`); poiché la cache è vuota dopo un riavvio, il demone rifiuta con **`401 UNAUTHORIZED`**, come un timestamp scaduto, ogni richiesta firmata prima della creazione della cache, e con la cache piena di `nonce` ancora nella finestra rifiuta la nuova richiesta con lo stesso **`409 CONFLICT`** senza registrarla e senza mai dimenticare un `nonce` ancora valido.
+   - La guardia dopo un riavvio presuppone che l'orologio di chi firma e quello del demone siano lo stesso orologio, come accade su un solo host. Se l'orologio torna indietro dopo l'avvio del demone, il demone rifiuta ogni chiamata firmata finché l'orologio non supera il suo istante di avvio: il chiamante vede «non disponibile» (`503 DOCKER_ENGINE_UNAVAILABLE` o `HOST_AGENT_UNAVAILABLE`, ritentabile) e l'operazione termina `failed`, mai `unknown`. Per questo motivo le unit `hp-docker-executor.service` e `hp-host-agent.service` partono dopo `time-sync.target` (`Wants=` e `After=`).
 
 ---
 

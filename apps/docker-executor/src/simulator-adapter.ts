@@ -99,6 +99,7 @@ import {
   isServiceHttpExposed,
   MANAGED_DOCKER_LABELS,
   mapContainerStateToObservedStatus,
+  observedStateOfMissingContainer,
   plainHostRoute,
   purgeServiceSecrets,
   validateExecutorServiceSpec,
@@ -244,6 +245,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
 
   private readonly containersByServiceId = new Map<string, MutableSimulatedContainer>();
   private readonly expectedByServiceId = new Map<string, ExpectedManagedServiceMetadata>();
+  /** Services with a deploy, restart or stop in flight, with how many, as the real adapter keeps them (#331). */
+  private readonly changingServices = new Map<string, number>();
   private readonly virtualSecretFiles = new Map<string, Set<string>>();
   private readonly virtualSiteRoutes = new Map<string, Map<string, SiteIngressRouteEntry>>();
   private readonly serviceToSite = new Map<string, string>();
@@ -279,6 +282,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public acmeEnabled = true;
   /** Test hook awaited inside runSiteJob. */
   public onJob?: (req: SiteJobRequest) => Promise<void>;
+  /** One job of a kind runs per site at a time, as in the real adapter. */
+  private readonly runningSiteJobs = new Set<string>();
   /** Test hook awaited inside deployService. */
   public onDeploy?: (spec: ApprovedServiceSpec) => Promise<void>;
   private readonly failingJobs: { kind: SiteJobKind; exitCode: number; outputTail: string; stdout?: string }[] = [];
@@ -330,6 +335,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.appStackTasks = new SimulatedAppStackTasks({
       findComponent: (req) => this.appStacks.findAppStackComponent(req),
       assertEngineAvailable: () => this.assertEngineAvailable(),
+      // The engine and the tasks of one application exclude each other, as in the real adapter (ADR-0042).
+      engineBusy: (stackId) => this.appStacks.isChanging(stackId),
     });
     this.appStacks = new SimulatedAppStacks({
       secretsRootDir: this.secretsRootDir,
@@ -338,6 +345,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       assertEngineAvailable: () => this.assertEngineAvailable(),
       onComponentGone: (stackId, componentKey) => this.terminals.endAppStack(stackId, componentKey, "container_gone"),
       holdBackupLane: (stackId) => this.backupState.holdAppStackLane(stackId),
+      taskRunning: (stackId) => this.appStackTasks.isRunning(stackId),
     });
   }
 
@@ -514,26 +522,35 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
     this.assertEngineAvailable();
     assertValidSiteJobRequest(req);
-    this.jobs.push(req);
-    await this.onJob?.(req);
-    const idx = this.failingJobs.findIndex((f) => f.kind === req.kind);
-    const failure = idx >= 0 ? this.failingJobs.splice(idx, 1)[0] : undefined;
-    const run = failure ?? { exitCode: 0, outputTail: "", ...this.simulateWordpressJob(req) };
-    const exitCode = run.exitCode;
-    if (exitCode === 0) {
-      if (req.kind === "db.provision") {
-        this.databases.provision(req.siteId);
-      } else if (req.kind === "db.drop") {
-        this.databases.drop(req.siteId);
-      }
+    const lockKey = `${req.siteId}:${req.kind}`;
+    if (this.runningSiteJobs.has(lockKey)) {
+      throw new ExecutorCodedError("This setup step is already running for the site", "RESOURCE_LOCKED");
     }
-    const result = run.stdout === undefined ? undefined : parseWordpressJobResult(req.kind, run.stdout);
-    return {
-      jobId: req.jobId,
-      exitCode,
-      outputTail: run.outputTail,
-      ...(result !== undefined ? { result } : {}),
-    };
+    this.runningSiteJobs.add(lockKey);
+    try {
+      this.jobs.push(req);
+      await this.onJob?.(req);
+      const idx = this.failingJobs.findIndex((f) => f.kind === req.kind);
+      const failure = idx >= 0 ? this.failingJobs.splice(idx, 1)[0] : undefined;
+      const run = failure ?? { exitCode: 0, outputTail: "", ...this.simulateWordpressJob(req) };
+      const exitCode = run.exitCode;
+      if (exitCode === 0) {
+        if (req.kind === "db.provision") {
+          this.databases.provision(req.siteId);
+        } else if (req.kind === "db.drop") {
+          this.databases.drop(req.siteId);
+        }
+      }
+      const result = run.stdout === undefined ? undefined : parseWordpressJobResult(req.kind, run.stdout);
+      return {
+        jobId: req.jobId,
+        exitCode,
+        outputTail: run.outputTail,
+        ...(result !== undefined ? { result } : {}),
+      };
+    } finally {
+      this.runningSiteJobs.delete(lockKey);
+    }
   }
 
   /** The effect and stdout of inspect, update and reset on the site's stored state, and the import load's answer. */
@@ -1020,8 +1037,25 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     return status.state === "missing" ? { ...status, imageCurrent: null } : status;
   }
 
+  /** Marks the service for as long as `run` takes, also when it throws, so a test can hold a call and read the mark. */
+  private async whileChanging<T>(serviceInstanceId: string, run: () => Promise<T>): Promise<T> {
+    this.changingServices.set(serviceInstanceId, (this.changingServices.get(serviceInstanceId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.changingServices.get(serviceInstanceId) ?? 1) - 1;
+      if (left > 0) this.changingServices.set(serviceInstanceId, left);
+      else this.changingServices.delete(serviceInstanceId);
+    }
+  }
+
   public async deployService(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
+    // Marked before the hook, so a test that holds the deploy there sees it in flight.
+    return this.whileChanging(rawSpec.serviceInstanceId, () => this.deployWithHook(rawSpec));
+  }
+
+  private async deployWithHook(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     await this.onDeploy?.(rawSpec);
     if (this.failDeployOnce) {
       this.failDeployOnce = false;
@@ -1184,6 +1218,13 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   ): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.restartKnownService(serviceInstanceId, resolvedSecrets));
+  }
+
+  private async restartKnownService(
+    serviceInstanceId: string,
+    resolvedSecrets?: Readonly<Record<string, string>>,
+  ): Promise<DockerExecutionResult> {
     const container = this.containersByServiceId.get(serviceInstanceId);
     if (!container) {
       throw new ExecutorCodedError("Managed service container not found", "NOT_FOUND");
@@ -1217,6 +1258,10 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async stopService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.stopKnownService(serviceInstanceId));
+  }
+
+  private async stopKnownService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     const container = this.containersByServiceId.get(serviceInstanceId);
     if (!container) {
       await this.cleanupSecrets(serviceInstanceId);
@@ -1277,7 +1322,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
     const inspect = this.getSimulatedContainerInspect(serviceInstanceId);
     if (!inspect) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, this.changingServices.has(serviceInstanceId));
     }
 
     const expected = this.expectedByServiceId.get(serviceInstanceId);
@@ -1297,6 +1342,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       observedAt: new Date().toISOString(),
       restartCount: inspect.RestartCount ?? 0,
       internalDockerRef: inspect.Id,
+      changing: this.changingServices.has(serviceInstanceId),
     };
   }
 

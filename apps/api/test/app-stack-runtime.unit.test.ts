@@ -48,6 +48,7 @@ import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
   APP_STACK_HEALTH_BUDGET_MS,
+  APP_STACK_HEALTH_POLL_MS,
   APP_STACK_NO_ADDRESS_TEXT,
   APP_STACK_ROUTES_KEY_PREFIX,
   APP_STACK_STEP_DONE_TEXT,
@@ -56,6 +57,7 @@ import {
   APP_STACK_STEP_SKIPPED_TEXT,
   APP_STACK_START_INCOMPLETE_TEXT,
   APP_STACK_UNCERTAIN_TEXT,
+  appStackFailureOf,
   appStackRoutesHash,
 } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
@@ -205,6 +207,20 @@ describe("AppStackRuntime (RT3)", () => {
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).code).toBe(APP_STACK_FAILURE[problem].code);
     expect((err as ControlPlaneError).message).toBe(APP_STACK_FAILURE[problem].text);
+  };
+  /**
+   * A delete refused at its removal has withdrawn the addresses and stopped the application, and the engine takes the
+   * containers before it looks at a network: it says the delete did not finish, never "this action was not done" (#325).
+   */
+  const expectDeleteUnfinished = (err: unknown, problem: keyof typeof APP_STACK_FAILURE) => {
+    const { code, text } = appStackFailureOf(problem, "stack.delete", "remove");
+    expect(err).toBeInstanceOf(ControlPlaneError);
+    expect((err as ControlPlaneError).code).toBe(code);
+    expect((err as ControlPlaneError).message).toBe(text);
+    expect(text).toMatch(/already be stopped or unreachable/i);
+    expect(text).toMatch(/asking for the delete again finishes it/i);
+    expect(text).not.toMatch(/this action was not done/i);
+    return text;
   };
 
   /** A first deploy brought to running (with a web address on `web`), the fake's trace cleared afterwards. */
@@ -1801,6 +1817,95 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stepsOf(stop))["stop"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
     });
 
+    describe("a stop the executor refuses because a task of the application runs (#324)", () => {
+      it("publishes the addresses again after it withdrew them: the application stays running and reachable, and the customer is told why", async () => {
+        const { stackId } = await running();
+        const before = await stackOf(stackId);
+        expect(before.appliedRoutesHash).not.toBeNull();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        const refused = await run(stop);
+
+        expectFailure(refused, "STACK_BUSY");
+        expect((refused as ControlPlaneError).message).toMatch(/task/i);
+        expect(trace().filter((c) => /AppStackRoutes$|^stopAppStack$/.test(c))).toEqual([
+          "unpublishAppStackRoutes",
+          "stopAppStack",
+          "publishAppStackRoutes",
+        ]);
+        expect(fake.stack(stackId).routes).toHaveLength(1);
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: before.appliedRoutesHash });
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+        expect(await opOf(stop.operation!.id)).toMatchObject({ status: "failed", errorCode: "RESOURCE_LOCKED" });
+        expect((await stepsOf(stop))["stop"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
+        expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      });
+
+      it("an application with no address has nothing to publish: it stays running and no route is written", async () => {
+        const { stackId } = await running([CACHE, WEB], false);
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(trace()).not.toContain("publishAppStackRoutes");
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: null });
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+      });
+
+      it("a refusal that publishes the addresses again but cannot is the old one: degraded, no routes hash, still told that a task runs", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        fake.failNext("publishAppStackRoutes", "definite");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+        expect(fake.stack(stackId).routes).toEqual([]);
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+      });
+
+      it("addresses whose republication is not answered are left to the next route refresh: degraded, no routes hash", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        fake.failNext("publishAppStackRoutes", "ambiguous");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+      });
+
+      it("any other refusal after the withdrawal stays degraded and does not publish anything", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_COMPONENT_NOT_READY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expect(await run(stop)).toBeInstanceOf(ControlPlaneError);
+
+        expect(trace()).not.toContain("publishAppStackRoutes");
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+      });
+
+      it("a delete refused the same way is delete_failed with its own sentence, and can be asked again", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const del = await enqueue(stackId, "stack.delete");
+
+        const refused = await run(del);
+        expectFailure(refused, "STACK_BUSY");
+        // It may already have withdrawn the routes or stopped the application: the text says so (#324).
+        expect((refused as ControlPlaneError).message).toMatch(/already be stopped or unreachable/i);
+        expect((refused as ControlPlaneError).message).toMatch(/asking for the delete again finishes it/i);
+
+        expect((await stackOf(stackId)).status).toBe("delete_failed");
+        expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+        expect(trace()).not.toContain("publishAppStackRoutes");
+      });
+    });
+
     it("a stop whose unpublish answer is lost: the recovery sees no routes and drops the hash, so the restart writes them again", async () => {
       const { stackId } = await running();
       const routesHash = (await stackOf(stackId)).appliedRoutesHash;
@@ -1833,6 +1938,17 @@ describe("AppStackRuntime (RT3)", () => {
       expect(trace()).toEqual(["unpublishAppStackRoutes"]);
       expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: routesHash });
       expect(fake.stack(stackId).routes).toHaveLength(1);
+    });
+
+    it("a delete refused before anything of it was done says so, as every other action does (#325)", async () => {
+      const { stackId } = await running();
+      fake.failNext("unpublishAppStackRoutes", "definite", "STACK_NAMESPACE_CONFLICT");
+      const del = await enqueue(stackId, "stack.delete");
+
+      expectFailure(await run(del), "STACK_NAMESPACE_CONFLICT");
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(trace()).toEqual(["unpublishAppStackRoutes"]);
     });
 
     it("delete without data keeps the volumes; with destroyData it asks the executor to remove them", async () => {
@@ -1891,6 +2007,125 @@ describe("AppStackRuntime (RT3)", () => {
 
       expect((await stackOf(stackId)).status).toBe("deleting");
       expect(await deploymentOf(del)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+    });
+  });
+
+  describe("a policy refusal that is not about the software's list is told as it is (#325)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+    const REASONS = ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const;
+    /** What the customer reads: the administrator is the one to contact, and the software is never called not allowed. */
+    const toldAsIs = (reason: (typeof REASONS)[number]) => {
+      const { code, text } = APP_STACK_FAILURE[reason];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+      return text;
+    };
+
+    it.each(REASONS)("%s: a first deploy fails with that problem, not with the list of software", async (reason) => {
+      const text = toldAsIs(reason);
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", reason, { beforeChange: true });
+
+      expectFailure(await run(write), reason);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: reason });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it.each(REASONS)("%s: an upgrade of a running application leaves it running and stores that problem", async (reason) => {
+      const text = toldAsIs(reason);
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const v2 = revision(stackId, [CACHE, WEB_V2]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", v2);
+      fake.failNext("createAppStackComponents", "definite", reason, { beforeChange: true });
+
+      expectFailure(await run(upgrade), reason);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", revisionId: v2.revisionId, problem: reason });
+      expect(await opOf(upgrade.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it.each(REASONS)("%s: a delete ends delete_failed with that problem, says it did not finish, and can be asked again", async (reason) => {
+      const { stackId } = await running([CACHE, WEB]);
+      fake.failNext("removeAppStack", "definite", reason);
+      const del = await enqueue(stackId, "stack.delete");
+
+      const text = expectDeleteUnfinished(await run(del), reason);
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: reason });
+      expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+      expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
+  // The executor's hardening check and its name check refuse with the code and no reason (#335): the refusal is a fault of
+  // this server, not of the software's list.
+  describe("a refusal of the executor's own safety checks, with no reason, is told as it is (#335)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+    const NO_REASON = { code: "HOST_POLICY_DENIED" } as const;
+    const PROBLEM = "STACK_SAFETY_REFUSED";
+    const told = () => {
+      const { code, text } = APP_STACK_FAILURE[PROBLEM];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+      return text;
+    };
+
+    it("a first deploy fails with that problem, not with the list of software", async () => {
+      const text = told();
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", undefined, { beforeChange: true, ...NO_REASON });
+
+      expectFailure(await run(write), PROBLEM);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it("an upgrade of a running application leaves it running and stores that problem", async () => {
+      const text = told();
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      fake.failNext("createAppStackComponents", "definite", undefined, { beforeChange: true, ...NO_REASON });
+
+      expectFailure(await run(upgrade), PROBLEM);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(upgrade.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it("a refusal that carries the software's own reason keeps its problem and its text", async () => {
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", "STACK_IMAGE_NOT_ALLOWED", { beforeChange: true });
+
+      expectFailure(await run(write), "STACK_IMAGE_NOT_ALLOWED");
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed" });
+      expect(await opOf(write.operation!.id)).toMatchObject({ errorMessage: APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text });
+    });
+
+    it("a delete ends delete_failed with that problem, says it did not finish, and can be asked again", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      fake.failNext("removeAppStack", "definite", undefined, NO_REASON);
+      const del = await enqueue(stackId, "stack.delete");
+
+      const text = expectDeleteUnfinished(await run(del), PROBLEM);
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+      expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("deleted");
     });
   });
 
@@ -2061,6 +2296,138 @@ describe("AppStackRuntime (RT3)", () => {
       expect(trace()).toEqual(["getAppStackStatus", "unpublishAppStackRoutes"]);
       expect(fake.stack(stackId).routes).toEqual([]);
       expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: null });
+    });
+  });
+
+  describe("a helper that never gets ready does not leave the website unstarted (#300)", () => {
+    // The plan order is queue, consumer, web: `consumer` waits for `queue`, `web` waits for nothing.
+    const QUEUE = component("queue", {
+      image: MEMCACHED,
+      expose: [11211],
+      healthcheck: { kind: "tcp", port: 11211, intervalSeconds: 10, timeoutSeconds: 3 },
+    });
+    const CONSUMER = component("consumer", { dependsOn: ["queue"] });
+    const SITE = [QUEUE, CONSUMER, component("web")];
+    const started = () => trace().filter((c) => /^(start|restart)AppStackComponent:/.test(c));
+    // The reads of the waiting loop and of the health step that follows it, so the last one finds the queue healthy.
+    const readsOfTheBudget = APP_STACK_HEALTH_BUDGET_MS / APP_STACK_HEALTH_POLL_MS + 1;
+
+    it("an install starts the website, leaves the consumer stopped and ends degraded, within one budget", async () => {
+      const { stackId, write } = await create(SITE);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expect(await run(write)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect(trace().filter((c) => c === "publishAppStackRoutes")).toHaveLength(1);
+      expect(clock.elapsed()).toBeGreaterThanOrEqual(APP_STACK_HEALTH_BUDGET_MS);
+      expect(clock.elapsed()).toBeLessThan(APP_STACK_HEALTH_BUDGET_MS + 10_000);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect((await opOf(write.operation!.id)).status).toBe("succeeded");
+      expect((await stepsOf(write))["start"]).toEqual(["succeeded", APP_STACK_START_INCOMPLETE_TEXT]);
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", web: "healthy" });
+    });
+
+    it("a start after a stop does the same", async () => {
+      const { stackId } = await running(SITE);
+      expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
+      fake.calls.length = 0;
+      fake.holdUnhealthy("queue");
+      const start = await enqueue(stackId, "stack.start");
+
+      expect(await run(start)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(start)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", web: "healthy" });
+    });
+
+    it("a restart restarts the website, not the consumer", async () => {
+      const { stackId } = await running(SITE);
+      fake.holdUnhealthy("queue");
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      expect(started()).toEqual(["restartAppStackComponent:queue", "restartAppStackComponent:web"]);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+    });
+
+    it("a restart that skipped the consumer is not clean even when everything reads healthy at the end", async () => {
+      const { stackId } = await running(SITE);
+      // The queue gets ready one read after the budget: the consumer, still on its old process, reads healthy too.
+      fake.holdUnhealthy("queue", readsOfTheBudget);
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      expect(started()).toEqual(["restartAppStackComponent:queue", "restartAppStackComponent:web"]);
+      expect(await healthOf(stackId)).toEqual({ queue: "healthy", consumer: "healthy", web: "healthy" });
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect((await stepsOf(restart))["start"]).toEqual(["succeeded", APP_STACK_START_INCOMPLETE_TEXT]);
+    });
+
+    it("a helper that gets ready in time still starts its consumer, once it is ready", async () => {
+      const { stackId, write } = await create(SITE);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue", 2);
+
+      expect(await run(write)).toBeUndefined();
+
+      // The website does not wait for the queue; the consumer starts on the first reading that finds the queue ready.
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web", "startAppStackComponent:consumer"]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+      expect(await healthOf(stackId)).toEqual({ queue: "healthy", consumer: "healthy", web: "healthy" });
+    });
+
+    it("a chain behind the helper stays stopped with the consumer", async () => {
+      const tail = component("worker", { dependsOn: ["consumer"] });
+      const { stackId, write } = await create([QUEUE, CONSUMER, tail, component("web")]);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expect(await run(write)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", worker: "stopped", web: "healthy" });
+      expect((await stackOf(stackId)).status).toBe("degraded");
+    });
+
+    it("a restart of a chain restarts each component after its dependency, though the old one reads healthy", async () => {
+      const tail = component("worker", { dependsOn: ["consumer"] });
+      const { stackId } = await running([QUEUE, CONSUMER, tail, component("web")]);
+      fake.calls.length = 0;
+      fake.holdUnhealthy("queue", 2);
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      // The worker's dependency, the consumer, reads healthy from its old process while it waits for the queue.
+      expect(started()).toEqual([
+        "restartAppStackComponent:queue",
+        "restartAppStackComponent:web",
+        "restartAppStackComponent:consumer",
+        "restartAppStackComponent:worker",
+      ]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: null });
+    });
+
+    it("a website behind the helper stays stopped and the install ends failed, as in A15", async () => {
+      const { stackId, write } = await create([QUEUE, component("web", { dependsOn: ["queue"] })]);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expectFailure(await run(write), "STACK_HEALTH_TIMEOUT");
+
+      expect(started()).toEqual(["startAppStackComponent:queue"]);
+      expect((await stackOf(stackId)).status).toBe("failed");
     });
   });
 

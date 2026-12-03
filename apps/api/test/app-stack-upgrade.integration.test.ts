@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type AppImageAllowlistEntry } from "@hosting-panel/contracts";
+import {
+  APP_BUILT_IN_TEMPLATES,
+  APP_IMAGE_ALLOWLIST,
+  ApprovedStackPlanSchema,
+  appStackPlanSecretRefs,
+  type AppImageAllowlistEntry,
+} from "@hosting-panel/contracts";
 import {
   addAppStackDomainsTransactional,
   and,
@@ -322,6 +328,75 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
     // A stack that was deployed keeps the way forward it always had.
     const changed = await queue(deployedId, "deploy", { parameters: [{ key: "worker_interval_seconds", value: 25 }] });
     expectRefusal(changed, 400, "VALIDATION_ERROR", { reason: "STACK_TEMPLATE_UNPUBLISHED", message: "Install the current version with an upgrade first." });
+  });
+
+  /** A new version of a private value, as the private values section of the page stores it. */
+  async function replaceSecret(stackId: string, value: string): Promise<number> {
+    const res = await h.call(h.a.token, "POST", path(stackId, "secrets"), { parameterKey: "app_secret", value });
+    expect(res.status, res.raw).toBe(200);
+    return res.body.data.version as number;
+  }
+
+  /** The version of each private value a revision pins. */
+  const pinned = async (stackId: string, revisionNumber: number) =>
+    appStackPlanSecretRefs(ApprovedStackPlanSchema.parse((await revisions(stackId))[revisionNumber - 1]!.plan));
+
+  it("a replaced private value is put in use by a deploy with no parameters on a version behind the default, and public values still need the update (issue #299)", async () => {
+    const { templateId, versionId: v1 } = await h.publish();
+    const stackId = await notesRunning(v1);
+    expect(await pinned(stackId, 1)).toEqual([{ parameterKey: "app_secret", version: 1 }]);
+    await addVersion(templateId, NOTES_MOVED, true);
+    expect(await replaceSecret(stackId, "second-value")).toBe(2);
+
+    // Changed public values on a version that is no longer the default are still refused, with or without the new value.
+    const before = await h.counts();
+    const changed = await queue(stackId, "deploy", { parameters: [{ key: "worker_count", value: 3 }] });
+    expectRefusal(changed, 400, "VALIDATION_ERROR", { field: "templateVersionId", reason: "STACK_TEMPLATE_UNPUBLISHED", message: "Install the current version with an upgrade first." });
+    expectRefusal(await plan(stackId, { parameters: [{ key: "worker_count", value: 3 }] }), 400, "VALIDATION_ERROR", { reason: "STACK_TEMPLATE_UNPUBLISHED" });
+    expect(await h.counts()).toEqual(before);
+    expect((await revisions(stackId)).length).toBe(1);
+
+    // The review shows what the deploy changes, and the deploy installs the version that is installed, with the new value.
+    const review = await plan(stackId, {});
+    expect(review.status, review.raw).toBe(200);
+    expect(review.body.data).toMatchObject({ newRevision: true, toTemplateVersionId: v1, toVersionNumber: 1 });
+    const deployed = await queue(stackId, "deploy", {});
+    expect(deployed.status, deployed.raw).toBe(202);
+    const rows = await revisions(stackId);
+    expect(rows.map((r) => [r.revisionNumber, r.templateVersionId])).toEqual([
+      [1, v1],
+      [2, v1],
+    ]);
+    expect(await pinned(stackId, 2)).toEqual([{ parameterKey: "app_secret", version: 2 }]);
+    const row = await stackRow(stackId);
+    expect([row.templateVersionId, row.desiredRevisionId]).toEqual([v1, rows[1]!.id]);
+  });
+
+  it("a replaced private value is put in use by a deploy with no parameters on a template that is disabled or archived (issue #299)", async () => {
+    for (const how of ["disabled", "archived"] as const) {
+      const { templateId, versionId } = await h.publish();
+      const stackId = await notesRunning(versionId);
+      expect(await replaceSecret(stackId, "second-value")).toBe(2);
+      const gone =
+        how === "archived"
+          ? await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${templateId}/archive`, {})
+          : await h.call(h.adminToken, "PATCH", `/v1/admin/app-templates/${templateId}`, { enabled: false });
+      expect(gone.status, gone.raw).toBe(200);
+      const detail = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}`);
+      expect(detail.body.data.upgrade, how).toBeNull();
+
+      const refused = await queue(stackId, "deploy", { parameters: [{ key: "worker_count", value: 3 }] });
+      expectRefusal(refused, 400, "VALIDATION_ERROR", { reason: "STACK_TEMPLATE_UNPUBLISHED" });
+      expect((await revisions(stackId)).length, how).toBe(1);
+
+      const deployed = await queue(stackId, "deploy", {});
+      expect(deployed.status, `${how}: ${deployed.raw}`).toBe(202);
+      expect((await revisions(stackId)).map((r) => [r.revisionNumber, r.templateVersionId]), how).toEqual([
+        [1, versionId],
+        [2, versionId],
+      ]);
+      expect(await pinned(stackId, 2), how).toEqual([{ parameterKey: "app_secret", version: 2 }]);
+    }
   });
 
   it("rollback refuses an unknown or current revision, a changed plan, software no longer allowed and a removed target, writing nothing", async () => {

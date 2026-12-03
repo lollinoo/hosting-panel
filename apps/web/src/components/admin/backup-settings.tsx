@@ -41,6 +41,8 @@ import { errorMessage, format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const BASE = "/api/admin/backups";
 const EMPTY_CELL = "\u2014";
@@ -236,7 +238,9 @@ export function backupApiErrorText(
     if (details.some((d) => d.message === "not_ready" || d.reason === "not_ready")) {
       return t.errors.notReady;
     }
-    return errorMessage(m, "RESOURCE_LOCKED");
+    // A restore of a site whose delete was asked says so, instead of "another change is running" (#322).
+    const deleting = details.some((d) => d.message === "delete_requested" || d.reason === "delete_requested");
+    return siteChangeErrorMessage(m, "RESOURCE_LOCKED", deleting ? "delete_requested" : undefined);
   }
   return errorMessage(m, code);
 }
@@ -437,6 +441,7 @@ export function BackupSettings({
   const [startingSiteId, setStartingSiteId] = useState<string | null>(null);
   const [restoreRow, setRestoreRow] = useState<AdminSiteBackupStatusDto | null>(null);
   const sitesSeq = useRef(0);
+  const keys = useRef<KeptKeys>({});
 
   const refreshSites = useCallback(async () => {
     const requestSeq = ++sitesSeq.current;
@@ -485,21 +490,24 @@ export function BackupSettings({
     });
   }, [anyRunning, m.site.files.errors.UNAUTHENTICATED, t.sitesLoadFailed]);
 
+  // With `keyName` the action keeps its Idempotency-Key after a 5xx or a lost reply, so a retry replays; an answer of 2xx or 4xx ends it.
   async function callApi(
     method: string,
     url: string,
     body?: unknown,
-    extraHeaders?: Record<string, string>,
+    keyName?: string,
   ) {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
     const res = await fetch(url, {
       method,
       headers: {
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
         "X-CSRF-Token": csrfToken,
-        ...extraHeaders,
+        ...(keyName ? { "Idempotency-Key": keyFor(keys.current, keyName, payload ?? "") } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: payload,
     });
+    if (keyName) settleKey(keys.current, keyName, res.status);
     return { res, json: await res.json().catch(() => null) };
   }
 
@@ -648,7 +656,7 @@ export function BackupSettings({
         "POST",
         `${BASE}/sites/${encodeURIComponent(siteId)}/run`,
         {},
-        { "Idempotency-Key": crypto.randomUUID() },
+        `run:${siteId}`,
       );
       if (res.ok) {
         const opId = typeof json?.data?.operationId === "string" ? json.data.operationId : null;
@@ -680,7 +688,7 @@ export function BackupSettings({
         "POST",
         `${BASE}/sites/${encodeURIComponent(row.siteId)}/restore`,
         { backupId: row.lastSuccessBackupId ?? undefined, confirmName },
-        { "Idempotency-Key": crypto.randomUUID() },
+        `restore:${row.siteId}`,
       );
       if (!res.ok) return adminRestoreErrorText(m, res.status, json);
       const lastRestore: BackupLastRestoreDto = {

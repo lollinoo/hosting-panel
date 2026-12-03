@@ -46,6 +46,7 @@ import {
   extractRawHeader,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { assertNoDeleteAsked } from "../sites/delete-requested.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -344,7 +345,7 @@ export class SiteRestoreService {
     idempotencyKey: string,
     input: PrepareDownloadInput = {},
   ): Promise<SiteBackupAcceptedDto> {
-    // BLOCKED.md #4: no age tool yet. Refuse first: nothing is read, queued or audited, the recipient is never kept.
+    // Owner decision #101: no age tool yet. Refuse first: nothing is read, queued or audited, the recipient is never kept.
     if (input.format === "zip.age" && !isEncryptedBackupExportAvailable(this.config.runtimeBackend)) {
       throw new ControlPlaneError("NOT_SUPPORTED", "Encrypted backup export is not available.");
     }
@@ -576,6 +577,10 @@ export class SiteRestoreService {
         }
         return enqueued.operation.id;
       }
+
+      // A restore would start the site's container again, so a site whose delete was asked, even one that
+      // failed halfway, is refused here and leaves no operation behind (R195 1.2, #322). A download only reads.
+      if (opts.kind === "site.backups.restore") await assertNoDeleteAsked(tx, opts.site.id);
 
       // Check heavy-action quota inside the transaction so a refusal leaves no operation behind.
       await assertHeavyActionAllowed(tx, opts.site.id, opts.actor, {

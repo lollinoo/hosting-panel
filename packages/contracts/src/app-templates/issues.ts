@@ -3,7 +3,12 @@ import { YAML_ERROR_CODES } from "../site-templates/yaml-subset.js";
 import { APP_TEMPLATE_LIMITS } from "./limits.js";
 
 /** Spec §16 names verbatim + STACK_PARAMETER_INVALID for customer values + STACK_IMAGE_VOLUME_UNCOVERED (an image
- *  declares a folder no volume covers, refused by the executor at the image step). Used as details[].reason. */
+ *  declares a folder no volume covers, refused by the executor at the image step) + STACK_BUSY (the executor refuses a
+ *  change while a task, a backup, a restore or another change of the application runs, #324) + the three policy
+ *  refusals that only the server administrator can look into (#325): a name or label that something else uses, software
+ *  that does not match its pinned fingerprint, a plan that does not match its hash + STACK_SAFETY_REFUSED (the
+ *  executor's own hardening or name check refused the change and sent no reason, #335: the server's fault, not the
+ *  software's list). Used as details[].reason. */
 export const APP_STACK_REASONS = [
   "STACK_TEMPLATE_INVALID",
   "STACK_TEMPLATE_UNPUBLISHED",
@@ -17,6 +22,11 @@ export const APP_STACK_REASONS = [
   "STACK_UNSUPPORTED_FEATURE",
   "STACK_PARAMETER_INVALID",
   "STACK_IMAGE_VOLUME_UNCOVERED",
+  "STACK_BUSY",
+  "STACK_NAMESPACE_CONFLICT",
+  "STACK_IMAGE_DIGEST_MISMATCH",
+  "STACK_PLAN_HASH_MISMATCH",
+  "STACK_SAFETY_REFUSED",
 ] as const;
 export type AppStackReason = (typeof APP_STACK_REASONS)[number];
 export const AppStackReasonSchema = z.enum(APP_STACK_REASONS);

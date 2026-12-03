@@ -9,6 +9,8 @@ import {
   MANUAL_CERTIFICATES_FILE_NAME,
   MANUAL_CERTS_DIR_NAME,
   MANUAL_TLS_STATE_FILE,
+  writeFileAtomically,
+  writeFileIfChanged,
 } from "../src/traefik-config.js";
 import {
   ACME_DNS_SECRET_MOUNT,
@@ -27,13 +29,28 @@ import {
 
 /** Lets a test hold one rename (a slow disk) to open the window of a race. */
 const renameHook = vi.hoisted(() => ({ hold: null as null | ((to: string) => Promise<void> | undefined) }));
+/** Records the flushes and the renames in order, and can make the flush of a path fail (a disk that errors). */
+const ioLog = vi.hoisted(() => ({ events: null as null | string[], failSyncOf: null as null | ((p: string) => boolean) }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
     rename: async (from: string, to: string) => {
       await renameHook.hold?.(to);
+      ioLog.events?.push(`rename ${to}`);
       return actual.rename(from, to);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (ioLog.events === null) return handle;
+      const target = String(args[0]);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        ioLog.events?.push(`sync ${target}`);
+        if (ioLog.failSyncOf?.(target)) throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+        await sync();
+      };
+      return handle;
     },
   };
 });
@@ -207,6 +224,8 @@ describe("site routes per host", () => {
 const cleanup: string[] = [];
 afterEach(async () => {
   renameHook.hold = null;
+  ioLog.events = null;
+  ioLog.failSyncOf = null;
   for (const dir of cleanup.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 async function tmp(): Promise<string> {
@@ -271,6 +290,142 @@ describe("route files on disk", () => {
     expect(await readFile(ca, "utf8")).toBe("-----BEGIN CERTIFICATE-----\nX\n");
     expect((await stat(ca)).mode & 0o777).toBe(0o644);
     expect((await stat(path.join(root, "acme", "acme-custom.json"))).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("a failed read of a site's route file", () => {
+  const svc = (id: string, hostname: string): SiteIngressRouteEntry => ({
+    serviceInstanceId: id,
+    containerName: `hp-site-1-${id}`,
+    internalPort: 80,
+    hosts: [host(hostname)],
+  });
+  const routeLines = (yaml: string): string[] =>
+    yaml.split("\n").filter((l) => l.startsWith("# @hp-route ")).map((l) => JSON.parse(l.slice("# @hp-route ".length)).serviceInstanceId as string);
+
+  /** Two services on disk, then a directory where the file was: reading it gives EISDIR, not ENOENT. */
+  async function siteWithUnreadableFile(): Promise<{ root: string; file: string; kept: string }> {
+    const root = await tmp();
+    const seed = new TraefikIngressFileManager(root, PANEL);
+    await seed.upsertServiceRoute("site_1", svc("svcA", "a.hotel.it"));
+    await seed.upsertServiceRoute("site_1", svc("svcB", "b.hotel.it"));
+    const file = seed.getSiteDynamicFilePath("site_1");
+    const kept = await readFile(file, "utf8");
+    await rm(file);
+    await mkdir(file);
+    return { root, file, kept };
+  }
+
+  it("is not remembered as no routes: the call fails and the next one keeps the site's other routes", async () => {
+    const { root, file, kept } = await siteWithUnreadableFile();
+    const manager = new TraefikIngressFileManager(root, PANEL);
+
+    await expect(manager.upsertServiceRoute("site_1", svc("svcC", "c.hotel.it"))).rejects.toMatchObject({ code: "EISDIR" });
+    // The host list that guards a manual certificate fails too, instead of leaving the site out of it.
+    await expect(manager.listRoutedHostnames()).rejects.toMatchObject({ code: "EISDIR" });
+    await expect(manager.removeServiceRoute("svcA", "site_1")).rejects.toMatchObject({ code: "EISDIR" });
+    await expect(manager.removeSiteRoutes("site_1")).rejects.toMatchObject({ code: "EISDIR" });
+
+    await rm(file, { recursive: true });
+    await writeFile(file, kept);
+    await manager.upsertServiceRoute("site_1", svc("svcC", "c.hotel.it"));
+    expect(routeLines(await readFile(file, "utf8")).sort()).toEqual(["svcA", "svcB", "svcC"]);
+    expect(await manager.listRoutedHostnames()).toEqual(["a.hotel.it", "b.hotel.it", "c.hotel.it", PANEL.hostname].sort());
+  });
+
+  it("does not stop a re-render of the other sites, and is read again afterwards", async () => {
+    const { root, file, kept } = await siteWithUnreadableFile();
+    const seed = new TraefikIngressFileManager(root, PANEL);
+    await seed.upsertServiceRoute("site_2", { ...svc("svcD", "d.hotel.it"), hosts: [host("d.hotel.it", { tls: true, challenge: "dns-01" })] });
+    const other = seed.getSiteDynamicFilePath("site_2");
+
+    const manager = new TraefikIngressFileManager(root, PANEL);
+    await expect(manager.setDnsProviderState(DNS)).resolves.toBe(true);
+    expect(await readFile(other, "utf8")).toContain("certResolver: le-dns");
+
+    await rm(file, { recursive: true });
+    await writeFile(file, kept);
+    await manager.upsertServiceRoute("site_1", svc("svcC", "c.hotel.it"));
+    expect(routeLines(await readFile(file, "utf8")).sort()).toEqual(["svcA", "svcB", "svcC"]);
+  });
+
+  it("still reads a missing file as a site with no routes", async () => {
+    const root = await tmp();
+    const manager = new TraefikIngressFileManager(root, PANEL);
+    await expect(manager.upsertServiceRoute("site_1", svc("svcA", "a.hotel.it"))).resolves.toMatchObject({ configured: true, remainingSiteRoutes: 1 });
+    await expect(manager.removeServiceRoute("svcA", "site_9")).resolves.toMatchObject({ siteId: "site_9", remainingSiteRoutes: 0 });
+    await expect(manager.removeSiteRoutes("site_8")).resolves.toBeUndefined();
+    expect(routeLines(await readFile(manager.getSiteDynamicFilePath("site_1"), "utf8"))).toEqual(["svcA"]);
+  });
+
+  it("reads a file that holds no valid route line as a site with no routes, as before", async () => {
+    const root = await tmp();
+    const seed = new TraefikIngressFileManager(root, PANEL);
+    await seed.upsertServiceRoute("site_1", svc("svcA", "a.hotel.it"));
+    const file = seed.getSiteDynamicFilePath("site_1");
+    await writeFile(file, "http: [unbalanced\n# @hp-route {not json\n");
+    const manager = new TraefikIngressFileManager(root, PANEL);
+    await expect(manager.upsertServiceRoute("site_1", svc("svcC", "c.hotel.it"))).resolves.toMatchObject({ remainingSiteRoutes: 1 });
+    expect(routeLines(await readFile(file, "utf8"))).toEqual(["svcC"]);
+  });
+});
+
+describe("writeFileAtomically", () => {
+  it("flushes the file before the rename and the directory after it", async () => {
+    const parent = path.join(await tmp(), "dynamic");
+    const target = path.join(parent, "x.yml");
+    ioLog.events = [];
+    await writeFileAtomically(target, "a: 1\n", 0o640);
+    const events = ioLog.events;
+    expect(events).toHaveLength(3);
+    expect(events[0]).toMatch(/^sync .*\/dynamic\/\.x\.yml\.[0-9a-f]{12}\.tmp$/);
+    expect(events.slice(1)).toEqual([`rename ${target}`, `sync ${parent}`]);
+    expect(await readFile(target, "utf8")).toBe("a: 1\n");
+    expect((await stat(target)).mode & 0o777).toBe(0o640);
+    expect(await readdir(parent)).toEqual(["x.yml"]);
+  });
+
+  it("writes and flushes nothing for identical content", async () => {
+    const parent = path.join(await tmp(), "dynamic");
+    const target = path.join(parent, "x.yml");
+    await writeFileAtomically(target, "a: 1\n", 0o644);
+    ioLog.events = [];
+    await writeFileIfChanged(target, "a: 1\n", 0o644);
+    expect(ioLog.events).toEqual([]);
+    await writeFileIfChanged(target, "a: 2\n", 0o644);
+    expect(ioLog.events).toHaveLength(3);
+  });
+
+  it("a failed flush of the file leaves the target as it was and no temporary file", async () => {
+    const parent = path.join(await tmp(), "dynamic");
+    const target = path.join(parent, "x.yml");
+    await writeFileAtomically(target, "old\n", 0o644);
+    ioLog.events = [];
+    ioLog.failSyncOf = (p) => p.endsWith(".tmp");
+    await expect(writeFileAtomically(target, "new\n", 0o644)).rejects.toMatchObject({ code: "EIO" });
+    expect(ioLog.events.some((e) => e.startsWith("rename "))).toBe(false);
+    expect(await readFile(target, "utf8")).toBe("old\n");
+    expect(await readdir(parent)).toEqual(["x.yml"]);
+  });
+
+  it("does not report done when the flush of the directory fails", async () => {
+    const parent = path.join(await tmp(), "dynamic");
+    const target = path.join(parent, "x.yml");
+    await mkdir(parent, { recursive: true });
+    ioLog.events = [];
+    ioLog.failSyncOf = (p) => p === parent;
+    await expect(writeFileAtomically(target, "new\n", 0o644)).rejects.toMatchObject({ code: "EIO" });
+    expect(await readdir(parent)).toEqual(["x.yml"]);
+  });
+
+  it("a failed rename leaves the target alone and removes the temporary file", async () => {
+    const parent = path.join(await tmp(), "dynamic");
+    const target = path.join(parent, "x.yml");
+    await mkdir(target, { recursive: true });
+    await writeFile(path.join(target, "inner"), "kept\n");
+    await expect(writeFileAtomically(target, "new\n", 0o644)).rejects.toThrow();
+    expect(await readdir(parent)).toEqual(["x.yml"]);
+    expect(await readFile(path.join(target, "inner"), "utf8")).toBe("kept\n");
   });
 });
 

@@ -3,7 +3,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
-import { SITE_TEMPLATE_STRING_PARAMETER_MAX, SUPPORTED_PHP_VERSIONS, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
+import {
+  CreateManagedSiteInputSchema,
+  SITE_ADMIN_USER_MAX,
+  SITE_ADMIN_USER_MIN,
+  SITE_ADMIN_USER_PATTERN,
+  SITE_NAME_MAX,
+  SITE_TEMPLATE_STRING_PARAMETER_MAX,
+  SITE_TITLE_MAX,
+  SUPPORTED_PHP_VERSIONS,
+  type CustomerSiteTypeDto,
+} from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -271,7 +281,8 @@ describe("createErrorView", () => {
         expect(v.refresh).toBe(false);
         expect(v.error).not.toBe(m.site.create.limitReachedSubmit);
       }
-      expect(view(m, "QUOTA_EXCEEDED").error).toBe(m.errors.generic);
+      // A limit other than the site limit reads as the shared sentence (#311).
+      expect(view(m, "QUOTA_EXCEEDED").error).toBe(m.errors.QUOTA_EXCEEDED);
     }
   });
 
@@ -297,6 +308,13 @@ describe("createErrorView", () => {
   it("keeps the existing mapping: domain conflict, invalid fields by their last path part, anything else", () => {
     for (const [, m] of locales) {
       expect(view(m, "DOMAIN_CONFLICT")).toEqual({ error: null, fieldErrors: { domain: m.site.create.domainConflict }, refresh: false });
+      // A name still being withdrawn from a site (issue #293): its own sentence, on the same field.
+      expect(view(m, "DOMAIN_CONFLICT", [{ field: "domain", reason: "domain_held" }])).toEqual({
+        error: null,
+        fieldErrors: { domain: m.site.create.domainHeld },
+        refresh: false,
+      });
+      expect(m.site.create.domainHeld).not.toBe(m.site.create.domainConflict);
       expect(view(m, "VALIDATION_ERROR", [{ field: "body.adminEmail" }, { field: "phpVersion" }, {}])).toEqual({
         error: null,
         fieldErrors: { adminEmail: m.site.create.fieldInvalid, phpVersion: m.site.create.fieldInvalid },
@@ -647,6 +665,71 @@ describe("site limit customer copy", () => {
         expect(text.length).toBeGreaterThan(0);
         expect(text).not.toMatch(banned);
       }
+    }
+  });
+});
+
+describe("the form says what the server accepts (#336)", () => {
+  const rule = (m: Messages) => format(m.site.create.adminUserHint, { min: SITE_ADMIN_USER_MIN, max: SITE_ADMIN_USER_MAX });
+  const nameRule = (m: Messages) => format(m.site.create.nameInvalid, { max: SITE_NAME_MAX });
+  const titleRule = (m: Messages) => format(m.site.create.titleInvalid, { max: SITE_TITLE_MAX });
+  const withErrors = (m: Messages, locale: "en" | "it", fieldErrors: Record<string, string>) =>
+    renderToStaticMarkup(
+      createElement(I18nProvider, { locale, messages: m, children: createElement(SiteForm, { onSubmit: () => {}, submitting: false, fieldErrors }) }),
+    ).replace(/&#x27;/g, "'");
+
+  it("the administrator user name states its rule before the save, in both languages", () => {
+    for (const [locale, m] of locales) {
+      const text = rule(m);
+      expect(text, locale).toMatch(new RegExp(`${SITE_ADMIN_USER_MIN}.*${SITE_ADMIN_USER_MAX}`));
+      expect(text).not.toMatch(/[{}]/);
+      expect(siteForm(m, locale)).toContain(`<p id="site-adminUser-note" class="text-xs text-muted-foreground">${text}</p>`);
+      // The refusal replaces the hint with the field's own sentence, in red.
+      const refused = withErrors(m, locale, { adminUser: text });
+      expect(refused).toContain(`<p id="site-adminUser-note" class="text-xs text-destructive">${text}</p>`);
+    }
+    expect(rule(en)).not.toBe(rule(itMsgs));
+  });
+
+  it("the user name control carries the schema's length and pattern, taken from the same constants", () => {
+    for (const [locale, m] of locales) {
+      const control = tag(siteForm(m, locale), "site-adminUser");
+      expect(control).toContain(`minLength="${SITE_ADMIN_USER_MIN}"`);
+      expect(control).toContain(`maxLength="${SITE_ADMIN_USER_MAX}"`);
+      expect(control).toContain(`pattern="${SITE_ADMIN_USER_PATTERN}"`);
+      // A browser matches the whole value, in its newest mode: the markup's pattern must agree with the schema on what it takes.
+      const pattern = /pattern="([^"]*)"/.exec(control)![1]!;
+      const browser = new RegExp(`^(?:${pattern})$`, "v");
+      for (const adminUser of ["owner", "a.b_c@d-e", "-._", "mr", "Mario Rossi", "josé", "x".repeat(SITE_ADMIN_USER_MAX), "x".repeat(SITE_ADMIN_USER_MAX + 1)]) {
+        const accepted = CreateManagedSiteInputSchema.shape.adminUser.safeParse(adminUser).success;
+        expect(browser.test(adminUser) && adminUser.length >= SITE_ADMIN_USER_MIN && adminUser.length <= SITE_ADMIN_USER_MAX, adminUser).toBe(accepted);
+      }
+    }
+  });
+
+  it("the name and the title cannot be longer than the API accepts", () => {
+    for (const [locale, m] of locales) {
+      const out = siteForm(m, locale);
+      expect(tag(out, "site-name")).toContain(`maxLength="${SITE_NAME_MAX}"`);
+      expect(tag(out, "site-title")).toContain(`maxLength="${SITE_TITLE_MAX}"`);
+      expect([SITE_NAME_MAX, SITE_TITLE_MAX]).toEqual([80, 120]);
+      // Nothing else gains a length or pattern it never had.
+      for (const id of ["site-domain", "site-adminEmail"]) {
+        expect(tag(out, id), id).not.toMatch(/maxLength|minLength|pattern/);
+      }
+    }
+  });
+
+  it("a refusal naming the user name, the name or the title shows that field's own sentence, not the generic one", () => {
+    for (const [, m] of locales) {
+      const v = createErrorView(m, "VALIDATION_ERROR", [{ field: "body.adminUser" }, { field: "name" }, { field: "title" }]);
+      expect(v).toEqual({ error: null, fieldErrors: { adminUser: rule(m), name: nameRule(m), title: titleRule(m) }, refresh: false });
+      expect(new Set([rule(m), nameRule(m), titleRule(m), m.site.create.fieldInvalid]).size).toBe(4);
+      // The other fields keep the generic sentence.
+      expect(createErrorView(m, "VALIDATION_ERROR", [{ field: "adminEmail" }, { field: "adminPassword" }]).fieldErrors).toEqual({
+        adminEmail: m.site.create.fieldInvalid,
+        adminPassword: m.site.create.fieldInvalid,
+      });
     }
   });
 });

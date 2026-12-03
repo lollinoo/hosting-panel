@@ -62,8 +62,11 @@ export function TotpCard({
       });
       const data = await res.json().catch(() => null);
       if (res.ok) return data ?? {};
-      const errCode: string = refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason);
-      setError(errCode === "INVALID_CREDENTIALS" ? m.account.currentPasswordWrong : errorMessage(m, errCode));
+      const reason: string | undefined = data?.error?.details?.[0]?.reason;
+      const errCode: string = refusalCode(data?.error?.code, reason);
+      // Turned on in another tab or by a lost earlier answer: not a wrong code, and the page only needs a reload.
+      if (reason === "totp_already_enabled") setError(m.account.totpAlreadyOn);
+      else setError(errCode === "INVALID_CREDENTIALS" ? m.account.currentPasswordWrong : errorMessage(m, errCode));
     } catch {
       setError(m.errors.generic);
     } finally {

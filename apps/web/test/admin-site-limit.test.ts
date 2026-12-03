@@ -188,11 +188,21 @@ describe("adminSiteErrorText", () => {
     }
   });
 
+  it("says the site is being deleted when its delete was asked, not that another change runs (#322)", () => {
+    for (const [, m] of locales) {
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "delete_requested" })).toBe(m.site.manage.deleteRequested);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "delete_requested" })).not.toBe(m.errors.RESOURCE_LOCKED);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED" })).toBe(m.errors.RESOURCE_LOCKED);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "other" })).toBe(m.errors.RESOURCE_LOCKED);
+    }
+  });
+
   it("any other refusal keeps its generic text", () => {
     for (const [, m] of locales) {
-      // QUOTA_EXCEEDED has no sentence of its own in the shared catalog: without the reason it is the generic one.
-      expect(adminSiteErrorText(m, { code: "QUOTA_EXCEEDED" })).toBe(m.errors.generic);
-      expect(adminSiteErrorText(m, { code: "QUOTA_EXCEEDED", reason: "other" })).toBe(m.errors.generic);
+      // Without the reason, QUOTA_EXCEEDED is the shared "a limit has been reached" sentence, not the site limit one (#311).
+      expect(adminSiteErrorText(m, { code: "QUOTA_EXCEEDED" })).toBe(m.errors.QUOTA_EXCEEDED);
+      expect(adminSiteErrorText(m, { code: "QUOTA_EXCEEDED", reason: "other" })).toBe(m.errors.QUOTA_EXCEEDED);
+      expect(m.errors.QUOTA_EXCEEDED).not.toBe(m.admin.sites.limitReached);
       expect(adminSiteErrorText(m, { code: "VALIDATION_ERROR", reason: "site_limit_reached" })).toBe(m.errors.VALIDATION_ERROR);
       expect(adminSiteErrorText(m, { code: "NOPE" })).toBe(m.errors.generic);
       expect(adminSiteErrorText(m, { code: "" })).toBe(m.errors.generic);

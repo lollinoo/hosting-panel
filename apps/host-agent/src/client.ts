@@ -11,6 +11,7 @@ import {
   HostTelemetryWireSchema,
   signIpcRequest,
   type ErrorCode,
+  type ErrorDetail,
   type HostAgentHealthResponse,
   type IpcSigningKey,
 } from "@hosting-panel/contracts";
@@ -64,6 +65,8 @@ export class HostAgentIpcClientError extends Error {
   public readonly statusCode: number;
   public readonly retryable: boolean;
   public readonly ambiguousOutcome: boolean;
+  /** The host agent's error details (a refused nonce carries IPC_NONCE_REFUSED_REASON). */
+  public readonly details: readonly ErrorDetail[];
 
   public constructor(
     code: ErrorCode,
@@ -71,6 +74,7 @@ export class HostAgentIpcClientError extends Error {
     message: string,
     retryable: boolean = false,
     ambiguousOutcome: boolean = false,
+    details: readonly ErrorDetail[] = [],
   ) {
     super(message);
     this.name = "HostAgentIpcClientError";
@@ -78,6 +82,7 @@ export class HostAgentIpcClientError extends Error {
     this.statusCode = statusCode;
     this.retryable = retryable;
     this.ambiguousOutcome = ambiguousOutcome;
+    this.details = details;
   }
 }
 
@@ -330,6 +335,8 @@ export class SignedHostAgentIpcClient implements HostAgentPort {
           statusCode,
           envelope.data.error.message,
           envelope.data.error.retryable,
+          false,
+          envelope.data.error.details,
         );
       }
     } catch (err) {

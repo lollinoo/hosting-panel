@@ -3,16 +3,18 @@
 import { useEffect, useState } from "react";
 import type { Locale } from "@/i18n";
 
-/** A date and time with its zone's short name. `zone` is an IANA name; without it, the reader's own zone. */
-export function formatTime(iso: string, locale: Locale, zone?: string): string {
+/**
+ * A date and time with its zone's short name; with `timeOnly`, the time of day with seconds and the zone's name (a
+ * heartbeat, a refresh: what matters is how long ago, not which day). `zone` is an IANA name; without it, the reader's own zone.
+ */
+export function formatTime(iso: string, locale: Locale, zone?: string, timeOnly = false): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return iso;
   return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
+    ...(timeOnly ? {} : { year: "numeric", month: "short", day: "numeric" }),
     hour: "numeric",
     minute: "2-digit",
+    ...(timeOnly ? { second: "2-digit" } : {}),
     timeZoneName: "short",
     timeZone: zone,
   }).format(at);
@@ -39,16 +41,35 @@ export function useReaderZone(): boolean {
 export const zoneShown = (mounted: boolean, zone?: string): string | undefined => (mounted ? zone : "UTC");
 
 /** The text of a time for a sentence or an attribute, with the same rule as <LocalTime>. */
-export function useTimeText(locale: Locale, zone?: string): (iso: string) => string {
+export function useTimeText(locale: Locale, zone?: string): (iso: string, timeOnly?: boolean) => string {
   const mounted = useReaderZone();
-  return (iso) => formatTime(iso, locale, zoneShown(mounted, zone));
+  return (iso, timeOnly) => formatTime(iso, locale, zoneShown(mounted, zone), timeOnly);
 }
 
 /**
  * `sentence` holds `{time}`: the text around the time stays inside the same <time> element.
- * `zone` replaces the reader's zone (tests and fixed-zone callers).
+ * `timeOnly` leaves the date out. `zone` replaces the reader's zone (tests and fixed-zone callers).
+ * `className` is for a time that sits in a row of its own.
  */
-export function LocalTime({ iso, locale, sentence, zone }: { iso: string; locale: Locale; sentence?: string; zone?: string }) {
-  const text = useTimeText(locale, zone)(iso);
-  return <time dateTime={iso}>{sentence === undefined ? text : sentence.replace("{time}", text)}</time>;
+export function LocalTime({
+  iso,
+  locale,
+  sentence,
+  zone,
+  timeOnly,
+  className,
+}: {
+  iso: string;
+  locale: Locale;
+  sentence?: string;
+  zone?: string;
+  timeOnly?: boolean;
+  className?: string;
+}) {
+  const text = useTimeText(locale, zone)(iso, timeOnly);
+  return (
+    <time dateTime={iso} className={className}>
+      {sentence === undefined ? text : sentence.replace("{time}", text)}
+    </time>
+  );
 }

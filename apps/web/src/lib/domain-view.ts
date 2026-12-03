@@ -1,4 +1,4 @@
-import type { SiteDomainDto } from "@hosting-panel/contracts";
+import { DOMAIN_HELD_REASON, type SiteDomainDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 
 type Tone = "ok" | "warn" | "error" | "muted";
@@ -30,15 +30,34 @@ export function domainView(
   return { tone: "muted", label: "securing", hint: null };
 }
 
+/**
+ * What the site's header shows of the domains list: the main address, its certificate label (and so the scheme of the
+ * link), and the first other address still waiting for DNS. The site layout draws it on the server from this one
+ * function, and the Domains tab compares it between two lists to know when the header has to be read again.
+ */
+export function siteHeaderView(domains: readonly SiteDomainDto[], now: Date) {
+  const main = domains.find((d) => d.isPrimary) ?? domains[0];
+  const mainLabel = main ? domainView(main, main, now).label : null;
+  const dnsWaiting = main ? domains.find((d) => !d.isPrimary && domainView(d, main, now).label === "waitingForDns") : undefined;
+  return { main, mainLabel, secure: mainLabel === "secure", dnsWaiting };
+}
+
+/** Two lists with the same key give the same header. */
+export function siteHeaderKey(domains: readonly SiteDomainDto[], now: Date): string {
+  const { main, mainLabel, dnsWaiting } = siteHeaderView(domains, now);
+  return JSON.stringify([main?.id ?? null, main?.hostname ?? null, mainLabel, dnsWaiting?.hostname ?? null]);
+}
+
 type DomainErrors = Messages["site"]["domains"]["errors"];
 
 /** The customer text for a domain API error, or null to fall back to the generic one. */
 export function domainErrorText(
-  t: { conflict: string; errors: DomainErrors },
+  t: { conflict: string; conflictHeld: string; errors: DomainErrors },
   code: string,
   details: ReadonlyArray<{ field?: string; reason?: string }> = [],
 ): string | null {
-  if (code === "DOMAIN_CONFLICT") return t.conflict;
+  // A name a published route file still serves: it is free again once that file is refreshed, whoever asks.
+  if (code === "DOMAIN_CONFLICT") return details.some((d) => d.reason === DOMAIN_HELD_REASON) ? t.conflictHeld : t.conflict;
   if (code !== "VALIDATION_ERROR") return null;
   if (details.some((d) => d.field === "hostname")) return t.errors.invalidHostname;
   const reason = details.find((d) => d.reason && Object.hasOwn(t.errors, d.reason))?.reason;

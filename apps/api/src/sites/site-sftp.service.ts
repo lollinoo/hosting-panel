@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   type ErrorCode,
   ERROR_CODES,
+  isIpcNonceRefusal,
   isSftpAvailable,
   SFTP_USERNAME_PATTERN,
   SITE_SFTP_MAX_USERS,
@@ -31,7 +32,7 @@ import {
   updateSiteSftpUserPassword,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   type ControlPlaneRuntimeConfig,
@@ -107,6 +108,10 @@ function isUniqueViolation(err: unknown): boolean {
 function extractSafeErrorCode(err: unknown): ErrorCode {
   if (err instanceof ControlPlaneError) {
     return err.code;
+  }
+  // A nonce the executor refused is its answer to the API's own call, not a key used twice.
+  if (isIpcNonceRefusal(err)) {
+    return "DOCKER_ENGINE_UNAVAILABLE";
   }
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { code?: unknown }).code;
@@ -451,9 +456,8 @@ export class SiteSftpService {
       } catch (err) {
         this.#dirty = true;
         const code = extractSafeErrorCode(err);
-        throw new ControlPlaneError(code, "SFTP configuration could not be applied on the host.", {
-          retryable: true,
-        });
+        const message = isIpcNonceRefusal(err) ? IPC_NONCE_REFUSED_MESSAGE : "SFTP configuration could not be applied on the host.";
+        throw new ControlPlaneError(code, message, { retryable: true });
       }
     });
   }
@@ -539,10 +543,11 @@ export class SiteSftpService {
    * Runs a route's change that restarts the shared SFTP server, at most 12 per organisation in any hour;
    * the 13th is refused before the queue. A change that fails is not counted. While the 12 are spent every
    * new account is refused too, and a removal (`always`) still runs and is counted, so the restarts of an
-   * hour stay bounded by 12 plus the accounts that exist (R207 a.5).
+   * hour stay bounded by 12 plus the accounts that exist (R207 a.5). The times come from a clock that never goes back
+   * (`performance.now()`): a wall clock that ran ahead and was set right would hold the count for hours.
    */
   async #limitRestart<T>(organizationId: string, restartsServer: boolean, change: () => Promise<T>, always = false): Promise<T> {
-    const now = Date.now();
+    const now = performance.now();
     // Drop what is older than an hour, so the map only holds organisations of the last hour.
     for (const [org, times] of this.restarts) {
       const recent = times.filter((t) => now - t < HOUR_MS);

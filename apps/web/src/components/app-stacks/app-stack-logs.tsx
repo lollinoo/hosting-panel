@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
+import { appStackReadRefusalText } from "./app-stack-view";
 
 export const APP_STACK_LOG_TAIL = 200;
 type Lines = AppStackComponentLogsDto["lines"];
@@ -49,7 +50,13 @@ export function AppStackLogs({
       const current = selected.current === key;
       if (res.ok && Array.isArray(body?.data?.lines)) {
         if (current && body.data.componentKey === key) setLines([...(body.data.lines as Lines)].reverse());
-      } else if (current) setError(res.status === 503 ? t.unavailable : res.status === 404 ? t.notFound : res.status === 429 ? t.busy : t.error);
+      } else if (current) {
+        // An ended session says to sign in; any other answer keeps the sentence of its status.
+        setError(
+          appStackReadRefusalText(m, res.status, body) ??
+            (res.status === 503 ? t.unavailable : res.status === 404 ? t.notFound : res.status === 429 ? t.busy : t.error),
+        );
+      }
     } catch {
       if (selected.current === key) setError(t.error);
     } finally {

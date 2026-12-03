@@ -283,7 +283,7 @@ describe("release workflow and docs", () => {
       .filter((line) => line.trimStart().startsWith("|"))
       .map((line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim()))
       .filter((cells) => /^(TLS|BKP)-\d{2}$/.test((cells[0] ?? "").replace(/[`*]/g, "")));
-    const verdict = /^(PASS|FAIL|SKIPPED \(.+\)|PENDING \(owner: .+\)|BLOCKED \(BLOCKED\.md #\d+\))$/;
+    const verdict = /^(PASS|FAIL|SKIPPED \(.+\)|PENDING \(owner: .+\)|BLOCKED \(owner decision #101\))$/;
     for (const id of ids) {
       const mine = rows.filter((cells) => cells[0]!.replace(/[`*]/g, "") === id);
       expect(mine.length, `acceptance report rows for ${id}`).toBe(1);
@@ -611,6 +611,17 @@ describe("release workflow and docs", () => {
     expect(r.stdout).toContain("ingress/dynamic/manual-certs (0700 hp-executor:hp-executor)");
   });
 
+  it("the executor and the host agent start after the clock is set (#292)", () => {
+    // After a restart their nonce guard trusts that the signer's clock and theirs are one clock, which holds on one
+    // host once the time is synchronised.
+    for (const file of ["infra/systemd/hp-docker-executor.service", "infra/systemd/hp-host-agent.service"]) {
+      const unit = read(file);
+      expect(unit).toMatch(/^After=.*\btime-sync\.target\b/m);
+      expect(unit).toMatch(/^Wants=.*\btime-sync\.target\b/m);
+    }
+    expect(read("infra/systemd/hp-docker-executor.service")).toMatch(/^After=.*\bdocker\.service\b/m);
+  });
+
   it("hcp-spec-004 the executor knows the local backup root", () => {
     const bootstrap = read("infra/linux/bootstrap-dedicated.sh");
     expect(bootstrap).toContain(
@@ -654,7 +665,7 @@ describe("release workflow and docs", () => {
       expect(script, stepName).toContain(`"${stepName}"`);
     }
     // BKP-07/08/09: the second copy is op_x-t2, forgets are per target, and the refusal reason is pinned.
-    for (const s of ["-t2", "-forget-t2", "local_target_unmounted", "isEncryptedBackupExportAvailable", "BLOCKED.md #4"]) {
+    for (const s of ["-t2", "-forget-t2", "local_target_unmounted", "isEncryptedBackupExportAvailable", "owner decision #101"]) {
       expect(script, s).toContain(s);
     }
   });

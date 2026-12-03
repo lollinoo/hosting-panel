@@ -30,6 +30,7 @@ const UPSTREAM_READS: Record<string, string> = {
   "lib/admin-restart.ts:res": "the BFF's answer in the browser",
   "lib/terminal-session.ts:res": "the BFF's answer in the browser",
   "lib/file-browser.ts:res": "the BFF's answer in the browser",
+  "lib/follow-operation.ts:res": "the BFF's answer in the browser, read by the operation panel and the setup card",
   "lib/file-browser.ts:blob": "a file the customer picked in the browser, sliced into upload chunks",
 };
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyRequest } from "fastify";
 import {
+  IPC_NONCE_REFUSED_REASON,
   SHA512_CRYPT_HASH_PATTERN,
   SFTP_USERNAME_PATTERN,
   SftpAccessApplyIpcRequestSchema,
@@ -643,6 +644,27 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     expect(executor.applySpy).toHaveBeenCalledTimes(1);
   });
 
+  it("answers a nonce the executor refused with the retryable 503 sentence, never IDEMPOTENCY_CONFLICT, and keeps the state dirty", async () => {
+    await service.createUser(siteA, "alice");
+    executor.applySpy.mockClear();
+    const reason = "Replayed IPC nonce rejected";
+    executor.applySpy.mockRejectedValueOnce(
+      Object.assign(new Error(reason), { code: "IDEMPOTENCY_CONFLICT", details: [{ message: reason, reason: IPC_NONCE_REFUSED_REASON }] }),
+    );
+    await expect(service.ensureApplied(true)).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+      message: "The server could not take this request just now. Try again in a minute.",
+      retryable: true,
+    });
+    // An IDEMPOTENCY_CONFLICT without the mark keeps the code it had.
+    executor.applySpy.mockRejectedValueOnce(Object.assign(new Error("conflict"), { code: "IDEMPOTENCY_CONFLICT" }));
+    await expect(service.ensureApplied(true)).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    // The next tick applies again: the refused call is not a reason to forget the state.
+    executor.applySpy.mockClear();
+    await service.tick();
+    expect(executor.applySpy).toHaveBeenCalledTimes(1);
+  });
+
   it("resets password and deletes user on success, and throws NOT_FOUND for unknown or cross-site userId", async () => {
     const created = await service.createUser(siteA, "alice");
     const oldHash = repoState.users.get(created.user.id)!.passwordHash;
@@ -1215,7 +1237,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
   it("refuses the 13th change that restarts the shared SFTP server for one organisation in an hour, before the queue, the database and the executor", async () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
-    vi.useFakeTimers({ toFake: ["Date"], now: t0 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
     const alice = await service.createUser(siteA, "alice"); // 1: the site's first account
     await service.createUser(siteA, "bob"); // a second account does not restart the server: not counted
     const bob = [...repoState.users.values()].find((u) => u.username.endsWith("_bob"))!;
@@ -1249,11 +1271,11 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
     // Refused calls are not counted: half an hour later three more are refused, and an hour after
     // the first twelve a full twelve pass again.
-    vi.setSystemTime(t0 + 30 * 60_000);
+    vi.advanceTimersByTime(30 * 60_000);
     for (let i = 0; i < 3; i += 1) {
       await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     }
-    vi.setSystemTime(t0 + 61 * 60_000);
+    vi.advanceTimersByTime(31 * 60_000);
     for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
 
@@ -1262,6 +1284,39 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     await service.removeSite(siteA.organizationId, siteA.id);
     expect(executor.applySpy).toHaveBeenCalledTimes(before + 1);
     await service.ensureApplied(true);
+  });
+
+  it("twelve changes made while the clock ran ahead hold for an hour of real time, whatever the clock did after (issue #317)", async () => {
+    const t0 = Date.parse("2026-11-17T10:00:00Z");
+    // The wall clock runs three hours ahead for the twelve changes.
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 + 3 * 3_600_000 });
+    const alice = await service.createUser(siteA, "alice"); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+
+    // The clock is set right (the wall clock only: no time passes) and nothing is asked for two hours.
+    vi.setSystemTime(t0);
+    vi.advanceTimersByTime(2 * 3_600_000);
+    // Two hours have passed since the twelve, so the next change is allowed, and the sentence "in the last hour" is true.
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+  });
+
+  it("the clock set back an hour does not shorten or lengthen the hour the twelve changes hold for (issue #317)", async () => {
+    const t0 = Date.parse("2026-11-17T10:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
+    const alice = await service.createUser(siteA, "alice"); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+
+    // Thirty minutes pass and the wall clock is moved back three hours: the twelve are still thirty minutes old.
+    vi.advanceTimersByTime(30 * 60_000);
+    vi.setSystemTime(t0 - 3 * 3_600_000);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    vi.advanceTimersByTime(29 * 60_000);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    vi.advanceTimersByTime(2 * 60_000);
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
   });
 
   it("with the twelve changes of the hour spent, a removal still reaches the executor and is counted, a new account and a new password answer 429", async () => {

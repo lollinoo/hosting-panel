@@ -70,7 +70,10 @@ export function wordpressErrorText(
     const iso = resolveQuotaRetryIso(details, opts?.retryAfter, opts?.now ?? new Date());
     return format(m.site.backups.errors.tooMany, { time: formatDate(iso, opts?.locale ?? m.common.dateLocale) });
   }
-  if (code === "RESOURCE_LOCKED") return reasons.includes("not_ready") ? t.errors.notReady : errorMessage(m, "RESOURCE_LOCKED");
+  if (code === "RESOURCE_LOCKED") {
+    if (reasons.includes("busy")) return t.errors.resetBusy;
+    return reasons.includes("not_ready") ? t.errors.notReady : errorMessage(m, "RESOURCE_LOCKED");
+  }
   if (reasons.includes("item_unknown")) return t.errors.itemUnknown;
   if (reasons.includes("administrator_unknown")) return t.errors.adminUnknown;
   const uncertain = status === 0 || status === 502 || status === 504 || code === "OPERATION_AMBIGUOUS";
@@ -290,7 +293,10 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
           setPollStopped(true);
           return;
         }
-        const parsed = res.ok ? SiteWordpressDtoSchema.safeParse(((await res.json()) as { data?: unknown })?.data) : null;
+        // `stale` is read once, from the first load; an older API (during an update) sends none, so it may be missing here.
+        const parsed = res.ok
+          ? SiteWordpressDtoSchema.partial({ stale: true }).safeParse(((await res.json()) as { data?: unknown })?.data)
+          : null;
         if (cancelled) return;
         if (parsed?.success) {
           const next = parsed.data;
@@ -298,7 +304,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
             if ((next.state?.checkedAt ?? null) === inspectFromRef.current) setNotice("checkFailed");
             inspectFromRef.current = undefined;
           }
-          setData(next);
+          setData({ ...next, stale: next.stale ?? true });
           if (next.runningOperation === null) return;
         }
       } catch {

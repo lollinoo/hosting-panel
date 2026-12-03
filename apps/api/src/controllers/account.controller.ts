@@ -8,7 +8,7 @@ import {
   type AuthenticatedRequestContext,
 } from "../auth/authz-context.service.js";
 import { OidcService } from "../auth/oidc.service.js";
-import { reservePasswordAttempt, reserveTotpAttempt } from "../auth/attempt-limits.js";
+import { reservePasswordAttempt, reserveTotpAttempt, rightCodeFields, type TotpReservation } from "../auth/attempt-limits.js";
 import {
   assertPasswordGateOpen,
   assertPasswordPolicy,
@@ -33,6 +33,14 @@ const LocaleBody = z.object({ locale: z.enum(["it", "en"]) });
 
 const BAD_PASSWORD = "Password non corretta.";
 const BAD_CODE = "Codice di verifica non valido.";
+const TOTP_ALREADY_ENABLED = "L'autenticazione a due fattori è già attiva.";
+
+/** One detail with no field, because the web reads `details[0].reason`: there is nothing to highlight, only a page to reload. */
+function totpAlreadyEnabled(): ControlPlaneError {
+  return new ControlPlaneError("VALIDATION_ERROR", TOTP_ALREADY_ENABLED, {
+    details: [{ message: TOTP_ALREADY_ENABLED, reason: "totp_already_enabled" }],
+  });
+}
 
 @Controller("v1/me")
 export class AccountController {
@@ -48,6 +56,8 @@ export class AccountController {
   public async changePassword(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<void> {
     const { auth, user } = await this.load(req, { allowPasswordChangePending: true });
     const body = PasswordBody.parse(raw ?? {});
+    // Before any try is counted: a right current password with a new one that is too short is not a wrong try.
+    assertPasswordPolicy(body.newPassword);
     // In the account's line with its sign-ins and other checks (LR-M1).
     await oneCheckPerAccount(user.email, async () => {
       // A full gate refuses here, before the try is counted (as at sign-in).
@@ -57,7 +67,6 @@ export class AccountController {
       if (!passwordHash || !(await verifyPassword(body.currentPassword, passwordHash, true))) {
         await this.fail(auth, req, "account.password.change", "INVALID_CREDENTIALS", BAD_PASSWORD);
       }
-      assertPasswordPolicy(body.newPassword);
       // Only over the hash just verified, so a reset that landed meanwhile is never overwritten.
       const written = await this.dbClient.db
         .update(users)
@@ -79,7 +88,7 @@ export class AccountController {
   ): Promise<{ data: { secretBase32: string; otpauthUri: string } }> {
     const { auth, user } = await this.load(req);
     if (user.totpEnabledAt !== null) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
     const secret = generateTotpSecret();
     const env = encryptSecretAesGcm({
@@ -101,7 +110,7 @@ export class AccountController {
       .where(and(eq(users.id, user.id), isNull(users.totpEnabledAt)))
       .returning({ id: users.id });
     if (written.length === 0) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.setup", targetType: "user", targetId: user.id });
     return { data: { secretBase32: secret, otpauthUri: buildOtpauthUri(secret, user.email, "Hosting Panel") } };
@@ -113,14 +122,25 @@ export class AccountController {
     const { auth, user } = await this.load(req);
     const body = EnableBody.parse(raw ?? {});
     if (user.totpEnabledAt !== null) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
-    await this.reserveTotp(auth, req, "account.totp.enable", user.id);
+    const reserved = await this.reserveTotp(auth, req, "account.totp.enable", user.id);
     const result = checkUserTotp(user, body.code, Date.now(), this.config.secretsMasterKey);
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
-    const extra = { totpEnabledAt: new Date(), totpFailedCount: 0 };
-    if (!result.ok || !(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+    const rightCode = rightCodeFields(reserved);
+    const extra = { totpEnabledAt: new Date(), ...rightCode };
+    if (!result.ok) {
+      return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
+    }
+    if (!(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+      // A right code that saved nothing: another tab switched it on after this request read the account. That is not a
+      // wrong code: the try reserved for it is given back, with the lock if it was the 5th.
+      const [now] = await this.dbClient.db.select({ enabledAt: users.totpEnabledAt }).from(users).where(eq(users.id, user.id)).limit(1);
+      if (now?.enabledAt) {
+        await this.dbClient.db.update(users).set(rightCode).where(eq(users.id, user.id));
+        throw totpAlreadyEnabled();
+      }
       await this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.enable", targetType: "user", targetId: user.id });
@@ -185,8 +205,8 @@ export class AccountController {
     if (!(await reservePasswordAttempt(this.dbClient.db, userId))) await this.locked(auth, req, action);
   }
 
-  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string) {
-    if (!(await reserveTotpAttempt(this.dbClient.db, userId))) await this.locked(auth, req, action);
+  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string): Promise<TotpReservation> {
+    return (await reserveTotpAttempt(this.dbClient.db, userId)) ?? (await this.locked(auth, req, action));
   }
 
   private locked(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string): Promise<never> {

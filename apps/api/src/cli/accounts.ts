@@ -19,6 +19,7 @@ import {
   userSessions,
   users,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { assertPasswordPolicy, generateTemporaryPassword, hashPassword } from "../auth/password.js";
@@ -234,6 +235,14 @@ export async function insertServerAdmin(
 
 const unlockFields = { lockedUntil: null, failedLoginCount: 0, totpFailedCount: 0 } as const;
 
+/** Same effect as OidcService.revokeAllSessionsForUser (the CLI has no Nest app). */
+async function revokeOpenSessions(db: DatabaseExecutor, userId: string): Promise<void> {
+  await db
+    .update(userSessions)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)));
+}
+
 export async function resetUserPassword(
   db: HostingPanelDatabase,
   input: { email: string },
@@ -244,15 +253,12 @@ export async function resetUserPassword(
     .update(users)
     .set({ passwordHash: await hashPassword(temporaryPassword), mustChangePassword: true, ...unlockFields })
     .where(eq(users.id, user.id));
-  // Same effect as OidcService.revokeAllSessionsForUser (CLI has no Nest app).
-  await db
-    .update(userSessions)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(userSessions.userId, user.id), isNull(userSessions.revokedAt)));
+  await revokeOpenSessions(db, user.id);
   await audit(db, "accounts.password.reset", "user", user.id);
   return { temporaryPassword };
 }
 
+/** A reset is for a lost or distrusted factor, so the sessions opened with it end with the change, atomically. */
 export async function resetUserTotp(
   db: HostingPanelDatabase,
   key: Buffer,
@@ -261,21 +267,27 @@ export async function resetUserTotp(
   const user = await findUser(db, input.email);
   if (user.platformRole === "infrastructure_admin") {
     const secret = generateTotpSecret();
-    await db.update(users).set(encryptTotp(secret, user.id, key)).where(eq(users.id, user.id));
+    await db.transaction(async (tx) => {
+      await tx.update(users).set(encryptTotp(secret, user.id, key)).where(eq(users.id, user.id));
+      await revokeOpenSessions(tx, user.id);
+    });
     await audit(db, "accounts.totp.reset", "user", user.id);
     return { totpSecretBase32: secret, otpauthUri: buildOtpauthUri(secret, user.email, "Hosting Panel") };
   }
-  await db
-    .update(users)
-    .set({
-      totpCiphertextBase64: null,
-      totpIvBase64: null,
-      totpAuthTagBase64: null,
-      totpEnabledAt: null,
-      totpLastStep: null,
-      totpFailedCount: 0,
-    })
-    .where(eq(users.id, user.id));
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        totpCiphertextBase64: null,
+        totpIvBase64: null,
+        totpAuthTagBase64: null,
+        totpEnabledAt: null,
+        totpLastStep: null,
+        totpFailedCount: 0,
+      })
+      .where(eq(users.id, user.id));
+    await revokeOpenSessions(tx, user.id);
+  });
   await audit(db, "accounts.totp.cleared", "user", user.id);
   return null;
 }

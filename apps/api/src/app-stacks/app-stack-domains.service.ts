@@ -35,7 +35,7 @@ import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine"
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
-import { MANUAL_CHECK_MIN_INTERVAL_MS } from "../sites/domain-policy.js";
+import { recentlyChecked } from "../sites/domain-policy.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { validatedSpec } from "./app-stack-compile.js";
 import { appStackDomainDto, assignedAddressDetails } from "./app-stack-dto.js";
@@ -196,7 +196,7 @@ export class AppStackDomainsService {
   /** Looks this one address up now, at most every 10 seconds; not audited. */
   public async check(stack: AppStackRow, domainId: string, now = new Date()): Promise<AppStackDomainDto[]> {
     const row = await this.#row(stack, domainId);
-    if (row.dnsCheckedAt === null || now.getTime() - row.dnsCheckedAt.getTime() >= MANUAL_CHECK_MIN_INTERVAL_MS) {
+    if (!recentlyChecked(row.dnsCheckedAt, now)) {
       await updateAppStackDomainState(this.dbClient.db, { domainId, set: { dnsNextCheckAt: now, dnsAttempts: 0 } });
       await this.#reconcile(stack, [domainId]);
     }

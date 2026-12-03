@@ -11,6 +11,7 @@ import {
   auditEvents,
   createDatabaseClient,
   eq,
+  operations,
   serviceInstances,
   siteTemplateVersions,
   sites,
@@ -49,6 +50,7 @@ describe("admin updates and site templates", () => {
   let dbClient: DatabaseClient;
   let app: ControlPlaneAppHandle;
   let admin: string;
+  let sim: InMemoryDockerSimulatorAdapter;
 
   async function call(method: string, path: string, body?: unknown, key: string | null = randomUUID()): Promise<{ status: number; body: Json; raw: string }> {
     const res = await fetch(`${app.baseUrl!}${path}`, {
@@ -65,6 +67,7 @@ describe("admin updates and site templates", () => {
     await dbClient.migrate();
     await setupInstallation(dbClient.db, SETUP);
     const account = await createServerAdmin(dbClient.db, KEY, { email: "admin@example.test", name: "Admin", password: PW });
+    sim = new InMemoryDockerSimulatorAdapter();
     app = await createControlPlaneApp({
       listen: true,
       host: "127.0.0.1",
@@ -72,7 +75,7 @@ describe("admin updates and site templates", () => {
       databaseClient: dbClient,
       secretsMasterKey: KEY,
       runtimeBackend: "local-simulator",
-      dockerExecutor: new InMemoryDockerSimulatorAdapter() as DockerExecutorPort,
+      dockerExecutor: sim as DockerExecutorPort,
       hostAgent: new InMemoryHostSimulatorAdapter() as HostAgentPort,
       autoProcessOutbox: false,
       outboxPollIntervalMs: null,
@@ -173,6 +176,58 @@ describe("admin updates and site templates", () => {
     expect((await updates()).sitesTotal).toBe(0);
     expect((await call("POST", `/v1/admin/sites/${siteId}/image-update`)).body.error?.details?.[0]?.reason).toBe("already_current");
   }, 30_000);
+
+  // Issue #319: the image update writes the new revision before its deploy runs, so a failed one hid the site from the list.
+  describe("an image update whose deploy fails", () => {
+    const currentRevision = async (serviceId: string) =>
+      (await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.id, serviceId)))[0]!.currentRevisionId;
+    const statusOf = async (operationId: string) =>
+      (await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]!.status;
+
+    it("keeps the site on the list and the update can be asked again, not answered with already_current", async () => {
+      await start();
+      const { siteId, serviceId } = await createSite();
+      await useVersion(siteId, null);
+      await setPhp(siteId, "8.5");
+      expect((await updates()).sites.map((s) => s.siteId)).toEqual([siteId]);
+      const before = await currentRevision(serviceId);
+      sim.failNextDeploy();
+
+      const res = await call("POST", `/v1/admin/sites/${siteId}/image-update`);
+      expect(res.status, res.raw).toBe(202);
+      await app.outboxWorker.processPendingOnce();
+
+      expect(await statusOf(res.body.data.operationId as string)).toBe("failed");
+      expect(await currentRevision(serviceId)).toBe(before);
+      expect((await updates()).sites.map((s) => [s.siteId, s.phpVersion])).toEqual([[siteId, "8.5"]]);
+
+      const again = await call("POST", `/v1/admin/sites/${siteId}/image-update`);
+      expect(again.status, again.raw).toBe(202);
+      await app.outboxWorker.processPendingOnce();
+      expect(await statusOf(again.body.data.operationId as string)).toBe("succeeded");
+      expect((await updates()).sitesTotal).toBe(0);
+      expect((await revisionImages(serviceId)).at(-1)).toBe(resolveWordpressImage("8.5"));
+    }, 30_000);
+
+    it("keeps the record as written when the container does not run the revision the site records", async () => {
+      await start();
+      const { siteId, serviceId } = await createSite();
+      await useVersion(siteId, await newVersion(withTag("6.8.0")), UPLOAD);
+      // A current revision nothing deployed: the container still runs the first one.
+      await pushRevision(siteId, serviceId, tagged("6.8.0", "8.4"));
+      await setPhp(siteId, "8.5");
+      expect((await updates()).sitesTotal).toBe(1);
+      sim.failNextDeploy();
+
+      const res = await call("POST", `/v1/admin/sites/${siteId}/image-update`);
+      expect(res.status, res.raw).toBe(202);
+      await app.outboxWorker.processPendingOnce();
+
+      expect(await statusOf(res.body.data.operationId as string)).toBe("failed");
+      expect((await revisionImages(serviceId)).at(-1)).toBe(tagged("6.8.0", "8.5"));
+      expect(await currentRevision(serviceId)).toBe((await dbClient.db.select().from(stackRevisions).where(eq(stackRevisions.serviceInstanceId, serviceId))).find((r) => (r.declarativeConfig as Json).image === tagged("6.8.0", "8.5"))!.id);
+    }, 30_000);
+  });
 
   it("a template version that cannot be rendered is not behind and cannot be redeployed", async () => {
     await start();

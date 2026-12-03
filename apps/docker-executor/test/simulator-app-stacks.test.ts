@@ -315,6 +315,54 @@ describe("SimulatedAppStacks test hooks", () => {
     expect(await sim.pullAppStackImage({ plan, image: web.image })).toEqual({ image: web.image, pulled: true });
   });
 
+  const POLICY_FAULTS = [
+    ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
+    ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
+    ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
+  ] as const;
+
+  it.each(POLICY_FAULTS)("%s refuses one create with its own reason, as a policy denial, before it changes anything (#325)", async (fault, reason) => {
+    const sim = simulator();
+    await sim.pullAppStackImage({ plan, image: web.image });
+    await sim.prepareAppStack({ plan });
+    const before = sim.appStacks.getAppStackSnapshot(ID);
+    sim.appStacks.failNextAppStackStep("create", fault);
+    const err = await failure(sim.createAppStackComponents({ plan }));
+    expect(err).toBeInstanceOf(AppStackExecutorError);
+    expect(err).toMatchObject({ reason, code: "HOST_POLICY_DENIED", beforeChange: true });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toEqual(before);
+    expect(sim.appStacks.getAppStackSnapshot(ID)?.containers).toEqual({});
+    expect((await sim.createAppStackComponents({ plan })).components.map((c) => c.outcome)).toEqual(["created", "created"]);
+  });
+
+  it.each(POLICY_FAULTS)("%s refuses one remove with its own reason and leaves the application as it was (#325)", async (fault, reason) => {
+    const sim = simulator();
+    await deploy(sim);
+    const before = sim.appStacks.getAppStackSnapshot(ID);
+    sim.appStacks.failNextAppStackStep("remove", fault);
+    expect(await failure(sim.removeAppStack({ ...ref, removeVolumes: true }))).toMatchObject({ reason, code: "HOST_POLICY_DENIED" });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toEqual(before);
+    expect(Object.keys(sim.appStacks.getAppStackSnapshot(ID)?.containers ?? {})).toEqual(["web", "worker"]);
+    expect((await sim.removeAppStack({ ...ref, removeVolumes: true })).removedComponents.sort()).toEqual(["web", "worker"]);
+  });
+
+  it("network_in_use refuses one remove at the networks, as the engine does: the containers are gone and nothing else is, and it is not marked (#325)", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const before = sim.appStacks.getAppStackSnapshot(ID)!;
+    sim.appStacks.failNextAppStackStep("remove", "network_in_use");
+    const err = await failure(sim.removeAppStack({ ...ref, removeVolumes: true }));
+    expect(err).toBeInstanceOf(AppStackExecutorError);
+    expect(err).toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT", code: "HOST_POLICY_DENIED" });
+    expect((err as { beforeChange?: unknown }).beforeChange === true).toBe(false);
+    const after = sim.appStacks.getAppStackSnapshot(ID)!;
+    expect(after.containers).toEqual({});
+    expect(after.networks).toEqual(before.networks);
+    expect(after.volumes).toEqual(before.volumes);
+    expect(await sim.removeAppStack({ ...ref, removeVolumes: true })).toMatchObject({ removedComponents: [] });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toBeNull();
+  });
+
   it("engine_unavailable refuses one step before doing anything", async () => {
     const sim = simulator();
     sim.appStacks.failNextAppStackStep("prepare", "engine_unavailable");

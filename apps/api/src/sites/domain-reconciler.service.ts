@@ -26,7 +26,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import type { DnsLookup } from "./dns-check.js";
-import { CERT_REQUEST_TIMEOUT_MS, MANUAL_CERT_RETRY_GAP_MS, certRetryAt, evaluateDns, nextDnsCheckAt, routesPending } from "./domain-policy.js";
+import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap, routesPending } from "./domain-policy.js";
 import { enqueueSiteDomainsOperation } from "./site-domains-applier.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
@@ -49,6 +49,8 @@ export class DomainReconcilerService {
   #stopped = false;
   #timer: NodeJS.Timeout | null = null;
   #serial: Promise<unknown> = Promise.resolve();
+  /** A full pass queued and not started yet: a call meanwhile joins it, so a long pass is followed by one pass, not one per tick. */
+  #waitingPass: Promise<void> | null = null;
   // shortcut: in memory, so after a restart a renewal failure logged <10 min before a renewal can
   // raise the problem again until the next certificate; upgrade with a stored serial + seen-at column.
   readonly #certSeenAt = new Map<string, number>();
@@ -79,8 +81,17 @@ export class DomainReconcilerService {
     await this.#serial;
   }
 
-  public reconcileOnce(now = new Date()): Promise<void> {
-    return this.#queue(() => this.#run(null, now, () => false));
+  /** A call while a full pass waits joins that pass. Without a time, the pass takes it when it starts, not when it was queued. */
+  public reconcileOnce(now?: Date): Promise<void> {
+    if (this.#waitingPass !== null) return this.#waitingPass;
+    const pass = this.#queue(() => {
+      this.#waitingPass = null;
+      // A pass that waited through a stop never starts: the stop does not run the passes behind the running one.
+      if (this.#stopped) return Promise.resolve();
+      return this.#run(null, now ?? new Date(), () => false);
+    });
+    this.#waitingPass = pass;
+    return pass;
   }
 
   /** `forceDnsIds` looks those domains up now even when not due; `forceDnsCheck` does it for every domain. */
@@ -128,7 +139,8 @@ export class DomainReconcilerService {
             .from(domains)
             .where(and(inArray(domains.siteId, managed.map((s) => s.id)), eq(domains.certStatus, "requested")))
     )
-      .map((r) => r.at?.getTime())
+      // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
+      .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
       .filter((t): t is number => t !== undefined);
     const failuresSince = new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
     let report: CertificateStatusReport;
@@ -174,7 +186,7 @@ export class DomainReconcilerService {
   async #checkDns(site: ManagedSite, now: Date, force: (domainId: string) => boolean): Promise<void> {
     const db = this.dbClient.db;
     for (const row of await listSiteDomains(db, site.id)) {
-      if (!force(row.id) && row.dnsNextCheckAt > now) continue;
+      if (!force(row.id) && !dnsCheckDue(row, now)) continue;
       let observed = { a: [] as string[], aaaa: [] as string[] };
       let status: DnsStatus;
       try {
@@ -205,6 +217,15 @@ export class DomainReconcilerService {
     for (const row of await listSiteDomains(this.dbClient.db, site.id)) {
       // Manual certificates are owned by the TLS applier: no order, no status rewrite.
       if (row.certMode === "manual") continue;
+      // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock. A failed row's retry time moves to the end
+      // of that gap when it is earlier, so the page does not promise a time that has passed (#298).
+      if (row.certRequestedAt && row.certRequestedAt > now) {
+        const retryAt = row.certStatus === "failed" ? retryAfterOrderGap(row.certRetryAt, now) : row.certRetryAt;
+        await this.#transition(row, { certRequestedAt: now, ...(retryAt === row.certRetryAt ? {} : { certRetryAt: retryAt }) }, now);
+        row.certRequestedAt = now;
+        row.certRetryAt = retryAt;
+      }
       const cert = stored.get(row.hostname);
       // A busy site's failing name must lose its resolver, or every proxy reload re-orders it.
       if (site.busy && (row.certStatus !== "requested" || cert)) continue;
@@ -272,7 +293,7 @@ export class DomainReconcilerService {
 
       const due = row.certStatus === "none" || (row.certRetryAt !== null && row.certRetryAt <= now);
       // At most one order per 15 min, even when DNS flaps and requested→none is followed by "Check now".
-      const gapOk = !row.certRequestedAt || now.getTime() >= row.certRequestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS;
+      const gapOk = orderGapPassed(row.certRequestedAt, now);
       if (due && gapOk && dnsReady && row.status === "active" && report.acmeEnabled) {
         // certExpiresAt null marks a fresh request (see the DNS gate above).
         const ok = await this.#transition(row, { certStatus: "requested", certRequestedAt: now, certExpiresAt: null }, now);
@@ -282,13 +303,13 @@ export class DomainReconcilerService {
   }
 
   async #fail(site: ManagedSite, row: DomainRow, problem: CertProblem, detail: string, now: Date): Promise<void> {
-    // Never earlier than a retry already scheduled; only "Check now" may bring it forward.
-    const retryAt = Math.max(certRetryAt(now, problem, row.certAttempts).getTime(), row.certRetryAt?.getTime() ?? 0);
+    // Never earlier than a retry already scheduled (within the longest backoff); only "Check now" may bring it forward.
+    const retryAt = failedRetryAt(now, problem, row.certAttempts, row.certRetryAt);
     const ok = await this.#transition(row, {
       certStatus: "failed",
       certProblem: problem,
       certAttempts: row.certAttempts + 1,
-      certRetryAt: new Date(retryAt),
+      certRetryAt: retryAt,
     }, now);
     // Raw ACME text is admin-only (customers lack audit.read), redacted and capped at 1 KiB.
     if (ok) {

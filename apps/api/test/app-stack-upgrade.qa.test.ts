@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, ApprovedStackPlanSchema } from "@hosting-panel/contracts";
 import {
   appStackComponents,
+  appStackDeployments,
   appStackParameters,
   appStackRevisions,
   appStacks,
@@ -17,7 +18,7 @@ import {
 } from "@hosting-panel/database";
 import type { AppStackSimFault, AppStackSimStep, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { appStackHealthRows } from "../src/app-stacks/app-stack-runtime-policy.js";
+import { APP_STACK_FAILURE, appStackHealthRows } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
@@ -462,6 +463,36 @@ describe("application stack upgrade then rollback end to end on the simulator (Q
       });
       expect((await targetRows(stackId)).components[0]).toEqual(["storage", rev1!.id, "stopped"]);
       expect(await shown(stackId)).toMatchObject({ status: "failed", version: 1 });
+    });
+
+    // The engine's three policy refusals that are not about the list of software (#325): the upgrade fails with the
+    // refusal's own problem and sentence, and the version that runs is still the one it had and still runs: the simulator
+    // has no wire, so it marks the refusal on the error itself, and the panel reads that mark as it reads the wire's (#324).
+    it.each([
+      ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
+      ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
+      ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
+    ] as const)("an upgrade refused at create with a %s is the problem %s, with its own sentence, and the installed version stays (#325)", async (fault, problem) => {
+      const { templateId, stackId } = await install(BASE, [{ key: "worker_interval_seconds", value: 45 }]);
+      const v2 = await addVersion(templateId, WORKER_DROPPED);
+      const [rev1] = await revisions(stackId);
+      const diff = await plan(stackId, { templateVersionId: v2 });
+      sim.appStacks.failNextAppStackStep("create", fault);
+      expect((await queue(stackId, "upgrade", { templateVersionId: v2, planHash: diff.body.data.planHash })).status).toBe(202);
+      await drain(stackId);
+
+      expect((await opsOf(stackId))[1]).toMatchObject({
+        kind: "stack.upgrade",
+        status: "failed",
+        errorCode: "HOST_POLICY_DENIED",
+        errorMessage: APP_STACK_FAILURE[problem].text,
+      });
+      expect(APP_STACK_FAILURE[problem].text).toMatch(/contact the server administrator/i);
+      expect(APP_STACK_FAILURE[problem].text).not.toMatch(/not allowed|does not allow/i);
+      const deployments = await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stackId)).orderBy(asc(appStackDeployments.startedAt));
+      expect(deployments.at(-1)).toMatchObject({ status: "failed", problem });
+      expect(await stackRow(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev1!.id });
+      expect(snapshot(stackId).containers.worker!.state).toBe("running");
     });
 
     it("a deploy with new settings that fails at pull keeps them as the target; the page follows what runs, a crash included", async () => {

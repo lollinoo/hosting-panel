@@ -181,16 +181,25 @@ export interface ReserveQuotaInput {
   readonly actorId?: string;
 }
 
+/** The name PostgreSQL gave the UNIQUE of quota_reservations.idempotency_key in 0001_phase1_docker_native.sql. */
+const QUOTA_RESERVATION_KEY_CONSTRAINT = "quota_reservations_idempotency_key_key";
+
 export async function reserveQuotaTransactional(
   db: HostingPanelDatabase,
   input: ReserveQuotaInput,
 ) {
   return db.transaction(async (tx) => {
-    // Check idempotency key first
+    // Check idempotency key first. A key replays only inside its organization: the column is unique table-wide, so a
+    // key another organization holds is refused below (IDEMPOTENCY_CONFLICT), never answered with that organization's row.
     const existingReservations = await tx
       .select()
       .from(quotaReservations)
-      .where(eq(quotaReservations.idempotencyKey, input.idempotencyKey));
+      .where(
+        and(
+          eq(quotaReservations.idempotencyKey, input.idempotencyKey),
+          eq(quotaReservations.organizationId, input.organizationId),
+        ),
+      );
 
     if (existingReservations[0]) {
       return { reservation: existingReservations[0], idempotentReplay: true };
@@ -237,22 +246,32 @@ export async function reserveQuotaTransactional(
     const reservationId = generatePrefixedId("qres");
     const expiresAt = new Date(Date.now() + (input.ttlSeconds ?? 300) * 1000);
 
-    const [reservation] = await tx
-      .insert(quotaReservations)
-      .values({
-        id: reservationId,
-        organizationId: input.organizationId,
-        resourceQuotaId: input.resourceQuotaId,
-        sites: input.demand.sites ?? 0,
-        services: input.demand.services ?? 0,
-        cpuMilli: input.demand.cpuMilli ?? 0,
-        memoryBytes: input.demand.memoryBytes ?? "0",
-        storageBytes: input.demand.storageBytes ?? "0",
-        status: "pending",
-        idempotencyKey: input.idempotencyKey,
-        expiresAt,
-      })
-      .returning();
+    let reservation: typeof quotaReservations.$inferSelect | undefined;
+    try {
+      [reservation] = await tx
+        .insert(quotaReservations)
+        .values({
+          id: reservationId,
+          organizationId: input.organizationId,
+          resourceQuotaId: input.resourceQuotaId,
+          sites: input.demand.sites ?? 0,
+          services: input.demand.services ?? 0,
+          cpuMilli: input.demand.cpuMilli ?? 0,
+          memoryBytes: input.demand.memoryBytes ?? "0",
+          storageBytes: input.demand.storageBytes ?? "0",
+          status: "pending",
+          idempotencyKey: input.idempotencyKey,
+          expiresAt,
+        })
+        .returning();
+    } catch (err) {
+      // The key is another organization's (or an identical request still in flight): say so without naming the row or the key.
+      // The index's own name, not the column's: the failed statement's text names idempotency_key whatever index refused it.
+      if (extractPgUniqueConstraintText(err)?.includes(QUOTA_RESERVATION_KEY_CONSTRAINT)) {
+        throw createRepoError("The idempotency key is already in use.", "IDEMPOTENCY_CONFLICT");
+      }
+      throw err;
+    }
 
     await tx.insert(auditEvents).values({
       id: generatePrefixedId("aud"),
@@ -819,6 +838,24 @@ function createRepoError(message: string, code: ErrorCode): Error {
   return err;
 }
 
+/**
+ * Refuses an outbox payload that carries a plaintext secret key, a forbidden internal reference or a PEM block, naming
+ * the paths and never the values. The enqueue runs it, and so does every later write that adds to a payload.
+ */
+export function assertOutboxPayloadSafe(payload: Record<string, unknown>): void {
+  const violations = [
+    ...findPlaintextSecretKeys(payload),
+    ...findForbiddenPublicDtoKeys(payload),
+    ...findPemValues(payload),
+  ];
+  if (violations.length > 0) {
+    throw createRepoError(
+      `Outbox payload must never contain secrets or forbidden internal keys (${violations.join(", ")})`,
+      "VALIDATION_ERROR",
+    );
+  }
+}
+
 function extractPgUniqueConstraintText(err: unknown): string | null {
   const top = err as {
     code?: string;
@@ -950,19 +987,7 @@ export async function enqueueOperationTransactional(
       resourceId: input.resourceId,
     };
 
-    const secretViolations = findPlaintextSecretKeys(outboxPayload);
-    const forbiddenViolations = findForbiddenPublicDtoKeys(outboxPayload);
-    const pemViolations = findPemValues(outboxPayload);
-    if (secretViolations.length > 0 || forbiddenViolations.length > 0 || pemViolations.length > 0) {
-      throw createRepoError(
-        `Outbox payload must never contain secrets or forbidden internal keys (${[
-          ...secretViolations,
-          ...forbiddenViolations,
-          ...pemViolations,
-        ].join(", ")})`,
-        "VALIDATION_ERROR",
-      );
-    }
+    assertOutboxPayloadSafe(outboxPayload);
 
     let operation;
     try {

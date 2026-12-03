@@ -64,6 +64,7 @@ export const it = {
     totpDisable: "Disattiva",
     totpDisableHint: "Per disattivarla inserisci la tua password e un codice dall'app.",
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
+    totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
     back: "Indietro",
     loadError:
@@ -110,7 +111,11 @@ export const it = {
       submit: "Crea l'applicazione",
       submitting: "Creazione in corso...",
       domainConflict: "Questo indirizzo web è già in uso. Controlla di non aver sbagliato a scrivere o scegli un altro indirizzo.",
+      domainHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito. Riprova tra qualche minuto, oppure scegli un altro indirizzo.",
       fieldInvalid: "Controlla questo campo e riprova.",
+      adminUserHint: "Da {min} a {max} caratteri: lettere senza accenti, cifre e . _ @ - ; niente spazi.",
+      nameInvalid: "Il nome non può essere vuoto né più lungo di {max} caratteri.",
+      titleInvalid: "Il titolo non può essere vuoto né più lungo di {max} caratteri.",
       alsoWww: "Usa anche www.{domain}",
       usage: "{used} di {max} applicazioni WordPress",
       limitReached:
@@ -136,6 +141,7 @@ export const it = {
       retry: "Riprova",
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
+      pollStopped: "Non riusciamo più a leggere l'avanzamento. Ricarica la pagina per vedere a che punto è.",
     },
     title: "Applicazioni",
     visit: "Visita il sito",
@@ -230,7 +236,9 @@ export const it = {
       add: "Aggiungi",
       adding: "Aggiunta...",
       pending: "Stiamo aggiornando gli indirizzi del tuo sito. Ci vuole un momento.",
+      followSlow: "Ci vuole più tempo del solito. Prosegue da solo: ricarica la pagina più tardi per vedere a che punto sono i tuoi indirizzi.",
       conflict: "Questo indirizzo web è già usato da un altro sito. Toglilo prima dall'altro sito, oppure chiedi al tuo amministratore.",
+      conflictHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine. Se continua a non funzionare, chiedi al tuo amministratore.",
       errors: {
         invalidHostname: "Questo non sembra un indirizzo web. Scrivine uno come hotel.it o shop.hotel.it, senza https:// e senza percorso.",
         domain_limit: "Un sito può avere al massimo 10 indirizzi web. Rimuovine uno che non usi, poi aggiungi questo.",
@@ -400,6 +408,13 @@ export const it = {
           doneTitle: "Inviato al server",
           done: "Il server sta applicando il certificato e lo controlla. Può servire un minuto; gli indirizzi si aggiornano da soli.",
           doneKept: "Il certificato è salvato e pronto. Non è ancora in uso per nessun indirizzo.",
+          // Le frasi proprie della finestra di importazione per due codici la cui frase comune direbbe troppo poco (#311).
+          // Un nuovo certificato incontra solo il primo limite, una nuova versione solo il secondo.
+          quotaCertificates:
+            "Il tuo account ha raggiunto il limite di 100 certificati importati. Eliminane uno che non usi più e riprova.",
+          quotaVersions: "Questo certificato ha raggiunto il limite di 20 versioni. Importa questo come nuovo certificato.",
+          rateLimited:
+            "Troppe richieste sui certificati in questo momento. Attendi qualche minuto e riprova. Se hai importato molti certificati nell'ultima ora, la prossima importazione può essere accettata entro un'ora.",
         },
       },
     },
@@ -417,6 +432,7 @@ export const it = {
       phpHint: "Il sito si riavvia per qualche secondo.",
       phpStopped: "Avvia prima il sito, poi cambia la versione di PHP.",
       phpNotOffered: "Questa versione di PHP non è disponibile per questo sito.",
+      deleteRequested: "Questo sito è in fase di eliminazione, quindi non si può modificare. Eliminalo di nuovo per completare l'operazione.",
       dangerTitle: "Zona pericolosa",
       dangerHint: "L'eliminazione di un'applicazione non si può annullare.",
       delete: "Elimina l'applicazione",
@@ -686,6 +702,8 @@ export const it = {
             "Al momento non è stato possibile aggiornare l'accesso SFTP. Attendi un minuto e riprova.",
           ORGANIZATION_SUSPENDED:
             "Il tuo account è sospeso: non è possibile gestire l'accesso SFTP. Contatta il tuo fornitore di hosting.",
+          RATE_LIMITED:
+            "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
         },
       },
     },
@@ -1222,6 +1240,7 @@ export const it = {
       },
       errors: {
         notReady: "Il sito è in fase di preparazione o modifica. Riprova quando è pronto.",
+        resetBusy: "Un'altra reimpostazione della password di questo sito è in corso. Riprova quando è finita.",
         itemUnknown: "Questo elemento non è più presente sul sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",
         adminUnknown:
           "Questa persona non è più un amministratore del sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",
@@ -1590,6 +1609,7 @@ export const it = {
         backup_storage_test_failed: "L'ultima prova dello spazio di backup non è riuscita il {date}. Apri Backup, controlla le impostazioni dello spazio, poi usa di nuovo Prova la connessione.",
         backup_target_space_low: "La cartella dei backup su questo server sta finendo lo spazio ({free} liberi su {total}). Apri Backup, libera spazio o monta un disco più grande, poi usa di nuovo Prova la connessione.",
         backup_site_without_target: "Il sito {site} non ha una destinazione di backup utilizzabile, quindi ogni notte viene saltato. Apri Backup, scegli una destinazione attiva per il sito (o per tutti i siti) e salva.",
+        panel_backup_without_target: "La copia del pannello non ha una destinazione di backup utilizzabile, quindi ogni notte viene saltata. Apri Backup, scegli una destinazione attiva per la copia del pannello e salva.",
         backup_partial: "Il backup di {site} del {date} è riuscito in una destinazione e non nell'altra. Il sito è protetto solo dalla copia riuscita. Apri Backup, controlla la destinazione che ha fallito e fai un nuovo backup.",
         component_down: "{part}: {state}. {reason}. {fix}",
         site_container_down: "{site}: il sito dovrebbe essere attivo, ma il suo container è \"{observed}\". Controlla il suo log nella pagina Log, poi usa Riavvia nella sua riga in Container dei siti.",
@@ -1724,7 +1744,7 @@ export const it = {
         unregistered: "Questo server non è ancora registrato nel pannello (lo fa l'installazione, nel suo passo di setup), quindi da qui non si possono applicare le regole di base. Entra via SSH ed esegui sudo hp-accounts setup --name NOME --hostname NOME --ipv4 INDIRIZZO (il nome di questo server e il suo indirizzo IPv4 pubblico), poi ricarica questa pagina.",
         unreadable: "Il firewall del server non si può leggere ora: qui sotto ci sono le liste salvate, senza sapere se sono attive. Ricarica la pagina tra un minuto; se persiste, scrivi sul server, via SSH: systemctl status hp-host-agent.",
         disabled: "Su questo server il pannello non gestisce il firewall.",
-        current: "Le regole di base sono caricate e aggiornate.",
+        current: "Le regole di base sono caricate. Applicale di nuovo dopo un aggiornamento che dice che sono cambiate, o dopo una modifica fatta a mano alle regole del firewall del pannello.",
         apply: "Applica le regole di base",
         applyTitle: "Applicare le regole di base e chiudere le altre porte in ingresso?",
         applyBody: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte in questa pagina; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati qui. Di solito basta meno di un minuto.",
@@ -1818,6 +1838,7 @@ export const it = {
       pins: "Le immagini dei container e dei siti sono quelle fissate da questa versione del pannello: non si interroga nessun registro. Immagini più nuove arrivano con una nuova versione del pannello.",
       errors: {
         siteWork: "È in corso il backup, il ripristino, l'aggiornamento di WordPress o l'importazione di un sito, e questo lavoro non deve partire nello stesso momento. Aspetta che finisca, poi riprova.",
+        deleteRequested: "Di questo sito è stata chiesta l'eliminazione, quindi non viene aggiornato. Eliminalo di nuovo dalla sua pagina per completare l'operazione, oppure lascialo com'è.",
         busy: "Questo elemento sta già cambiando per un'altra operazione, per esempio un riavvio o un aggiornamento precedente. Aspetta che finisca, ricarica la pagina e riprova.",
         alreadyCurrent: "Questo sito usa già l'immagine di questa versione: non c'è niente da aggiornare. Ricarica la pagina per vedere l'elenco attuale.",
         stopped: "Questo sito è fermo, e un aggiornamento lo avvierebbe di nuovo. Chiedi al suo proprietario di avviarlo dalla pagina del sito, poi aggiornalo qui.",
@@ -1999,6 +2020,7 @@ export const it = {
       pollTitle: "Avviso sull'operazione",
       pollFailed: "Impossibile aggiornare lo stato dell'operazione.",
       pollOffline: "Connessione temporaneamente non disponibile.",
+      slow: "Ci vuole più tempo del solito. L'operazione prosegue da sola: ricarica la pagina più tardi per vedere a che punto è.",
       loading: "Lettura dello stato iniziale...",
       noSteps: "Operazione registrata ({status}). Nessun passaggio dettagliato.",
     },
@@ -2177,6 +2199,7 @@ export const it = {
         source: "Definizione (YAML, simile a Docker Compose)",
         keyboardHint: "Tab inserisce due spazi, Maiusc+Tab li toglie. Premi Esc e poi Tab per uscire dall'editor.",
         syntaxOk: "Sintassi corretta.",
+        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         moreErrors: "e altri {count} errori",
         errorAt: "Riga {line}, colonna {column}",
@@ -2489,7 +2512,7 @@ export const it = {
           adding: "Aggiunta in corso…",
           name: "Nome",
           defaultName: "Questo server",
-          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola.",
+          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola. Ricarica la pagina per vederla.",
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
@@ -2948,6 +2971,7 @@ export const it = {
         source: "Sorgente del modello",
         sourceHint: "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB.",
         syntaxOk: "Sintassi corretta.",
+        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         validate: "Valida",
         validating: "Validazione…",
@@ -3041,6 +3065,11 @@ x-hp-ingress:
         STACK_UNSUPPORTED_FEATURE: "Funzione non supportata in questa release.",
         STACK_PARAMETER_INVALID: "Valore di parametro non valido.",
         STACK_IMAGE_VOLUME_UNCOVERED: "L'immagine dichiara una cartella su cui non è montato alcun volume del componente: pubblica una versione che dia un volume a quella cartella.",
+        STACK_BUSY: "L'applicazione è occupata con un'attività, un backup o un'altra modifica.",
+        STACK_NAMESPACE_CONFLICT: "Un oggetto sul server usa il nome o l'etichetta dell'applicazione.",
+        STACK_IMAGE_DIGEST_MISMATCH: "L'immagine scaricata non corrisponde all'impronta fissata.",
+        STACK_PLAN_HASH_MISMATCH: "Il piano non corrisponde alla sua impronta.",
+        STACK_SAFETY_REFUSED: "Il server ha rifiutato la modifica per i propri controlli di sicurezza.",
         slug_taken: "Esiste già un modello con questo slug.",
         template_archived: "Il modello è archiviato.",
         built_in: "I modelli di sistema non si archiviano.",
@@ -3197,8 +3226,8 @@ x-hp-ingress:
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
-    RESOURCE_LOCKED: "Il sito sta completando un'altra modifica. Riprova tra qualche istante.",
-    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
+    RESOURCE_LOCKED: "Un'altra modifica è ancora in corso. Attendi un minuto e riprova.",
+    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova.",
     ALREADY_EXISTS: "Questo nome è già in uso. Scegline un altro.",
     LAST_ADMINISTRATOR_PROTECTED: "È l'ultimo amministratore attivo: non può essere disattivato. Prima crea o riattiva un altro amministratore.",
     PASSWORD_RESET_INVALID: "Questo link non è più valido: è scaduto o è già stato usato. Chiedine uno nuovo.",
@@ -3214,6 +3243,12 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
     BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
+    // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
+    ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
+    // La sessione non c'è più: riprovare dà la stessa risposta (#311).
+    UNAUTHENTICATED: "La sessione è scaduta. Accedi di nuovo per continuare.",
+    QUOTA_EXCEEDED: "È stato raggiunto un limite. Elimina qualcosa che non ti serve più oppure chiedi al tuo amministratore.",
+    OPERATION_AMBIGUOUS: "Non sappiamo come è finita. Ricarica la pagina per vedere il risultato prima di riprovare.",
     generic: "Si è verificato un errore. Riprova; se il problema continua contatta l'assistenza.",
   },
   apps: {
@@ -3541,6 +3576,15 @@ x-hp-ingress:
       },
       problemGeneric: "Operazione non riuscita.",
       unconfirmed: "Non è stato possibile confermare l'esito: controlla lo stato dell'applicazione prima di riprovare.",
+      // Un'eliminazione che il server ha rifiutato dopo aver cominciato: la causa, poi cosa lascia l'eliminazione (#325).
+      deleteUnfinished:
+        "{cause}, quindi l'eliminazione non è stata completata. L'applicazione potrebbe essere già ferma o irraggiungibile. Contatta l'amministratore del server: una volta risolto, chiedere di nuovo l'eliminazione la completa.",
+      deleteUnfinishedCause: {
+        STACK_NAMESPACE_CONFLICT: "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno",
+        STACK_IMAGE_DIGEST_MISMATCH: "Il software scaricato per questa applicazione non è quello che era stato approvato",
+        STACK_PLAN_HASH_MISMATCH: "Le impostazioni di questa applicazione non sono arrivate integre al server",
+        STACK_SAFETY_REFUSED: "Questo server ha rifiutato la modifica per i propri controlli di sicurezza",
+      },
     },
     actions: {
       start: "Avvia",
@@ -3789,9 +3833,21 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "Manca un valore riservato obbligatorio: impostalo e riprova.",
       STACK_VOLUME_IN_USE: "I dati di questa applicazione sono ancora in uso: riprova tra poco.",
       STACK_UNSUPPORTED_FEATURE: "Questa funzione non è disponibile su questo server.",
+      secret_hourly_limit:
+        "I valori riservati di questa applicazione sono stati cambiati 10 volte nell'ultima ora. Potrai cambiarli di nuovo entro un'ora.",
       STACK_PARAMETER_INVALID: "Controlla le impostazioni evidenziate.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",
+      STACK_BUSY:
+        "L'applicazione è occupata con un'attività, un backup o un'altra modifica, quindi l'azione non è stata eseguita. Attendi che finisca, poi riprova. Se hai chiesto di eliminarla, potrebbe essere già ferma o irraggiungibile: chiedere di nuovo l'eliminazione la completa.",
+      STACK_NAMESPACE_CONFLICT:
+        "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_IMAGE_DIGEST_MISMATCH:
+        "Il software scaricato per questa applicazione non è quello che era stato approvato, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_PLAN_HASH_MISMATCH:
+        "Le impostazioni di questa applicazione non sono arrivate integre al server, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_SAFETY_REFUSED:
+        "Questo server ha rifiutato la modifica per i propri controlli di sicurezza, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       name_taken: "Hai già un'applicazione con questo nome.",
       status: "Non è possibile ora: l'applicazione è nello stato «{status}».",
       notNow: "Questa azione non è disponibile in questo momento. Ricarica la pagina per vedere le azioni che puoi usare ora.",
@@ -3814,6 +3870,7 @@ x-hp-ingress:
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
       password_required: "Scegli una password per proteggere questo indirizzo.",
       address_removing: "Questo indirizzo è già in rimozione: attendi un momento, poi ricarica la pagina.",
+      domain_held: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine.",
       domain_target_removed: "Un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima l'indirizzo.",
       path_target_removed: "Un percorso di un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima il percorso.",
       value_too_long: "Il valore è troppo lungo: questa applicazione accetta al massimo {max} caratteri, meno se contiene lettere accentate o simboli.",

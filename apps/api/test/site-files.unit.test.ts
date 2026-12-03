@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeAll, afterAll, beforeEach } from "vites
 import { randomBytes } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import {
+  IPC_NONCE_REFUSED_REASON,
   PERMISSION_KEYS,
   SITE_FILE_ERROR_REASONS,
   SITE_FILE_REASON_CODES,
@@ -424,6 +425,22 @@ describe("SiteFilesService, SiteFilesApplier, OutboxWorker & Permissions (unit)"
       // A refusal the API itself raised, for a real session, is not touched.
       const session = new ControlPlaneError("UNAUTHENTICATED", "Authentication required.");
       expect(mapSiteFileExecutorError(session)).toBe(session);
+    });
+
+    it("says a nonce the executor refused is not the caller's idempotency key: 503, retryable, one sentence", () => {
+      for (const reason of ["Replayed IPC nonce rejected", "IPC nonce cache is full, request rejected"]) {
+        const refused = new ExecutorIpcClientError(reason, "IDEMPOTENCY_CONFLICT", 409, false, [
+          { message: reason, reason: IPC_NONCE_REFUSED_REASON },
+        ]);
+        const mapped = mapSiteFileExecutorError(refused);
+        expect(mapped.code).toBe("DOCKER_ENGINE_UNAVAILABLE");
+        expect(mapped.message).toBe("The server could not take this request just now. Try again in a minute.");
+        expect(mapped.retryable).toBe(true);
+        expect(mapped.details).toEqual([]);
+      }
+      // An IDEMPOTENCY_CONFLICT without the mark is not touched by this branch.
+      const plain = new ExecutorIpcClientError("Executor IPC request failed with HTTP 409", "IDEMPOTENCY_CONFLICT", 409);
+      expect(mapSiteFileExecutorError(plain).code).toBe("IDEMPOTENCY_CONFLICT");
     });
   });
 

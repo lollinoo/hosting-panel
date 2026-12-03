@@ -3,7 +3,12 @@ import {
   AdminCreateSiteInputSchema,
   AdminSiteDtoSchema,
   CreateManagedSiteInputSchema,
+  SITE_ADMIN_USER_MAX,
+  SITE_ADMIN_USER_MIN,
+  SITE_ADMIN_USER_PATTERN,
+  SITE_NAME_MAX,
   SITE_TEMPLATE_LIMITS,
+  SITE_TITLE_MAX,
 } from "../src/index.js";
 
 const body = {
@@ -146,5 +151,43 @@ describe("AdminSiteDto: template reference", () => {
   it("refuses a template reference with a missing field", () => {
     const { versionNumber: _omitted, ...incomplete } = template;
     expect(AdminSiteDtoSchema.safeParse({ ...site, template: incomplete }).success).toBe(false);
+  });
+});
+
+describe("create site input: the limits a form states come from the schema's own constants", () => {
+  it("an HTML pattern for the user name accepts and refuses what the schema does", () => {
+    // A browser matches the whole value, in its newest mode (the `v` flag): the pattern must be valid there too.
+    const browser = new RegExp(`^(?:${SITE_ADMIN_USER_PATTERN})$`, "v");
+    const values = [
+      "owner",
+      "abc",
+      "a.b_c@d-e",
+      "-._",
+      "x".repeat(SITE_ADMIN_USER_MAX),
+      "x".repeat(SITE_ADMIN_USER_MAX + 1),
+      "x".repeat(SITE_ADMIN_USER_MIN - 1),
+      "mr",
+      "",
+      "Mario Rossi",
+      "owner ",
+      "own er",
+      "josé",
+      "owner\n",
+      "own+er",
+      "own/er",
+    ];
+    for (const adminUser of values) {
+      expect(browser.test(adminUser), JSON.stringify(adminUser)).toBe(parse({ adminUser }).success);
+    }
+    expect(SITE_ADMIN_USER_MIN).toBe(3);
+    expect(SITE_ADMIN_USER_MAX).toBe(60);
+  });
+
+  it("the name and the title stop at their constants", () => {
+    expect(parse({ name: "a".repeat(SITE_NAME_MAX) }).success).toBe(true);
+    expect(issuePaths(parse({ name: "a".repeat(SITE_NAME_MAX + 1) }))).toEqual([["name"]]);
+    expect(parse({ title: "a".repeat(SITE_TITLE_MAX) }).success).toBe(true);
+    expect(issuePaths(parse({ title: "a".repeat(SITE_TITLE_MAX + 1) }))).toEqual([["title"]]);
+    expect([SITE_NAME_MAX, SITE_TITLE_MAX]).toEqual([80, 120]);
   });
 });

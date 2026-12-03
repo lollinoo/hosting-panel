@@ -19,7 +19,7 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
   With no channel on, the pass reads one row every two minutes and stops there.
 - **What is told:** the alerts of the **Stato** page, when they open and when they close. Nothing else: no message
   for what went well (a finished backup, a finished install) and no event of an application.
-- **Two scopes.** The server's channels hear all 17 kinds of alert. A customer's channels hear seven kinds, and only
+- **Two scopes.** The server's channels hear all 18 kinds of alert. A customer's channels hear seven kinds, and only
   about that customer's sites: a site is not running, a backup failed or is incomplete, a restore left the site not
   restored, a certificate is about to expire or was not issued, an uploaded certificate is about to expire.
 - **Who sets them.** The server's channels: a server administrator. A customer's channels: an owner of that customer

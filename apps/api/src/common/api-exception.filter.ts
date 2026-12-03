@@ -8,6 +8,7 @@ import {
   ERROR_CODES,
   ERROR_CODE_HTTP_STATUS,
   createErrorEnvelope,
+  isIpcNonceRefusal,
   redactSensitiveString,
   type ErrorCode,
   type ErrorDetail,
@@ -17,6 +18,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 import {
   ControlPlaneError,
+  IPC_NONCE_REFUSED_MESSAGE,
   resolveRequestId,
   sanitizePublicErrorMessage,
 } from "./control-plane.error.js";
@@ -74,6 +76,12 @@ export class ApiExceptionFilter implements ExceptionFilter {
         const fromHostAgent = exception instanceof HostAgentIpcClientError;
         code = fromHostAgent ? "HOST_AGENT_UNAVAILABLE" : "DOCKER_ENGINE_UNAVAILABLE";
         message = fromHostAgent ? HOST_AGENT_UNAVAILABLE_MESSAGE : DOCKER_ENGINE_UNAVAILABLE_MESSAGE;
+      } else if (isIpcNonceRefusal(exception)) {
+        // A daemon refused the API's own call for its nonce (a replay, or a full cache): it did nothing, and the
+        // caller's idempotency key is not at fault.
+        code = exception instanceof HostAgentIpcClientError ? "HOST_AGENT_UNAVAILABLE" : "DOCKER_ENGINE_UNAVAILABLE";
+        message = IPC_NONCE_REFUSED_MESSAGE;
+        retryable = true;
       }
     } else if (exception instanceof ZodError) {
       code = "VALIDATION_ERROR";

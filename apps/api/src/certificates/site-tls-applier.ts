@@ -11,6 +11,7 @@ import {
   appendAuditEvent,
   domains,
   eq,
+  holdRoutesBeforePublish,
   inArray,
   listSiteDomains,
   operationSteps,
@@ -342,7 +343,11 @@ export class SiteTlsApplier {
         ctx.finalRoutes = buildSiteHostRoutes(ctx.overlayRows, now, { transition: wanted !== currentUrl, acmeEnabled });
         // The hash keeps the not-yet-switched WordPress address, so the domain reconciler finishes that switch.
         ctx.hashUrl = site.siteUrl !== null && wanted !== site.siteUrl ? site.siteUrl : wanted;
-        ctx.publish = () => publishRoutes(ctx.finalRoutes);
+        // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
+        ctx.publish = async () => {
+          await holdRoutesBeforePublish(db, site.id, ctx.finalRoutes);
+          await publishRoutes(ctx.finalRoutes);
+        };
         restoreRoutes.set(site.id, () => publishRoutes(buildSiteHostRoutes(rows, now, { acmeEnabled })));
       }
 

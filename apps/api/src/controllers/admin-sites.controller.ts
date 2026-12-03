@@ -24,7 +24,7 @@ import {
 } from "../common/control-plane.error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { ManagedSitesService, type ManagedSiteAccepted } from "../sites/managed-sites.service.js";
-import { SiteDomainsService, requestedHostnames } from "../sites/site-domains.service.js";
+import { SiteDomainsService, type DomainAudit } from "../sites/site-domains.service.js";
 
 type AuditEvent = { readonly action: string; readonly targetType: string; readonly targetId: string; readonly details: Record<string, unknown> };
 
@@ -52,8 +52,16 @@ export class AdminSitesController {
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
     const { ownerOrganizationId, ...body } = AdminCreateSiteInputSchema.parse(raw ?? {});
     const organizationId = await this.sitesService.resolveOwner(ownerOrganizationId);
-    const accepted = await this.sitesService.create({ organizationId, body, actorId: auth.user.id, idempotencyKey, audience: "admin" });
-    return this.#done(auth, req, "admin.site.create", accepted, { owner: ownerOrganizationId });
+    const accepted = await this.sitesService.create({
+      organizationId,
+      body,
+      actorId: auth.user.id,
+      idempotencyKey,
+      audience: "admin",
+      onNew: (tx, created) => this.#audit(auth, req, tx, "admin.site.create", created.siteId, created.operationId, { owner: ownerOrganizationId }),
+    });
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
   }
 
   @Post(":siteId/owner")
@@ -68,8 +76,11 @@ export class AdminSitesController {
     const { ownerOrganizationId } = ChangeSiteOwnerInputSchema.parse(raw ?? {});
     const from = await this.sitesService.ownerOf(siteId);
     const to = await this.sitesService.resolveOwner(ownerOrganizationId);
-    const accepted = await this.sitesService.reassign(siteId, to, auth.user.id, idempotencyKey);
-    return this.#done(auth, req, "admin.site.reassign", accepted, { from, to });
+    const accepted = await this.sitesService.reassign(siteId, to, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.#audit(auth, req, tx, "admin.site.reassign", siteId, operationId, { from, to }),
+    );
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
   }
 
   @Post(":siteId/actions")
@@ -85,8 +96,11 @@ export class AdminSitesController {
     if (action !== "retry") {
       throw new ControlPlaneError("VALIDATION_ERROR", "Only Try again is available here. Use the site's page for the other actions.");
     }
-    const accepted = await this.sitesService.adminRetry(siteId, auth.user.id, idempotencyKey);
-    return this.#done(auth, req, "admin.site.retry", accepted);
+    const accepted = await this.sitesService.adminRetry(siteId, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.#audit(auth, req, tx, "admin.site.retry", siteId, operationId),
+    );
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
   }
 
   /** Restarts the site's container with a reason kept in the audit row. */
@@ -165,8 +179,11 @@ export class AdminSitesController {
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
     const { confirmName } = DeleteSiteInputSchema.parse(raw ?? {});
     const owner = await this.sitesService.ownerOf(siteId);
-    const accepted = await this.sitesService.remove(siteId, owner, confirmName, auth.user.id, idempotencyKey);
-    return this.#done(auth, req, "admin.site.delete", accepted);
+    const accepted = await this.sitesService.remove(siteId, owner, confirmName, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.#audit(auth, req, tx, "admin.site.delete", siteId, operationId),
+    );
+    this.outboxWorker.triggerAsync();
+    return { data: accepted };
   }
 
   @Get(":siteId/domains")
@@ -185,18 +202,18 @@ export class AdminSitesController {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
     const input = AddSiteDomainInputSchema.parse(raw ?? {});
+    const auditAdded = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.add");
     const actor =
       input.tlsVersionId === undefined
-        ? {}
+        ? { auditAdded }
         : {
             requestedByUserId: auth.user.id,
             idempotencyKey: requireIdempotencyKey(headersOf(req)),
             audit: (tx: DatabaseExecutor, event: AuditEvent) =>
               this.authz.recordAudit(auth, req, { organizationId: owner, ...event }, tx),
+            auditAdded,
           };
-    const data = await this.domainsService.add(siteId, owner, input, actor);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.add", requestedHostnames(input));
-    return { data };
+    return { data: await this.domainsService.add(siteId, owner, input, actor) };
   }
 
   @Delete(":siteId/domains/:domainId")
@@ -207,10 +224,8 @@ export class AdminSitesController {
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const data = await this.domainsService.remove(siteId, owner, domainId);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.remove", [hostname]);
-    return { data };
+    const audit = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.remove");
+    return { data: await this.domainsService.remove(siteId, owner, domainId, audit) };
   }
 
   @Patch(":siteId/domains/:domainId")
@@ -223,10 +238,9 @@ export class AdminSitesController {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
     const { challenge } = SetDomainChallengeInputSchema.parse(raw ?? {});
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const { changed, data } = await this.domainsService.setChallenge(siteId, owner, domainId, challenge);
-    // Only a change that was written is audited.
-    if (changed) await this.#domainAudit(auth, req, siteId, "admin.site.domain.challenge", [hostname], { challenge });
+    // The service calls this inside the change, and only for a change that is written.
+    const audit: DomainAudit = (tx, hostnames) => this.#domainAudit(auth, req, siteId, "admin.site.domain.challenge", hostnames, { challenge }, tx);
+    const { data } = await this.domainsService.setChallenge(siteId, owner, domainId, challenge, audit);
     return { data };
   }
 
@@ -239,10 +253,8 @@ export class AdminSitesController {
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const data = await this.domainsService.setPrimary(siteId, owner, domainId);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.primary", [hostname]);
-    return { data };
+    const audit = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.primary");
+    return { data: await this.domainsService.setPrimary(siteId, owner, domainId, audit) };
   }
 
   @Post(":siteId/domains/:domainId/check")
@@ -263,24 +275,26 @@ export class AdminSitesController {
     action: string,
     hostnames: string[],
     extra: Record<string, unknown> = {},
+    db?: DatabaseExecutor,
   ) {
-    return this.authz.recordAudit(auth, req, { action, targetType: "site", targetId: siteId, details: { hostnames, ...extra } });
+    return this.authz.recordAudit(auth, req, { action, targetType: "site", targetId: siteId, details: { hostnames, ...extra } }, db);
   }
 
-  async #done(
+  /** The row of a change, written by the service on the transaction that makes it, and only for what it changed. */
+  #domainAuditIn(auth: Awaited<ReturnType<typeof requireServerAdmin>>, req: FastifyRequest, siteId: string, action: string): DomainAudit {
+    return (tx, hostnames) => this.#domainAudit(auth, req, siteId, action, hostnames, {}, tx);
+  }
+
+  /** The row of a site operation, for the transaction that queues it: written once, with the operation. */
+  #audit(
     auth: Awaited<ReturnType<typeof requireServerAdmin>>,
     req: FastifyRequest,
+    tx: DatabaseExecutor,
     action: string,
-    accepted: ManagedSiteAccepted,
+    siteId: string,
+    operationId: string,
     details: Record<string, unknown> = {},
-  ): Promise<{ data: ManagedSiteAccepted }> {
-    await this.authz.recordAudit(auth, req, {
-      action,
-      targetType: "site",
-      targetId: accepted.siteId,
-      details: { operationId: accepted.operationId, ...details },
-    });
-    this.outboxWorker.triggerAsync();
-    return { data: accepted };
+  ): Promise<void> {
+    return this.authz.recordAudit(auth, req, { action, targetType: "site", targetId: siteId, details: { operationId, ...details } }, tx);
   }
 }

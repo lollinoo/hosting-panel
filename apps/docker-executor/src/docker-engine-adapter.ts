@@ -364,6 +364,8 @@ export interface ExecutorObservedServiceState extends ObservedServiceState {
   readonly observedAt: string;
   readonly restartCount: number;
   readonly internalDockerRef?: string;
+  /** A deploy, restart or stop of the service is in flight, so the container may be half way between two states. */
+  readonly changing: boolean;
 }
 
 export function validateCertifiedCapabilities(
@@ -1046,6 +1048,28 @@ export function mapContainerStateToObservedStatus(
   return state.Status ?? "unknown";
 }
 
+/**
+ * What the executor answers for a service with no container while a deploy, restart or stop of it runs. A deploy takes
+ * the old container away before it makes the new one, and for a service that had none it pulls, makes the network and
+ * routes first: for that time "no container" is not "nothing is happening", and an answer without the mark (null) would
+ * let recovery fail the deploy under a call that still runs (#331). A service nobody is changing keeps the null answer.
+ */
+export function observedStateOfMissingContainer(
+  serviceInstanceId: string,
+  changing: boolean,
+): ExecutorObservedServiceState | null {
+  if (!changing) return null;
+  return {
+    serviceInstanceId,
+    observedStatus: "missing",
+    observedRevisionHash: null,
+    outOfBandModified: false,
+    observedAt: new Date().toISOString(),
+    restartCount: 0,
+    changing: true,
+  };
+}
+
 interface DockerHttpResponse {
   readonly statusCode: number;
   readonly body: Buffer;
@@ -1330,6 +1354,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly panel: PanelIngressConfig | null;
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
+  /** Services with a deploy, restart or stop in flight, with how many; recovery reads it to leave them alone (#331). */
+  private readonly changingServices = new Map<string, number>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
   /**
    * The pinned image an «Applica» pulls and the time its pull must end by (the apply's start plus 840 s, so a wait in a
@@ -2302,14 +2328,32 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       }
     }
 
-    // A new container starts on hp_mariadb_net only: reattach every site network (idempotent).
+    // A new container starts on hp_mariadb_net only: reattach every site network and the phpMyAdmin network (idempotent).
+    // The second one is where phpMyAdmin finds the database under this alias; a server without it has none to join.
     await this.reconnectToRoleNetworks("site_internal", SHARED_DB_CONTAINER_NAME, [SHARED_DB_ALIAS]);
+    await this.reconnectToRoleNetworks("phpmyadmin", SHARED_DB_CONTAINER_NAME, [SHARED_DB_ALIAS]);
 
     return { component: "shared_database", status: "running" };
   }
 
+  /** Marks the service for as long as `run` takes, also when it throws; two calls on one service keep it marked until both end. */
+  private async whileChanging<T>(serviceInstanceId: string, run: () => Promise<T>): Promise<T> {
+    this.changingServices.set(serviceInstanceId, (this.changingServices.get(serviceInstanceId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.changingServices.get(serviceInstanceId) ?? 1) - 1;
+      if (left > 0) this.changingServices.set(serviceInstanceId, left);
+      else this.changingServices.delete(serviceInstanceId);
+    }
+  }
+
   public async deployService(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     const spec = validateExecutorServiceSpec(rawSpec, siteRouteOptions(this.panel).reservedHosts);
+    return this.whileChanging(spec.serviceInstanceId, () => this.deployValidatedService(spec));
+  }
+
+  private async deployValidatedService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     const httpExposed = isServiceHttpExposed(spec);
     const hasHostPort = spec.portBindings.some((pb) => pb.hostPort !== undefined);
 
@@ -2405,6 +2449,19 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
     const created = JSON.parse(createRes.body.toString("utf8")) as { Id: string };
 
+    // From here the service's container is the panel's own one of this revision, whatever the next steps do:
+    // a failed join, start or route must not leave the drift check comparing it with the previous revision.
+    this.expectedMetadata.set(spec.serviceInstanceId, {
+      serviceInstanceId: spec.serviceInstanceId,
+      siteId: spec.siteId,
+      organizationId: spec.organizationId,
+      image: spec.image,
+      containerName: spec.containerName,
+      specHash: spec.specHash ?? "",
+      revisionNumber: spec.revisionNumber ?? 1,
+      expectedEnv: createPayload.Env,
+    });
+
     if (httpExposed) {
       const edgeNetworkName = getSiteEdgeNetworkName(spec.siteId);
       await this.ensureNetwork(edgeNetworkName, {
@@ -2457,17 +2514,6 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
         ).catch(() => undefined);
       }
     }
-
-    this.expectedMetadata.set(spec.serviceInstanceId, {
-      serviceInstanceId: spec.serviceInstanceId,
-      siteId: spec.siteId,
-      organizationId: spec.organizationId,
-      image: spec.image,
-      containerName: spec.containerName,
-      specHash: spec.specHash ?? "",
-      revisionNumber: spec.revisionNumber ?? 1,
-      expectedEnv: createPayload.Env,
-    });
 
     return {
       operationId: `exec_op_${randomUUID()}`,
@@ -3662,6 +3708,13 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     resolvedSecrets?: Readonly<Record<string, string>>,
   ): Promise<DockerExecutionResult> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.restartKnownService(serviceInstanceId, resolvedSecrets));
+  }
+
+  private async restartKnownService(
+    serviceInstanceId: string,
+    resolvedSecrets?: Readonly<Record<string, string>>,
+  ): Promise<DockerExecutionResult> {
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
       throw new ExecutorCodedError("Managed service container not found", "NOT_FOUND");
@@ -3693,6 +3746,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   public async stopService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.stopKnownService(serviceInstanceId));
+  }
+
+  private async stopKnownService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
       await purgeServiceSecrets(this.secretsRootDir, serviceInstanceId);
@@ -3760,14 +3817,16 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     serviceInstanceId: string,
   ): Promise<ExecutorObservedServiceState | null> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    // Read before the lookups too: a call that ends while they run is one this read may have seen half done.
+    const changingAtStart = this.changingServices.has(serviceInstanceId);
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, changingAtStart || this.changingServices.has(serviceInstanceId));
     }
 
     const inspect = await this.inspectContainerByNameOrId(summary.Id);
     if (!inspect) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, changingAtStart || this.changingServices.has(serviceInstanceId));
     }
 
     const labels = inspect.Config?.Labels ?? {};
@@ -3796,6 +3855,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       observedAt: new Date().toISOString(),
       restartCount,
       internalDockerRef: inspect.Id,
+      changing: changingAtStart || this.changingServices.has(serviceInstanceId),
     };
 
     return {
@@ -3806,6 +3866,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       observedAt: wireCompatible.observedAt ?? new Date().toISOString(),
       restartCount: wireCompatible.restartCount ?? 0,
       internalDockerRef: wireCompatible.internalDockerRef,
+      changing: wireCompatible.changing ?? false,
     };
   }
 
@@ -3917,7 +3978,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   }
 
   private async reconnectToRoleNetworks(
-    role: "site_edge" | "site_internal" | "app_edge",
+    role: "site_edge" | "site_internal" | "app_edge" | "phpmyadmin",
     containerRef: string,
     aliases?: readonly string[],
   ): Promise<void> {

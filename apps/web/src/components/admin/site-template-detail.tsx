@@ -13,9 +13,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { errorMessage, format, type Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const BASE = "/api/admin/site-templates";
 
@@ -29,7 +30,8 @@ export function templateRefusalText(m: Messages, sent: { code: string; reason?: 
   if (sent.code === "RESOURCE_LOCKED" && sent.reason === "template_archived") return m.admin.templates.detail.archivedNotice;
   // The upgrade route answers RESOURCE_LOCKED; the enable and make-default PATCH answer VALIDATION_ERROR (field enabled).
   if ((sent.code === "RESOURCE_LOCKED" || sent.code === "VALIDATION_ERROR") && sent.reason === "template_invalid") return m.admin.templates.invalid;
-  return errorMessage(m, sent.code);
+  // The upgrade of a site whose delete was asked is refused for good, not for a moment (#322).
+  return siteChangeErrorMessage(m, sent.code, sent.reason);
 }
 
 /** One template: whether customers are offered it, its name, its versions (open, duplicate, make default) and archiving. */

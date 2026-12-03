@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,12 +36,27 @@ const STUBS: Record<string, string> = {
   runuser: `[[ "$1" == -u && "$3" == -- ]] || exit 99; u="$2"; shift 3
 c="$1"; shift; [[ "$c" == /usr/bin/node ]] && c="$STUB_DIR/bin/node"
 STUB_USER="$u" exec "$c" "$@"`,
+  // The files come out as the executor's fetch scripts write them: 0600 for a bucket (umask 077), 0660 for a local repository (umask 007).
+  // STUB_FILE_MODE: the mode of both files. STUB_REPLACE=<file>:<symlink|hardlink>:<target>: that file becomes a link.
+  // STUB_SWAP_DIR: the folder itself becomes a symlink to a folder that holds the same two files.
   node: `printf '%s\\n' "$@" > "$STUB_DIR/fetch.argv"; env > "$STUB_DIR/fetch.env"; cat > "$STUB_DIR/fetch.stdin"
-printf 'PGDMP-stub' > "$HP_PANEL_DUMP_DIR/restore.pgdump"; printf '%s' "\${STUB_KEY:-${MASTER}}" > "$HP_PANEL_DUMP_DIR/restore.key"
+D="$HP_PANEL_DUMP_DIR"
+if [[ "$*" == *--local-repo* ]]; then umask 007; else umask 077; fi
+printf 'PGDMP-stub' > "$D/restore.pgdump"; printf '%s' "\${STUB_KEY:-${MASTER}}" > "$D/restore.key"
+[[ -z "\${STUB_FILE_MODE:-}" ]] || chmod "$STUB_FILE_MODE" "$D/restore.pgdump" "$D/restore.key"
+if [[ -n "\${STUB_REPLACE:-}" ]]; then IFS=: read -r rf rk rt <<<"$STUB_REPLACE"; rm -f -- "$D/$rf"
+  if [[ "$rk" == symlink ]]; then ln -s -- "$rt" "$D/$rf"; else ln -- "$rt" "$D/$rf"; fi; fi
+if [[ -n "\${STUB_SWAP_DIR:-}" ]]; then mkdir -p "$STUB_DIR/swapped"; cp -p "$D"/restore.* "$STUB_DIR/swapped/"; rm -rf -- "$D"; ln -s -- "$STUB_DIR/swapped" "$D"; fi
 [[ -n "\${STUB_FETCH_RC:-}" ]] && { echo "panel-fetch: stub" >&2; exit "$STUB_FETCH_RC"; }; echo '{"snapshotId":"s","time":"${COPY_TIME}"}'`,
+  // `install -d` makes a folder and is not logged: it records its arguments in install-d.log.
   install: `fail install; cp -- "\${@: -2:1}" "\${@: -1}"`,
   systemctl: `fail "$1"; exit 0`,
   health: `exit 0`,
+  // The fetch user: hp-executor does not exist here, so it is the user running the test (or the STUB_FETCH_UID given).
+  id: `case "$*" in
+  "-u hp-executor") echo "\${STUB_FETCH_UID:-$(/usr/bin/id -u)}" ;;
+  *) exec /usr/bin/id "$@" ;;
+esac`,
   psql: `if [[ "$*" == *"count(*)"* ]]; then fail count; echo "\${STUB_SITES:-0}|\${STUB_STACKS:-0}"; else cat > "$STUB_DIR/psql.stdin"; fail psql; fi`,
   pg_restore: `if [[ "$*" == *--data-only* ]]; then
   echo 'COPY public.schema_migrations (filename, applied_at) FROM stdin;'
@@ -70,9 +85,11 @@ function fixture() {
   writeFileSync(join(rel, "infra/linux/hp-restore-panel.sql"), "-- the shared SQL file\n");
   writeFileSync(join(d, "calls.log"), "");
   writeFileSync(join(d, "pgpw.log"), "");
-  const stub = (dir: string, name: string) =>
-    writeFileSync(join(dir, name), (name === "runuser" ? "#!/usr/bin/env bash\n" : PREAMBLE) + STUBS[name] + "\n", { mode: 0o755 });
-  for (const n of ["runuser", "node", "install", "systemctl", "health"]) stub(bin, n);
+  const INSTALL_D = `if [[ "$1" == -d ]]; then printf '%s\\n' "\${*:2}" >> "$STUB_DIR/install-d.log"; [[ -z "\${STUB_INSTALL_D_RC:-}" ]] || exit "$STUB_INSTALL_D_RC"; mkdir -p -- "\${@: -1}"; exit 0; fi\n`;
+  const head = (name: string) =>
+    name === "runuser" || name === "id" ? "#!/usr/bin/env bash\n" : name === "install" ? PREAMBLE.replace("\n", "\n" + INSTALL_D) : PREAMBLE;
+  const stub = (dir: string, name: string) => writeFileSync(join(dir, name), head(name) + STUBS[name] + "\n", { mode: 0o755 });
+  for (const n of ["runuser", "node", "install", "systemctl", "health", "id"]) stub(bin, n);
   for (const n of ["psql", "pg_restore", "dropdb", "createdb"]) stub(pg, n);
   stub(join(root, "usr/local/sbin"), "hp-accounts");
   const env: Record<string, string> = {
@@ -90,22 +107,31 @@ function fixture() {
   const dumpDir = join(root, "var/lib/hosting-panel/panel-dump");
   const run = (args: string[] = ARGS, extra: Record<string, string> = {}, input = "") => {
     const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", env: { ...env, ...extra }, input, timeout: 30_000 });
-    const calls = readFileSync(join(d, "calls.log"), "utf8").replaceAll(root, "$R").split("\n").filter(Boolean);
+    const calls = readFileSync(join(d, "calls.log"), "utf8")
+      .replaceAll(root, "$R")
+      .replace(/panel-fetch\.[A-Za-z0-9]{6}/g, "panel-fetch.X")
+      .split("\n")
+      .filter(Boolean);
     writeFileSync(join(d, "calls.log"), "");
     return { code: r.status, out: r.stdout + r.stderr, calls };
   };
-  const leftovers = () => ["restore.pgdump", "restore.key"].filter((f) => existsSync(join(dumpDir, f)));
+  const stateDir = join(root, "var/lib/hosting-panel");
+  // What a run leaves behind: files in the hand-over folder, or any fetch folder of its own.
+  const leftovers = () => [
+    ...["restore.pgdump", "restore.key"].filter((f) => existsSync(join(dumpDir, f))),
+    ...readdirSync(stateDir).filter((n) => n.startsWith("panel-fetch.")),
+  ];
   const file = (name: string) => readFileSync(join(d, name), "utf8");
-  return { d, root, env, run, marker, leftovers, file };
+  return { d, root, env, run, marker, leftovers, file, dumpDir, stateDir };
 }
 const named = (calls: string[], name: string) => calls.filter((c) => c.split(" ")[1] === name);
 
 const ORDER = [
   `root psql -X -tAc ${COUNT_SQL} -h 127.0.0.1 -U hosting_panel -d hosting_panel`,
   "hp-executor node $R/opt/hosting-panel/current/apps/docker-executor/dist/cli/panel-fetch.js --endpoint https://s3.example.test --region eu-test-1 --bucket bkt --prefix hp/old",
-  "root pg_restore --data-only --table=schema_migrations --file=- $R/var/lib/hosting-panel/panel-dump/restore.pgdump",
+  "root pg_restore --data-only --table=schema_migrations --file=- $R/var/lib/hosting-panel/panel-fetch.X/restore.pgdump",
   "root systemctl stop hp-web hp-api",
-  "root install -m 0400 -o hp-api -g root $R/var/lib/hosting-panel/panel-dump/restore.key $R/etc/hosting-panel/secrets-master.key",
+  "root install -m 0400 -o hp-api -g root $R/var/lib/hosting-panel/panel-fetch.X/restore.key $R/etc/hosting-panel/secrets-master.key",
   "postgres dropdb --force --if-exists hosting_panel [M]",
   "postgres createdb -O hosting_panel hosting_panel [M]",
   "root pg_restore -h 127.0.0.1 -U hosting_panel --dbname=hosting_panel --no-owner --exit-on-error [M]",
@@ -280,7 +306,8 @@ describe("restore-panel.sh happy path and keys", () => {
     expect(r.calls).toEqual(ORDER);
     expect(f.file("fetch.stdin")).toBe(`${AKID}\n${SECRET}\n`);
     const fetchEnv = f.file("fetch.env");
-    expect(fetchEnv).toContain(`HP_PANEL_DUMP_DIR=${join(f.root, "var/lib/hosting-panel/panel-dump")}\n`);
+    expect(fetchEnv).toMatch(/^HP_PANEL_DUMP_DIR=.*\/var\/lib\/hosting-panel\/panel-fetch\.[A-Za-z0-9]{6}$/m);
+    expect(fetchEnv).not.toContain(`HP_PANEL_DUMP_DIR=${f.dumpDir}\n`);
     expect(fetchEnv).not.toMatch(/^HP_S3_/m);
     expect(f.file("psql.stdin")).toBe("-- the shared SQL file\n");
     expect(readFileSync(join(f.root, "etc/hosting-panel/secrets-master.key"), "utf8")).toBe(MASTER);
@@ -439,6 +466,111 @@ describe("restore-panel.sh failures", () => {
   });
 });
 
+type Fix = ReturnType<typeof fixture>;
+const FETCH_DIR = /^HP_PANEL_DUMP_DIR=(.*\/var\/lib\/hosting-panel\/panel-fetch\.[A-Za-z0-9]{6})$/m;
+const fetchDir = (f: Fix) => FETCH_DIR.exec(f.file("fetch.env"))?.[1] ?? "";
+/** The run stopped on the incomplete-copy path before it stopped, installed or loaded anything. */
+const refusedAsIncomplete = (f: Fix, r: { code: number | null; out: string; calls: string[] }) => {
+  expect(r.code, r.out).toBe(1);
+  expect(r.out).toContain("The fetched copy is incomplete");
+  expect(r.out).toContain("Nothing on this server was changed");
+  for (const n of ["systemctl", "install", "pg_restore", "dropdb", "createdb", "hp-accounts"]) expect(named(r.calls, n), n).toEqual([]);
+  expect(existsSync(f.marker)).toBe(false);
+  expect(existsSync(join(f.root, "etc/hosting-panel/secrets-master.key"))).toBe(false);
+  expect(f.leftovers()).toEqual([]);
+};
+/** A file outside the fetch folder, with valid content, for a link to point at. */
+const outside = (f: Fix, name: string) => {
+  const target = join(f.d, `elsewhere-${name}`);
+  writeFileSync(target, name === "restore.key" ? MASTER : "PGDMP-stub");
+  return target;
+};
+
+describe("restore-panel.sh fetches into a folder of its own and refuses a file it did not get", () => {
+  it("(f) the fetch runs in a new folder under the state folder, made for the fetch user, and never in panel-dump", () => {
+    const f = fixture();
+    const r = f.run();
+    expect(r.code, r.out).toBe(0);
+    const dir = fetchDir(f);
+    expect(dir).not.toBe("");
+    expect(dir.startsWith(`${f.stateDir}/`)).toBe(true);
+    expect(dir).not.toBe(f.dumpDir);
+    // Only root and hp-executor can write it; the setgid bit gives the files the fetch group.
+    expect(f.file("install-d.log").trim().split("\n")).toEqual([`-m 2770 -o hp-executor -g hp-executor -- ${dir}`]);
+    expect(readdirSync(f.dumpDir)).toEqual([]);
+    expect(existsSync(dir)).toBe(false);
+    // The name is new on every run.
+    f.run();
+    expect(fetchDir(f)).not.toBe(dir);
+  });
+
+  it("(f) a failed fetch and a refused question leave no folder behind", () => {
+    const f = fixture();
+    expect(f.run(ARGS, { STUB_FETCH_RC: "3" }).code).toBe(1);
+    expect(fetchDir(f)).not.toBe("");
+    expect(f.leftovers()).toEqual([]);
+    // Not confirmed: the copy is already fetched when the question is asked.
+    const no = f.run(TARGET);
+    expect(no.code, no.out).toBe(2);
+    expect(f.leftovers()).toEqual([]);
+  });
+
+  it("(f) a folder that cannot be made stops before the fetch, and leaves nothing", () => {
+    const f = fixture();
+    const r = f.run(ARGS, { STUB_INSTALL_D_RC: "1" });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("The folder for the copy could not be made");
+    expect(r.out).toContain("Nothing on this server was changed");
+    expect(named(r.calls, "node")).toEqual([]);
+    expect(named(r.calls, "systemctl")).toEqual([]);
+    expect(f.leftovers()).toEqual([]);
+  });
+
+  it("(f) a folder left by an earlier run that was killed is removed", () => {
+    const f = fixture();
+    const old = join(f.stateDir, "panel-fetch.OLD123");
+    mkdirSync(old);
+    writeFileSync(join(old, "restore.key"), MASTER);
+    const r = f.run();
+    expect(r.code, r.out).toBe(0);
+    expect(existsSync(old)).toBe(false);
+    expect(f.leftovers()).toEqual([]);
+  });
+
+  describe("a bucket copy: the fetch user wrote it with umask 077", () => {
+    for (const name of ["restore.key", "restore.pgdump"]) {
+      it(`a symlink as ${name} is refused as incomplete, though its target has content`, () => {
+        const f = fixture();
+        refusedAsIncomplete(f, f.run(ARGS, { STUB_REPLACE: `${name}:symlink:${outside(f, name)}` }));
+      });
+      it(`a hard link as ${name} is refused as incomplete`, () => {
+        const f = fixture();
+        refusedAsIncomplete(f, f.run(ARGS, { STUB_REPLACE: `${name}:hardlink:${outside(f, name)}` }));
+      });
+    }
+    it("files that the fetch user does not own are refused as incomplete", () => {
+      const f = fixture();
+      refusedAsIncomplete(f, f.run(ARGS, { STUB_FETCH_UID: String((process.getuid?.() ?? 1000) + 1) }));
+    });
+    for (const mode of ["660", "620", "602", "666", "604"]) {
+      it(`files with mode ${mode} (group or other write, any access for others) are refused as incomplete`, () => {
+        const f = fixture();
+        refusedAsIncomplete(f, f.run(ARGS, { STUB_FILE_MODE: mode }));
+      });
+    }
+    it("a folder replaced by a symlink to a folder with both files is refused as incomplete", () => {
+      const f = fixture();
+      refusedAsIncomplete(f, f.run(ARGS, { STUB_SWAP_DIR: "1" }));
+    });
+    it("0600 and 0640 files owned by the fetch user are accepted", () => {
+      for (const mode of ["600", "640"]) {
+        const r = fixture().run(ARGS, { STUB_FILE_MODE: mode });
+        expect(r.code, r.out).toBe(0);
+      }
+    });
+  });
+});
+
 describe("restore-panel.sh --local-repo", () => {
   /** A panel repository in the 2770 layout the executor leaves on the old disk (E1), outside the server's state. */
   function localFixture() {
@@ -513,6 +645,35 @@ describe("restore-panel.sh --local-repo", () => {
     const r = f.runLocal();
     expect(r.code).toBe(2);
     expect(r.calls).toEqual([]);
+  });
+
+  describe("the files of a local fetch (umask 007: 0660) are checked like the others", () => {
+    for (const name of ["restore.key", "restore.pgdump"]) {
+      it(`a symlink as ${name} is refused as incomplete`, () => {
+        const f = localFixture();
+        refusedAsIncomplete(f, f.runLocal([], { STUB_REPLACE: `${name}:symlink:${outside(f, name)}` }));
+      });
+      it(`a hard link as ${name} is refused as incomplete`, () => {
+        const f = localFixture();
+        refusedAsIncomplete(f, f.runLocal([], { STUB_REPLACE: `${name}:hardlink:${outside(f, name)}` }));
+      });
+    }
+    for (const mode of ["664", "666", "604"]) {
+      it(`files with mode ${mode} (any access for others) are refused as incomplete`, () => {
+        const f = localFixture();
+        refusedAsIncomplete(f, f.runLocal([], { STUB_FILE_MODE: mode }));
+      });
+    }
+    it("the 0660 files of the local fetch are accepted", () => {
+      const f = localFixture();
+      const r = f.runLocal([], { STUB_FILE_MODE: "660" });
+      expect(r.code, r.out).toBe(0);
+      expect(r.calls).toEqual(localOrder(f.dir));
+    });
+    it("a folder replaced by a symlink is refused as incomplete", () => {
+      const f = localFixture();
+      refusedAsIncomplete(f, f.runLocal([], { STUB_SWAP_DIR: "1" }));
+    });
   });
 
   describe("unsafe --local-repo values exit 2 and call nothing", () => {

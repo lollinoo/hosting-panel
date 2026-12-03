@@ -14,7 +14,7 @@ import {
   type SiteDetailDto,
   type StackRevisionDto,
 } from "@hosting-panel/contracts";
-import { DEMO_IDS, eq, membershipRoles, memberships } from "@hosting-panel/database";
+import { DEMO_IDS, and, auditEvents, eq, membershipRoles, memberships, quotaReservations } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createControlPlaneApp,
@@ -644,35 +644,34 @@ describe("Control-Plane /v1 API Phase 1 Docker-Native Integration Suite (Unit B)
   });
 
   // 10. AC-F1-07: Concurrent Quota Reservations
+  // ADR 0029 §2: the generic route is the server administrator's: a member with the key is refused, so the callers here are
+  // the server administrator made an owner of the organisation, as for the other generic routes.
   describe("AC-F1-07: Concurrent Quota Reservations", () => {
+    const reservationsPath = (orgId: string): string => `/v1/organizations/${orgId}/quotas/reservations`;
+    const reserve = (orgId: string, token: string | undefined, body: unknown) =>
+      requestJson<{ data: QuotaReservationDto } | ApiErrorEnvelope>(reservationsPath(orgId), { method: "POST", token, body });
+    const rowsOfKey = (key: string) =>
+      app.dbClient.db.select().from(quotaReservations).where(eq(quotaReservations.idempotencyKey, key));
+
+    beforeAll(async () => {
+      await makeInfraOwnerOfAcme();
+      await app.dbClient.db.insert(memberships).values({ id: "mem_infra_beta", organizationId: DEMO_IDS.organizations.beta, userId: DEMO_IDS.users.infra });
+      await app.dbClient.db
+        .insert(membershipRoles)
+        .values({ id: "mr_infra_beta_owner", membershipId: "mem_infra_beta", roleId: DEMO_IDS.roles.customer_owner });
+    });
+    afterAll(async () => {
+      await dropInfraFromAcme();
+      await app.dbClient.db.delete(memberships).where(eq(memberships.id, "mem_infra_beta"));
+    });
+
     it("enforces transactional serializability under concurrency: only 1 succeeds, other gets 409 QUOTA_EXCEEDED", async () => {
-      const orgId = DEMO_IDS.organizations.gamma;
+      const orgId = DEMO_IDS.organizations.acme;
 
-      // org_gamma quota: maxServices: 4, usedServices: 1 (remaining: 3)
-      // Send 2 concurrent reservations asking for 2 services each (2 + 2 = 4 > 3)
-      const res1Promise = requestJson<{ data: QuotaReservationDto } | ApiErrorEnvelope>(
-        `/v1/organizations/${orgId}/quotas/reservations`,
-        {
-          method: "POST",
-          token: tokens[DEMO_IDS.users.hosting],
-          body: {
-            services: 2,
-            idempotencyKey: `race_1_${Date.now()}`,
-          },
-        },
-      );
-
-      const res2Promise = requestJson<{ data: QuotaReservationDto } | ApiErrorEnvelope>(
-        `/v1/organizations/${orgId}/quotas/reservations`,
-        {
-          method: "POST",
-          token: tokens[DEMO_IDS.users.hosting],
-          body: {
-            services: 2,
-            idempotencyKey: `race_2_${Date.now()}`,
-          },
-        },
-      );
+      // org_acme quota: maxServices: 20, usedServices: 5 (remaining: 15)
+      // Send 2 concurrent reservations asking for 8 services each (8 + 8 = 16 > 15)
+      const res1Promise = reserve(orgId, tokens[DEMO_IDS.users.infra], { services: 8, idempotencyKey: `race_1_${Date.now()}` });
+      const res2Promise = reserve(orgId, tokens[DEMO_IDS.users.infra], { services: 8, idempotencyKey: `race_2_${Date.now()}` });
 
       const [res1, res2] = await Promise.all([res1Promise, res2Promise]);
       const statuses = [res1.status, res2.status].sort();
@@ -680,6 +679,95 @@ describe("Control-Plane /v1 API Phase 1 Docker-Native Integration Suite (Unit B)
       expect(statuses).toEqual([201, 409]);
       const failed = res1.status === 409 ? (res1.body as ApiErrorEnvelope) : (res2.body as ApiErrorEnvelope);
       expect(failed.error.code).toBe("QUOTA_EXCEEDED");
+    });
+
+    it("refuses a customer owner with 403 and one refusal row, and reserves nothing (ADR 0029 §2)", async () => {
+      const key = `cust_owner_${Date.now()}`;
+      const before = await app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "platform.users.manage"));
+
+      const res = await reserve(DEMO_IDS.organizations.acme, tokens[DEMO_IDS.users.elena], { services: 1, idempotencyKey: key });
+      expect(res.status).toBe(403);
+      expect((res.body as ApiErrorEnvelope).error.code).toBe("PERMISSION_DENIED");
+
+      expect(await rowsOfKey(key)).toEqual([]);
+      const after = await app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "platform.users.manage"));
+      const added = after.filter((row) => !before.some((old) => old.id === row.id));
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatchObject({
+        actorId: DEMO_IDS.users.elena,
+        organizationId: null,
+        targetType: "quota_reservation",
+        details: expect.objectContaining({ outcome: "denied" }),
+      });
+    });
+
+    it("refuses the hosting administrator too, who holds quota.manage but is not the server administrator", async () => {
+      const key = `hosting_admin_${Date.now()}`;
+      const res = await reserve(DEMO_IDS.organizations.acme, tokens[DEMO_IDS.users.hosting], { services: 1, idempotencyKey: key });
+      expect(res.status).toBe(403);
+      expect((res.body as ApiErrorEnvelope).error.code).toBe("PERMISSION_DENIED");
+      expect(await rowsOfKey(key)).toEqual([]);
+    });
+
+    it("keeps the organisation check first: a customer of another organisation still gets 404 and no refusal row", async () => {
+      const before = await app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "platform.users.manage"));
+      const res = await reserve(DEMO_IDS.organizations.gamma, tokens[DEMO_IDS.users.elena], { services: 1, idempotencyKey: `other_org_${Date.now()}` });
+      expect(res.status).toBe(404);
+      const after = await app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "platform.users.manage"));
+      expect(after).toHaveLength(before.length);
+    });
+
+    it("never hands one organisation's reservation to another that uses the same key", async () => {
+      const key = `shared_key_${Date.now()}`;
+      const infra = tokens[DEMO_IDS.users.infra];
+
+      const first = await reserve(DEMO_IDS.organizations.acme, infra, { sites: 1, idempotencyKey: key });
+      expect(first.status).toBe(201);
+      const firstReservation = (first.body as { data: QuotaReservationDto }).data;
+      expect(firstReservation.organizationId).toBe(DEMO_IDS.organizations.acme);
+
+      // The same organisation replays its own reservation: the same row, no second booking.
+      const replay = await reserve(DEMO_IDS.organizations.acme, infra, { sites: 1, idempotencyKey: key });
+      expect(replay.status).toBe(201);
+      expect((replay.body as { data: QuotaReservationDto }).data.id).toBe(firstReservation.id);
+
+      // Another organisation does not get it: the key is taken, answered as a reused idempotency key.
+      const second = await reserve(DEMO_IDS.organizations.beta, infra, { sites: 1, idempotencyKey: key });
+      expect(second.status).toBe(409);
+      expect((second.body as ApiErrorEnvelope).error.code).toBe("IDEMPOTENCY_CONFLICT");
+      expect(second.rawText).not.toContain(firstReservation.id);
+      expect(second.rawText).not.toContain(key);
+
+      const rows = await rowsOfKey(key);
+      expect(rows.map((row) => [row.id, row.organizationId])).toEqual([[firstReservation.id, DEMO_IDS.organizations.acme]]);
+      expect(
+        await app.dbClient.db
+          .select()
+          .from(quotaReservations)
+          .where(and(eq(quotaReservations.organizationId, DEMO_IDS.organizations.beta), eq(quotaReservations.idempotencyKey, key))),
+      ).toEqual([]);
+    });
+
+    it("accepts a key of 255 printable characters", async () => {
+      const key = "k".repeat(255);
+      const res = await reserve(DEMO_IDS.organizations.beta, tokens[DEMO_IDS.users.infra], { sites: 1, idempotencyKey: key });
+      expect(res.status).toBe(201);
+      expect((res.body as { data: QuotaReservationDto }).data.idempotencyKey).toBe(key);
+    });
+
+    it.each([
+      ["256 characters", "k".repeat(256)],
+      ["a space", "key with space"],
+      ["a control character", "key\u0007bell"],
+      ["a line break", "key\nbreak"],
+      ["a character that is not ASCII", "chiave-\u00e8"],
+      ["6000 characters", Array.from({ length: 6000 }, (_, i) => String.fromCharCode(33 + ((i * i + 7 * i) % 94))).join("")],
+    ])("refuses a body key with %s: 400 VALIDATION_ERROR, nothing reserved", async (_name, key) => {
+      const before = await app.dbClient.db.select().from(quotaReservations);
+      const res = await reserve(DEMO_IDS.organizations.beta, tokens[DEMO_IDS.users.infra], { sites: 1, idempotencyKey: key });
+      expect(res.status).toBe(400);
+      expect((res.body as ApiErrorEnvelope).error.code).toBe("VALIDATION_ERROR");
+      expect(await app.dbClient.db.select().from(quotaReservations)).toHaveLength(before.length);
     });
   });
 

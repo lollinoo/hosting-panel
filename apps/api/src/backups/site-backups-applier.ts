@@ -3,6 +3,7 @@ import {
   BACKUP_FAILURE_CLASSES,
   DEFAULT_BACKUP_RETENTION_DAYS,
   ERROR_CODES,
+  isIpcNonceRefusal,
   siteTypeKeyOf,
   type BackupJobStatus,
   type BackupKind,
@@ -178,6 +179,10 @@ export function isAmbiguousError(err: unknown): boolean {
 export function extractKnownErrorCode(err: unknown): ErrorCode | null {
   if (typeof err !== "object" || err === null || !("code" in err)) {
     return null;
+  }
+  // A nonce the executor refused is its answer to the API's own call (nothing was done), not a key used twice.
+  if (isIpcNonceRefusal(err)) {
+    return "DOCKER_ENGINE_UNAVAILABLE";
   }
   const candidate = (err as { code?: unknown }).code;
   return typeof candidate === "string" && ERROR_CODE_SET.has(candidate)

@@ -58,6 +58,17 @@ export function appStackRefusalText(m: Messages, code: string, reason?: string, 
   return errorMessage(m, code);
 }
 
+/**
+ * A read the server refused because the session ended (401) or no longer allows it (403): the sentence of the code in the body,
+ * or of the one the status means when there is none, so "sign in again" reaches the page. Any other answer is `null`: the
+ * page keeps its own sentence for it.
+ */
+export function appStackReadRefusalText(m: Messages, status: number, body: unknown): string | null {
+  if (status !== 401 && status !== 403) return null;
+  const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
+  return errorMessage(m, typeof code === "string" && code !== "" ? code : status === 401 ? "UNAUTHENTICATED" : "PERMISSION_DENIED");
+}
+
 /** An install, upgrade or rollback: an address being removed holds it until the routes are refreshed or withdrawn, which a failed application needs a restart or a stop for, unlike a change of that address (issue #112). */
 export function appStackChangeRefusalText(m: Messages, code: string, reason?: string, status?: AppStackStatus): string {
   return reason === "address_removing" ? m.apps.reasons.versionAddressRemoving : appStackRefusalText(m, code, reason, status);
@@ -70,9 +81,19 @@ export function appStackSecretRefusalText(m: Messages, sent: { readonly code: st
   return appStackRefusalText(m, sent.code, sent.reason);
 }
 
-/** Deployment `problem`: a STACK_* reason or an application code says why; any other value reads as a generic failure. */
-export function appStackProblemText(m: Messages, problem: string | null): string | null {
+/**
+ * Deployment `problem`: a STACK_* reason or an application code says why; any other value reads as a generic failure.
+ * `kind` is the deployment's operation kind. A delete refused by the server for one of the four causes only the
+ * administrator can look into has already withdrawn the web addresses and stopped the application, so it never reads "this
+ * action was not done": it says the delete did not finish and that asking again completes it (#325, as the API tells it).
+ * The deployment does not carry the step the delete failed at, and the sentence says "may", so the kind alone decides.
+ */
+export function appStackProblemText(m: Messages, problem: string | null, kind?: string): string | null {
   if (problem === null) return null;
+  if (kind === "stack.delete" && Object.hasOwn(m.apps.history.deleteUnfinishedCause, problem)) {
+    const cause = (m.apps.history.deleteUnfinishedCause as Record<string, string>)[problem]!;
+    return format(m.apps.history.deleteUnfinished, { cause });
+  }
   if ((APP_STACK_REASONS as readonly string[]).includes(problem)) return (m.apps.reasons as Record<string, string>)[problem]!;
   return Object.hasOwn(m.apps.codes, problem) ? (m.apps.codes as Record<string, string>)[problem]! : m.apps.history.problemGeneric;
 }

@@ -7,8 +7,11 @@ import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { errorMessage, type Messages } from "@/i18n";
+import type { Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
+import { followOperation } from "@/lib/follow-operation";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 import { useMessages } from "@/i18n/provider";
 
 type Progress = Pick<OperationDto, "id" | "status" | "steps">;
@@ -30,35 +33,31 @@ export function SiteProgress({
   const m = useMessages();
   const router = useRouter();
   const [op, setOp] = useState<Progress | null>(initial);
-  const [pollFailed, setPollFailed] = useState(false);
+  // What the card says about reading the setup: nothing, that it keeps trying, or that it has stopped (issue #329).
+  const [pollNote, setPollNote] = useState<"retrying" | "signedOut" | "stopped" | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const opId = op?.id;
   const done = op ? isTerminalOperationStatus(op.status) : false;
   const failed = op?.status === "failed" || op?.status === "cancelled";
   const refreshed = useRef(false);
+  const keys = useRef<KeptKeys>({});
 
   useEffect(() => {
     if (!opId || done) return;
-    let stop = false;
-    const tick = async () => {
-      try {
-        const res = await fetch(`/api/bff/orgs/${orgId}/operations/${opId}`, { cache: "no-store" });
-        const body = await res.json().catch(() => null);
-        if (stop) return;
-        if (res.ok && body?.data) {
-          setOp(body.data);
-          setPollFailed(false);
-        } else setPollFailed(true);
-      } catch {
-        if (!stop) setPollFailed(true);
-      }
-    };
-    const timer = setInterval(tick, 2000);
-    return () => {
-      stop = true;
-      clearInterval(timer);
-    };
+    setPollNote(null);
+    return followOperation({
+      url: `/api/bff/orgs/${orgId}/operations/${opId}`,
+      intervalMs: 2000,
+      immediate: false,
+      onOperation: (next) => {
+        setOp(next);
+        setPollNote(null);
+      },
+      onTrouble: () => setPollNote("retrying"),
+      // A refused read is refused again: it stops, and the card says why instead of saying it keeps trying.
+      onRefused: (status) => setPollNote(status === 401 ? "signedOut" : "stopped"),
+    });
   }, [orgId, opId, done]);
 
   // Once the setup succeeded the page re-renders as a normal site.
@@ -73,15 +72,21 @@ export function SiteProgress({
     setRetrying(true);
     setError(null);
     try {
+      // The key is kept after a 5xx or a lost reply, so a second click replays the first instead of repeating it.
+      const payload = JSON.stringify({ action: "retry" });
       const res = await fetch(`/api/bff/orgs/${orgId}/managed-sites/${siteId}/actions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ action: "retry" }),
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, "Idempotency-Key": keyFor(keys.current, "retry", payload) },
+        body: payload,
       });
+      settleKey(keys.current, "retry", res.status);
       const body = await res.json().catch(() => null);
       if (res.status === 202 && body?.data?.operationId) {
         setOp({ id: body.data.operationId, status: "accepted", steps: [] });
-      } else setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
+      } else {
+        const reason: string | undefined = body?.error?.details?.[0]?.reason;
+        setError(siteChangeErrorMessage(m, refusalCode(body?.error?.code, reason), reason));
+      }
     } catch {
       setError(m.errors.generic);
     } finally {
@@ -112,9 +117,9 @@ export function SiteProgress({
             );
           })}
         </ol>
-        {pollFailed && !done && (
+        {pollNote && !done && (
           <p role="status" className="text-xs text-muted-foreground">
-            {m.site.progress.pollError}
+            {pollNote === "retrying" ? m.site.progress.pollError : pollNote === "signedOut" ? m.errors.UNAUTHENTICATED : m.site.progress.pollStopped}
           </p>
         )}
         {failed && (

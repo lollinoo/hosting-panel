@@ -238,6 +238,20 @@ describe("UpgradeSiteTemplateDialog", () => {
     expect(await shown({ code: "NOT_FOUND", reason: "template_archived" })).toEqual([1, m.errors.NOT_FOUND]);
   });
 
+  it.each(locales)("a site whose delete was asked says it is being deleted, not 'another change is running' (%s)", async (_l, m) => {
+    const shown = async (answer: Record<string, unknown>) => {
+      keyedSend.mockResolvedValue({ ok: false, ...answer });
+      const { tree, sets } = callHooks(UpgradeSiteTemplateDialog, props(mk("a")), m);
+      await submit(tree);
+      return sets.filter(([k]) => k === 1).at(-1);
+    };
+    expect(await shown({ code: "RESOURCE_LOCKED", reason: "delete_requested" })).toEqual([1, m.site.manage.deleteRequested]);
+    expect(m.site.manage.deleteRequested).not.toBe(m.errors.RESOURCE_LOCKED);
+    // The reason under another code does not count, and the template reasons keep their own sentences.
+    expect(await shown({ code: "NOT_FOUND", reason: "delete_requested" })).toEqual([1, m.errors.NOT_FOUND]);
+    expect(await shown({ code: "RESOURCE_LOCKED", reason: "template_archived" })).toEqual([1, m.admin.templates.detail.archivedNotice]);
+  });
+
   it.each(locales)("keeps the dialog open and shows the refusal (%s)", async (_l, m) => {
     keyedSend.mockResolvedValue({ ok: false, code: "NOT_FOUND" });
     const p = props(mk("a"));

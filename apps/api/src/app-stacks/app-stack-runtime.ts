@@ -61,6 +61,7 @@ import {
   appStackComponentReady,
   appStackCreateRefusedBeforeChange,
   appStackEssentialKeys,
+  appStackFailureOf,
   appStackHealthRows,
   appStackObservedComponent,
   appStackProblemOf,
@@ -323,7 +324,10 @@ export class AppStackRuntime {
         // for any reason leaves them open and the application busy, and nothing says whether a change was made: the
         // operation is parked unknown, and its recovery reads the executor, then settles (an upgrade or a rollback whose
         // create step never started is taken back there).
-        if (cleanupError === null) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
+        if (cleanupError === null) {
+          const failure = appStackFailureOf(problem, ctx.op.kind, ctx.current);
+          throw new ControlPlaneError(failure.code, failure.text);
+        }
       }
       await parkAppStackOperationUnknown(this.#deps.db, ctx.op, ctx.deploymentId);
       throw new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
@@ -436,7 +440,10 @@ export class AppStackRuntime {
           await clock.sleep(APP_STACK_HEALTH_POLL_MS);
         }
       };
-      const budgetSpent = await this.#step(
+      // The components that are restarted rather than started: all of them for a restart, the dependents of what changed for a deploy.
+      const again = deploy ? (st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])) : restart ? plan.components.map((c) => c.key) : [];
+      // The components the start step did not reach inside the budget: the ones whose dependencies never got ready.
+      const skipped = await this.#step(
         ctx,
         "start",
         async () => {
@@ -448,18 +455,35 @@ export class AppStackRuntime {
             const refs = appStackComponentSecretRefs(component);
             return files.filter((f) => refs.some((r) => r.parameterKey === f.parameterKey && r.version === f.version));
           };
-          const again = deploy ? (st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])) : restart ? plan.components.map((c) => c.key) : [];
-          for (const component of plan.components) {
-            const depsReady = (o: ObservedAppStack) => component.dependsOn.every((d) => appStackComponentReady(appStackObservedComponent(o, d)));
-            if (component.dependsOn.length > 0 && !(await readyWithin(depsReady))) return true;
-            const request = { plan, componentKey: component.key, secretFileContents: mine(component) };
-            await this.#renew(ctx);
-            await (again.includes(component.key) ? port.restartAppStackComponent(request) : port.startAppStackComponent(request));
+          // A component waits for its own dependencies only (ADR-0035 DV16): one whose dependencies are not ready is passed
+          // over, and so is whatever depends on it, while the others start, in plan order. The passes share the one budget;
+          // a pass that starts nothing waits for the next reading, and the ones left when the budget is spent stay stopped.
+          const waiting = [...plan.components];
+          for (;;) {
+            // The reading is taken again after every start: a restarted dependency is not ready until it is read ready.
+            let observed: ObservedAppStack | null | undefined;
+            for (const component of [...waiting]) {
+              if (component.dependsOn.length > 0) {
+                observed ??= await this.#poll(ctx, plan, "waiting");
+                const seen = observed;
+                if (!seen) continue;
+                // A dependency still waiting is not ready, even when its old process reads healthy (a restart): it goes first.
+                const ready = (d: string) => !waiting.some((w) => w.key === d) && appStackComponentReady(appStackObservedComponent(seen, d));
+                if (!component.dependsOn.every(ready)) continue;
+              }
+              const request = { plan, componentKey: component.key, secretFileContents: mine(component) };
+              await this.#renew(ctx);
+              await (again.includes(component.key) ? port.restartAppStackComponent(request) : port.startAppStackComponent(request));
+              waiting.splice(waiting.indexOf(component), 1);
+              observed = undefined;
+            }
+            if (waiting.length === 0 || clock.now() >= deadline) return waiting.map((c) => c.key);
+            await clock.sleep(APP_STACK_HEALTH_POLL_MS);
           }
-          return false;
         },
-        (spent) => (spent ? APP_STACK_START_INCOMPLETE_TEXT : APP_STACK_STEP_DONE_TEXT.start),
+        (left) => (left.length > 0 ? APP_STACK_START_INCOMPLETE_TEXT : APP_STACK_STEP_DONE_TEXT.start),
       );
+      const budgetSpent = skipped.length > 0;
       const final = await this.#step(ctx, "health", async () => {
         if (!budgetSpent) await readyWithin((o) => plan.components.every((c) => appStackComponentReady(appStackObservedComponent(o, c.key))));
         const observed = await this.#poll(ctx, plan, "final");
@@ -481,7 +505,10 @@ export class AppStackRuntime {
 
       ctx.current = "settle";
       const health = appStackHealthRows(plan, final, "final");
-      const status = appStackAggregate({ plan, health: healthMap(health), domainCount: domains.length, routesPublished: true });
+      const aggregate = appStackAggregate({ plan, health: healthMap(health), domainCount: domains.length, routesPublished: true });
+      // A component that had to be restarted and was passed over may still run its old process and read healthy: the
+      // operation did not do what was asked, so the application is not shown as running (issue #300).
+      const status = aggregate === "running" && skipped.some((key) => again.includes(key)) ? "degraded" : aggregate;
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
         outcome: "succeeded",
         problem: status === "degraded" ? "STACK_HEALTH_TIMEOUT" : null,
@@ -653,13 +680,15 @@ export class AppStackRuntime {
 
   async #stop(ctx: StackContext): Promise<void> {
     const { db } = this.#deps;
-    const st = { unpublished: false };
+    const st: { unpublished: boolean; stack: AppStackRow | null; plan: ApprovedStackPlan | null } = { unpublished: false, stack: null, plan: null };
     const body = async () => {
       const { plan, planned, order } = await this.#step(ctx, "validate", async () => {
         const stack = await this.#begin(ctx, false);
         const revisionId = stack.appliedRevisionId ?? stack.desiredRevisionId;
         if (revisionId !== null && !ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
         const plan = await this.#planOf(ctx, revisionId);
+        st.stack = stack;
+        st.plan = plan;
         return { plan, planned: revisionId !== null, order: appStackStopOrder(stack, plan) };
       });
       if (!planned) {
@@ -684,16 +713,43 @@ export class AppStackRuntime {
         ...(stopped ? { health: { observedAt: this.#now(), components: stopped } } : {}),
       });
     };
-    // stopping → failed is not a transition: with the routes possibly gone the application does not serve.
-    await this.#guard(ctx, body, (problem) =>
-      settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
+    await this.#guard(ctx, body, async (problem) => {
+      // The executor refuses to stop while a task of the application runs, and nothing was stopped: the addresses
+      // withdrawn a step before go back, so the customer keeps a working application and is told what to wait for (#324).
+      const kept = problem === "STACK_BUSY" && st.stack !== null && st.plan !== null ? await this.#keepServing(ctx, st.stack, st.plan, st.unpublished) : null;
+      // stopping → failed is not a transition: with the routes possibly gone the application does not serve.
+      return settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
         outcome: "failed",
         problem,
-        stackStatus: "degraded",
         failedStep: ctx.current,
-        ...(st.unpublished ? { appliedRoutesHash: null } : {}),
-      }),
-    );
+        ...(kept ?? { stackStatus: "degraded", ...(st.unpublished ? { appliedRoutesHash: null } : {}) }),
+      });
+    });
+  }
+
+  /**
+   * A stop that was refused after the application's addresses were withdrawn, and so changed nothing else: the addresses
+   * are published again from what the executor reports, and the status is the one that report shows. Null when that
+   * cannot be done (the report cannot be read, or the routes cannot be written, or their answer is lost): the caller
+   * then settles degraded without a routes hash, as for any stop that fails after the withdrawal.
+   */
+  async #keepServing(
+    ctx: StackContext,
+    stack: AppStackRow,
+    plan: ApprovedStackPlan,
+    withdrawn: boolean,
+  ): Promise<Pick<AppStackSettlement, "stackStatus" | "appliedRoutesHash"> | null> {
+    try {
+      const observed = await this.#poll(ctx, plan, "final");
+      if (!observed) return null;
+      const domains = await listAppStackDomains(this.#deps.db, ctx.ref);
+      // The withdrawal took the file away whatever hash the row still holds, so the entries are written when there are any.
+      const hash = await this.#publishReady(ctx, withdrawn ? { ...stack, appliedRoutesHash: null } : stack, plan, observed, domains);
+      const stackStatus = appStackAggregate({ plan, health: healthMap(ctx.lastHealth!), domainCount: domains.length, routesPublished: true });
+      return { stackStatus, appliedRoutesHash: hash };
+    } catch {
+      return null;
+    }
   }
 
   async #delete(ctx: StackContext): Promise<void> {

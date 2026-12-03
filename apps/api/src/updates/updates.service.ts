@@ -52,6 +52,7 @@ import {
   requireIdempotencyKey,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { canonicalRequestHash } from "../common/request-hash.js";
 import { AdminHealthService } from "../health/admin-health.service.js";
 import { assertNoSiteWork, enqueueHostJob } from "../host/host-jobs.js";
 import { MailRelayService } from "../mail/mail-relay.service.js";
@@ -368,6 +369,8 @@ export class UpdatesService {
       job,
       actorId: auth.user.id,
       idempotencyKey,
+      // The route ignores its body, yet a key reused with another body is another request.
+      requestHash: canonicalRequestHash({ route: action, job, body: req.body ?? null }),
       audit: {
         action,
         targetType: "host",

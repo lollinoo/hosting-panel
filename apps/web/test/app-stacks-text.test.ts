@@ -64,6 +64,63 @@ describe("application refusal texts", () => {
     expect(appStackRefusalText(m, "ALREADY_EXISTS", "name_taken")).toBe(m.apps.reasons.name_taken);
   });
 
+  it.each(locales)("%s: the executor's refusals that only the administrator can look into say so, and none says the software is not approved (#325)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const contact = name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i;
+    const approved = name === "en" ? /not approved|not allowed/i : /non è approvato|non consentit/i;
+    const texts = new Set<string>();
+    for (const reason of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const) {
+      const text = appStackProblemText(m, reason) ?? "";
+      expect(text, reason).toBe(reasons[reason]);
+      expect(text, reason).toMatch(contact);
+      expect(text, reason).not.toMatch(approved);
+      expect(text, reason).not.toBe(reasons.STACK_IMAGE_NOT_ALLOWED);
+      expect(text, reason).not.toMatch(/docker|container|contenitor|image|immagin|digest|hash/i);
+      texts.add(text);
+    }
+    expect(texts.size).toBe(3);
+    // A busy application is for later, not for the administrator (#324).
+    expect(appStackProblemText(m, "STACK_BUSY")).toBe(reasons.STACK_BUSY);
+    expect(reasons.STACK_BUSY).not.toMatch(contact);
+  });
+
+  it.each(locales)("%s: a delete that was refused as busy may have stopped the application, and the sentence says asking again finishes it (#324)", (name, m) => {
+    const text = (m.apps.reasons as Record<string, string>).STACK_BUSY!;
+    expect(text).toMatch(name === "en" ? /already be stopped or unreachable/i : /già ferma o irraggiungibile/i);
+    expect(text).toMatch(name === "en" ? /asking for the delete again finishes it/i : /chiedere di nuovo l'eliminazione la completa/i);
+    // The wait-and-retry advice of every other refused action stays.
+    expect(text).toMatch(name === "en" ? /wait for it to finish, then try again/i : /attendi che finisca, poi riprova/i);
+  });
+
+  it.each(locales)("%s: a delete refused by the server tells the cause of the refusal, then that the delete did not finish and asking again finishes it (#325)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const causes = m.apps.history.deleteUnfinishedCause as Record<string, string>;
+    const unfinished = [...Object.keys(causes)];
+    expect(unfinished.sort()).toEqual(["STACK_IMAGE_DIGEST_MISMATCH", "STACK_NAMESPACE_CONFLICT", "STACK_PLAN_HASH_MISMATCH", "STACK_SAFETY_REFUSED"]);
+    const texts = new Set<string>();
+    for (const problem of unfinished) {
+      const text = appStackProblemText(m, problem, "stack.delete") ?? "";
+      // The cause is the one of the refusal's own sentence, whose ending ("this action was not done") is the part that does not hold.
+      expect(reasons[problem]!.startsWith(`${causes[problem]},`), problem).toBe(true);
+      expect(text.startsWith(`${causes[problem]},`), problem).toBe(true);
+      expect(text, problem).not.toMatch(name === "en" ? /not done/i : /non è stata eseguita/i);
+      expect(text, problem).toMatch(name === "en" ? /the delete did not finish/i : /l'eliminazione non è stata completata/i);
+      expect(text, problem).toMatch(name === "en" ? /already be stopped or unreachable/i : /già ferma o irraggiungibile/i);
+      expect(text, problem).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+      expect(text, problem).toMatch(name === "en" ? /asking for the delete again finishes it/i : /chiedere di nuovo l'eliminazione la completa/i);
+      expect(text, problem).not.toMatch(/\{|\}/);
+      // Any other kind of operation keeps the refusal's own sentence.
+      for (const kind of ["stack.deploy", "stack.upgrade", "stack.rollback", "stack.start", "stack.stop", "stack.restart", undefined]) expect(appStackProblemText(m, problem, kind), problem).toBe(reasons[problem]);
+      texts.add(text);
+    }
+    expect(texts.size).toBe(4);
+    // Busy has its own delete line and every other problem of a delete reads as before.
+    expect(appStackProblemText(m, "STACK_BUSY", "stack.delete")).toBe(reasons.STACK_BUSY);
+    expect(appStackProblemText(m, "STACK_HEALTH_TIMEOUT", "stack.delete")).toBe(reasons.STACK_HEALTH_TIMEOUT);
+    expect(appStackProblemText(m, null, "stack.delete")).toBeNull();
+    expect(appStackProblemText(m, "constructor", "stack.delete")).toBe(m.apps.history.problemGeneric);
+  });
+
   const WORDS = {
     it: {
       cpu_limit_reached:
@@ -95,6 +152,24 @@ describe("application refusal texts", () => {
     // The application limit keeps its sentence, and so does the problem of a deployment (where no bound is known).
     expect(appStackRefusalText(m, "QUOTA_EXCEEDED", "STACK_QUOTA_EXCEEDED")).toBe(m.apps.reasons.STACK_QUOTA_EXCEEDED);
     expect(appStackProblemText(m, "STACK_QUOTA_EXCEEDED")).toBe(m.apps.reasons.STACK_QUOTA_EXCEEDED);
+  });
+
+  it.each(locales)("%s: a refusal of the server's own safety checks says the server refused, nothing was done, and who to contact (#335)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const text = appStackProblemText(m, "STACK_SAFETY_REFUSED") ?? "";
+    expect(text).toBe(reasons.STACK_SAFETY_REFUSED);
+    expect(text).toMatch(name === "en" ? /this server refused/i : /questo server ha rifiutato/i);
+    expect(text).toMatch(name === "en" ? /this action was not done/i : /l'azione non è stata eseguita/i);
+    expect(text).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+    // Never the sentence of the software's list, never "not allowed", never "try again" (nothing the customer does fixes it).
+    expect(text).not.toBe(reasons.STACK_IMAGE_NOT_ALLOWED);
+    expect(text).not.toMatch(name === "en" ? /not approved|not allowed|try again/i : /non è approvato|non consentit|riprova/i);
+    expect(text).not.toMatch(/docker|container|contenitor|image|immagin|digest|hash/i);
+    for (const other of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const) expect(text).not.toBe(reasons[other]);
+    // The administrator's own list of reasons names it too, in words of its own.
+    const admin = m.admin.appTemplates.reasons as Record<string, string>;
+    expect(admin.STACK_SAFETY_REFUSED).toBeTruthy();
+    expect(admin.STACK_SAFETY_REFUSED).not.toBe(admin.STACK_IMAGE_NOT_ALLOWED);
   });
 
   it.each(locales)("%s: appTemplateRefusalText has its own sentence for every APP_STACK_REASONS value and the admin reasons", (_n, m) => {
@@ -246,6 +321,13 @@ describe("application backup texts", () => {
     expect(text).toBe(m.apps.reasons.address_removing);
     expect(text).not.toBe(m.apps.codes.RESOURCE_LOCKED);
     for (const t of [text, m.apps.domains.removing, m.apps.domains.removingHint]) expect(t).not.toMatch(/proxy|caddy|traefik|docker|route/i);
+  });
+
+  it.each(locales)("%s: a name a site is still withdrawing has its own refusal, which names no site (issue #293)", (_n, m) => {
+    const text = appStackRefusalText(m, "DOMAIN_CONFLICT", "domain_held");
+    expect(text).toBe(m.apps.reasons.domain_held);
+    expect(text).not.toBe(m.apps.codes.DOMAIN_CONFLICT);
+    expect(text).not.toMatch(/proxy|caddy|traefik|docker|route/i);
   });
 
   it.each(locales)("%s: a change of version held by an address being removed says to try again in a few minutes, then to restart; other refusals read as usual", (_n, m) => {

@@ -446,9 +446,12 @@ export class AuthzContextService {
     });
   }
 
-  /** Counts a denied row for the actor; false once 120 were written in its current minute. */
+  /**
+   * Counts a denied row for the actor; false once 120 were written in its current minute. The minute is measured with
+   * a clock that never goes back (`performance.now()`): a wall clock that ran ahead and was set right would keep it open.
+   */
   #deniedRowAllowed(actorId: string): boolean {
-    const now = Date.now();
+    const now = performance.now();
     let window = this.deniedWindows.get(actorId);
     if (!window || now - window.start >= 60_000) {
       this.deniedWindows.delete(actorId);

@@ -188,6 +188,6 @@ export class SiteTlsCertificatesController {
   }
 
   #audit(auth: Auth, req: FastifyRequest, organizationId: string): TlsAuditFn {
-    return (event) => this.authzService.recordAudit(auth, req, { organizationId, ...event });
+    return (tx, event) => this.authzService.recordAudit(auth, req, { organizationId, ...event }, tx);
   }
 }

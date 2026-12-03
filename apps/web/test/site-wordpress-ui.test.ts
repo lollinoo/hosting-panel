@@ -61,6 +61,7 @@ const dto = (over: Partial<SiteWordpressDto> = {}): SiteWordpressDto => ({
   state: STATE,
   runningOperation: null,
   lastUpdate: null,
+  stale: false,
   ...over,
 });
 
@@ -104,18 +105,34 @@ describe("lib helpers", () => {
     expect(pendingWordpressUpdates({ ...STATE, coreUpdate: null, plugins: [], themes: [] })).toBe(0);
   });
 
-  it("asks for a check only when nothing runs and the state is missing or stale", () => {
-    const at = (ms: number) => dto({ state: { ...STATE, checkedAt: new Date(NOW - ms).toISOString() } });
+  it("asks for a check only when nothing runs and the state is missing or the server says it is stale", () => {
     expect(wordpressNeedsCheck(dto({ state: null }), NOW)).toBe(true);
-    expect(wordpressNeedsCheck(at(11 * 3_600_000), NOW)).toBe(false);
-    expect(wordpressNeedsCheck(at(WORDPRESS_STATE_STALE_MS), NOW)).toBe(true);
+    expect(wordpressNeedsCheck(dto({ stale: true }), NOW)).toBe(true);
+    expect(wordpressNeedsCheck(dto({ stale: false }), NOW)).toBe(false);
     expect(
       wordpressNeedsCheck(
         dto({ state: null, runningOperation: { id: "op", kind: "site.wordpress.inspect", status: "processing", steps: [] } }),
         NOW,
       ),
     ).toBe(false);
-    expect(wordpressNeedsCheck(dto({ state: { ...STATE, checkedAt: "not a date" } }), NOW)).toBe(true);
+    expect(
+      wordpressNeedsCheck(dto({ stale: true, runningOperation: { id: "op", kind: "site.wordpress.inspect", status: "processing", steps: [] } }), NOW),
+    ).toBe(false);
+  });
+
+  it("does not read the browser's clock when the server says the check is fresh (issue #316)", () => {
+    const fresh = dto({ stale: false, state: { ...STATE, checkedAt: new Date(NOW - 1_000).toISOString() } });
+    expect(wordpressNeedsCheck(fresh, NOW + 3 * 24 * 3_600_000)).toBe(false);
+    const old = dto({ stale: true, state: { ...STATE, checkedAt: new Date(NOW - 1_000).toISOString() } });
+    expect(wordpressNeedsCheck(old, NOW - 3 * 24 * 3_600_000)).toBe(true);
+  });
+
+  it("falls back to the clock rule only when an older API sends no stale field", () => {
+    const { stale: _omit, ...older } = dto();
+    const at = (ms: number) => ({ ...older, state: { ...STATE, checkedAt: new Date(NOW - ms).toISOString() } }) as unknown as SiteWordpressDto;
+    expect(wordpressNeedsCheck(at(11 * 3_600_000), NOW)).toBe(false);
+    expect(wordpressNeedsCheck(at(WORDPRESS_STATE_STALE_MS), NOW)).toBe(true);
+    expect(wordpressNeedsCheck({ ...older, state: { ...STATE, checkedAt: "not a date" } } as unknown as SiteWordpressDto, NOW)).toBe(true);
   });
 
   it("maps the hyphenated statuses to catalog keys", () => {
@@ -340,6 +357,19 @@ describe("wordpressErrorText", () => {
     );
     expect(wordpressErrorText(en, "reset", 400, err("VALIDATION_ERROR", [{ reason: "administrator_unknown" }]))).toBe(
       t.errors.adminUnknown,
+    );
+  });
+
+  it("tells a reset refused because another one runs, in English and Italian (issue #326)", () => {
+    for (const m of [en, itCatalog]) {
+      const busy = wordpressErrorText(m, "reset", 409, err("RESOURCE_LOCKED", [{ reason: "busy" }]));
+      expect(busy).toBe(m.site.wordpress.errors.resetBusy);
+      expect(busy).not.toBe(m.errors.RESOURCE_LOCKED);
+      expect(busy).not.toBe(m.site.wordpress.reset.failed.unknown);
+    }
+    expect(en.site.wordpress.errors.resetBusy).toBe("Another password reset of this site is running. Try again when it ends.");
+    expect(itCatalog.site.wordpress.errors.resetBusy).toBe(
+      "Un'altra reimpostazione della password di questo sito è in corso. Riprova quando è finita.",
     );
   });
 

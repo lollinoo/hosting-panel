@@ -41,7 +41,7 @@ import {
 import { isAppStackTerminalExecutor } from "@hosting-panel/executor-contracts";
 import type { DockerExecutorPort, TerminalReadResult, TerminalSessionRecord } from "@hosting-panel/executor-contracts";
 import type { FastifyRequest } from "fastify";
-import { reserveTotpAttempt } from "../auth/attempt-limits.js";
+import { reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { checkUserTotp, saveTotpStep } from "../auth/totp-secret.js";
 import { ControlPlaneError, extractClientIp, extractRawHeader, resolveRequestId } from "../common/control-plane.error.js";
@@ -358,13 +358,14 @@ export class AdminTerminalService {
     if (user.totpEnabledAt === null) {
       throw await deny("totp_not_enrolled", new ControlPlaneError("ACCOUNT_SETUP_INCOMPLETE", "Set up two-factor authentication before you open a terminal."));
     }
-    if (!(await reserveTotpAttempt(db, user.id))) {
+    const reserved = await reserveTotpAttempt(db, user.id);
+    if (reserved === null) {
       throw await deny("locked", new ControlPlaneError("ACCOUNT_LOCKED", "Too many wrong codes. Wait 15 minutes and try again."));
     }
     const checked = checkUserTotp(user, parsed.data.code, Date.now(), this.config.secretsMasterKey);
     if (!checked.ok) throw await deny("code_wrong", invalidCode());
-    // Only the TOTP counter is reset: a lock from wrong passwords stays.
-    if (!(await saveTotpStep(db, user.id, checked.step, { totpFailedCount: 0 }))) throw await deny("code_used", invalidCode());
+    // A right code gives back its own try; if that was the 5th, the lock it set goes too, and the lock the account had before stays.
+    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields(reserved)))) throw await deny("code_used", invalidCode());
     return user.id;
   }
 

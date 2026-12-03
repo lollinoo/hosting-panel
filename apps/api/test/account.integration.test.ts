@@ -12,6 +12,7 @@ import * as crypto from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
 import { generateTotpSecret, totpCodeAt } from "../src/auth/totp.js";
+import { AccountController } from "../src/controllers/account.controller.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 
 vi.mock("node:crypto", async (importOriginal) => {
@@ -158,6 +159,20 @@ describe("self-service account API", () => {
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("VALIDATION_ERROR");
   });
 
+  it("a right current password with a new one that is too short counts no try", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    // Six refusals, one more than the limit: none of them is a wrong password.
+    for (let i = 0; i < 6; i++) {
+      const res = await call(a, "POST", "/v1/me/password", { currentPassword: PASSWORD, newPassword: "short" });
+      expect(res.status, `try ${i + 1}`).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("VALIDATION_ERROR");
+    }
+    expect(await userRow("usr_a")).toMatchObject({ failedLoginCount: 0, lockedUntil: null });
+    const ok = await call(a, "POST", "/v1/me/password", { currentPassword: PASSWORD, newPassword: NEW_PASSWORD });
+    expect(ok.status).toBe(204);
+  });
+
   it("requires authentication", async () => {
     const res = await fetch(`${app.baseUrl!}/v1/me/totp/setup`, { method: "POST" });
     expect(res.status).toBe(401);
@@ -178,6 +193,24 @@ describe("self-service account API", () => {
     expect((await call(a, "POST", "/v1/me/totp/setup")).status).toBe(400);
     const audits = await dbClient.db.select().from(auditEvents);
     expect(JSON.stringify(audits)).not.toContain(secretBase32);
+  });
+
+  it("setting up or enabling two-step verification when it is already on names the reason totp_already_enabled", async () => {
+    const secret = generateTotpSecret();
+    await seed("usr_a", { totpSecret: secret });
+    const a = await loginToken("usr_a", PASSWORD, codeNow(secret));
+    // One detail with no field, because the web reads `details[0].reason`: there is nothing to highlight.
+    const reason = [{ message: expect.any(String), reason: "totp_already_enabled" }];
+    for (const [path, body] of [
+      ["/v1/me/totp/setup", undefined],
+      ["/v1/me/totp/enable", { code: codeNow(secret, 1) }],
+    ] as const) {
+      const res = await call(a, "POST", path, body);
+      expect(res.status, path).toBe(400);
+      const error = ((await res.json()) as { error: { code: string; details: unknown[] } }).error;
+      expect(error.code, path).toBe("VALIDATION_ERROR");
+      expect(error.details, path).toEqual(reason);
+    }
   });
 
   it("server admin cannot disable totp", async () => {
@@ -334,6 +367,160 @@ describe("self-service account API", () => {
     const secret = await startSetup(a);
     expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
     expect((await call(a, "POST", "/v1/me/totp/setup")).status).toBe(400);
+  });
+
+  it("an enable with no code or an empty one is a validation error on the field code", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    await startSetup(a);
+    for (const body of [{}, { code: "" }]) {
+      const res = await call(a, "POST", "/v1/me/totp/enable", body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      const error = ((await res.json()) as { error: { code: string; details: Array<{ field?: string }> } }).error;
+      expect(error.code).toBe("VALIDATION_ERROR");
+      expect(error.details[0]?.field).toBe("code");
+    }
+  });
+
+  /** An enable with a right code that loses the race: another tab switches 2FA on after this request read the account and before it saves. */
+  async function enableThatLosesTheRace(token: string, secret: string): Promise<Response> {
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
+    const reserve = proto.reserveTotp;
+    const lost = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      await dbClient.db
+        .update(users)
+        .set({ totpEnabledAt: new Date(), totpLastStep: Math.floor(Date.now() / 30_000) })
+        .where(eq(users.id, "usr_a"));
+      return reserve.apply(this, args);
+    });
+    try {
+      return await call(token, "POST", "/v1/me/totp/enable", { code: codeNow(secret) });
+    } finally {
+      lost.mockRestore();
+    }
+  }
+
+  const userRow = async (id: string) => (await dbClient.db.select().from(users).where(eq(users.id, id)))[0]!;
+
+  it("an enable that loses the race to another tab says two-step verification is already on, not a wrong code", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    const res = await enableThatLosesTheRace(a, secret);
+    expect(res.status).toBe(400);
+    const error = ((await res.json()) as { error: { code: string; details: unknown[] } }).error;
+    expect(error.code).toBe("VALIDATION_ERROR");
+    expect(error.details).toEqual([{ message: expect.any(String), reason: "totp_already_enabled" }]);
+    // It is not a failed code: no failed enable is recorded for it.
+    const audits = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "account.totp.enable"));
+    expect(JSON.stringify(audits)).not.toContain("TOTP_INVALID");
+    expect((await me(a)).totpEnabled).toBe(true);
+  });
+
+  it.each([0, 4])(
+    "an enable that loses the race counts no wrong try and leaves the account unlocked, after %i wrong codes",
+    async (wrongBefore) => {
+      await seed("usr_a");
+      const a = await loginToken("usr_a");
+      const secret = await startSetup(a);
+      await dbClient.db.update(users).set({ totpFailedCount: wrongBefore }).where(eq(users.id, "usr_a"));
+      expect((await enableThatLosesTheRace(a, secret)).status).toBe(400);
+      // The right code was reserved as a try, the 5th one when 4 were counted: it gives that try back and the lock it set.
+      expect(await userRow("usr_a")).toMatchObject({ totpFailedCount: 0, lockedUntil: null });
+    },
+  );
+
+  it("a right code on the 5th try of an enable leaves the account unlocked", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    await dbClient.db.update(users).set({ totpFailedCount: 4 }).where(eq(users.id, "usr_a"));
+    expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    expect(await userRow("usr_a")).toMatchObject({ totpFailedCount: 0, lockedUntil: null });
+  });
+
+  it("a right code on an enable keeps a lock set by wrong passwords", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    const lock = new Date(Date.now() + 10 * 60_000);
+    await dbClient.db.update(users).set({ lockedUntil: lock, totpFailedCount: 2 }).where(eq(users.id, "usr_a"));
+    expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("a right code as the 5th try of an enable leaves a lock set by wrong passwords", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    // The reserve of the 5th try lifts this lock to 15 minutes; the save puts back the one the account had.
+    const lock = new Date(Date.now() + 10 * 60_000);
+    await dbClient.db.update(users).set({ lockedUntil: lock, totpFailedCount: 4 }).where(eq(users.id, "usr_a"));
+    expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("an enable that loses the race as the 5th try leaves a lock set by wrong passwords", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    const lock = new Date(Date.now() + 10 * 60_000);
+    await dbClient.db.update(users).set({ lockedUntil: lock, totpFailedCount: 4 }).where(eq(users.id, "usr_a"));
+    expect((await enableThatLosesTheRace(a, secret)).status).toBe(400);
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("a right code leaves the lock that a parallel 5th wrong code set between its reserve and its save", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    await dbClient.db.update(users).set({ totpFailedCount: 2 }).where(eq(users.id, "usr_a"));
+    // pglite runs one statement at a time: the other request's 5th wrong code is written by hand, right after this reserve.
+    const lock = new Date(Date.now() + 15 * 60_000);
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
+    const reserve = proto.reserveTotp;
+    const parallel = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      const reserved = await reserve.apply(this, args);
+      await dbClient.db.update(users).set({ totpFailedCount: 5, lockedUntil: lock }).where(eq(users.id, "usr_a"));
+      return reserved;
+    });
+    try {
+      expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    } finally {
+      parallel.mockRestore();
+    }
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("a right code as the 5th try leaves a password lock that started after the account was read and before the reserve", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    await dbClient.db.update(users).set({ totpFailedCount: 4 }).where(eq(users.id, "usr_a"));
+    // The 5th wrong password of another request lands after this request read the account (no lock then) and before its reserve.
+    const lock = new Date(Date.now() + 10 * 60_000);
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
+    const reserve = proto.reserveTotp;
+    const parallel = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      await dbClient.db.update(users).set({ lockedUntil: lock }).where(eq(users.id, "usr_a"));
+      return reserve.apply(this, args);
+    });
+    try {
+      expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    } finally {
+      parallel.mockRestore();
+    }
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
   });
 
   it("concurrent setup and enable never leave 2FA enabled with an unconfirmed secret", async () => {

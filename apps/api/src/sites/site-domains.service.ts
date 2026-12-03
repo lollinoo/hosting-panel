@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
+  DOMAIN_HELD_REASON,
   SITE_TYPE_KEYS,
   MAX_SITE_DOMAINS,
   wwwPartner,
@@ -23,6 +24,7 @@ import {
   hosts,
   inArray,
   insertSiteDomains,
+  listPublishedHostnames,
   listSiteDomains,
   listSiteManualTls,
   not,
@@ -44,10 +46,10 @@ import { lockDnsProviderRow } from "../certificates/dns-provider.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN } from "../tokens.js";
 import {
-  MANUAL_CHECK_MIN_INTERVAL_MS,
   certRetryAt,
   certificateUsable,
   manualCertRetryAt,
+  recentlyChecked,
   routesPending,
 } from "./domain-policy.js";
 import { DomainReconcilerService } from "./domain-reconciler.service.js";
@@ -55,6 +57,8 @@ import { MailRelayService } from "../mail/mail-relay.service.js";
 
 const CONFLICT =
   "This web address is already used by another site or by the panel. Remove it from the other site first, or ask your administrator.";
+const HELD =
+  "This web address is still being withdrawn from a site. It can be added again once that is done: in a few minutes, or after that site's next successful address change.";
 const THROTTLE_MEMORY_MS = 24 * 3600_000;
 const notFound = () => new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
 
@@ -62,6 +66,15 @@ const isUniqueViolation = (err: unknown): boolean => {
   const e = err as { code?: string; cause?: { code?: string } } | null;
   return e?.code === "23505" || e?.cause?.code === "23505";
 };
+
+/**
+ * A name an address removed from a site still has in the site's published routes (even this site's own): refused until
+ * a route file without it is published. It frees by itself, whoever asks, so it has a reason and a sentence of its
+ * own, and names no site and no customer. The code stays DOMAIN_CONFLICT.
+ */
+export function heldNameError(field: string): ControlPlaneError {
+  return new ControlPlaneError("DOMAIN_CONFLICT", HELD, { details: [{ field, message: HELD, reason: DOMAIN_HELD_REASON }] });
+}
 
 /**
  * The coverage guards of the database throw `TlsCoverageError`; the public form carries the reason, and the
@@ -76,6 +89,13 @@ export function coverageError(err: unknown): unknown {
   });
 }
 
+/**
+ * Writes the audit row of a web address change on the transaction that makes it (the caller adds actor and request
+ * context). The service calls it only for what it changed: the names it added, the address it removed, the address
+ * that became the main one.
+ */
+export type DomainAudit = (tx: DatabaseExecutor, hostnames: string[]) => Promise<void>;
+
 /** Who asked, for the assignment operation of an add that names an imported certificate. */
 export interface DomainAddActor {
   readonly requestedByUserId?: string;
@@ -85,6 +105,8 @@ export interface DomainAddActor {
     tx: DatabaseExecutor,
     event: { readonly action: string; readonly targetType: string; readonly targetId: string; readonly details: Record<string, unknown> },
   ) => Promise<void>;
+  /** Writes the row of the names the add inserted. */
+  readonly auditAdded?: DomainAudit;
 }
 
 /** The names an add asks for: the hostname, plus its www partner with `includeWww`. */
@@ -208,13 +230,14 @@ export class SiteDomainsService {
 
   /**
    * Admin only. A failed order starts over (not a rate limit); the 15-min gap stays, as certRequestedAt is kept.
-   * `changed` is false when the domain already had this challenge.
+   * `changed` is false when the domain already had this challenge: nothing is written and `audit` is not called.
    */
   public async setChallenge(
     siteId: string,
     organizationId: string,
     domainId: string,
     challenge: CertChallenge,
+    audit?: DomainAudit,
   ): Promise<{ changed: boolean; data: SiteDomainsDto }> {
     await this.#site(siteId, organizationId);
     // The domain row is locked, so the reconciler cannot move it between the read and the write.
@@ -241,13 +264,14 @@ export class SiteDomainsService {
           updatedAt: new Date(),
         })
         .where(eq(domains.id, row.id));
+      await audit?.(tx, [row.hostname]);
       return true;
     });
     if (changed) await this.#reconcile(siteId, []);
     return { changed, data: await this.list(siteId, organizationId) };
   }
 
-  /** Names already on this site are skipped, so a repeated call changes nothing. */
+  /** Names already on this site are skipped, so a repeated call changes nothing and writes no row. */
   public async add(
     siteId: string,
     organizationId: string,
@@ -255,6 +279,7 @@ export class SiteDomainsService {
     actor: DomainAddActor = {},
   ): Promise<SiteDomainsDto> {
     const names = requestedHostnames(input);
+    const { auditAdded, ...queueActor } = actor;
     // The key is bound to this body: the same key with another address or certificate is IDEMPOTENCY_CONFLICT.
     const requestHash = canonicalRequestHash({ route: "tls.domain.add", siteId, hostnames: names, tlsVersionId: input.tlsVersionId });
     if (input.tlsVersionId !== undefined && actor.idempotencyKey) {
@@ -285,6 +310,9 @@ export class SiteDomainsService {
           .where(or(inArray(hosts.hostname, fresh), inArray(hosts.ipv4Address, fresh)))
           .limit(1);
         if (elsewhere || panel) throw new ControlPlaneError("DOMAIN_CONFLICT", CONFLICT);
+        // A name removed from a site while its route file is published (this site's own included) is still served
+        // there: held like an address until a file without it is published, with a refusal of its own.
+        if ((await listPublishedHostnames(tx, fresh)).length > 0) throw heldNameError("hostname");
         if (rows.length + fresh.length > MAX_SITE_DOMAINS) {
           throw new ControlPlaneError("VALIDATION_ERROR", "A site can have up to 10 web addresses. Remove one first.", { details: [{ message: "A site can have up to 10 web addresses. Remove one first.", reason: "domain_limit" }] });
         }
@@ -302,7 +330,7 @@ export class SiteDomainsService {
             siteId,
             changes: created.map((r) => ({ domainId: r.id, versionId: input.tlsVersionId! })),
           });
-          const { audit, ...queue } = actor;
+          const { audit, ...queue } = queueActor;
           const enqueued = await enqueueSiteTlsOperation(tx, { organizationId, siteId, changes: plan.changes, requestHash, ...queue });
           // The assignment is audited with the domain and the operation, like the assign routes do.
           if (audit && !enqueued.idempotentReplay) {
@@ -320,6 +348,7 @@ export class SiteDomainsService {
             });
           }
         }
+        await auditAdded?.(tx, created.map((r) => r.hostname));
         return created;
       });
     } catch (err) {
@@ -331,7 +360,7 @@ export class SiteDomainsService {
     return this.list(siteId, organizationId);
   }
 
-  public async remove(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
+  public async remove(siteId: string, organizationId: string, domainId: string, audit?: DomainAudit): Promise<SiteDomainsDto> {
     await this.#locked(siteId, organizationId, async (tx, rows) => {
       const row = rows.find((r) => r.id === domainId);
       if (!row) throw notFound();
@@ -342,12 +371,13 @@ export class SiteDomainsService {
       await tx.delete(domains).where(eq(domains.id, domainId));
       // The manual set shrinks: the next convergence stops serving the certificate for this name.
       if (row.certMode === "manual") await bumpTlsDesiredGeneration(tx);
+      await audit?.(tx, [row.hostname]);
     });
     await this.#reconcile(siteId, []);
     return this.list(siteId, organizationId);
   }
 
-  public async setPrimary(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
+  public async setPrimary(siteId: string, organizationId: string, domainId: string, audit?: DomainAudit): Promise<SiteDomainsDto> {
     await this.#locked(siteId, organizationId, async (tx, rows, site) => {
       const row = rows.find((r) => r.id === domainId);
       if (!row) throw notFound();
@@ -362,6 +392,7 @@ export class SiteDomainsService {
       // Clear first: the one-primary-per-site index would refuse two at once.
       await tx.update(domains).set({ isPrimary: false, updatedAt: new Date() }).where(eq(domains.siteId, siteId));
       await tx.update(domains).set({ isPrimary: true, updatedAt: new Date() }).where(eq(domains.id, domainId));
+      await audit?.(tx, [row.hostname]);
     });
     await this.#reconcile(siteId, []);
     return this.list(siteId, organizationId);
@@ -370,7 +401,7 @@ export class SiteDomainsService {
   public async check(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
     const row = await this.findDomain(siteId, organizationId, domainId);
     const now = new Date();
-    if (row.dnsCheckedAt && now.getTime() - row.dnsCheckedAt.getTime() < MANUAL_CHECK_MIN_INTERVAL_MS) {
+    if (recentlyChecked(row.dnsCheckedAt, now)) {
       return this.list(siteId, organizationId);
     }
     const retryAt = manualCertRetryAt(now, row);

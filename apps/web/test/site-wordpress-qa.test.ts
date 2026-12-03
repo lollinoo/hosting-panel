@@ -104,6 +104,7 @@ const dto = (over: Partial<SiteWordpressDto> = {}): SiteWordpressDto => ({
   state: STATE,
   runningOperation: null,
   lastUpdate: null,
+  stale: false,
   ...over,
 });
 
@@ -337,7 +338,7 @@ describe("B3. the tab is there only for a WordPress site on a server with the to
     mockData.getCustomerContext.mockResolvedValue(context(false));
     mockData.getSite.mockResolvedValue({ ok: true, data: SITE });
     // R144: the read route answers 200 with an empty state when the tools are off (R138.2); the page must not call it.
-    mockApi.serverGet.mockResolvedValue({ ok: true, data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null } });
+    mockApi.serverGet.mockResolvedValue({ ok: true, data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null, stale: true } });
     const html = textOf(render((await SiteWordpressPage({ params })) as ReactElement));
     expect(html).toContain(en.site.wordpress.notAvailable);
     expect(html).not.toContain(en.site.wordpress.header.checkNow);

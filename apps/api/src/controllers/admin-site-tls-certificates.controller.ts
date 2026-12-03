@@ -174,6 +174,6 @@ export class AdminSiteTlsCertificatesController {
   }
 
   #audit(auth: Auth, req: FastifyRequest, organizationId: string): TlsAuditFn {
-    return (event) => this.authz.recordAudit(auth, req, { organizationId, ...event });
+    return (tx, event) => this.authz.recordAudit(auth, req, { organizationId, ...event }, tx);
   }
 }

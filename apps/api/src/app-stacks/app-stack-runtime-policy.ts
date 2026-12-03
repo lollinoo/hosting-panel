@@ -81,11 +81,34 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_UNSUPPORTED_FEATURE",
   "STACK_HEALTH_TIMEOUT",
   "STACK_VOLUME_IN_USE",
+  "STACK_BUSY",
+  "STACK_NAMESPACE_CONFLICT",
+  "STACK_IMAGE_DIGEST_MISMATCH",
+  "STACK_PLAN_HASH_MISMATCH",
+  "STACK_SAFETY_REFUSED",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
 ] as const;
 export type AppStackRuntimeProblem = (typeof APP_STACK_RUNTIME_PROBLEMS)[number];
+
+/**
+ * What the executor refused, for the four refusals that only the server administrator can look into (#325, #335). They
+ * are told twice: as the action that was not done, and, for a delete that had gone on to stop or remove the application,
+ * as the delete that did not finish (appStackFailureOf).
+ */
+const ADMIN_REFUSAL_CAUSE = {
+  STACK_NAMESPACE_CONFLICT: "Something else on this server is using a name this application needs",
+  STACK_IMAGE_DIGEST_MISMATCH: "The software downloaded for this application is not the one that was approved",
+  STACK_PLAN_HASH_MISMATCH: "The settings of this application did not reach the server intact",
+  STACK_SAFETY_REFUSED: "This server refused the change for its own safety checks",
+} as const;
+type AdminRefusal = keyof typeof ADMIN_REFUSAL_CAUSE;
+const refusedText = (problem: AdminRefusal) => `${ADMIN_REFUSAL_CAUSE[problem]}, so this action was not done. Contact the server administrator.`;
+// Said by the delete, which has withdrawn the web addresses before its stop and stopped the application before its removal,
+// and whose removal takes the containers before it looks at a network or a volume: it is never "as it was" (#325).
+const deleteUnfinishedText = (problem: AdminRefusal) =>
+  `${ADMIN_REFUSAL_CAUSE[problem]}, so the delete did not finish. The application may already be stopped or unreachable. Contact the server administrator: once it is fixed, asking for the delete again finishes it.`;
 
 /** Operation errorCode (an existing ErrorCode, L9) and errorMessage for each problem. */
 export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readonly code: ErrorCode; readonly text: string }>> =
@@ -110,6 +133,21 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
       text: "The application did not become ready in time. Check its logs and try again.",
     },
     STACK_VOLUME_IN_USE: { code: "RESOURCE_LOCKED", text: "The application's data is still in use. Try again in a few minutes." },
+    // The executor refuses a change while a task of the application runs, or a backup, a restore or another change:
+    // the customer is told what to wait for, not that the server failed (#324). A delete refused this way may have
+    // withdrawn the web addresses or stopped the application already, so the last sentence is the delete's.
+    STACK_BUSY: {
+      code: "RESOURCE_LOCKED",
+      text: "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again. If you asked to delete it, it may already be stopped or unreachable: asking for the delete again finishes it.",
+    },
+    // The executor's three policy refusals that are not about the software's list (#325). Each one is a fault of this
+    // server that only its administrator can look into: never "not allowed", never "try again".
+    STACK_NAMESPACE_CONFLICT: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_NAMESPACE_CONFLICT") },
+    STACK_IMAGE_DIGEST_MISMATCH: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_IMAGE_DIGEST_MISMATCH") },
+    STACK_PLAN_HASH_MISMATCH: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_PLAN_HASH_MISMATCH") },
+    // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
+    // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
+    STACK_SAFETY_REFUSED: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_SAFETY_REFUSED") },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",
@@ -121,29 +159,56 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     OPERATION_AMBIGUOUS: { code: "OPERATION_AMBIGUOUS", text: APP_STACK_UNCERTAIN_TEXT },
   });
 
+// A refusal with this code and no reason of its own is the executor's hardening or name check (#335): the software's
+// list refuses with STACK_IMAGE_NOT_ALLOWED, which the executor sends as the reason.
 const PROBLEM_BY_CODE: Readonly<Partial<Record<string, AppStackRuntimeProblem>>> = {
-  HOST_POLICY_DENIED: "STACK_IMAGE_NOT_ALLOWED",
+  HOST_POLICY_DENIED: "STACK_SAFETY_REFUSED",
   VALIDATION_ERROR: "STACK_TEMPLATE_INVALID",
   NOT_SUPPORTED: "STACK_UNSUPPORTED_FEATURE",
 };
 const isRuntimeProblem = (value: unknown): value is AppStackRuntimeProblem =>
   (APP_STACK_RUNTIME_PROBLEMS as readonly unknown[]).includes(value);
 
-/** details[0].reason when it is a runtime problem, else by code. Never reads err.message (executor text never travels on). */
+/**
+ * details[0].reason when it is a runtime problem, else by code. Never reads err.message (executor text never travels on).
+ * The simulated engine has no wire between it and the panel, so its refusal carries the reason on the error itself
+ * (`reason`, which the real client's error also has, as details[0].reason): read after the details.
+ */
 export function appStackProblemOf(err: unknown): AppStackRuntimeProblem {
-  const e = err as { code?: unknown; details?: unknown } | null | undefined;
-  const reason: unknown = Array.isArray(e?.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
+  const e = err as { code?: unknown; details?: unknown; reason?: unknown } | null | undefined;
+  const wired: unknown = Array.isArray(e?.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
+  const reason: unknown = wired ?? e?.reason;
   if (isRuntimeProblem(reason)) return reason;
   return (typeof e?.code === "string" ? PROBLEM_BY_CODE[e.code] : undefined) ?? "DOCKER_ENGINE_UNAVAILABLE";
+}
+
+/**
+ * The code and the sentence an operation ends with for a problem. A delete refused at its stop step has withdrawn the web
+ * addresses, one refused at its removal step has stopped the application and may have removed its containers, so a
+ * refusal of the administrator's kind says that and that the delete can be asked again, not that the action was not done
+ * (#325). Every other case reads APP_STACK_FAILURE (STACK_BUSY already carries the delete's sentence for itself, #324).
+ */
+export function appStackFailureOf(
+  problem: AppStackRuntimeProblem,
+  kind: string,
+  failedStep: AppStackStepKey | null | undefined,
+): { readonly code: ErrorCode; readonly text: string } {
+  const failure = APP_STACK_FAILURE[problem];
+  const unfinishedDelete = kind === "stack.delete" && (failedStep === "stop" || failedStep === "remove");
+  return unfinishedDelete && Object.hasOwn(ADMIN_REFUSAL_CAUSE, problem) ? { code: failure.code, text: deleteUnfinishedText(problem as AdminRefusal) } : failure;
 }
 
 /**
  * True when a refusal of the executor's create call says that nothing was removed or created before it (#111): its
  * details carry the executor's mark. Read only from an error of that one call; the mark is never shown to a customer
  * and never stored (appStackProblemOf reads details[0].reason and the code only, so it does not move the problem).
+ * The simulated engine has no wire, so its refusal carries the mark on the error itself (`beforeChange`, as the
+ * executor's own error has before it is sent): read as well, and only the boolean `true` counts (#324).
  */
 export function appStackCreateRefusedBeforeChange(err: unknown): boolean {
-  const details: unknown = (err as { details?: unknown } | null | undefined)?.details;
+  const e = err as { details?: unknown; beforeChange?: unknown } | null | undefined;
+  if (e?.beforeChange === true) return true;
+  const details: unknown = e?.details;
   return (
     Array.isArray(details) &&
     details.some((d: { field?: unknown; message?: unknown } | null | undefined) => d?.field === APP_STACK_REFUSED_BEFORE_CHANGE.field && d?.message === APP_STACK_REFUSED_BEFORE_CHANGE.message)

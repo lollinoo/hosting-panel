@@ -40,7 +40,12 @@ export default async function AdminFirewallPage() {
     return (
       <>
         {fw.baseRules === "current" ? (
-          <p className="text-sm text-muted-foreground">{t.base.current}</p>
+          <div className="space-y-3">
+            {/* Without a host row (the installer loads the rules before its setup step) there is nothing to apply them to. */}
+            <p className="text-sm text-muted-foreground">{fw.hostId ? t.base.current : t.base.unregistered}</p>
+            {/* "Current" only says the panel's table exists (ADR 0028 limit 27): the update message sends here to load the file again. */}
+            {fw.hostId ? apply("firewall:base", t.base.apply) : null}
+          </div>
         ) : (
           <Alert variant="warning">
             <AlertDescription className="space-y-3">

@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HostTelemetryWireSchema,
+  IPC_NONCE_REFUSED_REASON,
+  IpcNonceReplayCache,
   findForbiddenPublicDtoKeys,
   generateEd25519IpcKeyPair,
   signIpcRequest,
@@ -372,6 +374,77 @@ describe("@hosting-panel/host-agent & Linux/systemd infrastructure (HCP-SPEC-003
       });
       expect(secondReplay.statusCode).toBe(409);
       expect((secondReplay.json.error as { code: string }).code).toBe("IDEMPOTENCY_CONFLICT");
+    });
+
+    it("never accepts a signed request twice: a request signed before the daemon started is refused, a full nonce cache refuses and keeps every live nonce", async () => {
+      const dir = await createShortTempDir();
+      const startedAtMs = 1_762_550_000_000;
+      let nowMs = startedAtMs;
+
+      // The cache is created with the server, at the clock of the daemon.
+      const socketPath = join(dir, "host-agent.sock");
+      const server = new HostAgentIpcServer({
+        adapter: new InMemoryHostSimulatorAdapter(),
+        keyring: TEST_KEYRING,
+        nowProvider: () => nowMs,
+        transportConfig: { transport: "uds", socketPath },
+      });
+      activeServers.push(server);
+      await server.start();
+
+      const get = async (path: string, nonce: string, timestampMs: number) =>
+        sendRawSocketHttpRequest({
+          socketPath: path,
+          method: "GET",
+          pathWithQuery: "/v1/health",
+          headers: signIpcRequest({
+            method: "GET",
+            pathWithQuery: "/v1/health",
+            key: TEST_SIGNING_KEY,
+            timestampMs,
+            nonce,
+          }),
+        });
+
+      // Signed one ms before the start (a request captured before a restart): refused as expired.
+      const beforeStart = await get(socketPath, "nonce-before-start-1", startedAtMs - 1);
+      expect(beforeStart.statusCode).toBe(401);
+      expect((beforeStart.json.error as { code: string }).code).toBe("UNAUTHENTICATED");
+      expect((await get(socketPath, "nonce-at-start-0001", startedAtMs)).statusCode).toBe(200);
+
+      // A cache that is full of live nonces refuses the new request and forgets none of them.
+      const fullSocketPath = join(dir, "host-agent-full.sock");
+      const fullServer = new HostAgentIpcServer({
+        adapter: new InMemoryHostSimulatorAdapter(),
+        keyring: TEST_KEYRING,
+        nowProvider: () => nowMs,
+        nonceCache: new IpcNonceReplayCache({ maxEntries: 2, createdAtMs: startedAtMs }),
+        transportConfig: { transport: "uds", socketPath: fullSocketPath },
+      });
+      activeServers.push(fullServer);
+      await fullServer.start();
+      expect((await get(fullSocketPath, "nonce-full-first-0001", nowMs)).statusCode).toBe(200);
+      expect((await get(fullSocketPath, "nonce-full-second-001", nowMs)).statusCode).toBe(200);
+      const refused = await get(fullSocketPath, "nonce-full-third-0001", nowMs);
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json.error).toMatchObject({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "IPC nonce cache is full, request rejected",
+        details: [{ message: "IPC nonce cache is full, request rejected", reason: IPC_NONCE_REFUSED_REASON }],
+      });
+      // The refused nonce was not recorded, and the first nonce is still refused as a replay.
+      const replay = await get(fullSocketPath, "nonce-full-first-0001", nowMs);
+      expect(replay.statusCode).toBe(409);
+      expect(replay.json.error).toMatchObject({
+        message: "Replayed IPC nonce rejected",
+        details: [{ message: "Replayed IPC nonce rejected", reason: IPC_NONCE_REFUSED_REASON }],
+      });
+      // Any other refusal is not marked as a refused nonce.
+      expect(beforeStart.json.error).toMatchObject({ details: [] });
+
+      // Once the nonces are out of their window they make room again.
+      nowMs += 61_000;
+      expect((await get(fullSocketPath, "nonce-full-third-0001", nowMs)).statusCode).toBe(200);
     });
 
     it("refuses 0.0.0.0 bind addresses, arbitrary fixed TCP ports, and path traversal sockets", () => {

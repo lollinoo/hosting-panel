@@ -9,9 +9,15 @@ import {
   buildSiteHostRoutes,
   certRetryAt,
   desiredWordpressUrl,
+  dnsCheckDue,
   evaluateDns,
+  failedRetryAt,
   manualCertRetryAt,
   nextDnsCheckAt,
+  notLaterThan,
+  orderGapPassed,
+  recentlyChecked,
+  retryAfterOrderGap,
   routePlanHash,
 } from "../src/sites/domain-policy.js";
 import { createNodeDnsLookup, type ResolverLike } from "../src/sites/dns-check.js";
@@ -56,6 +62,64 @@ describe("domain policy", () => {
     expect(manualCertRetryAt(click, { ...row, certStatus: "requested" })).toBeNull();
     // Fail closed: without a request time the 15-min gap cannot be enforced.
     expect(manualCertRetryAt(click, { ...row, certRequestedAt: null })).toBeNull();
+  });
+  it("retryAfterOrderGap moves an earlier or missing retry time to the end of the gap and keeps a later one (#298)", () => {
+    const gapEnd = new Date(now.getTime() + 15 * 60_000);
+    expect(retryAfterOrderGap(new Date(now.getTime() - 60_000), now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(new Date(now.getTime() + 14 * 60_000), now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(null, now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(gapEnd, now)).toEqual(gapEnd);
+    const later = new Date(now.getTime() + 3 * 60 * 60_000);
+    expect(retryAfterOrderGap(later, now)).toBe(later);
+  });
+  it("manualCertRetryAt holds the 15-minute gap from now after an order stamped later than now (#298)", () => {
+    const click = new Date("2026-01-01T10:00:00Z");
+    const gap = new Date(click.getTime() + 15 * 60_000);
+    const ahead = { certStatus: "failed" as const, certProblem: "other" as const, certRequestedAt: new Date(click.getTime() + 60 * 60_000) };
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: new Date(click.getTime() + 3 * 60 * 60_000) })).toEqual(gap);
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: null })).toEqual(gap);
+    // A retry already due before the gap ends is not pushed back.
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: new Date(click.getTime() + 5 * 60_000) })).toEqual(new Date(click.getTime() + 5 * 60_000));
+  });
+  it("notLaterThan reads a stored time later than now as now", () => {
+    const hour = 60 * 60_000;
+    expect(notLaterThan(new Date(now.getTime() + hour), now)).toEqual(now);
+    expect(notLaterThan(new Date(now.getTime() - hour), now)).toEqual(new Date(now.getTime() - hour));
+    expect(notLaterThan(now, now)).toEqual(now);
+  });
+  it("a DNS check is due when its time came, or when the last check is stamped later than now", () => {
+    const min = (n: number) => new Date(now.getTime() + n * 60_000);
+    expect(dnsCheckDue({ dnsNextCheckAt: min(-1), dnsCheckedAt: min(-2) }, now)).toBe(true);
+    expect(dnsCheckDue({ dnsNextCheckAt: min(0), dnsCheckedAt: null }, now)).toBe(true);
+    expect(dnsCheckDue({ dnsNextCheckAt: min(5), dnsCheckedAt: min(-1) }, now)).toBe(false);
+    expect(dnsCheckDue({ dnsNextCheckAt: min(5), dnsCheckedAt: null }, now)).toBe(false);
+    expect(dnsCheckDue({ dnsNextCheckAt: min(365), dnsCheckedAt: min(5) }, now)).toBe(true);
+  });
+  it("Check now is held back by a check under 10 seconds old, never by one stamped later than now", () => {
+    const sec = (n: number) => new Date(now.getTime() + n * 1000);
+    expect(recentlyChecked(null, now)).toBe(false);
+    expect(recentlyChecked(sec(-9), now)).toBe(true);
+    expect(recentlyChecked(sec(-10), now)).toBe(false);
+    expect(recentlyChecked(sec(1), now)).toBe(false);
+    expect(recentlyChecked(sec(3600), now)).toBe(false);
+  });
+  it("a new order waits 15 min after the last one; an order stamped later than now counts as placed now", () => {
+    const min = (n: number) => new Date(now.getTime() + n * 60_000);
+    expect(orderGapPassed(null, now)).toBe(true);
+    expect(orderGapPassed(min(-14), now)).toBe(false);
+    expect(orderGapPassed(min(-15), now)).toBe(true);
+    expect(orderGapPassed(min(0), now)).toBe(false);
+    expect(orderGapPassed(min(1), now)).toBe(false);
+    expect(orderGapPassed(min(60), now)).toBe(false);
+    expect(orderGapPassed(min(60 * 24 * 365), now)).toBe(false);
+  });
+  it("a failed order keeps a retry time already scheduled, unless it lies beyond the longest backoff", () => {
+    const min = (n: number) => new Date(now.getTime() + n * 60_000);
+    expect(failedRetryAt(now, "other", 0, null)).toEqual(min(15));
+    expect(failedRetryAt(now, "other", 0, min(60))).toEqual(min(60));
+    expect(failedRetryAt(now, "other", 0, min(1440))).toEqual(min(1440));
+    expect(failedRetryAt(now, "other", 0, min(1441))).toEqual(min(15));
+    expect(failedRetryAt(now, "rate_limited", 0, min(3 * 1440))).toEqual(min(1440));
   });
   it("createNodeDnsLookup maps NODATA to an empty list and rethrows other errors", async () => {
     const err = (code: string) => Object.assign(new Error(code), { code });

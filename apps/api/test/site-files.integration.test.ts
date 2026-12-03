@@ -23,6 +23,7 @@ import {
   rolePermissions,
   serviceInstances,
   sites,
+  sql,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -1356,6 +1357,66 @@ describe("site files HTTP API integration", () => {
     expect(Buffer.from(restoredReadB.body.data.dataBase64 as string, "base64").equals(file2)).toBe(
       true,
     );
+  });
+
+  describe("zip and unzip save their operation and their audit row together (#332)", () => {
+    const refuseAudit = async (action: string | null) => {
+      await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+      if (action === null) return;
+      await dbClient.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+          BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await dbClient.db.execute(
+        sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"),
+      );
+    };
+    afterEach(async () => {
+      await refuseAudit(null);
+    });
+
+    const CASES = [
+      { name: "zip", tail: "/archive", kind: "site.files.archive", body: { paths: ["index.php"], to: "bundle.zip" }, detail: { paths: ["index.php"], to: "bundle.zip" } },
+      { name: "unzip", tail: "/extract", kind: "site.files.extract", body: { path: "bundle.zip", to: "restored" }, detail: { path: "bundle.zip", to: "restored" } },
+    ] as const;
+
+    for (const c of CASES) {
+      const post = (key: string) =>
+        call("POST", filesBase(orgAId, siteAId, c.tail), c.body, { "Idempotency-Key": key });
+      const queued = () => dbClient.db.select().from(operations).where(eq(operations.kind, c.kind));
+      const rows = async () => (await newAudits()).filter((r) => r.action === c.kind);
+
+      it(`${c.name}: a row that cannot be written queues nothing and the answer is an error; the same key then works`, async () => {
+        await refuseAudit(c.kind);
+
+        const refused = await post("key-refused");
+
+        expect(refused.status).toBe(500);
+        expect(await queued()).toEqual([]);
+        expect(await dbClient.db.select().from(outboxEvents)).toEqual([]);
+        expect(await rows()).toEqual([]);
+
+        await refuseAudit(null);
+        const again = await post("key-refused");
+        expect(again.status).toBe(202);
+        const [op] = await queued();
+        expect(op!.id).toBe(again.body.data.operationId);
+        expect(await rows()).toHaveLength(1);
+      });
+
+      it(`${c.name}: a new request writes one row that names its operation, and the same key writes no second one`, async () => {
+        const first = await post("key-new");
+        const again = await post("key-new");
+
+        expect(first.status).toBe(202);
+        expect(again.status).toBe(202);
+        expect(again.body.data.operationId).toBe(first.body.data.operationId);
+        expect(await queued()).toHaveLength(1);
+        const written = await rows();
+        expect(written).toHaveLength(1);
+        expect(written[0]!.details).toMatchObject({ outcome: "succeeded", operationId: first.body.data.operationId, ...c.detail });
+      });
+    }
   });
 
   it("extract of an archive with an unsafe entry fails safely without degrading the site or extracting anything", async () => {

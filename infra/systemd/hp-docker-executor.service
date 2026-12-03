@@ -1,9 +1,9 @@
 [Unit]
 Description=Hosting Panel Isolated Docker Executor Daemon (HCP-SPEC-003 Domain 2)
 Documentation=https://hosting-panel.internal/docs/hcp-spec-003
-After=systemd-tmpfiles-setup.service network-online.target docker.service
+After=systemd-tmpfiles-setup.service network-online.target time-sync.target docker.service
 Requires=docker.service
-Wants=network-online.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple

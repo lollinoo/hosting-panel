@@ -646,7 +646,7 @@ describe("M5d API QA: the host routes", () => {
     /** Runs one host job against a stub agent whose last run has the given times. */
     async function runAgainst(run: { startedAt: string; endedAt: string }, opStart: Date) {
       const { operationId } = await enqueueHostJob(dbClient.db, {
-        job: "os_refresh", actorId: adminId, idempotencyKey: randomUUID(),
+        job: "os_refresh", actorId: adminId, idempotencyKey: randomUUID(), requestHash: "a".repeat(64),
         audit: { action: "admin.os_packages.refresh", targetType: "host", targetId: "os_refresh", details: { outcome: "succeeded" }, ipAddress: null, userAgent: null },
       });
       await dbClient.db.update(operations).set({ status: "processing", submittedAt: new Date(opStart.getTime() - 3_000), startedAt: opStart }).where(eq(operations.id, operationId));

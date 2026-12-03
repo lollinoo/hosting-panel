@@ -16,7 +16,7 @@ import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { refusalCode } from "@/lib/csrf-stale";
 import { keyedSend } from "@/lib/keyed-send";
-import { deleteErrorMessage } from "@/lib/site-delete";
+import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 
 /** The site's template has a newer default version and the site is in a state that can be redeployed. */
 export function canUpgradeTemplate(s: AdminSiteDto): boolean {
@@ -50,7 +50,7 @@ export function SitesTable({
     // Retrying a failed owner change re-issues it on the API side; the call is the same.
     const sent = await keyedSend(keys.current, csrfToken, `retry:${site.id}`, "POST", `/api/admin/sites/${site.id}/actions`, { action: "retry" });
     setBusy(null);
-    setNotice(sent.ok ? { error: false, text: t.accepted } : { error: true, text: errorMessage(m, sent.code) });
+    setNotice(sent.ok ? { error: false, text: t.accepted } : { error: true, text: siteChangeErrorMessage(m, sent.code, sent.reason) });
     if (sent.ok) router.refresh();
   }
 

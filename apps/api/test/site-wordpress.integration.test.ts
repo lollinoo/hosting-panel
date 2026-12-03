@@ -486,18 +486,30 @@ describe("WordPress tools: the outbox lane, recovery and the routes", () => {
     expect(theme.status).toBe(202);
   });
 
+  it("GET says on the server's clock whether the stored check is stale: 12 hours, a future stamp is fresh (issue #316)", async () => {
+    const stale = async (checkedAt: Date) => {
+      await seedState({ ...STATE, checkedAt: checkedAt.toISOString() });
+      return (await call("GET", wp(), a.token)).body.data.stale;
+    };
+    const HOUR = 3_600_000;
+    expect(await stale(new Date(Date.now() - 13 * HOUR))).toBe(true);
+    expect(await stale(new Date(Date.now() - 11 * HOUR))).toBe(false);
+    expect(await stale(new Date(Date.now() - 60_000))).toBe(false);
+    expect(await stale(new Date(Date.now() + 5 * HOUR))).toBe(false);
+  });
+
   it("GET answers the empty tab, then the stored state, the running operation and the backups flag", async () => {
     const empty = await call("GET", wp(), a.token);
     expect(empty).toEqual({
       status: 200,
-      body: { data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null } },
+      body: { data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null, stale: true } },
     });
 
     await seedState();
     await saveSiteWordpressLastUpdate(dbClient.db, { organizationId: a.orgId, siteId: a.siteId, lastUpdate: LAST_UPDATE });
     await configureBackups();
     const stored = await call("GET", wp(), a.token);
-    expect(stored.body.data).toEqual({ backupsConfigured: true, state: STATE, runningOperation: null, lastUpdate: LAST_UPDATE });
+    expect(stored.body.data).toEqual({ backupsConfigured: true, state: STATE, runningOperation: null, lastUpdate: LAST_UPDATE, stale: true });
 
     const refresh = await call("POST", `${wp()}/refresh`, a.token, {});
     const running = await call("GET", wp(), a.token);
@@ -602,6 +614,54 @@ describe("WordPress tools: the outbox lane, recovery and the routes", () => {
       expect([res.status, res.body.error.code, reason(res.body)]).toEqual([503, "DOCKER_ENGINE_UNAVAILABLE", "unavailable"]);
       expect(res.body.data).toBeUndefined();
       expect(await resets()).toEqual([expect.objectContaining({ outcome: "unknown", userId: 1, login: "admin" })]);
+    });
+
+    it("a second reset while one runs is refused 409 busy, audited failed, and the first still answers (issue #326)", async () => {
+      await seedState();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let entered!: () => void;
+      const running = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      sim.onJob = async (req) => {
+        if (req.kind !== "wordpress.reset-password") return;
+        entered();
+        await held;
+      };
+      const first = reset(1);
+      try {
+        await running;
+        const second = await reset(1);
+        expect([second.status, second.body.error.code, second.body.error.retryable, reason(second.body)]).toEqual([409, "RESOURCE_LOCKED", true, "busy"]);
+        expect(second.body.error.message).toBe("Another password reset of this site is running. Try again when it ends.");
+        expect(second.body.data).toBeUndefined();
+        // Nothing ran, so the password is not said to be possibly changed.
+        expect(sim.jobs.filter((j) => j.kind === "wordpress.reset-password")).toHaveLength(1);
+        expect(await resets()).toEqual([expect.objectContaining({ outcome: "failed", userId: 1, login: "admin", reason: "busy" })]);
+      } finally {
+        release();
+      }
+      const done = await first;
+      expect(done.status).toBe(200);
+      expect(await resets()).toEqual([
+        expect.objectContaining({ outcome: "failed", reason: "busy" }),
+        expect.objectContaining({ outcome: "succeeded", userId: 1 }),
+      ]);
+      sim.onJob = undefined;
+    });
+
+    it("a refusal before the job started is a busy one, a lost answer stays unknown (issue #326)", async () => {
+      await seedState();
+      vi.spyOn(sim, "runSiteJob").mockRejectedValueOnce(Object.assign(new Error("locked"), { code: "RESOURCE_LOCKED", ambiguousOutcome: true }));
+      const lost = await reset(1);
+      expect([lost.status, lost.body.error.code]).toEqual([503, "DOCKER_ENGINE_UNAVAILABLE"]);
+      vi.spyOn(sim, "runSiteJob").mockRejectedValueOnce(Object.assign(new Error("locked"), { code: "RESOURCE_LOCKED" }));
+      const busy = await reset(1);
+      expect([busy.status, busy.body.error.code, reason(busy.body)]).toEqual([409, "RESOURCE_LOCKED", "busy"]);
+      expect((await resets()).map((d) => [d["outcome"], d["reason"]])).toEqual([["unknown", undefined], ["failed", "busy"]]);
     });
 
     it("a reset that exits 0 answers the new password once and stores it nowhere", async () => {

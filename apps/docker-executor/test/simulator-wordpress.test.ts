@@ -94,6 +94,41 @@ describe("simulated WordPress jobs", () => {
     });
   });
 
+  it("runs one job of a kind per site at a time and refuses the second with RESOURCE_LOCKED, as the real adapter does", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    sim.onJob = async () => {
+      started += 1;
+      if (started === 1) await held;
+    };
+    const first = sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }));
+    await expect(sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    // The refused job never ran.
+    expect(sim.jobs).toHaveLength(1);
+
+    // Another kind of the same site and the same kind of another site are not held back.
+    expect(await sim.runSiteJob(job("wordpress.inspect"))).toMatchObject({ exitCode: 0 });
+    expect(await sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }, "site_b"))).toMatchObject({ exitCode: 0 });
+
+    release();
+    expect(await first).toMatchObject({ exitCode: 0 });
+    expect(await sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }))).toMatchObject({ exitCode: 0 });
+  });
+
+  it("frees the site's lock when a job fails before it answers", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    sim.onJob = async () => {
+      sim.onJob = undefined;
+      throw new Error("lost");
+    };
+    await expect(sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }))).rejects.toThrow("lost");
+    expect(await sim.runSiteJob(job("wordpress.reset-password", { userId: "1" }))).toMatchObject({ exitCode: 0 });
+  });
+
   it("failNextJob's raw stdout goes through the same parser", async () => {
     const sim = new InMemoryDockerSimulatorAdapter();
     const valid = `${JSON.stringify({ ...SIMULATED_WORDPRESS_STATE, coreVersion: "7.0.0" })}\n`;

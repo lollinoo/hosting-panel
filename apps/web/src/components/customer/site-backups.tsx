@@ -30,6 +30,8 @@ import {
   type StatusView,
 } from "@/lib/backup-copies";
 import { formatDate, formatSize } from "@/lib/file-browser";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const DAY_MS = 86_400_000;
 const QUOTA_FALLBACK_WINDOW_MS = 60 * 60_000;
@@ -120,11 +122,10 @@ export function siteBackupsBusy(dto: SiteBackupsDto): boolean {
   );
 }
 
-// True only while an archive is ready and not yet expired on the given clock.
-export function isArchiveReady(archive: BackupArchiveDto | null, now: Date = new Date()): boolean {
-  if (!archive || archive.status !== "ready" || archive.readyUntil === null) return false;
-  const readyUntilMs = Date.parse(archive.readyUntil);
-  return Number.isFinite(readyUntilMs) && readyUntilMs > now.getTime();
+// True while the server lists the archive as ready. The server drops an expired archive from the list, so the
+// browser's own clock (which can be set wrong) does not decide whether the download link is shown.
+export function isArchiveReady(archive: BackupArchiveDto | null): boolean {
+  return archive?.status === "ready";
 }
 
 // Optimistically mark a restore as running in local state once the POST returns 202.
@@ -300,7 +301,8 @@ export function backupErrorText(
     if (hasDetail("not_ready")) {
       return { kind: "error", message: t.errors.notReady };
     }
-    return { kind: "error", message: errorMessage(m, "RESOURCE_LOCKED") };
+    // A restore of a site whose delete was asked says so, instead of "another change is running" (#322).
+    return { kind: "error", message: siteChangeErrorMessage(m, "RESOURCE_LOCKED", hasDetail("delete_requested") ? "delete_requested" : undefined) };
   }
   if (status === 502 || status === 504 || code === "OPERATION_AMBIGUOUS") {
     const action = opts?.action ?? "backup";
@@ -330,22 +332,28 @@ async function postBackupEndpoint(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  /** The page's kept keys and this action's name in them: a 5xx or a lost reply keeps the key, so a retry replays. */
+  keys?: KeptKeys;
+  keyName: string;
 }): Promise<Response | null> {
   if (opts.inFlightRef.current) return null;
   opts.inFlightRef.current = true;
   const fetchImpl = opts.fetchImpl ?? fetch;
   const makeKey = opts.makeIdempotencyKey ?? defaultIdempotencyKey;
+  const payload = JSON.stringify(opts.body);
 
   try {
-    return await fetchImpl(opts.url, {
+    const res = await fetchImpl(opts.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-csrf-token": opts.csrfToken,
-        "Idempotency-Key": makeKey(),
+        "Idempotency-Key": opts.keys ? keyFor(opts.keys, opts.keyName, payload) : makeKey(),
       },
-      body: JSON.stringify(opts.body),
+      body: payload,
     });
+    if (opts.keys) settleKey(opts.keys, opts.keyName, res.status);
+    return res;
   } finally {
     opts.inFlightRef.current = false;
   }
@@ -358,6 +366,7 @@ export async function triggerSiteBackup(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: opts.basePath,
@@ -366,6 +375,8 @@ export async function triggerSiteBackup(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    keyName: "backup",
   });
 }
 
@@ -380,6 +391,7 @@ export async function triggerRestoreBackup(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: `${opts.basePath}/${encodeURIComponent(opts.backupId)}/restore`,
@@ -388,6 +400,9 @@ export async function triggerRestoreBackup(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    // One key per backup: another backup is another request, a changed copy replaces the key.
+    keyName: `restore:${opts.backupId}`,
   });
 }
 
@@ -401,6 +416,7 @@ export async function triggerPrepareDownload(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: `${opts.basePath}/${encodeURIComponent(opts.backupId)}/download`,
@@ -409,6 +425,8 @@ export async function triggerPrepareDownload(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    keyName: `download:${opts.backupId}`,
   });
 }
 
@@ -468,6 +486,7 @@ export async function submitSiteBackup(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -489,6 +508,7 @@ export async function submitRestoreBackup(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -509,6 +529,7 @@ export async function submitPrepareDownload(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -762,6 +783,7 @@ export function SiteBackups({
   const [downloadSource, setDownloadSource] = useState<Record<string, string>>({});
   const inFlightRef = useRef(false);
   const latestDataRef = useRef<SiteBackupsDto>(initial);
+  const keys = useRef<KeptKeys>({});
 
   useEffect(() => {
     latestDataRef.current = data;
@@ -832,6 +854,7 @@ export function SiteBackups({
         basePath,
         csrfToken,
         inFlightRef,
+        keys: keys.current,
         messages: m,
         locale,
       });
@@ -864,6 +887,7 @@ export function SiteBackups({
         targetId,
         csrfToken,
         inFlightRef,
+        keys: keys.current,
         messages: m,
         locale,
       });
@@ -891,6 +915,7 @@ export function SiteBackups({
       targetId,
       csrfToken,
       inFlightRef,
+      keys: keys.current,
       messages: m,
       locale,
     });
@@ -909,7 +934,7 @@ export function SiteBackups({
   }
 
   const now = new Date();
-  const hasReadyArchive = data.backups.some((row) => isArchiveReady(row.archive, now));
+  const hasReadyArchive = data.backups.some((row) => isArchiveReady(row.archive));
   const currentRestoreBanner = restoreBanner(m, data.lastRestore, locale);
   const policyPath = basePath.replace(/\/backups$/, "/backup-policy");
   const restoreSources = restoreTarget ? labelledCopies(t.target, restorableCopies(restoreTarget)) : [];
@@ -1002,8 +1027,7 @@ export function SiteBackups({
                       : null;
 
                   const archive = row.archive;
-                  const rowReady = isArchiveReady(archive, now);
-                  const rowExpired = archive?.status === "ready" && !rowReady;
+                  const rowReady = isArchiveReady(archive);
                   const rowPreparing = archive?.status === "preparing";
                   const rowArchiveProblem =
                     archive?.status === "failed"
@@ -1050,7 +1074,7 @@ export function SiteBackups({
                                 </p>
                               ) : null}
 
-                              {rowReady && archive?.readyUntil ? (
+                              {rowReady ? (
                                 <div className="space-y-1">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <a
@@ -1060,20 +1084,18 @@ export function SiteBackups({
                                     >
                                       {t.download.fetch}
                                     </a>
-                                    <span className="text-xs text-muted-foreground">
-                                      {format(t.download.readyUntil, {
-                                        time: formatDate(archive.readyUntil, locale),
-                                      })}
-                                    </span>
+                                    {archive?.readyUntil ? (
+                                      <span className="text-xs text-muted-foreground">
+                                        {format(t.download.readyUntil, {
+                                          time: formatDate(archive.readyUntil, locale),
+                                        })}
+                                      </span>
+                                    ) : null}
                                   </div>
                                   <p className="text-xs text-muted-foreground">
                                     {t.download.warning}
                                   </p>
                                 </div>
-                              ) : null}
-
-                              {rowExpired ? (
-                                <p className="text-xs text-muted-foreground">{t.download.gone}</p>
                               ) : null}
 
                               {rowArchiveProblem ? (
@@ -1125,7 +1147,7 @@ export function SiteBackups({
                                     </Button>
                                   ) : null}
                                 </div>
-                              ) : !rowPreparing && !rowReady && !rowExpired && !rowArchiveProblem ? (
+                              ) : !rowPreparing && !rowReady && !rowArchiveProblem ? (
                                 "—"
                               ) : null}
                             </div>

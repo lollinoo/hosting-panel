@@ -10,6 +10,7 @@ import {
   appendAuditEvent,
   enqueueOperationTransactional,
   eq,
+  holdRoutesBeforePublish,
   latestSiteOperation,
   listSiteDomains,
   operationSteps,
@@ -125,14 +126,17 @@ export class SiteDomainsApplier {
       const switchUrl = provisioned && wanted !== null && currentUrl !== null && wanted !== currentUrl;
       // A type with no address job is skipped like a site that needs no switch.
       const addressJob = switchUrl ? type.addressJob(site, wanted, currentUrl) : null;
-      const publish = (hosts: readonly SiteHostRoute[]) =>
-        this.executor.applySiteRoutes({
+      // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
+      const publish = async (hosts: readonly SiteHostRoute[]) => {
+        await holdRoutesBeforePublish(db, siteId, hosts);
+        return this.executor.applySiteRoutes({
           siteId,
           serviceInstanceId: svc.id,
           containerName: spec.containerName,
           internalPort: spec.internalPort ?? 80,
           hosts,
         });
+      };
 
       const transition = buildSiteHostRoutes(rows, now, { transition: true, acmeEnabled });
       await step("prepare", addressJob ? () => publish(transition) : null);

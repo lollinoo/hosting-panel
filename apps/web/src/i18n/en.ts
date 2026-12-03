@@ -65,6 +65,7 @@ export const en: Messages = {
     totpDisable: "Turn off",
     totpDisableHint: "To turn it off, enter your password and a code from the app.",
     totpAdminRequired: "As an administrator you must always keep it on.",
+    totpAlreadyOn: "Two-step verification is already on. Reload the page.",
     languageTitle: "Language",
     back: "Back",
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
@@ -109,7 +110,11 @@ export const en: Messages = {
       submit: "Create application",
       submitting: "Creating...",
       domainConflict: "This web address is already used. Check for typos or choose another address.",
+      domainHeld: "This web address is still being withdrawn from a site. Try again in a few minutes, or choose another address.",
       fieldInvalid: "Check this field and try again.",
+      adminUserHint: "{min} to {max} characters: letters without accents, digits and . _ @ - ; no spaces.",
+      nameInvalid: "The name cannot be empty or longer than {max} characters.",
+      titleInvalid: "The title cannot be empty or longer than {max} characters.",
       alsoWww: "Also use www.{domain}",
       usage: "{used} of {max} WordPress applications",
       limitReached:
@@ -135,6 +140,7 @@ export const en: Messages = {
       retry: "Try again",
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
+      pollStopped: "We can no longer read the progress. Reload the page to see where it stands.",
     },
     title: "Applications",
     visit: "Visit site",
@@ -229,7 +235,9 @@ export const en: Messages = {
       add: "Add",
       adding: "Adding...",
       pending: "Updating your site's addresses. This takes a moment.",
+      followSlow: "This is taking longer than usual. It continues on its own: reload the page later to see where your addresses stand.",
       conflict: "This web address is already used by another site. Remove it from the other site first, or ask your administrator.",
+      conflictHeld: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site. If it still doesn't work, ask your administrator.",
       errors: {
         invalidHostname: "That doesn't look like a web address. Enter one like hotel.it or shop.hotel.it, without https:// or a path.",
         domain_limit: "A site can have up to 10 web addresses. Remove one you don't use, then add this one.",
@@ -399,6 +407,13 @@ export const en: Messages = {
           doneTitle: "Sent to the server",
           done: "The server is applying the certificate and checking it. This can take a minute; the addresses update by themselves.",
           doneKept: "The certificate is saved and ready. It is not in use for any address yet.",
+          // The import dialog's own sentences for two codes whose shared sentence would not say enough (#311).
+          // A new certificate only meets the first limit, a new version of one only the second.
+          quotaCertificates:
+            "Your account has reached its limit of 100 imported certificates. Delete one you no longer use and try again.",
+          quotaVersions: "This certificate has reached its limit of 20 versions. Import this one as a new certificate instead.",
+          rateLimited:
+            "Too many certificate requests right now. Wait a few minutes and try again. If you imported many certificates in the last hour, the next import can be accepted within the hour.",
         },
       },
     },
@@ -416,6 +431,7 @@ export const en: Messages = {
       phpHint: "Your site restarts for a few seconds.",
       phpStopped: "Start the site first, then change the PHP version.",
       phpNotOffered: "This PHP version isn't available for this site.",
+      deleteRequested: "This site is being deleted, so it cannot be changed. Delete it again to finish.",
       dangerTitle: "Danger zone",
       dangerHint: "Deleting an application cannot be undone.",
       delete: "Delete application",
@@ -684,6 +700,8 @@ export const en: Messages = {
             "SFTP access couldn't be updated right now. Wait a minute and try again.",
           ORGANIZATION_SUSPENDED:
             "Your account is suspended, so SFTP access cannot be managed. Contact your hosting provider.",
+          RATE_LIMITED:
+            "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
         },
       },
     },
@@ -1203,6 +1221,7 @@ export const en: Messages = {
       },
       errors: {
         notReady: "The site is being set up or changed right now. Try again when it's ready.",
+        resetBusy: "Another password reset of this site is running. Try again when it ends.",
         itemUnknown: "This item is no longer on the site. Press \"Check now\" to see the current list.",
         adminUnknown: "This person is no longer an administrator of the site. Press \"Check now\" to see the current list.",
         uncertain: "We couldn't confirm that it started. Wait a minute and reload the page before trying again.",
@@ -1565,6 +1584,7 @@ export const en: Messages = {
         backup_storage_test_failed: "The last test of the backup storage failed on {date}. Open Backups, check the storage settings, then use Test the connection again.",
         backup_target_space_low: "The backup folder on this server is running low on space ({free} free of {total}). Open Backups, free up space or mount a larger disk, then use Test the connection again.",
         backup_site_without_target: "The site {site} has no backup destination it can use, so it is skipped every night. Open Backups, choose an active destination for it (or for all sites) and save.",
+        panel_backup_without_target: "The panel copy has no backup destination it can use, so it is skipped every night. Open Backups, choose an active destination for the panel copy and save.",
         backup_partial: "The backup of {site} on {date} succeeded in one destination and failed in the other. The site is protected only by the copy that worked. Open Backups, check the failed destination and run a new backup.",
         component_down: "{part}: {state}. {reason}. {fix}",
         site_container_down: "{site}: the site should be running, but its container is \"{observed}\". Check its log on the Logs page, then use Restart on its row under Sites' containers.",
@@ -1699,7 +1719,7 @@ export const en: Messages = {
         unregistered: "This server is not registered with the panel yet (the installer does it in its setup step), so the base rules cannot be applied from here. Log in over SSH and run sudo hp-accounts setup --name NAME --hostname NAME --ipv4 ADDRESS (this server's name and its public IPv4 address), then reload this page.",
         unreadable: "The server's firewall cannot be read now: below are the stored lists, without knowing whether they are in force. Reload the page in a minute; if it persists, type on the server, over SSH: systemctl status hp-host-agent.",
         disabled: "On this server the panel does not manage the firewall.",
-        current: "The base rules are loaded and current.",
+        current: "The base rules are loaded. Apply them again after an update that says they changed, or after a change made by hand to the panel's firewall rules.",
         apply: "Apply base rules",
         applyTitle: "Apply the base rules and close the other incoming ports?",
         applyBody: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on this page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored here. It usually takes less than a minute.",
@@ -1793,6 +1813,7 @@ export const en: Messages = {
       pins: "The images of the containers and sites are those pinned by this version of the panel: no registry is asked. Newer images arrive with a newer version of the panel.",
       errors: {
         siteWork: "A backup, a restore, a WordPress update or an import of a site is running, and this job must not run at the same time. Wait for it to end, then try again.",
+        deleteRequested: "This site was asked to be deleted, so it is not updated. Delete it again from its page to finish, or leave it as it is.",
         busy: "This is already being changed by another operation, for example a restart or an earlier update. Wait for it to end, reload the page and try again.",
         alreadyCurrent: "This site already runs this version's image: there is nothing to update. Reload the page to see the current list.",
         stopped: "This site is stopped, and an update would start it again. Ask its owner to start it from the site's page, then update it here.",
@@ -1974,6 +1995,7 @@ export const en: Messages = {
       pollTitle: "Operation notice",
       pollFailed: "Unable to refresh the operation status.",
       pollOffline: "Connection temporarily unavailable.",
+      slow: "This is taking longer than usual. The operation continues on its own: reload the page later to see where it stands.",
       loading: "Reading the initial status...",
       noSteps: "Operation recorded ({status}). No detailed steps.",
     },
@@ -2152,6 +2174,7 @@ export const en: Messages = {
         source: "Definition (YAML, Docker Compose-like)",
         keyboardHint: "Tab inserts two spaces, Shift+Tab removes them. Press Esc then Tab to leave the editor.",
         syntaxOk: "Syntax is correct.",
+        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         moreErrors: "and {count} more errors",
         errorAt: "Line {line}, column {column}",
@@ -2464,7 +2487,7 @@ export const en: Messages = {
           adding: "Adding…",
           name: "Name",
           defaultName: "This server",
-          alreadyExists: "A local destination already exists: only one is allowed.",
+          alreadyExists: "A local destination already exists: only one is allowed. Reload the page to see it.",
           addFailed: "We couldn't add the destination. Try again.",
           root: "Folder managed by the panel",
           rootHint: "Read only. To use an external disk, mount it on this folder before initialising.",
@@ -2921,6 +2944,7 @@ export const en: Messages = {
         source: "Template source",
         sourceHint: "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most 64 KiB.",
         syntaxOk: "Syntax OK.",
+        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         validate: "Validate",
         validating: "Validating…",
@@ -3014,6 +3038,11 @@ x-hp-ingress:
         STACK_UNSUPPORTED_FEATURE: "Feature not supported in this release.",
         STACK_PARAMETER_INVALID: "Invalid parameter value.",
         STACK_IMAGE_VOLUME_UNCOVERED: "The image declares a folder with no volume of the component mounted at it: publish a version that gives that folder a volume.",
+        STACK_BUSY: "The application is busy with a task, a backup or another change.",
+        STACK_NAMESPACE_CONFLICT: "An object on the server uses the name or label of the application.",
+        STACK_IMAGE_DIGEST_MISMATCH: "The downloaded image does not match its pinned digest.",
+        STACK_PLAN_HASH_MISMATCH: "The plan does not match its hash.",
+        STACK_SAFETY_REFUSED: "The server refused the change for its own safety checks.",
         slug_taken: "A template with this slug already exists.",
         template_archived: "The template is archived.",
         built_in: "Built-in templates cannot be archived.",
@@ -3169,8 +3198,8 @@ x-hp-ingress:
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",
-    RESOURCE_LOCKED: "This site is finishing another change. Try again in a moment.",
-    RATE_LIMITED: "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
+    RESOURCE_LOCKED: "Another change is still running. Wait a minute and try again.",
+    RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
     ALREADY_EXISTS: "That name is already in use. Choose another one.",
     LAST_ADMINISTRATOR_PROTECTED: "This is the last active administrator: it cannot be disabled. Create or enable another administrator first.",
     PASSWORD_RESET_INVALID: "This link is not valid any more: it has expired or was already used. Ask for a new one.",
@@ -3186,6 +3215,12 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
+    // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
+    ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
+    // The session is gone: trying again gets the same answer (#311).
+    UNAUTHENTICATED: "Your session has ended. Sign in again to continue.",
+    QUOTA_EXCEEDED: "A limit has been reached. Remove something you no longer need, or ask your administrator.",
+    OPERATION_AMBIGUOUS: "We don't know how this ended. Reload the page to see the result before you try again.",
     generic: "Something went wrong. Try again, and contact support if it keeps happening.",
   },
   apps: {
@@ -3513,6 +3548,15 @@ x-hp-ingress:
       },
       problemGeneric: "The operation failed.",
       unconfirmed: "The outcome could not be confirmed: check the application's state before you try again.",
+      // A delete the server refused after it had begun: the refusal's cause, then what the delete leaves behind (#325).
+      deleteUnfinished:
+        "{cause}, so the delete did not finish. The application may already be stopped or unreachable. Contact the server administrator: once it is fixed, asking for the delete again finishes it.",
+      deleteUnfinishedCause: {
+        STACK_NAMESPACE_CONFLICT: "Something else on this server is using a name this application needs",
+        STACK_IMAGE_DIGEST_MISMATCH: "The software downloaded for this application is not the one that was approved",
+        STACK_PLAN_HASH_MISMATCH: "The settings of this application did not reach the server intact",
+        STACK_SAFETY_REFUSED: "This server refused the change for its own safety checks",
+      },
     },
     actions: {
       start: "Start",
@@ -3760,9 +3804,21 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "A required private value is missing: set it and try again.",
       STACK_VOLUME_IN_USE: "This application's data is still in use: try again shortly.",
       STACK_UNSUPPORTED_FEATURE: "This feature is not available on this server.",
+      secret_hourly_limit:
+        "This application's private values were changed 10 times in the last hour. You can change them again within the hour.",
       STACK_PARAMETER_INVALID: "Check the highlighted settings.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",
+      STACK_BUSY:
+        "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again. If you asked to delete it, it may already be stopped or unreachable: asking for the delete again finishes it.",
+      STACK_NAMESPACE_CONFLICT:
+        "Something else on this server is using a name this application needs, so this action was not done. Contact the server administrator.",
+      STACK_IMAGE_DIGEST_MISMATCH:
+        "The software downloaded for this application is not the one that was approved, so this action was not done. Contact the server administrator.",
+      STACK_PLAN_HASH_MISMATCH:
+        "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
+      STACK_SAFETY_REFUSED:
+        "This server refused the change for its own safety checks, so this action was not done. Contact the server administrator.",
       name_taken: "You already have an application with this name.",
       status: "Not possible right now: the application is «{status}».",
       notNow: "This action is not available at the moment. Reload the page to see the actions you can use now.",
@@ -3785,6 +3841,7 @@ x-hp-ingress:
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",
       password_required: "Choose a password to protect this address.",
       address_removing: "This address is already being removed: wait a moment, then reload the page.",
+      domain_held: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site.",
       domain_target_removed: "A web address points at a component the new version removes: remove the address first.",
       path_target_removed: "A path of a web address points at a component the new version removes: remove the path first.",
       value_too_long: "This value is too long: this application accepts at most {max} characters, fewer if it contains accented letters or symbols.",

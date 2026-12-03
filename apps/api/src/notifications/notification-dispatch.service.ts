@@ -148,7 +148,9 @@ export class NotificationDispatchService {
         await recordNotificationDelivery(db, delivery.id, { status: "sent", httpStatus: result.httpStatus }, now);
         continue;
       }
-      const nextAttemptAt = NOTIFICATION_RETRY_AFTER_MS.map((ms) => new Date(delivery.createdAt.getTime() + ms)).find((at) => at > now);
+      // A message stamped later than now (the clock ran ahead, then was set right) counts its retries from now.
+      const bornAt = Math.min(delivery.createdAt.getTime(), now.getTime());
+      const nextAttemptAt = NOTIFICATION_RETRY_AFTER_MS.map((ms) => new Date(bornAt + ms)).find((at) => at > now);
       await recordNotificationDelivery(
         db,
         delivery.id,
@@ -227,10 +229,15 @@ export class NotificationDispatchService {
           await putNotificationChannelAlert(tx, channel.id, { ...row, severity: alert.severity });
         }
       }
+      // Every alert this pass saw, whoever it is for: a customer's row that is among them but not in `open` did not end.
+      const present = new Set(seen.alerts.map(notificationAlertKey));
       for (const row of told) {
         if (open.has(row.alertKey)) continue;
         if (!hears(row.kind)) {
           // Its group was turned off: nothing is said.
+          forgotten.push(row.alertKey);
+        } else if (channel.organizationId !== null && present.has(row.alertKey)) {
+          // Still open, but no longer this customer's (its site moved to another one): it is not over, so nothing is said.
           forgotten.push(row.alertKey);
         } else if (seen.unseen.has(row.alertKey) || seen.unseen.has(row.kind)) {
           // Whoever reports it did not answer: it is not there, and it is not over.

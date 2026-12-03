@@ -13,6 +13,7 @@ import {
   outboxEvents,
   resourceGrants,
   sites,
+  sql,
   users,
   type DatabaseClient,
   type DomainRow,
@@ -355,7 +356,9 @@ describe("site.domains operation", () => {
     expect(op.errorMessage).toBe("The web address change did not finish. We'll try again shortly.");
     const s = await site(siteId);
     expect(s.status).toBe("ready");
-    expect(s.appliedRoutesHash).toBe(before.appliedRoutesHash);
+    // The transition file went out and was never settled: no hash vouches for the file, so the reconciler sends the plan again.
+    expect(before.appliedRoutesHash).not.toBeNull();
+    expect(s.appliedRoutesHash).toBeNull();
     expect(s.siteUrl).toBe(before.siteUrl);
     expect(routesOf(sim.routeHistory.at(-1)!)).toEqual([
       { hostname: "hotel.it", tls: true, httpsRedirect: false, redirectTo: null },
@@ -437,7 +440,8 @@ describe("site.domains operation", () => {
     const s = await site(siteId);
     expect(s.siteUrl).toBe("https://hotel.it");
     expect(s.appliedRoutes).toEqual(transition);
-    expect(s.appliedRoutesHash).toBe(routePlanHash(transition, "https://hotel.it"));
+    // The final file was about to go out and never settled: no hash vouches for the file, so the reconciler sends the plan again.
+    expect(s.appliedRoutesHash).toBeNull();
 
     const res = await call("PATCH", org(`/managed-sites/${siteId}/runtime`), { phpVersion: "8.5" });
     await run();
@@ -453,6 +457,7 @@ describe("site.domains operation", () => {
       { hostname: "hotel.it", tls: true, httpsRedirect: true, redirectTo: null },
       { hostname: "www.hotel.it", tls: false, httpsRedirect: false, redirectTo: "https://hotel.it" },
     ]);
+    expect((await site(siteId)).appliedRoutesHash).not.toBeNull();
   });
 
   it("a restart drops a redirect to a name that is no longer routed", async () => {
@@ -626,6 +631,134 @@ describe("site.domains operation", () => {
       expect((await dom("hotel.it")).certStatus).toBe("requested");
       await reconcile(10);
       expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certProblem: "other", certRetryAt: at(25) });
+    });
+
+    // #298: a clock that ran ahead and was set right leaves stored times in the future. They must not hold the loop back.
+    describe("times stamped one hour ahead of the clock", () => {
+      const ahead = () => at(60);
+
+      it("the next pass looks the name up", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { dnsStatus: "not_found", dnsCheckedAt: ahead(), dnsNextCheckAt: at(60 + 360), dnsAttempts: 3 });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ dnsStatus: "ok", dnsCheckedAt: at(0), dnsAttempts: 0, dnsNextCheckAt: at(360) });
+      });
+
+      it("a name checked at a normal time and due later is left alone", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { dnsStatus: "not_found", dnsCheckedAt: at(-1), dnsNextCheckAt: at(5), dnsAttempts: 3 });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ dnsStatus: "not_found", dnsCheckedAt: at(-1), dnsAttempts: 3 });
+      });
+
+      it("an order with a reported failure becomes failed", async () => {
+        await requested();
+        await setCert("hotel.it", { certRequestedAt: ahead() });
+        sim.failCertificate("hotel.it", "port_80_blocked", at(1).toISOString());
+        await reconcile(1);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certProblem: "port_80_blocked", certAttempts: 1, certRetryAt: at(16) });
+      });
+
+      it("an order with no failure is closed after 10 minutes of real time", async () => {
+        await requested();
+        await setCert("hotel.it", { certRequestedAt: ahead() });
+        await reconcile(1);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "requested", certRequestedAt: at(1) });
+        await reconcile(10);
+        expect((await dom("hotel.it")).certStatus).toBe("requested");
+        await reconcile(11);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certProblem: "other", certRetryAt: at(26) });
+      });
+
+      it("a name in none with DNS ready is not ordered at once: its order time becomes now and the 15 minutes run from it", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "none", certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "none", certRequestedAt: at(0) });
+        expect(await audits("site.certificate.requested")).toHaveLength(0);
+        await reconcile(14);
+        expect((await dom("hotel.it")).certStatus).toBe("none");
+        await reconcile(15);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "requested", certRequestedAt: at(15) });
+        expect(await audits("site.certificate.requested")).toHaveLength(1);
+      });
+
+      it("a failed name that is due is not ordered at once either, and is ordered 15 minutes later", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(-1), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0) });
+        expect(await audits("site.certificate.requested")).toHaveLength(0);
+        await reconcile(14);
+        expect((await dom("hotel.it")).certStatus).toBe("failed");
+        await reconcile(15);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "requested", certRequestedAt: at(15) });
+        expect(await audits("site.certificate.requested")).toHaveLength(1);
+      });
+
+      it("a failed name stamped ahead whose retry time is due gets its retry time 15 minutes from now", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(-1), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0), certRetryAt: at(15), certAttempts: 1 });
+      });
+
+      it("a failed name stamped ahead keeps a retry time later than 15 minutes from now", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 2, certRetryAt: at(3 * 60), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0), certRetryAt: at(3 * 60) });
+      });
+
+      it("a name in another state stamped ahead keeps its retry time", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "none", certRetryAt: at(-1), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "none", certRequestedAt: at(0), certRetryAt: at(-1) });
+      });
+
+      it("a rate-limited name stamped ahead has now stored as its order time and keeps its retry time", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "rate_limited", certRetryAt: at(24 * 60), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0), certRetryAt: at(24 * 60) });
+      });
+
+      it("check now on a failed name stamped ahead brings the retry to 15 minutes from now, no sooner", async () => {
+        const siteId = await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(3 * 60), certRequestedAt: ahead() });
+        await checkNow(siteId, "hotel.it", 1);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRetryAt: at(16), certRequestedAt: at(1) });
+        await reconcile(15);
+        expect((await dom("hotel.it")).certStatus).toBe("failed");
+        await reconcile(16);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "requested", certRequestedAt: at(16) });
+      });
+
+      it("a failure replaces a retry time stamped beyond the longest backoff", async () => {
+        await requested();
+        await setCert("hotel.it", { certRetryAt: at(3 * 24 * 60) });
+        sim.failCertificate("hotel.it", "port_80_blocked", at(0).toISOString());
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRetryAt: at(15) });
+      });
+
+      it("a failure keeps a retry time within the longest backoff, as before", async () => {
+        await requested();
+        await setCert("hotel.it", { certRetryAt: at(23 * 60) });
+        sim.failCertificate("hotel.it", "port_80_blocked", at(0).toISOString());
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRetryAt: at(23 * 60) });
+      });
     });
 
     it("check now does not shorten a rate-limit wait", async () => {
@@ -949,6 +1082,17 @@ describe("site.domains operation", () => {
       expect(second.body.data.domains[0].dns.status).toBe("ok");
     });
 
+    it("check now looks a name up when its last check is stamped later than now (#298)", async () => {
+      const siteId = await createAndRun();
+      const url = `${base(siteId)}/${(await dom("hotel.it")).id}/check`;
+      await setCert("hotel.it", { dnsStatus: "not_found", dnsCheckedAt: new Date(Date.now() + 3_600_000), dnsAttempts: 3 });
+      dnsAnswers.set("hotel.it", { a: ["10.0.0.1"], aaaa: [] });
+      const res = await call("POST", url);
+      expect(res.status).toBe(200);
+      expect(res.body.data.domains[0].dns.status).toBe("ok");
+      expect((await dom("hotel.it")).dnsCheckedAt!.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
     it("check now brings a failed certificate retry forward within the policy", async () => {
       const siteId = await createAndRun();
       const requestedAt = new Date(Date.now() - 20 * 60_000);
@@ -1133,6 +1277,293 @@ describe("site.domains operation", () => {
       const res = await call("GET", org("/capabilities"));
       expect(res.status).toBe(200);
       expect(res.body.data.acmeTlsRuntimeAvailable).toBe(false);
+    });
+
+    // #334: the row of a web address change is written in the transaction of the change, and only for what changed.
+    describe.each([
+      { who: "customer", prefix: "site.domain", url: (siteId: string) => base(siteId), as: () => token },
+      { who: "administrator", prefix: "admin.site.domain", url: (siteId: string) => admin(siteId), as: () => adminToken },
+    ])("the $who's routes audit what they changed (#334)", ({ prefix, url, as }) => {
+      const send = (method: string, siteId: string, path: string, body?: unknown) => call(method, `${url(siteId)}${path}`, body, as());
+      const rows = async (suffix: string) =>
+        (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, `${prefix}.${suffix}`))).map((a) => a.details as Json);
+      const named = async (suffix: string) => (await rows(suffix)).map((d) => (d.hostnames as string[]).join(",")).sort();
+      const present = async (hostname: string) => (await dbClient.db.select().from(domains).where(eq(domains.hostname, hostname))).length;
+      // An audit insert made to fail: the way a refused row is made without a switch in production code.
+      const refuseAudit = async (action: string | null) => {
+        await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+        if (action === null) return;
+        await dbClient.db.execute(
+          sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+            BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+        );
+        await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+      };
+      afterEach(async () => {
+        await refuseAudit(null);
+      });
+
+      it("an address the site already has writes no row, a new one writes one row that names it, and the same one again writes none", async () => {
+        const siteId = await createAndRun();
+
+        expect((await send("POST", siteId, "", { hostname: "hotel.it" })).status).toBe(201);
+        expect(await rows("add")).toEqual([]);
+
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+        expect(await rows("add")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+        expect(await rows("add")).toHaveLength(1);
+      });
+
+      it("an add of a new name and a name the site has lists only the new one", async () => {
+        const siteId = await createAndRun();
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true })).status).toBe(201);
+
+        expect(await named("add")).toEqual(["bellavista.it", "www.bellavista.it"]);
+      });
+
+      it("making the main address the main one writes no row, a change writes one, and the same change again writes none", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+
+        expect((await send("POST", siteId, `/${(await dom("hotel.it")).id}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toEqual([]);
+
+        const other = (await dom("bellavista.it")).id;
+        expect((await send("POST", siteId, `/${other}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("POST", siteId, `/${other}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toHaveLength(1);
+      });
+
+      it("a remove writes one row that names the address, and a repeat is a 404 that writes none", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        const id = (await dom("bellavista.it")).id;
+
+        expect((await send("DELETE", siteId, `/${id}`)).status).toBe(200);
+        expect(await rows("remove")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("DELETE", siteId, `/${id}`)).status).toBe(404);
+        expect(await rows("remove")).toHaveLength(1);
+      });
+
+      it("an add whose row cannot be written adds nothing, and the same request then works", async () => {
+        const siteId = await createAndRun();
+        await refuseAudit(`${prefix}.add`);
+
+        const refused = await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true });
+
+        expect(refused.status).toBe(500);
+        expect([await present("bellavista.it"), await present("www.bellavista.it")]).toEqual([0, 0]);
+        expect(await rows("add")).toEqual([]);
+
+        await refuseAudit(null);
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true })).status).toBe(201);
+        expect(await named("add")).toEqual(["bellavista.it,www.bellavista.it"]);
+      });
+
+      it("a main address change whose row cannot be written changes nothing", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        await refuseAudit(`${prefix}.primary`);
+
+        const refused = await send("POST", siteId, `/${(await dom("bellavista.it")).id}/primary`);
+
+        expect(refused.status).toBe(500);
+        expect([(await dom("hotel.it")).isPrimary, (await dom("bellavista.it")).isPrimary]).toEqual([true, false]);
+        expect(await rows("primary")).toEqual([]);
+      });
+
+      it("a remove whose row cannot be written leaves the address in place", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        await refuseAudit(`${prefix}.remove`);
+
+        const refused = await send("DELETE", siteId, `/${(await dom("bellavista.it")).id}`);
+
+        expect(refused.status).toBe(500);
+        expect(await present("bellavista.it")).toBe(1);
+        expect(await rows("remove")).toEqual([]);
+      });
+    });
+
+    // A removed address leaves the page at once, but the published route file still serves its name: nobody else may
+    // take the name until a file without it is published.
+    describe("a removed address holds its name until a route file without it is published", () => {
+      const BELLA = "bellavista.it";
+      const published = async (siteId: string) => ((await site(siteId)).appliedRoutes ?? []).map((r) => r.hostname).sort();
+      const names = (res: { body: Json }) => (res.body.data.domains as Json[]).map((d) => d.hostname);
+      const removeBella = async (siteId: string) => call("DELETE", `${base(siteId)}/${(await dom(BELLA)).id}`);
+      const addBella = (siteId: string) => call("POST", base(siteId), { hostname: BELLA });
+      const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+      /** The refusal of a name still being withdrawn: its own reason, and words that name no site and no customer. */
+      const expectHeld = (res: { status: number; body: Json }, field: string) => {
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe("DOMAIN_CONFLICT");
+        expect(res.body.error.details).toEqual([{ field, message: res.body.error.message, reason: "domain_held" }]);
+        expect(res.body.error.message).toMatch(/still being withdrawn/);
+        expect(res.body.error.message).not.toMatch(/another site|already used|bellavista|hotel|albergo|Other/);
+      };
+
+      /** A site whose published route file names hotel.it and bellavista.it, and another site with its own file. */
+      async function setup(): Promise<{ siteId: string; other: string }> {
+        const siteId = await createAndRun();
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        const other = await createAndRun({ ...SITE, name: "Other", domain: "albergo.it" });
+        return { siteId, other };
+      }
+
+      it("is taken for another site and for a new site until the refresh settles, then free", async () => {
+        const { siteId, other } = await setup();
+        const removed = await removeBella(siteId);
+        expect(removed.status).toBe(200);
+        expect(names(removed)).toEqual(["hotel.it"]);
+        expect(names(await call("GET", base(siteId)))).toEqual(["hotel.it"]);
+
+        expectHeld(await addBella(other), "hostname");
+        for (const create of [
+          () => call("POST", org("/managed-sites"), { ...SITE, name: "Third", domain: BELLA }),
+          () => call("POST", "/v1/admin/sites", { ...SITE, name: "Third", domain: BELLA, ownerOrganizationId: null }, adminToken),
+        ]) {
+          expectHeld(await create(), "domain");
+        }
+        expect(await dbClient.db.select().from(domains).where(eq(domains.hostname, BELLA))).toEqual([]);
+
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("is taken for the same site that removed it, as it is for an application", async () => {
+        const { siteId } = await setup();
+        expect((await removeBella(siteId)).status).toBe(200);
+        expectHeld(await addBella(siteId), "hostname");
+        await run();
+        expect((await addBella(siteId)).status).toBe(201);
+      });
+
+      it("stays held when the refresh fails, and the next successful one frees it", async () => {
+        const { siteId, other } = await setup();
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = () => Promise.reject(new Error("proxy unavailable"));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await run();
+        const ops = await dbClient.db
+          .select()
+          .from(operations)
+          .where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")));
+        expect(ops.map((o) => o.status)).toContain("failed");
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await addBella(other)).status).toBe(409);
+
+        sim.applySiteRoutes = original;
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("is held, never freed at once, when the site is deploying", async () => {
+        const { siteId, other } = await setup();
+        await dbClient.db.update(sites).set({ status: "deploying" }).where(eq(sites.id, siteId));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await app.domainReconciler.reconcileOnce(inMinutes(60));
+        await run();
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await addBella(other)).status).toBe(409);
+
+        await dbClient.db.update(sites).set({ status: "ready" }).where(eq(sites.id, siteId));
+        await app.domainReconciler.reconcileOnce(inMinutes(120));
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      // A publish that wrote the file but whose answer was lost leaves the file naming the address, and the operation failed.
+      it("is held when the publish that added it lost its answer, and freed by a later publish without it", async () => {
+        const siteId = await createAndRun();
+        const other = await createAndRun({ ...SITE, name: "Other", domain: "albergo.it" });
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = async (req) => {
+          await original(req);
+          throw new Error("answer lost");
+        };
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        const ops = await dbClient.db
+          .select()
+          .from(operations)
+          .where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")));
+        expect(ops.map((o) => o.status)).toContain("failed");
+        expect(sim.appliedRoutes.get(siteId)!.hosts.map((h) => h.hostname)).toContain(BELLA);
+
+        expect((await removeBella(siteId)).status).toBe(200);
+        // The file serves the name, whichever way the reconciler goes on: another site cannot take it.
+        expect((await addBella(other)).status).toBe(409);
+        await run();
+        expect((await addBella(other)).status).toBe(409);
+
+        // No hash vouches for the file: the reconciler sends the plan again, but not before the failed-run backoff
+        // ends, and then once (not on every pass).
+        const runs = async () =>
+          (await dbClient.db.select().from(operations).where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")))).length;
+        const before = await runs();
+        await app.domainReconciler.reconcileOnce(inMinutes(1));
+        expect(await runs()).toBe(before);
+
+        sim.applySiteRoutes = original;
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        expect(await runs()).toBe(before + 1);
+        await run();
+        expect(sim.appliedRoutes.get(siteId)!.hosts.map((h) => h.hostname)).toEqual(["hotel.it"]);
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("a publish about to be sent first records the names it may serve, and no hash for the file", async () => {
+        const siteId = await createAndRun();
+        const hashBefore = (await site(siteId)).appliedRoutesHash;
+        expect(hashBefore).not.toBeNull();
+        const seen: { names: string[]; hash: string | null }[] = [];
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = async (req) => {
+          const row = await site(siteId);
+          seen.push({ names: (row.appliedRoutes ?? []).map((r) => r.hostname).sort(), hash: row.appliedRoutesHash });
+          return original(req);
+        };
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        // Every send found the new name already recorded and the old hash gone; the settle wrote both back.
+        expect(seen.length).toBeGreaterThan(0);
+        for (const s of seen) expect(s).toEqual({ names: [BELLA, "hotel.it"], hash: null });
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await site(siteId)).appliedRoutesHash).not.toBeNull();
+      });
+
+      it("is free at once when the site has no route file published", async () => {
+        const { siteId, other } = await setup();
+        await dbClient.db.update(sites).set({ appliedRoutes: null, appliedRoutesHash: null }).where(eq(sites.id, siteId));
+        expect((await removeBella(siteId)).status).toBe(200);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("ends with the site, which takes its route file with it", async () => {
+        const { siteId, other } = await setup();
+        sim.applySiteRoutes = () => Promise.reject(new Error("proxy unavailable"));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await run();
+        expect((await addBella(other)).status).toBe(409);
+        const del = await call("DELETE", org(`/managed-sites/${siteId}`), { confirmName: SITE.name });
+        expect(del.status).toBe(202);
+        await run();
+        expect(await dbClient.db.select().from(sites).where(eq(sites.id, siteId))).toEqual([]);
+        expect((await addBella(other)).status).toBe(201);
+      });
     });
   });
 });

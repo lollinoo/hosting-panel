@@ -310,12 +310,28 @@ describe("4. the page", () => {
     expect(h).not.toContain(t.notInForce.banner);
   });
 
-  it("current shows one quiet line, no warning, every control enabled", async () => {
-    const h = await page(dto());
-    expect(text(h)).toContain(t.base.current);
-    for (const s of [t.base.absent, t.base.outdated, t.base.unreadable, t.notInForce.banner]) expect(text(h)).not.toContain(s);
-    expect(buttonsNamed(h, t.base.apply)).toHaveLength(0);
+  // Issue #287: "current" only means the panel's table is there (ADR 0028 limit 27), so the update message's "Apply base rules" must be on the page.
+  it.each(LANGS)("%s: current shows its sentence as plain text, no warning, the same Apply base rules, every control enabled", async (l, m) => {
+    const u = m.admin.firewall;
+    confirmProps.length = 0;
+    const h = await page(dto(), m);
+    expect(text(h)).toContain(u.base.current);
+    for (const s of [u.base.absent, u.base.outdated, u.base.unreadable, u.notInForce.banner]) expect(text(h)).not.toContain(s);
+    expect(h).not.toContain('role="alert"');
+    expect(buttonsNamed(h, u.base.apply)).toHaveLength(1);
+    expect(buttonsNamed(h, u.base.apply)[0]).not.toMatch(/disabled=""/);
+    expect(confirmProps.filter((p) => p.label === u.base.apply).map((p) => [p.errors, p.url, p.body, p.dialog])).toEqual([
+      ["firewall-base", "/api/bff/hosts/host_a1/security", { policyRef: "apply_dedicated_nftables_22_80_443" }, { title: u.base.applyTitle, body: u.base.applyBody, confirm: u.base.applyConfirm }],
+    ]);
     for (const sw of switches(h)) expect(sw).not.toMatch(/disabled=""/);
+    expect(u.base.current).toMatch(l === "en" ? /Apply them again after an update[\s\S]*by hand/ : /Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
+  });
+
+  it("current without a host row: the unregistered sentence, never the ask to apply again, and no apply button", async () => {
+    const h = await page(dto({ hostId: null }));
+    expect(text(h)).toContain(t.base.unregistered);
+    expect(text(h)).not.toContain(t.base.current);
+    expect(buttonsNamed(h, t.base.apply)).toHaveLength(0);
   });
 
   it("the sections come in the report's order and the always-open rules say their ports", async () => {
