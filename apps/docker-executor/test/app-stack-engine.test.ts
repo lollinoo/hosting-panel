@@ -21,7 +21,7 @@ import type { AppStackRouteEntry } from "../src/traefik-config.js";
 import { createAppStackFakeEngine, type FakeHostConfig } from "./support/app-stack-fake-engine.js";
 import { noRoutes, routesOf } from "./support/host-routes.js";
 import { POOL_OVERLAP_MESSAGE } from "./support/ipam.js";
-import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
+import { TEST_ALLOWLIST, V2_CREATE_SECRETS, appStackTestPlan, appStackTestPlanV2, rehash, v2SecretEntry } from "./support/app-stack-plans.js";
 
 const ID = "stk_0123456789abcdef";
 const ORG = "org_acme";
@@ -1025,6 +1025,124 @@ describe("start and restart (5.11)", () => {
       h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: SECRETS }),
     ).resolves.toEqual({ componentKey: "worker", outcome: "already_running" });
     expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  describe("a start on a component Docker reads as running (#349)", () => {
+    /** Docker keeps Running true while a container is restarting under its restart policy. */
+    const loops = (h: Harness, name: string) => {
+      const container = h.fake.containers.get(name);
+      if (container) container.State = { ...container.State, Status: "restarting", Running: true, Restarting: true };
+    };
+    const fresh = [{ ...SECRETS[0]!, content: "rewritten-secret-77" }];
+
+    it("writes the secret files and restarts a component that loops", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await rm(secretDir(h, "worker"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(await readFile(path.join(secretDir(h, "worker"), "shared_key"), "utf8")).toBe("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+      expect(h.fake.containers.get(WORKER)?.State).toMatchObject({ Running: true, Restarting: false });
+      expect(JSON.stringify(h.fake.log)).not.toContain("rewritten-secret-77");
+    });
+
+    it("restarts a component that loops even when its files are all there", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: SECRETS })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("writes the secret files and restarts a running component whose files are gone", async () => {
+      const h = await setup();
+      await deployed(h);
+      await rm(secretDir(h, "worker"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(await readFile(path.join(secretDir(h, "worker"), "shared_key"), "utf8")).toBe("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("treats a file that is not a regular file as missing", async () => {
+      const h = await setup();
+      await deployed(h);
+      await rm(path.join(secretDir(h, "worker"), "shared_key"));
+      await mkdir(path.join(secretDir(h, "worker"), "shared_key"));
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toMatchObject({
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("leaves alone a running component with every file present, and one without secret files", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WEB);
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: SECRETS })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "already_running",
+      });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "web", secretFileContents: [] })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "already_running",
+      });
+      expect(mutations(h.fake.log)).toEqual([]);
+    });
+
+    it("repairs only on secret files: environment secrets live in the container and outlive the folder", async () => {
+      const v2 = appStackTestPlanV2();
+      const DB = `hp_app_${ID}_db`;
+      const dbSecrets = [v2SecretEntry("db_password"), v2SecretEntry("db_root_password")];
+      const webSecrets = [v2SecretEntry("app_key"), v2SecretEntry("db_password")];
+      const h = await setup();
+      for (const c of v2.components) h.fake.images.set(c.image, { repoDigests: [c.image] });
+      await h.engine.prepareAppStack({ plan: v2 });
+      await h.engine.createAppStackComponents({ plan: v2, secretContents: [...V2_CREATE_SECRETS] });
+      await h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets });
+      await h.engine.startAppStackComponent({ plan: v2, componentKey: "web", secretFileContents: webSecrets });
+      h.fake.log.length = 0;
+      // db has environment secrets only: with an empty folder, or looping, there is nothing a restart would write back.
+      await rm(secretDir(h, "db"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets })).resolves.toEqual({
+        componentKey: "db",
+        outcome: "already_running",
+      });
+      loops(h, DB);
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets })).resolves.toEqual({
+        componentKey: "db",
+        outcome: "already_running",
+      });
+      expect(mutations(h.fake.log)).toEqual([]);
+      // web has a secret file as well: with its folder gone, it is repaired.
+      await rm(secretDir(h, "web"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "web", secretFileContents: webSecrets })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WEB)}/restart?t=10`]);
+    });
+
+    it("names no secret, path or id in the error when the files cannot be written", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await rm(h.root, { recursive: true, force: true });
+      await writeFile(h.root, "x");
+      const error = await h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh }).catch((err: unknown) => err);
+      expect(error).toMatchObject({ message: "Could not prepare the secret files of component worker" });
+      expect(JSON.stringify(error)).not.toContain("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([]);
+    });
   });
 
   it("restart rewrites the secret files before /restart and also starts a stopped component", async () => {

@@ -1671,6 +1671,38 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stackOf(stackId)).status).toBe("failed");
     });
 
+    it("a start of a failed application whose component loops after a reboot ends running (#349)", async () => {
+      const web = component("web", { dependsOn: ["cache"], secretFiles: [{ envName: "APP_SECRET_FILE", parameterKey: "app_secret", version: 1 }] });
+      const { stackId, write } = await create([CACHE, web]);
+      await setAppStackSecretTransactional(db(), { organizationId: ORG, stackId, parameterKey: "app_secret", value: "first", masterKey: config.secretsMasterKey });
+      expect(await run(write)).toBeUndefined();
+      // Docker restarted the container before the executor ran and it loops for lack of its secret files.
+      fake.stack(stackId).components.get("web")!.state = "restarting";
+      await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+      fake.calls.length = 0;
+
+      const start = await enqueue(stackId, "stack.start");
+      expect(await run(start)).toBeUndefined();
+
+      expect(trace().filter((c) => /^(start|restart)AppStackComponent/.test(c))).toEqual(["startAppStackComponent:cache", "startAppStackComponent:web"]);
+      expect(fake.stack(stackId).components.get("web")!.state).toBe("running");
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      expect(await deploymentOf(start)).toMatchObject({ status: "succeeded", problem: null });
+    });
+
+    it("a start leaves a looping component without secret files as it is (#349)", async () => {
+      const { stackId, rev } = await running([CACHE, WEB], false);
+      fake.stack(stackId).components.get("web")!.state = "restarting";
+
+      // Its files are not what is missing: the executor answers as for a running component and does not restart it.
+      await expect(fake.startAppStackComponent({ plan: ApprovedStackPlanSchema.parse(rev.plan), componentKey: "web", secretFileContents: [] })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "already_running",
+      });
+      expect(fake.stack(stackId).components.get("web")!.state).toBe("restarting");
+    });
+
     it("a restart or a start refused at validate touches nothing and shows what runs; the operation fails with its reason", async () => {
       const web = component("web", { secretFiles: [{ envName: "APP_SECRET_FILE", parameterKey: "app_secret", version: 1 }] });
       const { stackId, write } = await create([CACHE, web]);

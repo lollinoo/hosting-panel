@@ -81,6 +81,7 @@ import {
   maskAppStackLogLines,
   purgeAppStackComponentSecrets,
   purgeAppStackSecrets,
+  readAppStackComponentSecretFiles,
   writeAppStackComponentSecrets,
 } from "./secrets.js";
 
@@ -1029,7 +1030,18 @@ export class AppStackEngine implements StackExecutorPort {
       if (target.Config?.Labels?.[APP_STACK_LABELS.componentHash] !== computeAppStackComponentHash(plan, key)) {
         refuse("STACK_COMPONENT_NOT_READY", `Component ${key} was created from another plan`);
       }
-      if (action === "start" && target.State?.Running === true) return { componentKey: key, outcome: "already_running" };
+      // Docker keeps Running true while a container loops under its restart policy, and a start on one does nothing.
+      // One that loops, or whose secret files went with the tmpfs at a reboot, is repaired as a restart is. Only the
+      // files go with the tmpfs: an environment secret is in the container's own environment, so it does not count.
+      let call = action;
+      if (action === "start" && target.State?.Running === true) {
+        const files = [...new Set(component.secretFiles.map((file) => file.parameterKey))];
+        const broken =
+          files.length > 0 &&
+          (target.State.Restarting === true || (await readAppStackComponentSecretFiles(this.deps.secretsRootDir, plan.stackId, key, files)) === null);
+        if (!broken) return { componentKey: key, outcome: "already_running" };
+        call = "restart";
+      }
       try {
         // Environment secrets are written beside the file ones (never mounted) so that the log reader masks them too.
         if (Object.keys(contents).length > 0) await writeAppStackComponentSecrets(this.deps.secretsRootDir, plan.stackId, key, contents);
@@ -1039,7 +1051,7 @@ export class AppStackEngine implements StackExecutorPort {
       }
       const res = await this.deps.request(
         "POST",
-        action === "start" ? `/containers/${enc(target.Id)}/start` : `/containers/${enc(target.Id)}/restart?t=10`,
+        call === "start" ? `/containers/${enc(target.Id)}/start` : `/containers/${enc(target.Id)}/restart?t=10`,
       );
       if (res.statusCode === 404) {
         // The engine answers 404 both for the container and for a network its stored attachment names: read it again.
@@ -1049,10 +1061,10 @@ export class AppStackEngine implements StackExecutorPort {
         );
         refuse("STACK_COMPONENT_NOT_READY", again === null ? `Component ${key} is not created` : `Component ${key} is attached to a network that is missing`);
       }
-      if (res.statusCode === 204 || (action === "start" && res.statusCode === 304)) {
-        return { componentKey: key, outcome: action === "start" ? "started" : "restarted" };
+      if (res.statusCode === 204 || (call === "start" && res.statusCode === 304)) {
+        return { componentKey: key, outcome: call === "start" ? "started" : "restarted" };
       }
-      throw engineError(`${action} an application container`, res.statusCode);
+      throw engineError(`${call} an application container`, res.statusCode);
     });
   }
 
