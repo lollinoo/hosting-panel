@@ -1191,8 +1191,10 @@ or recreates anything because of it.
    1. Open the application from the alert (Open the application) and look at the component the alert names. The usual
       causes are logs, caches or uploads written inside the container instead of a volume, and a program that keeps its
       own data outside the folders the template gives it a volume for.
-   2. If it keeps growing and the disk is at risk (the `disk_high` alert), stop the application: Stop on its page (the
-      `stack.stop` operation). Volumes keep their data; the web addresses stop answering until it is started again.
+   2. If it keeps growing and the disk is at risk (the `disk_high` alert), ask the customer to stop the application:
+      Stop on its page (the `stack.stop` operation). A server administrator has no Stop on a customer's application,
+      and support access has no application action. Volumes keep their data; the web addresses stop answering until it
+      is started again.
    3. Ask the customer what the application writes there. The panel cannot tell.
 4. **What stopping does not do.** A stopped application keeps its container, and with it the layer, so no space comes
    back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer

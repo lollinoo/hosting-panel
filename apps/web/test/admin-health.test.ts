@@ -163,6 +163,11 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(alertText(en, A.app_writable_layer_large)).toContain("9");
     expect(alertText(en, A.app_writable_layer_large)).toMatch(/does not stop it/);
     expect(alertText(itMsgs, A.app_writable_layer_large)).toMatch(/non la ferma da solo/);
+    // The administrator has no Stop on a customer's application: the next step is to ask the customer, never "stop it".
+    expect(alertText(en, A.app_writable_layer_large)).toMatch(/ask the customer to stop it/);
+    expect(alertText(en, A.app_writable_layer_large)).not.toMatch(/stop it from/);
+    expect(alertText(itMsgs, A.app_writable_layer_large)).toMatch(/chiedi al cliente di arrestarla/);
+    expect(alertText(itMsgs, A.app_writable_layer_large)).not.toMatch(/arrestala dalla/);
     expect(itMsgs.admin.health.openApplication).not.toBe(en.admin.health.openApplication);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
     // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
