@@ -68,7 +68,7 @@ const auth = (name: string): string[] => [
   '        realm: "Restricted"',
   "        removeHeader: true",
 ];
-/** The platform's request limit of a protected address (ADR-0037 R9): the same numbers for every customer. */
+/** The platform's request limit of a protected address (ADR-0037 R13): the same numbers for every customer. */
 const limit = (name: string): string[] => [`    ${name}:`, "      rateLimit:", "        average: 100", "        period: 1m", "        burst: 200"];
 const COMPRESS = ["    app_st1_compress:", "      compress: {}"];
 const file = (routeLines: string[], routers: string[], middlewares: string[], services: string[]): string =>

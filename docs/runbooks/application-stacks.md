@@ -645,7 +645,8 @@ names only the key of a task, and the command is read from the template version 
    ```
    It deploys no stack. It writes a route file with the production writer, starts a throw-away proxy from
    `traefik:v3.7` on `127.0.0.1:16880` and `127.0.0.1:16843` and two small web containers, and asks the proxy what a
-   visitor would get (redirect, password, compression, path rules): once as a server without Let's Encrypt, once
+   visitor would get (redirect, password, compression, path rules, and the request limit of a protected address, which
+   it spends with a few hundred requests to the throw-away proxy): once as a server without Let's Encrypt, once
    with it. Unlike the scripts above it uses the `docker` command line behind a name check, not a gate socket. It
    creates only objects named `hp_swarmtest_rt_<hex>…` or `hp_app_stk_swarmtest_<hex>_…`, puts no label on them (a
    live panel never adopts them) and removes them at the end, also on Ctrl-C. It needs `traefik:v3.7` and the web
@@ -762,6 +763,27 @@ administrator's console has no such action, and nobody writes proxy configuratio
    (`pathTargets` of the application's detail) and marks a target the application no longer offers as «Non più
    disponibile».
 7. **Downgrade:** procedure 4, step 7. **The real-Docker check:** procedure 9, step 6.
+8. **Guessing a password is slowed (`ADR-0037` R13).** Every request to a protected address counts against a limit
+   of 100 a minute for each visitor address, with a burst of 200; past it the visitor gets `429 Too Many Requests`
+   until the count falls back. The browser shows its plain error page, not the password
+   prompt, and a correct password is refused too while the limit is over. The count includes every request, wrong
+   password or right: the proxy cannot count only the wrong ones, and a page with many files stays under the burst.
+   The numbers are fixed by the platform; nobody, customer or administrator, sets them, and an address without a
+   password has no limit and an unchanged route file. What to tell a customer who reports a `429`:
+   - wait a minute and try again; a visitor on a shared network (an office, a mobile network, a CDN in front of the
+     address) shares the count with everyone behind the same address;
+   - a script that fetches the address with the password should slow down, or keep one connection and reuse it;
+   - there is no log line, metric or counter for it: the proxy's access log is off. Reproduce it from outside with
+     more than 200 requests in under a minute to the address (any user name and password) and read the status.
+
+   The route files of addresses published before this release get the limit when the executor starts
+   (`sudo systemctl restart hp-docker-executor` does it again): it rewrites each `app_<stackId>.yml` whose content
+   would change and leaves the others alone, so the proxy reloads once for each protected stack, and no application is
+   redeployed. A failure is logged as `app_routes_rerender_failed` and does not stop the start; the file is then
+   rewritten by the next change of the stack's addresses. The limits of the check, which are the limits of the
+   feature: a proxy reload resets every count; the two entry points of an address (HTTP and HTTPS) count separately;
+   someone who tries one password every few seconds, or one from each of many addresses, is slowed but not stopped.
+   The strength of the password is a separate matter (issue #347).
 
 ## 11. Backup and restore of an application
 

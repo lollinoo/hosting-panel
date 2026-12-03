@@ -2758,7 +2758,7 @@ describe("backups shared base and IPC", () => {
     const booted = await bootstrapDockerExecutorDaemon(baseEnv);
     cleanupTasks.push(() => booted.stop());
 
-    // The address files take the rules added since they were written (ADR-0037 R9) before any request is served.
+    // The address files take the rules added since they were written (ADR-0037 R13) before any request is served.
     expect(order).toEqual(["cleanupOrphanJobs", "settleRestores", "emptyArchives", "rerenderAppStackRoutes", "server.start"]);
     expect(orphanExistsAtStart).toBe(false);
     expect(prepareVolExistsAtStart).toBe(false);

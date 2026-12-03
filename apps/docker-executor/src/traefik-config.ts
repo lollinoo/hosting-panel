@@ -547,7 +547,7 @@ const APP_STACK_FILE_PATTERN = /^app_([a-z][a-z0-9_]{0,63})\.yml$/;
 /** What a browser may show when it asks for the password of a protected address: never the name of the proxy. */
 const APP_PROTECTION_REALM = "Restricted";
 /**
- * The request limit of a protected address (ADR-0037 R9), one source address at a time: 100 requests a minute, with a
+ * The request limit of a protected address (ADR-0037 R13), one source address at a time: 100 requests a minute, with a
  * burst of 200 for a page of many files. The proxy cannot count only the wrong passwords, so every request counts; a
  * visitor over the limit gets 429 until the minute is out. Fixed by the platform: the customer chooses no number.
  */
@@ -1127,7 +1127,7 @@ export class TraefikIngressFileManager {
 
   /**
    * At the executor's start: the address files written by an earlier release get a rule the builder has since added
-   * (the request limit of a protected address, ADR-0037 R9). Without it they would wait for the customer's next change.
+   * (the request limit of a protected address, ADR-0037 R13). Without it they would wait for the customer's next change.
    */
   public rerenderAppStackRoutes(): Promise<void> {
     return this.inSiteFileLine(async () => {
