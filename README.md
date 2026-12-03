@@ -505,16 +505,17 @@ Un riavvio del pannello parte circa 2 secondi dopo la richiesta e dura al massim
 
 Dettagli e limiti: [ADR 0027](docs/architecture/adr/0027-restart-and-terminal.md).
 
-#### Log e terminale di un'applicazione
+#### Log, terminale e ricreazione di un componente
 
-Dove le applicazioni multi-servizio sono attive (il flag `applicationStacksAvailable` vale `true` sul backend `linux-systemd`), **Apri** sulla riga di un'applicazione in **Amministrazione › Applicazioni** porta alla sua pagina: cliente, modello, stato, indirizzo e componenti. Da lì l'amministratore del server ha gli stessi due strumenti che ha per i siti, senza una visita di assistenza.
+Dove le applicazioni multi-servizio sono attive (il flag `applicationStacksAvailable` vale `true` sul backend `linux-systemd`), **Apri** sulla riga di un'applicazione in **Amministrazione › Applicazioni** porta alla sua pagina: cliente, modello, stato, indirizzo e componenti. Da lì l'amministratore del server ha gli stessi due strumenti che ha per i siti, senza una visita di assistenza, e può ricreare un componente.
 
 - **Registri**: le ultime righe (da 1 a 500) stampate da un componente, quelle che vede il cliente, con i valori riservati dell'applicazione nascosti. Ogni lettura è nel **Registro attività** (`admin.app_stack.logs.read`).
 - **Terminale**: una shell di solo testo dentro il container del componente, **come l'utente con cui gira il componente** e con ciò che il componente può raggiungere, niente di più: nessun privilegio aggiunto, file system di base in sola lettura, solo i suoi volumi e le sue reti. Il pannello non apre mai una shell sul server. Le regole sono quelle del terminale di un sito: un codice nuovo a ogni apertura, una sessione per componente e quattro sul server (siti e applicazioni insieme), fine dopo 30 minuti o 60 secondi senza letture, niente di digitato o stampato registrato.
 - Dal terminale si leggono i valori riservati dell'applicazione (i file e, nel formato esteso, le variabili d'ambiente) e si possono cambiare i suoi dati: il Registro attività dice che una sessione c'è stata, non che cosa ha fatto.
-- Il cliente non ha un terminale, e nessuna sua pagina cambia.
+- **Ricrea** (issue #352): sostituisce il container di **un** componente con uno nuovo, fatto dallo stesso software, e libera i file che il componente ha scritto fuori dai suoi volumi (lo strato scrivibile dell'avviso sulla pagina Stato). Solo un componente che può scrivere nei propri file ha il pulsante; l'applicazione deve essere in esecuzione (se è ferma si chiede al cliente di avviarla); i componenti che dipendono da quello si riavviano; gli altri componenti e i volumi non si toccano; il software non viene scaricato di nuovo. Si scrive la chiave del componente per confermare; il cliente vede l'applicazione «in aggiornamento» e non riceve nessuna notifica. Ogni richiesta è nel **Registro attività** (`admin.app_stack.component.recreate`).
+- Il cliente non ha un terminale né il pulsante **Ricrea**, e nessuna sua pagina cambia.
 
-Dettagli e limiti: [ADR 0041](docs/architecture/adr/0041-application-terminal-and-logs.md). Procedure per l'operatore: [runbook](docs/runbooks/application-stacks.md), procedure 13 e 14.
+Dettagli e limiti: [ADR 0041](docs/architecture/adr/0041-application-terminal-and-logs.md). Procedure per l'operatore: [runbook](docs/runbooks/application-stacks.md), procedure 13, 13a e 14.
 
 #### Firewall
 

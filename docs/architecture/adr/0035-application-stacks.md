@@ -333,8 +333,8 @@ un'applicazione. Le decisioni L22–L28 sono state prese con lui; L31 è una sce
 - **L27 Amministratore.** La voce «Siti» diventa «Applicazioni» (`/admin/sites`): le applicazioni WordPress come prima e, con il
   flag acceso, gli stack di tutti i clienti in sola lettura, letti dalla route nuova `GET /v1/admin/app-stacks`
   (amministratore del server, al più 200, nessun segreto né valore di parametro). Dall'`ADR-0041` la riga di uno stack porta
-  alla sua pagina, dove l'amministratore legge i log di un componente e vi apre un terminale; non può ancora avviarlo,
-  fermarlo o cambiarlo. «Modelli» è un solo elenco dei due tipi con un
+  alla sua pagina, dove l'amministratore legge i log di un componente e vi apre un terminale e, dalla issue #352, può
+  ricreare un componente `standard` (`ADR-0041` T13); non può avviarla, fermarla né cambiarla in altro modo. «Modelli» è un solo elenco dei due tipi con un
   solo «Nuovo modello»; `/admin/templates/apps` porta a `/admin/templates`.
 - **L28 Modificare un modello multi-servizio.** Nome, descrizione, categoria e (non per un modello incorporato) slug si cambiano dalla pagina del modello (un modello archiviato cambia solo lo slug) (la `PATCH`
   esistente); valgono quelli della riga, non quelli dell'intestazione `x-hp-stack` di una versione nuova. «Modifica contenuto»
@@ -412,7 +412,7 @@ La tabella unisce le divergenze dei sette documenti di architettura dello sciame
 | DV10 | §6.4 parametri interpolabili nei controlli di salute | nessuna interpolazione nei controlli di salute | non serve; superficie SSRF più piccola |
 | DV11 | §6.4 segnaposto come elementi singoli dell'argv | in più, un elemento fatto di un solo segnaposto non può risultare vuoto né cominciare con `-` | iniezione di opzioni attraverso i valori del cliente |
 | DV12 | §6.4 l'amministratore deve prescrivere `enum` o una regex restrittiva | nessuna regex sui parametri `string` in v1; l'amministratore usa `enum` | nessuna regex scritta da un utente (ReDoS); superficie più piccola |
-| DV13, DX4, L9 | §16 elenco dei motivi | più `STACK_PARAMETER_INVALID` per i valori del cliente; più i motivi del solo esecutore `STACK_PLAN_INVALID`, `STACK_PLAN_HASH_MISMATCH`, `STACK_IMAGE_PULL_FAILED`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_IMAGE_MISSING`, `STACK_NAMESPACE_CONFLICT`, `STACK_COMPONENT_NOT_READY`, `STACK_BUSY` | A3 e A7 vogliono un motivo stabile diverso da «modello non valido»; rifiuti precisi dell'esecutore senza codici d'errore nuovi |
+| DV13, DX4, L9 | §16 elenco dei motivi | più `STACK_PARAMETER_INVALID` per i valori del cliente; più i motivi del solo esecutore `STACK_PLAN_INVALID`, `STACK_PLAN_HASH_MISMATCH`, `STACK_IMAGE_PULL_FAILED`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_IMAGE_MISSING`, `STACK_NAMESPACE_CONFLICT`, `STACK_COMPONENT_NOT_READY`, `STACK_BUSY` (dalla issue #352 `STACK_IMAGE_MISSING` è anche un motivo che il cliente legge, con il codice `HOST_POLICY_DENIED`: `ADR-0041` T13) | A3 e A7 vogliono un motivo stabile diverso da «modello non valido»; rifiuti precisi dell'esecutore senza codici d'errore nuovi |
 | DV14 | §6.4 flag `customer` di un segreto | un segreto deve essere `customer: true`; al più 8 parametri segreti per modello | nessun altro può impostarlo; limite del corpo IPC |
 | DV15 | §6.3 ingresso = «componente + porta esposta» | il bersaglio deve dichiarare un controllo di salute; `protocol` deve essere `http` | le route si pubblicano solo quando il bersaglio è sano (L18) |
 | DV16 | §6.3 `depends_on` con attesa condizionata a start o health | solo la forma breve; regola fissa: si aspetta «sano» se la dipendenza ha un controllo di salute, altrimenti «acceso» | nessun `condition` da validare |

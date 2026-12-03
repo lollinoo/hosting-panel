@@ -31,9 +31,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 - **Who acts on a stack:** a customer owner or a hosting administrator of the organisation (permissions `app.read`,
   `app.create`, `app.update`, `app.control`, `app.delete`). The server administrator's console has the template catalog
   (**Modelli**, kind «Applicazione multi-servizio») and the list of every stack in **Applicazioni**. A row opens the
-  stack's page, where the administrator reads a component's logs and opens a terminal in it (procedures 13 and 14,
-  `ADR-0041`). The administrator cannot start, stop, change or delete a customer's stack from that page; collaborators
-  and support access have no stack permission.
+  stack's page, where the administrator reads a component's logs, opens a terminal in it and recreates it (procedures
+  13, 14 and 13a, `ADR-0041`). The administrator cannot start, stop, change or delete a customer's stack from that page,
+  and recreating one component is the only change it makes to it; collaborators and support access have no stack
+  permission.
 - **Never run `docker rm`, `docker volume rm`, `docker network rm` or any `prune` on a stack's objects by hand**, except
   where a step below says so. The panel owns them; removing one by hand leaves the panel's view wrong.
 - **Stack data is in no backup unless someone creates one or turns on the nightly switch.** The site and panel backups
@@ -248,6 +249,15 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      also says when the executor could not read the routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
      in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
      the range of the panel is a constant of the executor and changing it needs a release.
+   - `STACK_IMAGE_MISSING` (issue #352): the administrator recreated a component (procedure 13a) and the software of
+     that component is no longer on this server (an image removed by hand or by a `docker image prune`). A recreation
+     never downloads, so the executor refused it at the check of the image, before anything was changed: the container
+     that ran is still there and runs. The operation ends with `HOST_POLICY_DENIED` and the customer, who sees the
+     application as it was, is told that the software is not on this server and to contact the administrator;
+     repeating the action does not help. The administrator reads the problem on the deployment of the history (with
+     the operation id and the kind of action), puts the image back with the pinned reference of the template
+     (`sudo docker pull <image>@sha256:<digest>`, the image of the component as pinned in the template version), and
+     presses **Ricrea** again. A deploy or an upgrade downloads the software first, as a step of its own, so it ends with a download problem instead.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 
@@ -617,7 +627,9 @@ names only the key of a task, and the command is read from the template version 
    nothing, is not listed. The line goes away by itself after the next **Reinstalla**, upgrade or return to a
    previous version, once the panel has read the new containers (the reading that ends the operation). To bring an
    application to the new settings at a time that suits its customer, the customer (or a hosting administrator of the
-   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console.
+   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console. Its
+   **Ricrea** (procedure 13a) builds the one container it replaces with the current settings too, but the line stays
+   while any other component of the application is still older.
 4. To see the version of each container directly on the server (an empty version is a container built before the
    label existed), which is also the way to check what the panel says:
    ```bash
@@ -1230,6 +1242,49 @@ needed, and a support visit gives none of this.
       folder. When every secret file of the component holds a generated value, the customer has no value to give:
       only an upgrade that changes the component creates the container again; otherwise put the earlier folder back.
 
+## 13a. Administrator: recreate one component of a customer's application
+
+The only change a server administrator makes to a customer's application (`ADR-0041` T13, issue #352): the container of
+**one** component is replaced by a new one, made from the same software and the same settings. What the component wrote
+outside its volumes, in its writable layer (procedure 19), goes away with the old container. Nothing else of the
+application is touched: the other components are not replaced or removed, and the volumes and their data stay.
+
+1. **Where.** The application's page in **Amministrazione › Applicazioni** (procedure 13), button **Ricrea** on the
+   component's row. Only a component that can write to its own files (`standard`) has it; a `strict` component has a
+   read-only root, so a new container would free nothing, and the page says so (the route answers `422` with the reason
+   `component_strict`). A customer never sees the button or the action: it is not in their `allowedActions`.
+2. **Before pressing it.** The application must be running (or degraded, failed or unknown). A stopped application is
+   refused (`409` `RESOURCE_LOCKED`, `details[0].reason` `stopped`): ask its customer to start it, then try again. While
+   another change runs on the application the request is refused too (`409` `RESOURCE_LOCKED`, retryable): wait for it
+   to end. The software is not
+   downloaded again: a component whose software is no longer on the server is refused (`STACK_IMAGE_MISSING`,
+   procedure 2 step 3).
+3. **The dialog** says what is lost (the files the component wrote outside its data folders, such as caches, temporary
+   files and packages it installed), that the components that depend on it restart and that a web address pointing at it
+   is unreachable for a short time, and that the customer sees the application as being updated and is not notified.
+   The administrator types the component's key to confirm (a different key is a `400` with the reason
+   `confirmation_mismatch`). No second factor is asked, and the request carries an `Idempotency-Key`: repeating it with
+   the same key does nothing new.
+4. **What happens.** The application's status is `updating` until it ends. The operation's steps are: check the
+   request, create, start, wait until ready, publish, finish. It leaves a row in the application's history, with the
+   operation id, and the customer sees the same progress card as for any change. The container is replaced and
+   started, and its dependants (the components that depend on it, directly or not) are restarted after it. Private
+   links to databases are laid out before the start, as for any start.
+5. **When it ends.** The measured size of the component's writable layer is cleared in the same step that settles the
+   operation, so the alert of procedure 19 ends at once; the observer measures the new layer at its next turn, within
+   about a quarter hour. If the operation fails after the old container was removed, the status shows it and the history
+   row names the problem and the step: read it as for any failed action (procedure 1) and press **Ricrea** again, which
+   is accepted from a failed application too. If it ends `unknown`, the recovery of the panel only reads (procedure 2);
+   press **Ricrea** again once the state is known. Nothing recreates a container by itself: the observer, the reconciler
+   and the recovery of an operation never do.
+6. **Every recreation is recorded.** The audit actions are `admin.app_stack.component.recreate` (the administrator's
+   request: the application, the customer's organisation and the component; written once, not again for a repeated
+   `Idempotency-Key`) and `app.stack.recreate_component` (the operation, on the application). Neither holds a path,
+   a Docker identifier or a secret:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, actor_id, organization_id, target_id, details from audit_events where action in ('admin.app_stack.component.recreate', 'app.stack.recreate_component') order by timestamp desc limit 20"
+   ```
+
 ## 14. Administrator: a terminal in a component
 
 A text shell (`/bin/sh`) inside the container of one component, for a server administrator (`ADR-0041`). It is the
@@ -1480,7 +1535,7 @@ slug is free.
 A `standard` container may write anywhere in its own filesystem (a `strict` one cannot: its root is read-only). What it
 writes outside its volumes lands in the container's *writable layer*, on the server's disk. The Docker Engine cannot cap
 that layer here (ADR-0036 §4, limit 1), so the panel measures it and tells the administrator. It never stops, restarts
-or recreates anything because of it.
+or recreates anything because of it: recreating the component is the administrator's choice (step 4).
 
 1. **What you see.** The Health page and the `server` group of the notification channels list
    `<application> / <component>` with the size: a warning above 2 GiB, critical above 8 GiB. Only administrators see it:
@@ -1497,12 +1552,15 @@ or recreates anything because of it.
       and support access has no application action. Volumes keep their data; the web addresses stop answering until it
       is started again.
    3. Ask the customer what the application writes there. The panel cannot tell.
+   4. To free the space, **Ricrea** the component (procedure 13a). The application must be running.
 4. **What stopping does not do.** A stopped application keeps its container, and with it the layer, so no space comes
-   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer
-   (recreating the component) is the administrator action of issue #352 and is not available yet: until then the layer
-   goes away only when the application is deleted.
-5. **When the alert ends.** At the first measure at or below 2 GiB, or when the component or the application no longer
-   exists. An application with no `standard` component left (rolled back to a version 1 template, or a component
+   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer is what
+   **Ricrea** does (procedure 13a, issue #352): it replaces that one component's container, and only a running
+   application accepts it, so a stopped one is first started by its customer; otherwise the layer goes away only when
+   the application is deleted.
+5. **When the alert ends.** At the first measure at or below 2 GiB, when the component or the application no longer
+   exists, or when the component is recreated (its measured size is cleared as the recreation ends, so the alert ends
+   at once and a new measure follows within about a quarter hour). An application with no `standard` component left (rolled back to a version 1 template, or a component
    changed to the strict profile) has its sizes cleared at its next measure, within about a quarter hour, and the alert
    ends. A deleted application leaves no alert.
 

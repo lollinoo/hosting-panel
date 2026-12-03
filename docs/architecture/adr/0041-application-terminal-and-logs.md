@@ -1,11 +1,11 @@
 # ADR 0041 — Terminale e Log di un'Applicazione per l'Amministratore del Server
 
-- **Stato:** `PROPOSTO` — scelte T1–T12 prese dall'agente su direttiva del proprietario del 2026-11-22 («vorrei funzionasse come funziona Coolify»); in attesa di approvazione
+- **Stato:** `PROPOSTO` — scelte T1–T12 prese dall'agente su direttiva del proprietario del 2026-11-22 («vorrei funzionasse come funziona Coolify»); T13 (ricreare un componente, issue #352) su decisioni del proprietario del 2026-12-03; in attesa di approvazione
 - **Data:** 2026-11-23
 - **Riferimento:** `ADR-0027` (riavvio e terminale: il terminale dei siti, di cui questo ADR estende le regole), `ADR-0026` (salute, avvisi e log: la lettura dei log di un sito da parte dell'amministratore), `ADR-0035` (applicazioni: componenti, etichette, limiti dei container); issue #73, PR #74
 - **Migrazioni:** `0030` (additiva; file `packages/database/migrations/0030_app_terminal_sessions.sql`)
 
-Questo ADR dà all'amministratore del server, per le applicazioni, i due strumenti che ha già per i siti WordPress: leggere i log e aprire un terminale di testo. Non dà niente di nuovo al cliente e non cambia di un byte il terminale dei siti.
+Questo ADR dà all'amministratore del server, per le applicazioni, i due strumenti che ha già per i siti WordPress: leggere i log e aprire un terminale di testo. Non dà niente di nuovo al cliente e non cambia di un byte il terminale dei siti. Dalla issue #352 gli dà anche una sola azione sull'applicazione di un cliente: ricreare un componente (T13).
 
 ## 1. Contesto
 
@@ -107,7 +107,7 @@ Nessun DTO contiene un id di Docker: il nome del container è quello che il pann
 ### T10 — Pagine
 
 - **Applicazioni** dell'amministratore: la riga di un'applicazione porta alla sua pagina.
-- **La pagina di un'applicazione** (`/admin/apps/{stackId}`): cliente, modello e versione, stato; per ogni componente la salute, i log e il collegamento al terminale.
+- **La pagina di un'applicazione** (`/admin/apps/{stackId}`): cliente, modello e versione, stato; per ogni componente la salute, i log e il collegamento al terminale e, per un componente `standard`, il pulsante **Ricrea** (T13).
 - **Il terminale** (`/admin/apps/{stackId}/terminal/{componentKey}`): il titolo nomina il componente, l'applicazione e il suo cliente, perché due clienti possono avere un'applicazione con lo stesso nome; la console dei siti, con le sue regole di pagina (chiude la sessione quando la pagina viene lasciata, la considera persa dopo 40 secondi senza risposta).
 
 Italiano e inglese. Le pagine ci sono solo dove le applicazioni sono disponibili. Nessuna pagina del cliente cambia.
@@ -121,6 +121,19 @@ Un limite dichiarato: dopo un ritorno alla release precedente, una shell rimasta
 ### T12 — Fuori ambito
 
 Ciascuno è un lavoro successivo, con la sua issue: un terminale per il cliente; un file manager sui volumi di un'applicazione; un terminale nel programma di console di un database o in un container del pannello; la registrazione di una sessione.
+
+### T13 — Ricreare un componente (issue #352)
+
+È la prima azione dell'amministratore del server che **cambia** l'applicazione di un cliente: sostituisce il container di **un** componente con uno nuovo, dallo stesso piano, e non fa altro. Serve a liberare lo strato scrivibile di un componente `standard` (`ADR-0036` §6, avviso `app_writable_layer_large`): quello che il vecchio container aveva scritto fuori dai volumi sparisce, i volumi no.
+
+- **Chi e come.** Solo l'amministratore del server, dietro `requireServerAdmin` prima di ogni altro controllo: `POST /v1/admin/app-stacks/{stackId}/components/{componentKey}/recreate`, con la chiave `Idempotency-Key` e il corpo `{confirmComponentKey}`. Risponde `202` con l'operazione. Nessun codice a due passaggi: il terminale lo chiede perché dà una shell, qui non c'è. La pagina fa scrivere la chiave del componente e il server la controlla (`400`, motivo `confirmation_mismatch`, se non è quella): non si fida della pagina.
+- **Una operazione sua.** Il tipo `stack.recreate_component` ha i passi `validate`, `create`, `start`, `health`, `publish`, `settle`: niente `reserve`, niente `pull`, niente `prepare`. Lo stato diventa `updating` per tutto il tempo e la scheda di avanzamento e la cronologia del cliente la mostrano come «Ricreazione di un componente». Il tipo **non è mai** tra le `allowedActions` del cliente (`APP_STACK_ALLOWED_ACTION_KINDS` è scritto per esteso, non derivato): il cliente non ha pulsanti nuovi. La riga di audit è `admin.app_stack.component.recreate` (solo alla prima richiesta, non a una ripetizione con la stessa chiave) e l'operazione porta `app.stack.recreate_component`.
+- **Quando si rifiuta.** Un'applicazione **ferma** è rifiutata (`409`, motivo `stopped`): la procedura dice di chiedere al cliente di avviarla. Anche un'operazione che tiene il blocco, o uno stato occupato, è `409`. Un componente con profilo `strict` non ha uno strato scrivibile da liberare: `422` `component_strict`. Una chiave che non è tra i componenti, `404`.
+- **Chi dipende da lui.** Si può ricreare anche un componente da cui altri dipendono o a cui un'altra applicazione è collegata: i componenti che dipendono da quello ricreato vengono riavviati dopo di lui, i collegamenti privati (`ADR-0039`) sono riposti prima dell'avvio come in ogni avvio, e gli altri componenti restano come sono. La finestra dell'amministratore lo dice, insieme a ciò che si perde (i file scritti fuori dai volumi) e a ciò che non cambia (nessun download, i volumi restano).
+- **Che cosa fa l'esecutore.** La richiesta di creazione porta `recreate`: l'esecutore sostituisce **solo** quel componente, anche se è già quello corrente, controlla solo la sua immagine e **non la scarica mai** (un'immagine mancante è `STACK_IMAGE_MISSING`, un motivo in più nell'elenco dei rifiuti delle applicazioni, con il codice `HOST_POLICY_DENIED`: il cliente legge che deve contattare l'amministratore del server), non toglie nessun altro container, non crea reti né volumi. Mantiene il blocco dell'applicazione e il rifiuto durante un backup (`lockedOutsideBackups`). Il container nuovo nasce in stato `created` e lo avvia il passo `start` dell'API.
+- **La misura.** Nella stessa transazione che chiude l'operazione (`settle`) la misura salvata dello strato di quel componente è cancellata (`writable_bytes` a `null`, `writable_observed_at` all'ora della chiusura), così l'avviso `app_writable_layer_large` finisce subito; l'osservatore la rifà con i suoi tempi (al più ogni 15 minuti per applicazione).
+- **Recupero.** Il recupero di un'operazione `unknown` **legge soltanto**, come per ogni altro tipo: un ricrea visto sano prima del passo `start` è dato per fallito (`OPERATION_INTERRUPTED`), perché non si può dire se il container sano è il nuovo. Non cancella la misura: la rifà l'osservatore.
+- **Nessuna notifica nella v1.** Lo stato, la scheda di avanzamento e la cronologia bastano. Il riconciliatore e l'osservatore **non ricreano mai niente** (`HARNESS.md`): solo il pulsante premuto dall'amministratore accoda l'operazione.
 
 ### Alternative scartate
 
@@ -139,6 +152,7 @@ Ciascuno è un lavoro successivo, con la sua issue: un terminale per il cliente;
 - **Un processo che lascia la sessione e toglie il segno dal proprio ambiente sopravvive alla chiusura** finché l'applicazione non viene riavviata: è lo stesso limite dei siti (`ADR-0027` §4, limite 2).
 - **I limiti contano insieme.** Quattro terminali aperti sui siti non ne lasciano nessuno per le applicazioni, e viceversa.
 - L'elenco delle applicazioni dell'amministratore non è più solo un elenco in sola lettura: ogni riga porta a una pagina con due strumenti (`ADR-0035` §2.16 aggiornato).
+- **L'amministratore cambia l'applicazione di un cliente in un solo modo** (T13): sostituisce il container di un componente `standard`, che per qualche istante non risponde e perde i file scritti fuori dai volumi. Lo fa solo premendo il pulsante: nessun processo del pannello ricrea un container da solo, e nessun cliente ha un'azione nuova. Non è un'azione sui dati: i volumi restano, e i segreti non passano per la richiesta, né per l'audit, né per l'evento.
 - **Il mascheramento dei log ha limiti noti** (§4, «La lettura dei log rifiuta ciò che non sa mascherare»). Riconosce un valore scritto com'è, ogni sua riga, un suo pezzo di almeno sei caratteri all'inizio o alla fine di una riga, le righe corte di un valore su più righe dove il valore le mette (§4, «Valori corti») e le sue due forme codificate per un indirizzo. Non riconosce:
   - un valore che l'applicazione trasforma in un altro modo: in base64, in un hash, con un'altra codifica percentuale, con l'escape JSON di una virgoletta o di una barra rovesciata, con le lettere cambiate di maiuscola;
   - una riga corta di un valore su più righe mostrata da sola, con altro output tra le righe del valore, all'inizio di una finestra di lettura che comincia dentro il valore, o quando l'applicazione ne stampa solo una parte; né un pezzo corto in mezzo a una riga che non la apre e non la chiude;
@@ -213,5 +227,5 @@ Non provato:
 Punti aperti:
 
 - **Una finestra di pochi millisecondi.** Quando una shell finisce da sola, l'esecutore lancia la pulizia subito, prima del secondo che aspetta per capire se è finita la shell o il container. Resta il tempo tra la fine del flusso della shell e la creazione del comando di pulizia: se l'esecutore muore proprio lì, Docker non elenca più il comando della shell, e la pulizia all'avvio salta quel container, quindi un programma lasciato in fondo da quella sessione resta finché l'applicazione non viene riavviata. Se muore mentre il comando di pulizia gira, quel comando è ancora elencato e la pulizia all'avvio trova il container: è il comportamento atteso da Docker, non uno osservato qui. Resta dentro i limiti del componente e nessuno vi è collegato.
-- Un amministratore non può fermare o riavviare l'applicazione di un cliente dalla sua pagina: lo fa il cliente, o un amministratore di hosting dell'organizzazione.
-- Le scelte T1–T12 e quelle elencate al §4 aspettano l'approvazione del proprietario.
+- Un amministratore non può fermare, avviare o riavviare l'applicazione di un cliente dalla sua pagina: lo fa il cliente, o un amministratore di hosting dell'organizzazione. L'unica azione che cambia l'applicazione di un cliente è ricreare un componente (T13).
+- Le scelte T1–T13 e quelle elencate al §4 aspettano l'approvazione del proprietario.
