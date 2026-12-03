@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
   redactSensitiveString,
   type CursorPage,
   type ErrorCode,
@@ -128,6 +129,24 @@ export function requireIdempotencyKey(
           {
             field: "Idempotency-Key",
             message: "Idempotency-Key must be 1..255 printable ASCII characters.",
+            reason: "INVALID_IDEMPOTENCY_KEY",
+          },
+        ],
+      },
+    );
+  }
+
+  // The keys of an organisation are one list for every route that queues work. The nightly backup of an application names
+  // its own by this prefix, and a request that took such a key first would stop the night's backup of that application.
+  if (trimmed.startsWith(APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX)) {
+    throw new ControlPlaneError(
+      "VALIDATION_ERROR",
+      "Idempotency-Key header starts with a prefix the server keeps for its own requests.",
+      {
+        details: [
+          {
+            field: "Idempotency-Key",
+            message: `Idempotency-Key must not start with '${APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX}'.`,
             reason: "INVALID_IDEMPOTENCY_KEY",
           },
         ],

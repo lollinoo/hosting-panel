@@ -431,6 +431,25 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(await settle(stackId)).toBe("running");
   });
 
+  it("a key that starts like the night's is refused on every route that queues work, and nothing is queued (ADR-0038 K12)", async () => {
+    const stackId = await running("chiave-riservata");
+    const before = await h.counts();
+    const reserved = `app-backup:${stackId}:2099-01-01`;
+    for (const verb of ["backups", "stop", "restart"]) {
+      const res = await act(h.a.token, stackId, verb, {}, reserved);
+      expectRefusal(res, 400, "VALIDATION_ERROR", { field: "Idempotency-Key", reason: "INVALID_IDEMPOTENCY_KEY" });
+    }
+    // Whatever follows the prefix, and a restore too.
+    expect(await rowsOf(stackId)).toHaveLength(0);
+    expectRefusal(await act(h.a.token, stackId, "backups", {}, "app-backup:"), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
+    expectRefusal(await restore(stackId, "sbak_none", "chiave-riservata", h.a.token, reserved), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
+    expect(await h.counts()).toEqual(before);
+    // A key that only contains the prefix is a key like any other.
+    const fine = await backup(stackId, h.a.token, `mine-app-backup:${stackId}`);
+    expect(fine.status, fine.raw).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+  });
+
   it("an application that was never deployed has nothing to save: 409 with its status", async () => {
     const created = await h.call(h.a.token, "POST", base(h.a), { templateVersionId: storage, name: "bozza", deploy: false }, idem());
     expect(created.status, created.raw).toBe(201);
