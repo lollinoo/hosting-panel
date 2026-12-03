@@ -4,8 +4,9 @@ import {
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
+  appFirstRunInBrowser,
+  type AddAppStackDomainInput,
   type AppStackDomainDto,
-  type AppStackDomainEntry,
   type AppStackDomainPathRoute,
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
@@ -76,10 +77,18 @@ export class AppStackDomainsService {
     return (await this.#rows(stack)).map(appStackDomainDto);
   }
 
-  /** A hostname already on this stack inserts nothing and audits nothing. */
-  public async add(ctx: AppStackRequestContext, stack: AppStackRow, input: AppStackDomainEntry): Promise<AppStackDomainDto[]> {
+  /**
+   * A hostname already on this stack inserts nothing and audits nothing. `protection` puts the address behind a password
+   * from its first route file; only the verifier is stored. An application that opens its first-time setup in the
+   * browser is refused an address that is not behind one, until an address of it is open to all (#51).
+   */
+  public async add(ctx: AppStackRequestContext, stack: AppStackRow, input: AddAppStackDomainInput): Promise<AppStackDomainDto[]> {
     assertNotLeaving(stack);
     await this.#assertTarget(this.dbClient.db, stack, input);
+    const protection =
+      input.protection === undefined
+        ? undefined
+        : { username: input.protection.username, passwordHash: apr1Verifier(input.protection.password) };
     const { inserted, queued } = await guardedApp(mapAppStackError, () =>
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
@@ -88,6 +97,8 @@ export class AppStackDomainsService {
           organizationId: ctx.organizationId,
           stackId: stack.id,
           entries: [{ hostname: input.hostname, componentKey: input.componentKey, internalPort: input.port, compression: input.compression }],
+          protection,
+          protectFirstAddress: appFirstRunInBrowser(stack.templateId),
         });
         // The stack row is locked now: an upgrade or rollback committed since the first check is the plan to match.
         const locked = (await getAppStack(t, { organizationId: ctx.organizationId, stackId: stack.id })) ?? stack;
@@ -204,7 +215,7 @@ export class AppStackDomainsService {
   }
 
   /** The pair must be an ingress of the desired plan, or of the template for a draft. */
-  async #assertTarget(db: DatabaseExecutor, stack: AppStackRow, input: AppStackDomainEntry): Promise<void> {
+  async #assertTarget(db: DatabaseExecutor, stack: AppStackRow, input: { readonly componentKey: string; readonly port: number }): Promise<void> {
     if (!(await this.#targets(db, stack)).some((t) => t.componentKey === input.componentKey && t.port === input.port)) {
       const message = "This web address cannot point at that part of the application.";
       throw appRefusal("VALIDATION_ERROR", message, { field: "componentKey", message, reason: "unknown_ingress" });

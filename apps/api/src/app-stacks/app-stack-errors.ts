@@ -154,6 +154,11 @@ function mapDomainError(err: AppStackDomainError): ControlPlaneError {
       const message = "Choose a password for this web address.";
       return appRefusal("VALIDATION_ERROR", message, { field: "protection.password", message, reason: "password_required" });
     }
+    case "PROTECTION_REQUIRED": {
+      // The setup of this application is open to whoever arrives first (#51): its customer text says how to go on.
+      const message = "Add this web address behind a password. You can open it to everyone once the setup of the application is finished.";
+      return appRefusal("VALIDATION_ERROR", message, { field: "protection", message, reason: "protection_required" });
+    }
     case "REMOVING": {
       // It ends by itself once its route is withdrawn (issue #112): asking again changes nothing.
       const message = "This web address is being removed.";

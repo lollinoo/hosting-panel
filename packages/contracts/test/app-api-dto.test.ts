@@ -291,6 +291,45 @@ describe("a new web address and compression (ADR-0037)", () => {
   });
 });
 
+describe("a new web address behind a password (#51)", () => {
+  const entry = { hostname: "notes.example.com", componentKey: "app", port: 8080 };
+  const protection = { username: "team", password: "twelve-chars-ok" };
+  const parses = (input: unknown): boolean => AddAppStackDomainInputSchema.safeParse(input).success;
+
+  it("takes a user name and a password, and an entry without them parses to the same keys as before", () => {
+    expect(AddAppStackDomainInputSchema.parse({ ...entry, protection })).toEqual({ ...entry, protection });
+    expect(AddAppStackDomainInputSchema.parse({ ...entry, compression: true, protection })).toEqual({ ...entry, compression: true, protection });
+    expect(AddAppStackDomainInputSchema.parse(entry)).toEqual(entry);
+  });
+
+  it("holds the user name and the password to the rules of the routing form", () => {
+    for (const bad of ["", "a:b", "-team", "x".repeat(33), "é", "a b"]) expect(parses({ ...entry, protection: { ...protection, username: bad } }), bad).toBe(false);
+    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
+      expect(parses({ ...entry, protection: { ...protection, password: bad } }), bad).toBe(false);
+    }
+    for (const good of ["x".repeat(12), "x".repeat(128), "with spaces and symbols !?"]) {
+      expect(parses({ ...entry, protection: { ...protection, password: good } }), good).toBe(true);
+    }
+  });
+
+  it("needs both, takes nothing else, and is not null", () => {
+    expect(parses({ ...entry, protection: { username: "team" } })).toBe(false);
+    expect(parses({ ...entry, protection: { password: protection.password } })).toBe(false);
+    expect(parses({ ...entry, protection: { ...protection, passwordHash: "x" } })).toBe(false);
+    expect(parses({ ...entry, protection: null })).toBe(false);
+  });
+
+  it("is not taken when an application is created: a password stays out of that body", () => {
+    const made = CreateAppStackInputSchema.safeParse({
+      templateVersionId: "atv_demo_1",
+      name: "My notes",
+      deploy: false,
+      domains: [{ ...entry, protection }],
+    });
+    expect(made.success).toBe(false);
+  });
+});
+
 describe("the actions a detail offers (issue #106)", () => {
   it("take the backup and the restore of the backups section, never work of the platform", () => {
     const offered = AppStackDetailDtoSchema.shape.allowedActions;

@@ -335,6 +335,92 @@ describe("@hosting-panel/database — app stack domains repository", () => {
     for (const row of made) expect({ ...options(row), compression: false }).toEqual({ redirectToDomainId: null, compression: false, accessUsername: null, accessPasswordHash: null, pathRoutes: [] });
   });
 
+  describe("an application that opens its first-time setup in the browser (#51)", () => {
+    const protection = { username: "setup", passwordHash: VERIFIER };
+    const guarded = (stackId: string, hostnames: string[], extra: { protection?: typeof protection } = {}) =>
+      addAppStackDomainsTransactional(db(), {
+        organizationId: orgA,
+        stackId,
+        entries: hostnames.map((hostname) => ({ hostname, componentKey: "web", internalPort: 8080 })),
+        protectFirstAddress: true,
+        ...extra,
+      });
+
+    it("stores the user name and the verifier in the new row, for any application", async () => {
+      const id = await stack();
+      const [row] = await addAppStackDomainsTransactional(db(), {
+        organizationId: orgA,
+        stackId: id,
+        entries: [{ hostname: "kept-behind.example", componentKey: "web", internalPort: 8080 }],
+        protection,
+      });
+      expect(options(row!)).toEqual({ redirectToDomainId: null, compression: false, accessUsername: "setup", accessPasswordHash: VERIFIER, pathRoutes: [] });
+      const [stored] = await listAppStackDomains(db(), { organizationId: orgA, stackId: id });
+      expect(options(stored!)).toEqual(options(row!));
+    });
+
+    it("refuses an address without a password while the application has no live address that is open to all", async () => {
+      const id = await stack();
+      await expect(guarded(id, ["first-open.example"])).rejects.toMatchObject({ name: "AppStackDomainError", code: "PROTECTION_REQUIRED" });
+      expect(await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).toEqual([]);
+    });
+
+    it("accepts the first address behind a password, and the row carries the verifier", async () => {
+      const id = await stack();
+      const [row] = await guarded(id, ["first-closed.example"], { protection });
+      expect(row).toMatchObject({ hostname: "first-closed.example", accessUsername: "setup", accessPasswordHash: VERIFIER });
+    });
+
+    it("then still asks for a password while every address is behind one, and accepts an open one only after an open one lives", async () => {
+      const id = await stack();
+      await guarded(id, ["closed-one.example"], { protection });
+      await expect(guarded(id, ["closed-two.example"])).rejects.toMatchObject({ code: "PROTECTION_REQUIRED" });
+      await guarded(id, ["closed-two.example"], { protection });
+      const [one] = await listAppStackDomains(db(), { organizationId: orgA, stackId: id });
+      // The customer opens the first address to the public with the routing form: the rule no longer applies.
+      await route(id, one!.id, {});
+      const [open] = await guarded(id, ["opened-later.example"]);
+      expect(open).toMatchObject({ hostname: "opened-later.example", accessUsername: null, accessPasswordHash: null });
+    });
+
+    it("counts only an address that serves the application: not one that redirects, not one being removed", async () => {
+      const id = await stack();
+      const [a, b] = await add(id, ["open-a.example", "open-b.example"]);
+      await route(id, b!.id, { redirectToDomainId: a!.id });
+      await route(id, a!.id, { protection });
+      // a is behind a password and b only redirects to it.
+      await expect(guarded(id, ["third.example"])).rejects.toMatchObject({ code: "PROTECTION_REQUIRED" });
+      await route(id, a!.id, {});
+      await expect(guarded(id, ["third.example"])).resolves.toHaveLength(1);
+
+      // The only address that serves it is being removed (its route file is published): the next one is asked again.
+      const leaving = await published();
+      const [gone, kept] = await add(leaving, ["leaving.example", "behind.example"]);
+      await route(leaving, kept!.id, { protection });
+      await removeAppStackDomainTransactional(db(), { organizationId: orgA, stackId: leaving, domainId: gone!.id });
+      await expect(guarded(leaving, ["after-removal.example"])).rejects.toMatchObject({ code: "PROTECTION_REQUIRED" });
+    });
+
+    it("asks again after every address was removed, which the customer is told", async () => {
+      const id = await stack();
+      const [only] = await add(id, ["only-open.example"]);
+      await removeAppStackDomainTransactional(db(), { organizationId: orgA, stackId: id, domainId: only!.id });
+      await expect(guarded(id, ["after-removal.example"])).rejects.toMatchObject({ code: "PROTECTION_REQUIRED" });
+    });
+
+    it("is not asked of an address the application already has, which adds nothing", async () => {
+      const id = await stack();
+      await guarded(id, ["repeat.example"], { protection });
+      expect(await guarded(id, ["repeat.example"])).toEqual([]);
+    });
+
+    it("leaves an application that does not ask for it as it was: an open first address is accepted", async () => {
+      const id = await stack();
+      const [row] = await add(id, ["plain.example"]);
+      expect(row).toMatchObject({ accessUsername: null, accessPasswordHash: null });
+    });
+  });
+
   it("keeps the stored verifier when none is sent, replaces it when one is, and refuses to keep one that was never set", async () => {
     const id = await stack();
     const [row] = await add(id, ["pw.example"]);

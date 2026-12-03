@@ -10,7 +10,7 @@ import { AppTemplateParameterSchema } from "./spec.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { APP_STACK_LOG_TAIL_MAX, APP_STACK_SECRET_MIN_LENGTH, AppStackSecretFileContentSchema } from "./stack-ipc.js";
 import { APP_STACK_ALLOWED_ACTION_KINDS, APP_STACK_OPERATION_KINDS, MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
-import { AppStackDomainRoutingDtoShape } from "./stack-routing.js";
+import { APP_ROUTE_PASSWORD_PATTERN, APP_ROUTE_USERNAME_PATTERN, AppStackDomainRoutingDtoShape } from "./stack-routing.js";
 import {
   APP_STACK_RETENTION_POLICIES,
   APP_STACK_VOLUME_STATUSES,
@@ -131,7 +131,21 @@ export const SetAppStackSecretInputSchema = z
   })
   .strict();
 export type SetAppStackSecretInput = z.infer<typeof SetAppStackSecretInputSchema>;
-export const AddAppStackDomainInputSchema = AppStackDomainEntrySchema;
+/**
+ * A new address of an application. `protection` puts the address behind a user name and a password from its first route
+ * file (#51); the password is write-only and only its verifier is stored. Not part of the entries of a create: a
+ * password stays out of that body.
+ */
+export const AddAppStackDomainInputSchema = AppStackDomainEntrySchema.extend({
+  protection: z
+    .object({
+      username: z.string().regex(APP_ROUTE_USERNAME_PATTERN),
+      password: z.string().regex(APP_ROUTE_PASSWORD_PATTERN),
+    })
+    .strict()
+    .optional(),
+}).strict();
+export type AddAppStackDomainInput = z.infer<typeof AddAppStackDomainInputSchema>;
 export const AppStackListQuerySchema = z.object({ limit: QueryText.optional(), cursor: QueryText.optional() }).strict();
 export const APP_STACK_LOG_TAIL_DEFAULT = 200;
 export const AppStackLogsQuerySchema = z

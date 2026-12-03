@@ -63,7 +63,6 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), 
   let stackId = "";
   let dbPassword = "";
   let planHash = "";
-  const hostname = `${randomUUID().slice(0, 8)}.example.test`;
 
   beforeAll(async () => {
     h = await startAppStackHarness();
@@ -108,7 +107,7 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), 
       h.a.token,
       "POST",
       stacksPath(),
-      { templateVersionId: V1, name: "Il blog", deploy: true, domains: [{ hostname, componentKey: "wordpress", port: 80 }] },
+      { templateVersionId: V1, name: "Il blog", deploy: true },
       idem(),
     );
     expect(created.status, created.raw).toBe(202);

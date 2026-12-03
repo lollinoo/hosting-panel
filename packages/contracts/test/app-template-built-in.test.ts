@@ -174,16 +174,39 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
     expect(t.descriptionEn).toContain("sends no mail by itself");
     for (const what of ["lost-password mail", "new-user mail", "form notices"]) expect(t.descriptionEn, what).toContain(what);
     expect(t.descriptionEn).toMatch(/mail plugin connected to your own mail account/);
-    // The earlier sentences are still there.
+    // The earlier sentences are still there, but the one that left the first-time setup open to whoever arrives first (#51).
     expect(t.description).toContain("64 MB");
-    expect(t.description).toContain("finché non lo fai, chiunque raggiunga l'indirizzo può farlo al posto tuo");
-    expect(t.descriptionEn).toContain("until you do, anyone who reaches the address can do it in your place");
+    expect(t.description).not.toMatch(/chiunque|al posto tuo/i);
+    expect(t.descriptionEn).not.toMatch(/anyone|in your place/i);
     // The source carries the same text, and everything else of version 2 is byte for byte the same: no image, no environment, no network.
     expect(t.source).toContain(`\n  description: "${t.description}"\n`);
     const version2 = t.previousVersions![1]!.source;
     const withoutDescription = (source: string) => source.replace(/^ {2}description: ".*"$/m, "");
     expect(withoutDescription(t.source)).toBe(withoutDescription(version2));
     expect(version2).not.toContain("email");
+  });
+
+  it("wordpress-mariadb version 3: tells the domain is connected after the install and opens behind a password, in both languages (#51)", () => {
+    const t = EXTENDED[0]!;
+    expect(t.description).toMatch(/dopo l'installazione/);
+    expect(t.description).toMatch(/protett\w* da (una )?password/);
+    expect(t.description).toMatch(/togli la protezione/);
+    expect(t.descriptionEn).toMatch(/after the install/);
+    expect(t.descriptionEn).toMatch(/behind a password/);
+    expect(t.descriptionEn).toMatch(/remove the protection/);
+    // Neither text tells the customer to open the site at once, which only made sense while the page was open to all.
+    expect(t.description).not.toMatch(/subito/i);
+    expect(t.descriptionEn).not.toMatch(/at once|right away/i);
+  });
+
+  it("only the built-in WordPress application opens its setup in the browser, and an application is asked by its template id (#51)", () => {
+    expect(APP_BUILT_IN_TEMPLATES.filter((t) => t.firstRunInBrowser === true).map((t) => t.slug)).toEqual(["wordpress-mariadb"]);
+    expect(contracts.appFirstRunInBrowser(APP_BUILT_IN_WORDPRESS_TEMPLATE_ID)).toBe(true);
+    for (const t of APP_BUILT_IN_TEMPLATES.filter((s) => s.slug !== "wordpress-mariadb")) {
+      expect(contracts.appFirstRunInBrowser(t.templateId), t.slug).toBe(false);
+    }
+    // An imported or administrator-made template has a generated id: it cannot set the flag in this change.
+    for (const id of ["atpl_custom_1", "", "atpl_wordpress_mariadb_copy"]) expect(contracts.appFirstRunInBrowser(id), id).toBe(false);
   });
 
   it("wordpress-mariadb from version 2: the site follows the address it is asked by, and takes uploads of up to 64 MB", () => {

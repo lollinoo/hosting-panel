@@ -12,6 +12,13 @@ export interface AppBuiltInTemplate {
   readonly description: string;
   /** English twin, for ADR-0035 and the README; not stored. */
   readonly descriptionEn: string;
+  /**
+   * The application asks for its first account in the browser: whoever reaches its address first chooses it (#51,
+   * ADR-0036 §8.11). Its first web address is added after the install and behind a password. Read through the template
+   * id of the stack (`appFirstRunInBrowser`), so an application of any version of the template is covered; an imported
+   * or administrator-made template cannot set it.
+   */
+  readonly firstRunInBrowser?: boolean;
   /** HCP-STACK/v1 or HCP-STACK/v2, LF only, final newline. */
   readonly source: string;
   /**
@@ -42,10 +49,12 @@ const WORDPRESS_DESCRIPTION_2 = `${WORDPRESS_DESCRIPTION_1} Puoi caricare file f
 /**
  * Version 3 tells what the application does not do: it sends no mail, so the mail of WordPress (a lost password, a new
  * user, a form notice) needs a plugin that sends it through the customer's own mail account (#176, ADR-0018: an
- * application does not use the panel's outgoing relay). The text is cut to fit the 500 characters of a description.
+ * application does not use the panel's outgoing relay). It also tells how the domain is connected: after the install,
+ * behind a password, so that nobody else does the first-time setup of the site (#51, ADR-0036 §8.11). The text is cut
+ * to fit the 500 characters of a description.
  */
 const WORDPRESS_DESCRIPTION =
-  "Un sito WordPress con il suo database, con password generate dalla piattaforma. Collegato il dominio, apri subito il sito e completa la configurazione iniziale: finché non lo fai, chiunque raggiunga l'indirizzo può farlo al posto tuo. Sito e database restano anche se cancelli l'applicazione, salvo richiesta. Carica file fino a 64 MB. L'applicazione non invia email da sola: per password dimenticata, nuovi utenti e avvisi dei moduli serve un plugin di posta collegato al tuo account email.";
+  "Un sito WordPress con il suo database, con password generate dalla piattaforma. Il dominio si collega dopo l'installazione e si apre protetto da una password: la configurazione iniziale la fai tu per primo. Poi togli la protezione. Sito e database restano anche se cancelli l'applicazione, salvo richiesta. Carica file fino a 64 MB. L'applicazione non invia email da sola: per password dimenticata, nuovi utenti e avvisi dei moduli serve un plugin di posta collegato al tuo account email.";
 
 const httpCache: AppBuiltInTemplate = Object.freeze({
   templateId: "atpl_http_cache",
@@ -296,7 +305,8 @@ const wordpressMariadb: AppBuiltInTemplate = Object.freeze({
   category: "content",
   description: WORDPRESS_DESCRIPTION,
   descriptionEn:
-    "A WordPress site with its own database and generated passwords. After you connect the domain, open the site at once and complete the first-time setup: until you do, anyone who reaches the address can do it in your place. The site and database are kept if you delete the application, unless you ask otherwise. You can upload files up to 64 MB. The application sends no mail by itself: for lost-password mail, new-user mail and form notices you need a mail plugin connected to your own mail account.",
+    "A WordPress site with its own database and generated passwords. You connect the domain after the install, and it opens behind a password, so you do the first-time setup first. Then remove the protection. The site and database are kept if you delete the application, unless you ask otherwise. You can upload files up to 64 MB. The application sends no mail by itself: for lost-password mail, new-user mail and form notices you need a mail plugin connected to your own mail account.",
+  firstRunInBrowser: true,
   source: wordpressSource(WORDPRESS_DESCRIPTION, WORDPRESS_FROM_VERSION_2),
   // Versions 1 and 2 as they shipped: the stacks installed on them are offered version 3, which changes no component.
   previousVersions: Object.freeze([
@@ -494,3 +504,12 @@ export const APP_BUILT_IN_TEMPLATES: readonly AppBuiltInTemplate[] = Object.free
   postgresql,
   valkey,
 ]);
+
+/**
+ * Whether the application made from the template with this id asks for its first account in the browser (#51): its first
+ * web address is added after the install and with a password. Only the built-in templates can say so, and they are
+ * found by their fixed id; any other id (an import, an administrator's template) is false.
+ */
+export function appFirstRunInBrowser(templateId: string): boolean {
+  return APP_BUILT_IN_TEMPLATES.some((t) => t.templateId === templateId && t.firstRunInBrowser === true);
+}

@@ -154,6 +154,17 @@ describe("mapAppStackError", () => {
     );
   });
 
+  it("an application that opens its setup in the browser is refused an address that is not behind a password (#51)", () => {
+    expect(mapped(new AppStackDomainError("PROTECTION_REQUIRED", "x"))).toMatchObject(
+      one(
+        400,
+        "VALIDATION_ERROR",
+        "Add this web address behind a password. You can open it to everyone once the setup of the application is finished.",
+        { field: "protection", reason: "protection_required" },
+      ),
+    );
+  });
+
   it("an address being removed is neither changed nor removed again (issue #112)", () => {
     expect(mapped(new AppStackDomainError("REMOVING", "x"))).toMatchObject({
       ...one(409, "RESOURCE_LOCKED", "This web address is being removed.", { field: "domainId", reason: "address_removing" }),

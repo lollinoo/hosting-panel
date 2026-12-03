@@ -284,7 +284,10 @@ export function appStackAcceptedEnvelope(organizationId: string, r: AppStackWrit
   };
 }
 
-/** Audit details of a new address; `compression` is named only when the address is created with it on (ADR-0037). */
+/**
+ * Audit details of a new address; `compression` is named only when the address is created with it on (ADR-0037), and the
+ * user name only when it is created behind a password (#51), as the routing update audits it: never the password.
+ */
 export function assignedAddressDetails(row: AppStackDomainRow): Record<string, unknown> {
   return {
     domainId: row.id,
@@ -292,5 +295,6 @@ export function assignedAddressDetails(row: AppStackDomainRow): Record<string, u
     componentKey: row.componentKey,
     internalPort: row.internalPort,
     ...(row.compression ? { compression: true } : {}),
+    ...(row.accessUsername === null ? {} : { protectedAs: row.accessUsername, passwordSet: true }),
   };
 }

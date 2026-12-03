@@ -580,6 +580,51 @@ describe("B3: application web addresses touch only the application's own route f
     });
   });
 
+  describe("an address added behind a password is protected in the first route file that holds it (#51)", () => {
+    const HOST = "setup-guard.example.test";
+    const PASSWORD = "Setup-Canary-Pass-0001";
+
+    it("the file names it behind one protection with the verifier of its row, and never the password", async () => {
+      lookup.set(HOST, [HOST_IPV4]);
+      expect((await files()).get(appFileName())).toBeUndefined();
+      const r = await change(async () => {
+        const res = await owner("POST", base(), { hostname: HOST, ...WEB, protection: { username: "setup", password: PASSWORD } });
+        expect(res.status, res.raw).toBe(201);
+        expect(res.raw).not.toContain(PASSWORD);
+        expect(res.raw).not.toContain("apr1");
+      }, 150);
+      const row = await rowOf(HOST);
+      expect(row).toMatchObject({ status: "active", accessUsername: "setup" });
+      const text = r.filesAfter.get(appFileName())!;
+      expect(text).toContain(HOST);
+      expect(text).toContain(`- "setup:${row.accessPasswordHash!}"`);
+      // One protection middleware, used by the router that names the host: no request reaches the application without it.
+      const count = (word: string) => text.split(word).length - 1;
+      expect(count("basicAuth:")).toBe(1);
+      const used = text.split("\n").filter((line) => /^\s+- "?[A-Za-z0-9_]+_auth"?$/.test(line));
+      expect(used.length).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(PASSWORD);
+      expectSiteAndPanelUntouched(r);
+      expect(r.refreshes).toBe(1);
+      expect(r.publishes).toBe(1);
+      expectOnlyApplicationRequests(r.methods);
+      // The password and its verifier are in no audit row, operation or outbox row.
+      const db = dbClient.db;
+      const kept = JSON.stringify([await db.select().from(auditEvents), await db.select().from(operations), await db.select().from(outboxEvents)]);
+      for (const word of [PASSWORD, "apr1", row.accessPasswordHash!]) expect(kept).not.toContain(word);
+    });
+
+    it("the next pass moves nothing, and removing the address takes the file away", async () => {
+      const next = await change(async () => undefined, 151);
+      expect(next.refreshes).toBe(0);
+      expect(next.publishes).toBe(0);
+      const res = await owner("DELETE", `${base()}/${(await rowOf(HOST)).id}`);
+      expect(res.status, res.raw).toBe(200);
+      await pass(152);
+      expect((await files()).has(appFileName())).toBe(false);
+    });
+  });
+
   describe("an ACME state change rewrites only the application's file", () => {
     const HOST = "secure.example.test";
 
