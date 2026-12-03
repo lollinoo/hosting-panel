@@ -41,7 +41,7 @@ import {
 import { isAppStackTerminalExecutor } from "@hosting-panel/executor-contracts";
 import type { DockerExecutorPort, TerminalReadResult, TerminalSessionRecord } from "@hosting-panel/executor-contracts";
 import type { FastifyRequest } from "fastify";
-import { reserveTotpAttempt } from "../auth/attempt-limits.js";
+import { reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { checkUserTotp, saveTotpStep } from "../auth/totp-secret.js";
 import { ControlPlaneError, extractClientIp, extractRawHeader, resolveRequestId } from "../common/control-plane.error.js";
@@ -363,8 +363,8 @@ export class AdminTerminalService {
     }
     const checked = checkUserTotp(user, parsed.data.code, Date.now(), this.config.secretsMasterKey);
     if (!checked.ok) throw await deny("code_wrong", invalidCode());
-    // Only the TOTP counter is reset: a lock from wrong passwords stays.
-    if (!(await saveTotpStep(db, user.id, checked.step, { totpFailedCount: 0 }))) throw await deny("code_used", invalidCode());
+    // A right code gives back its own try and the lock the 5th try set; a lock from wrong passwords stays.
+    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields))) throw await deny("code_used", invalidCode());
     return user.id;
   }
 

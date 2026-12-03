@@ -265,6 +265,21 @@ describe("administrator terminal routes", () => {
     expect((await call(`/v1/admin/terminal/term_${"0".repeat(32)}/close`)).status).toBe(404);
   });
 
+  it("a right code on the 5th try opens the terminal and leaves the account unlocked", async () => {
+    await dbClient.db.update(users).set({ totpFailedCount: 4 }).where(eq(users.id, adminId));
+    expect((await open()).status).toBe(201);
+    expect(await adminRow()).toMatchObject({ totpFailedCount: 0, lockedUntil: null });
+  });
+
+  it("a right code keeps a lock set by wrong passwords", async () => {
+    const lock = new Date(Date.now() + 10 * 60_000);
+    await dbClient.db.update(users).set({ lockedUntil: lock, totpFailedCount: 2 }).where(eq(users.id, adminId));
+    expect((await open()).status).toBe(201);
+    const after = await adminRow();
+    expect(after.totpFailedCount).toBe(0);
+    expect(after.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
   it("refuses an administrator without an authenticator with 403", async () => {
     const spy = vi.spyOn(sim, "openTerminal");
     const code = await freshCode();

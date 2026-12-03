@@ -10,6 +10,16 @@ export const passwordResetLockFields = {
 };
 
 /**
+ * What a right code writes: no wrong code counted, and the lock set by the codes cleared. Its own try was counted
+ * before it was checked, so a count of 5 is read before this write: the 5th try locked the account, and a right code
+ * must not leave that lock. Any other lock (wrong passwords) stays.
+ */
+export const rightCodeFields = {
+  totpFailedCount: 0,
+  lockedUntil: sql`CASE WHEN ${users.totpFailedCount} >= ${MAX_FAILURES} THEN NULL ELSE ${users.lockedUntil} END`,
+};
+
+/**
  * One atomic statement, only while unlocked: count the attempt; the 5th locks for 15 minutes
  * and resets the counter. Returns false (no row) when the account is locked.
  */

@@ -8,7 +8,7 @@ import {
   type AuthenticatedRequestContext,
 } from "../auth/authz-context.service.js";
 import { OidcService } from "../auth/oidc.service.js";
-import { reservePasswordAttempt, reserveTotpAttempt } from "../auth/attempt-limits.js";
+import { reservePasswordAttempt, reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
 import {
   assertPasswordGateOpen,
   assertPasswordPolicy,
@@ -56,6 +56,8 @@ export class AccountController {
   public async changePassword(@Req() req: FastifyRequest, @Body() raw: unknown): Promise<void> {
     const { auth, user } = await this.load(req, { allowPasswordChangePending: true });
     const body = PasswordBody.parse(raw ?? {});
+    // Before any try is counted: a right current password with a new one that is too short is not a wrong try.
+    assertPasswordPolicy(body.newPassword);
     // In the account's line with its sign-ins and other checks (LR-M1).
     await oneCheckPerAccount(user.email, async () => {
       // A full gate refuses here, before the try is counted (as at sign-in).
@@ -65,7 +67,6 @@ export class AccountController {
       if (!passwordHash || !(await verifyPassword(body.currentPassword, passwordHash, true))) {
         await this.fail(auth, req, "account.password.change", "INVALID_CREDENTIALS", BAD_PASSWORD);
       }
-      assertPasswordPolicy(body.newPassword);
       // Only over the hash just verified, so a reset that landed meanwhile is never overwritten.
       const written = await this.dbClient.db
         .update(users)
@@ -127,15 +128,18 @@ export class AccountController {
     const result = checkUserTotp(user, body.code, Date.now(), this.config.secretsMasterKey);
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
-    const extra = { totpEnabledAt: new Date(), totpFailedCount: 0 };
+    const extra = { totpEnabledAt: new Date(), ...rightCodeFields };
     if (!result.ok) {
       return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
     if (!(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
       // A right code that saved nothing: another tab switched it on after this request read the account. That is not a
-      // wrong code, and it is not counted as one.
+      // wrong code: the try reserved for it is given back, with the lock if it was the 5th.
       const [now] = await this.dbClient.db.select({ enabledAt: users.totpEnabledAt }).from(users).where(eq(users.id, user.id)).limit(1);
-      if (now?.enabledAt) throw totpAlreadyEnabled();
+      if (now?.enabledAt) {
+        await this.dbClient.db.update(users).set(rightCodeFields).where(eq(users.id, user.id));
+        throw totpAlreadyEnabled();
+      }
       await this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.enable", targetType: "user", targetId: user.id });
