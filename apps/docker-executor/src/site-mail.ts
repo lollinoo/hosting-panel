@@ -49,6 +49,48 @@ function hp_addr($a) {
     }
     return $a;
 }
+/* The addresses of one entry: those between < and >, else every x@y token (a name and a comment are gone already). */
+function hp_entry($entry) {
+    if (preg_match_all('/<([^<>]*)>/', $entry, $angles)) {
+        $entry = implode(' ', $angles[1]);
+    }
+    preg_match_all('/[^\s<>,;:"]+@[^\s<>,;:"]+/', $entry, $found);
+    return $found[0];
+}
+/* The recipients of a To, Cc or Bcc value: entries end at a comma outside a quoted string and a comment, and neither
+   gives an address. */
+function hp_rcpts($value) {
+    $rcpt = array();
+    $entry = '';
+    $quoted = false;
+    $depth = 0;
+    for ($i = 0, $n = strlen($value); $i < $n; $i++) {
+        $c = $value[$i];
+        if ($c === '\\' && ($quoted || $depth > 0)) {
+            $i++;
+        } elseif ($quoted) {
+            $quoted = $c !== '"';
+        } elseif ($depth > 0) {
+            if ($c === '(') {
+                $depth++;
+            } elseif ($c === ')') {
+                $depth--;
+            }
+        } elseif ($c === '"') {
+            $quoted = true;
+            $entry .= ' ';
+        } elseif ($c === '(') {
+            $depth = 1;
+            $entry .= ' ';
+        } elseif ($c === ',') {
+            $rcpt = array_merge($rcpt, hp_entry($entry));
+            $entry = '';
+        } else {
+            $entry .= $c;
+        }
+    }
+    return array_merge($rcpt, hp_entry($entry));
+}
 
 $raw = str_replace("\r\n", "\n", stream_get_contents(STDIN));
 $parts = explode("\n\n", $raw, 2);
@@ -60,8 +102,7 @@ $from = '';
 $headers = array();
 foreach (explode("\n", $head) as $line) {
     if (preg_match('/^(to|cc|bcc):(.*)$/i', $line, $h)) {
-        preg_match_all('/[^\s<>,;:"]+@[^\s<>,;:"]+/', $h[2], $found);
-        $rcpt = array_merge($rcpt, $found[0]);
+        $rcpt = array_merge($rcpt, hp_rcpts($h[2]));
         if (strtolower($h[1]) === 'bcc') {
             continue;
         }
