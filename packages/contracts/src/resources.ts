@@ -631,6 +631,9 @@ export type OrganizationDetailDto = z.infer<typeof OrganizationDetailDtoSchema>;
 
 // Per-customer site limit; a refused create or reassign is QUOTA_EXCEEDED with details [{ field: "sites", reason }]
 export const SITE_LIMIT_REACHED_REASON = "site_limit_reached" as const;
+// A web address removed from a site is still served by the site's published routes: adding it anywhere is a
+// DOMAIN_CONFLICT with details [{ field, reason }] until a route file without it is published
+export const DOMAIN_HELD_REASON = "domain_held" as const;
 export const MAX_SITES_CEILING = 10_000;
 export const UpdateOrganizationSiteLimitInputSchema = z
   .object({ maxSites: z.number().int().min(0).max(MAX_SITES_CEILING).nullable() })

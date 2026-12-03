@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import {
+  DOMAIN_HELD_REASON,
   SITE_TYPE_KEYS,
   MAX_SITE_DOMAINS,
   wwwPartner,
@@ -56,6 +57,8 @@ import { MailRelayService } from "../mail/mail-relay.service.js";
 
 const CONFLICT =
   "This web address is already used by another site or by the panel. Remove it from the other site first, or ask your administrator.";
+const HELD =
+  "This web address is still being withdrawn from a site. It can be added again once that is done: in a few minutes, or after that site's next successful address change.";
 const THROTTLE_MEMORY_MS = 24 * 3600_000;
 const notFound = () => new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
 
@@ -63,6 +66,15 @@ const isUniqueViolation = (err: unknown): boolean => {
   const e = err as { code?: string; cause?: { code?: string } } | null;
   return e?.code === "23505" || e?.cause?.code === "23505";
 };
+
+/**
+ * A name an address removed from a site still has in the site's published routes (even this site's own): refused until
+ * a route file without it is published. It frees by itself, whoever asks, so it has a reason and a sentence of its
+ * own, and names no site and no customer. The code stays DOMAIN_CONFLICT.
+ */
+export function heldNameError(field: string): ControlPlaneError {
+  return new ControlPlaneError("DOMAIN_CONFLICT", HELD, { details: [{ field, message: HELD, reason: DOMAIN_HELD_REASON }] });
+}
 
 /**
  * The coverage guards of the database throw `TlsCoverageError`; the public form carries the reason, and the
@@ -285,11 +297,10 @@ export class SiteDomainsService {
           .from(hosts)
           .where(or(inArray(hosts.hostname, fresh), inArray(hosts.ipv4Address, fresh)))
           .limit(1);
+        if (elsewhere || panel) throw new ControlPlaneError("DOMAIN_CONFLICT", CONFLICT);
         // A name removed from a site while its route file is published (this site's own included) is still served
-        // there: held like an address until a file without it is published.
-        if (elsewhere || panel || (await listPublishedHostnames(tx, fresh)).length > 0) {
-          throw new ControlPlaneError("DOMAIN_CONFLICT", CONFLICT);
-        }
+        // there: held like an address until a file without it is published, with a refusal of its own.
+        if ((await listPublishedHostnames(tx, fresh)).length > 0) throw heldNameError("hostname");
         if (rows.length + fresh.length > MAX_SITE_DOMAINS) {
           throw new ControlPlaneError("VALIDATION_ERROR", "A site can have up to 10 web addresses. Remove one first.", { details: [{ message: "A site can have up to 10 web addresses. Remove one first.", reason: "domain_limit" }] });
         }

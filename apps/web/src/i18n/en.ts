@@ -109,6 +109,7 @@ export const en: Messages = {
       submit: "Create application",
       submitting: "Creating...",
       domainConflict: "This web address is already used. Check for typos or choose another address.",
+      domainHeld: "This web address is still being withdrawn from a site. Try again in a few minutes, or choose another address.",
       fieldInvalid: "Check this field and try again.",
       alsoWww: "Also use www.{domain}",
       usage: "{used} of {max} WordPress applications",
@@ -230,6 +231,7 @@ export const en: Messages = {
       adding: "Adding...",
       pending: "Updating your site's addresses. This takes a moment.",
       conflict: "This web address is already used by another site. Remove it from the other site first, or ask your administrator.",
+      conflictHeld: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site. If it still doesn't work, ask your administrator.",
       errors: {
         invalidHostname: "That doesn't look like a web address. Enter one like hotel.it or shop.hotel.it, without https:// or a path.",
         domain_limit: "A site can have up to 10 web addresses. Remove one you don't use, then add this one.",
@@ -3785,6 +3787,7 @@ x-hp-ingress:
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",
       password_required: "Choose a password to protect this address.",
       address_removing: "This address is already being removed: wait a moment, then reload the page.",
+      domain_held: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site.",
       domain_target_removed: "A web address points at a component the new version removes: remove the address first.",
       path_target_removed: "A path of a web address points at a component the new version removes: remove the path first.",
       value_too_long: "This value is too long: this application accepts at most {max} characters, fewer if it contains accented letters or symbols.",

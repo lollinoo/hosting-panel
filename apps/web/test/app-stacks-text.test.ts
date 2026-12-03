@@ -248,6 +248,13 @@ describe("application backup texts", () => {
     for (const t of [text, m.apps.domains.removing, m.apps.domains.removingHint]) expect(t).not.toMatch(/proxy|caddy|traefik|docker|route/i);
   });
 
+  it.each(locales)("%s: a name a site is still withdrawing has its own refusal, which names no site (issue #293)", (_n, m) => {
+    const text = appStackRefusalText(m, "DOMAIN_CONFLICT", "domain_held");
+    expect(text).toBe(m.apps.reasons.domain_held);
+    expect(text).not.toBe(m.apps.codes.DOMAIN_CONFLICT);
+    expect(text).not.toMatch(/proxy|caddy|traefik|docker|route/i);
+  });
+
   it.each(locales)("%s: a change of version held by an address being removed says to try again in a few minutes, then to restart; other refusals read as usual", (_n, m) => {
     const text = appStackChangeRefusalText(m, "RESOURCE_LOCKED", "address_removing", "running");
     expect(text).toBe(m.apps.reasons.versionAddressRemoving);

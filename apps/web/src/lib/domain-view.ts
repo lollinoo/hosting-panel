@@ -1,4 +1,4 @@
-import type { SiteDomainDto } from "@hosting-panel/contracts";
+import { DOMAIN_HELD_REASON, type SiteDomainDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 
 type Tone = "ok" | "warn" | "error" | "muted";
@@ -34,11 +34,12 @@ type DomainErrors = Messages["site"]["domains"]["errors"];
 
 /** The customer text for a domain API error, or null to fall back to the generic one. */
 export function domainErrorText(
-  t: { conflict: string; errors: DomainErrors },
+  t: { conflict: string; conflictHeld: string; errors: DomainErrors },
   code: string,
   details: ReadonlyArray<{ field?: string; reason?: string }> = [],
 ): string | null {
-  if (code === "DOMAIN_CONFLICT") return t.conflict;
+  // A name a published route file still serves: it is free again once that file is refreshed, whoever asks.
+  if (code === "DOMAIN_CONFLICT") return details.some((d) => d.reason === DOMAIN_HELD_REASON) ? t.conflictHeld : t.conflict;
   if (code !== "VALIDATION_ERROR") return null;
   if (details.some((d) => d.field === "hostname")) return t.errors.invalidHostname;
   const reason = details.find((d) => d.reason && Object.hasOwn(t.errors, d.reason))?.reason;

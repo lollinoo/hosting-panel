@@ -197,7 +197,8 @@ describe("@hosting-panel/database — app stack domains repository", () => {
     const id = await stack();
     const refusal = await add(id, ["removed.conflict.example"]).catch((e: unknown) => e);
     expect(refusal).toBeInstanceOf(AppStackDomainError);
-    expect(refusal).toMatchObject({ code: "DOMAIN_CONFLICT" });
+    // Not the refusal of a name another owner uses: it frees by itself, whoever asks.
+    expect(refusal).toMatchObject({ code: "DOMAIN_HELD" });
     expect((refusal as Error).message).not.toMatch(/conflict\.example|org_sd/);
     expect(await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).toEqual([]);
 

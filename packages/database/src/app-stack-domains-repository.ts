@@ -15,6 +15,8 @@ export type AppStackDomainRow = typeof appStackDomains.$inferSelect;
 export type AppStackDomainErrorCode =
   | "NOT_FOUND"
   | "DOMAIN_CONFLICT"
+  /** A site address removed while its published route file still serves the name: it frees once a file without it is published. */
+  | "DOMAIN_HELD"
   | "DOMAIN_LIMIT"
   | "VALIDATION_ERROR"
   /** The redirect target is this address or not an address of the stack. */
@@ -47,6 +49,9 @@ export interface NewAppStackDomain {
 /** Same text as a site domain add that collides: it never names the other owner. */
 const CONFLICT =
   "This web address is already used by another site or by the panel. Remove it from the other site first, or ask your administrator.";
+/** A held name: the sentence names no site and no customer, and tells when it frees. */
+const HELD =
+  "This web address is still being withdrawn from a site. It can be added again once that is done: in a few minutes, or after that site's next successful address change.";
 const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 
 /** A refused insert (the transaction or its savepoint is already rolled back) as the repository error. */
@@ -113,10 +118,12 @@ export async function addAppStackDomainsTransactional(
         .from(appStackDomains)
         .where(inArray(appStackDomains.hostname, names))
         .limit(1);
-      // A site address removed while its route file is published still has its name served there: held like an address.
-      // Asked after the rows above, so a removal landing in between is seen by one of the two.
-      if (site || panel || stack || (await listPublishedHostnames(tx, names)).length > 0) {
-        throw new AppStackDomainError("DOMAIN_CONFLICT", CONFLICT);
+      if (site || panel || stack) throw new AppStackDomainError("DOMAIN_CONFLICT", CONFLICT);
+      // A site address removed while its route file is published still has its name served there: held like an address,
+      // with a refusal of its own (it frees by itself, whoever asks). Asked after the rows above, so a removal landing
+      // in between is seen by one of the two.
+      if ((await listPublishedHostnames(tx, names)).length > 0) {
+        throw new AppStackDomainError("DOMAIN_HELD", HELD);
       }
       await assertNoManualCapture(tx, input.organizationId, names);
       return tx

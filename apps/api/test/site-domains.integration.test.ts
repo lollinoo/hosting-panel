@@ -1148,6 +1148,15 @@ describe("site.domains operation", () => {
       const removeBella = async (siteId: string) => call("DELETE", `${base(siteId)}/${(await dom(BELLA)).id}`);
       const addBella = (siteId: string) => call("POST", base(siteId), { hostname: BELLA });
       const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+      /** The refusal of a name still being withdrawn: its own reason, and words that name no site and no customer. */
+      const expectHeld = (res: { status: number; body: Json }, field: string) => {
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe("DOMAIN_CONFLICT");
+        expect(res.body.error.details).toEqual([{ field, message: res.body.error.message, reason: "domain_held" }]);
+        expect(res.body.error.message).toMatch(/still being withdrawn/);
+        expect(res.body.error.message).not.toMatch(/another site|already used|bellavista|hotel|albergo|Other/);
+      };
+
       /** A site whose published route file names hotel.it and bellavista.it, and another site with its own file. */
       async function setup(): Promise<{ siteId: string; other: string }> {
         const siteId = await createAndRun();
@@ -1165,16 +1174,12 @@ describe("site.domains operation", () => {
         expect(names(removed)).toEqual(["hotel.it"]);
         expect(names(await call("GET", base(siteId)))).toEqual(["hotel.it"]);
 
-        const taken = await addBella(other);
-        expect(taken.status).toBe(409);
-        expect(taken.body.error.code).toBe("DOMAIN_CONFLICT");
+        expectHeld(await addBella(other), "hostname");
         for (const create of [
           () => call("POST", org("/managed-sites"), { ...SITE, name: "Third", domain: BELLA }),
           () => call("POST", "/v1/admin/sites", { ...SITE, name: "Third", domain: BELLA, ownerOrganizationId: null }, adminToken),
         ]) {
-          const refused = await create();
-          expect(refused.status).toBe(409);
-          expect(refused.body.error.code).toBe("DOMAIN_CONFLICT");
+          expectHeld(await create(), "domain");
         }
         expect(await dbClient.db.select().from(domains).where(eq(domains.hostname, BELLA))).toEqual([]);
 
@@ -1186,9 +1191,7 @@ describe("site.domains operation", () => {
       it("is taken for the same site that removed it, as it is for an application", async () => {
         const { siteId } = await setup();
         expect((await removeBella(siteId)).status).toBe(200);
-        const again = await addBella(siteId);
-        expect(again.status).toBe(409);
-        expect(again.body.error.code).toBe("DOMAIN_CONFLICT");
+        expectHeld(await addBella(siteId), "hostname");
         await run();
         expect((await addBella(siteId)).status).toBe(201);
       });

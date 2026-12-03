@@ -110,6 +110,7 @@ export const it = {
       submit: "Crea l'applicazione",
       submitting: "Creazione in corso...",
       domainConflict: "Questo indirizzo web è già in uso. Controlla di non aver sbagliato a scrivere o scegli un altro indirizzo.",
+      domainHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito. Riprova tra qualche minuto, oppure scegli un altro indirizzo.",
       fieldInvalid: "Controlla questo campo e riprova.",
       alsoWww: "Usa anche www.{domain}",
       usage: "{used} di {max} applicazioni WordPress",
@@ -231,6 +232,7 @@ export const it = {
       adding: "Aggiunta...",
       pending: "Stiamo aggiornando gli indirizzi del tuo sito. Ci vuole un momento.",
       conflict: "Questo indirizzo web è già usato da un altro sito. Toglilo prima dall'altro sito, oppure chiedi al tuo amministratore.",
+      conflictHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine. Se continua a non funzionare, chiedi al tuo amministratore.",
       errors: {
         invalidHostname: "Questo non sembra un indirizzo web. Scrivine uno come hotel.it o shop.hotel.it, senza https:// e senza percorso.",
         domain_limit: "Un sito può avere al massimo 10 indirizzi web. Rimuovine uno che non usi, poi aggiungi questo.",
@@ -3814,6 +3816,7 @@ x-hp-ingress:
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
       password_required: "Scegli una password per proteggere questo indirizzo.",
       address_removing: "Questo indirizzo è già in rimozione: attendi un momento, poi ricarica la pagina.",
+      domain_held: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine.",
       domain_target_removed: "Un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima l'indirizzo.",
       path_target_removed: "Un percorso di un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima il percorso.",
       value_too_long: "Il valore è troppo lungo: questa applicazione accetta al massimo {max} caratteri, meno se contiene lettere accentate o simboli.",

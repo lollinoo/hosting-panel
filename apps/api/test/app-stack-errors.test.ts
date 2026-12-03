@@ -117,6 +117,14 @@ describe("mapAppStackError", () => {
     expect(mapped(err)).toMatchObject({ status: 409, code: "DOMAIN_CONFLICT", message: APP_DOMAIN_CONFLICT, details: [] });
   });
 
+  it("a name a site removed while its route file still serves it is DOMAIN_CONFLICT with a reason of its own and no owner (issue #293)", () => {
+    const out = mapped(new AppStackDomainError("DOMAIN_HELD", "repository text"));
+    expect(out).toMatchObject({ status: 409, code: "DOMAIN_CONFLICT" });
+    expect(out.message).toMatch(/still being withdrawn/);
+    expect(out.message).not.toBe(APP_DOMAIN_CONFLICT);
+    expect(out.details).toEqual([{ field: "domains", message: out.message, reason: "domain_held" }]);
+  });
+
   it("maps the other domain errors", () => {
     expect(mapped(new AppStackDomainError("DOMAIN_LIMIT", "x"))).toMatchObject(
       one(400, "VALIDATION_ERROR", "An application can have at most 8 web addresses.", { field: "domains", reason: "STACK_QUOTA_EXCEEDED" }),

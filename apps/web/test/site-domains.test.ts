@@ -223,6 +223,11 @@ describe("domains UI", () => {
     for (const m of [en, itMsgs]) {
       const t = m.site.domains;
       expect(domainErrorText(t, "DOMAIN_CONFLICT")).toBe(t.conflict);
+      // A name still being withdrawn from a site has its own words: nobody else uses it and it frees by itself (issue #293).
+      expect(domainErrorText(t, "DOMAIN_CONFLICT", [{ field: "hostname", reason: "domain_held" }])).toBe(t.conflictHeld);
+      expect(domainErrorText(t, "DOMAIN_CONFLICT", [{ reason: "something_else" }])).toBe(t.conflict);
+      expect(t.conflictHeld).not.toBe(t.conflict);
+      expect(t.conflictHeld).not.toMatch(/another site|un altro sito|altro sito/i);
       expect(domainErrorText(t, "VALIDATION_ERROR", [{ field: "hostname", reason: "invalid_string" }])).toBe(t.errors.invalidHostname);
       for (const r of reasons) {
         const text = domainErrorText(t, "VALIDATION_ERROR", [{ reason: r }]);
