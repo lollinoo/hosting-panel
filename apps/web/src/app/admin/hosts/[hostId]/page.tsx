@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { HostDaemonStatus } from "@hosting-panel/contracts";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
@@ -90,11 +91,14 @@ export default async function AdminHostDetailPage({
   const locale = await getRequestLocale();
   const m = getMessages(locale);
   const t = m.admin.host;
-  const host = await fetchServerHost(hostId);
+  const hostRead = await fetchServerHost(hostId);
 
-  if (!host) {
-    notFound();
+  // Only a 404 is a missing host: a timeout or a 5xx is a failed read and says so.
+  if (!hostRead.ok) {
+    if (hostRead.outcome === "notFound") notFound();
+    return <LoadError m={m} />;
   }
+  const host = hostRead.data;
 
   const [me, allocations, telemetryOverview] = await Promise.all([
     fetchServerMe(),

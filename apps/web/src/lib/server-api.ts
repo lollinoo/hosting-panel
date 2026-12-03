@@ -151,8 +151,9 @@ export async function fetchServerHosts(): Promise<HostDto[]> {
   return orEmpty(await serverGet<HostDto[]>("v1/hosts"));
 }
 
-export async function fetchServerHost(hostId: string): Promise<HostDto | null> {
-  return orNull(await serverGet<HostDto>(`v1/hosts/${hostId}`));
+/** The result, not null: the host page tells a missing host (404) from a read that failed. */
+export async function fetchServerHost(hostId: string): Promise<ServerResult<HostDto>> {
+  return serverGet<HostDto>(`v1/hosts/${hostId}`);
 }
 
 export async function fetchServerHostAllocations(hostId: string): Promise<HostAllocationDto[]> {
@@ -244,8 +245,13 @@ export async function fetchServerAdminSites(): Promise<AdminSitesListDto | null>
   return orNull(await serverGet<AdminSitesListDto>("v1/admin/sites"));
 }
 
+/** The result, not null: the site's domains page tells a missing site (404) from a read that failed. */
+export async function fetchServerAdminSiteDomainsResult(siteId: string): Promise<ServerResult<SiteDomainsDto>> {
+  return serverGet<SiteDomainsDto>(`v1/admin/sites/${siteId}/domains`);
+}
+
 export async function fetchServerAdminSiteDomains(siteId: string): Promise<SiteDomainsDto | null> {
-  return orNull(await serverGet<SiteDomainsDto>(`v1/admin/sites/${siteId}/domains`));
+  return orNull(await fetchServerAdminSiteDomainsResult(siteId));
 }
 
 export async function fetchServerSiteDomains(orgId: string, siteId: string): Promise<SiteDomainsDto | null> {
