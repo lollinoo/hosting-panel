@@ -442,6 +442,18 @@ describe("@hosting-panel/database — 0029 notifications", () => {
       expect(await claimNotificationChannelTest(db(), id, new Date(at(2000).getTime() + 29_999), 30_000)).toBe(false);
       expect(await claimNotificationChannelTest(db(), id, new Date(at(2000).getTime() + 30_000), 30_000)).toBe(true);
     });
+
+    it("a channel last tested a few seconds later than now is still waiting: only a stamp beyond the interval is a clock that ran ahead", async () => {
+      // Two claims at once: the one stamped later took the row first, and the other one reads its stamp a few seconds ahead.
+      const id = (await getNotificationChannel(db(), null, "webhook"))!.id;
+      const later = new Date(at(4000).getTime() + 5_000);
+      expect(await claimNotificationChannelTest(db(), id, later, 30_000)).toBe(true);
+      expect(await claimNotificationChannelTest(db(), id, at(4000), 30_000)).toBe(false);
+      expect(await claimNotificationChannelTest(db(), id, new Date(at(4000).getTime() + 30_000), 30_000)).toBe(false);
+      expect((await getNotificationChannel(db(), null, "webhook"))?.lastTestedAt?.toISOString()).toBe(later.toISOString());
+      // Beyond the interval it is a clock that ran ahead: the test goes.
+      expect(await claimNotificationChannelTest(db(), id, new Date(later.getTime() - 30_001), 30_000)).toBe(true);
+    });
   });
 
   describe("who a customer's mail goes to", () => {

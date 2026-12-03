@@ -212,7 +212,8 @@ export async function deleteNotificationChannel(
 
 /**
  * True when a test message may go now: one every `everyMs` for a channel, taken in one statement. A last test stamped
- * later than `now` (the clock ran ahead and was set right) does not count: it is read as now, never as a wait.
+ * more than `everyMs` later than `now` is a clock that ran ahead and was set right: it does not count. One stamped
+ * less than that ahead is a claim that took the row first with a later `now`: it still waits.
  */
 export async function claimNotificationChannelTest(tx: DatabaseExecutor, channelId: string, now: Date, everyMs: number): Promise<boolean> {
   const rows = await tx
@@ -224,7 +225,7 @@ export async function claimNotificationChannelTest(tx: DatabaseExecutor, channel
         or(
           isNull(notificationChannels.lastTestedAt),
           lte(notificationChannels.lastTestedAt, new Date(now.getTime() - everyMs)),
-          gt(notificationChannels.lastTestedAt, now),
+          gt(notificationChannels.lastTestedAt, new Date(now.getTime() + everyMs)),
         ),
       ),
     )
