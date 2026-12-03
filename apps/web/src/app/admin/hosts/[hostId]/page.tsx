@@ -417,46 +417,51 @@ export default async function AdminHostDetailPage({
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t.allocId}</TableHead>
-                    <TableHead>{t.allocOrg}</TableHead>
-                    <TableHead>{t.allocStatus}</TableHead>
-                    <TableHead>{t.allocScope}</TableHead>
-                    <TableHead>{t.allocCreated}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {allocations.length === 0 ? (
+              {/* null = the read failed, which is not "the server is free". */}
+              {allocations === null ? (
+                <LoadError m={m} />
+              ) : (
+                <Table>
+                  <TableHeader>
                     <TableRow>
-                      <TableCell colSpan={5} className="text-center py-6 text-muted-foreground text-xs">
-                        {t.allocEmpty}
-                      </TableCell>
+                      <TableHead>{t.allocId}</TableHead>
+                      <TableHead>{t.allocOrg}</TableHead>
+                      <TableHead>{t.allocStatus}</TableHead>
+                      <TableHead>{t.allocScope}</TableHead>
+                      <TableHead>{t.allocCreated}</TableHead>
                     </TableRow>
-                  ) : (
-                    allocations.map((alloc) => (
-                      <TableRow key={alloc.id}>
-                        <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
-                        <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
-                        <TableCell>
-                          <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
-                            {alloc.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-[10px]">
-                            {alloc.dedicatedScope ? t.exclusive : t.shared}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground font-mono">
-                          <LocalTime iso={alloc.createdAt} locale={locale} />
+                  </TableHeader>
+                  <TableBody>
+                    {allocations.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={5} className="text-center py-6 text-muted-foreground text-xs">
+                          {t.allocEmpty}
                         </TableCell>
                       </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    ) : (
+                      allocations.map((alloc) => (
+                        <TableRow key={alloc.id}>
+                          <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
+                          <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
+                          <TableCell>
+                            <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
+                              {alloc.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px]">
+                              {alloc.dedicatedScope ? t.exclusive : t.shared}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground font-mono">
+                            <LocalTime iso={alloc.createdAt} locale={locale} />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

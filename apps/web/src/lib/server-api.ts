@@ -147,8 +147,9 @@ export async function fetchServerMe(): Promise<MeDto | null> {
   return orNull(await serverGet<MeDto>("v1/me"));
 }
 
-export async function fetchServerHosts(): Promise<HostDto[]> {
-  return orEmpty(await serverGet<HostDto[]>("v1/hosts"));
+/** null = the read failed: an empty list is a list that was read and has no server. */
+export async function fetchServerHosts(): Promise<HostDto[] | null> {
+  return orNull(await serverGet<HostDto[]>("v1/hosts"));
 }
 
 /** The result, not null: the host page tells a missing host (404) from a read that failed. */
@@ -156,8 +157,9 @@ export async function fetchServerHost(hostId: string): Promise<ServerResult<Host
   return serverGet<HostDto>(`v1/hosts/${hostId}`);
 }
 
-export async function fetchServerHostAllocations(hostId: string): Promise<HostAllocationDto[]> {
-  return orEmpty(await serverGet<HostAllocationDto[]>(`v1/hosts/${hostId}/allocations`));
+/** null = the read failed: an empty list is a list that was read and has no allocation. */
+export async function fetchServerHostAllocations(hostId: string): Promise<HostAllocationDto[] | null> {
+  return orNull(await serverGet<HostAllocationDto[]>(`v1/hosts/${hostId}/allocations`));
 }
 
 export async function fetchServerAllocations(): Promise<HostAllocationDto[]> {
@@ -237,8 +239,9 @@ export async function fetchServerHostTelemetry(hostId: string): Promise<HostTele
   return orNull(await serverGet<HostTelemetryOverviewDto>(`v1/hosts/${hostId}/telemetry`));
 }
 
-export async function fetchServerAdminUsers(): Promise<AdminUserDto[]> {
-  return orEmpty(await serverGet<AdminUserDto[]>("v1/admin/users"));
+/** null = the read failed: an empty list is a list that was read and has no user. */
+export async function fetchServerAdminUsers(): Promise<AdminUserDto[] | null> {
+  return orNull(await serverGet<AdminUserDto[]>("v1/admin/users"));
 }
 
 export async function fetchServerAdminSites(): Promise<AdminSitesListDto | null> {
