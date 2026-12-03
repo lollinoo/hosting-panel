@@ -567,11 +567,16 @@ async function waitUntil(cond: () => boolean): Promise<void> {
   throw new Error("Condition timed out");
 }
 
-// A restore answers before it has cleaned the site's leftovers (#236): wait for that clean-up to remove the note.
-async function waitForNoteGone(restoresDir: string, jobId: string): Promise<void> {
+// A restore answers before it has cleaned the site's leftovers (#236): wait for that clean-up to remove the note, then
+// for the restore to end (it writes its own note and frees the site after the clean-up), so the test's folder is no
+// longer written when it is removed.
+async function waitForNoteGone(runner: BackupRunner, restoresDir: string, jobId: string, siteId: string): Promise<void> {
   const until = performance.now() + 2_500;
   while (performance.now() < until) {
-    if ((await readRestoreNote(restoresDir, jobId)) === null) return;
+    if ((await readRestoreNote(restoresDir, jobId)) === null) {
+      await waitForSiteFree(runner, siteId);
+      return;
+    }
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error(`The note of ${jobId} was not removed in time`);
@@ -1132,7 +1137,7 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       failure: null,
       snapshot: null,
     });
-    await waitForNoteGone(ctxR80.restoresDir, oldX);
+    await waitForNoteGone(ctxR80.runner, ctxR80.restoresDir, oldX, "site1");
     expect(ctxR80.harness.createdSequence).toContain(`hp_bk_${oldX}_rs_finish`);
     expect(ctxR80.harness.createdSequence).not.toContain(`hp_bk_${oldY}_rs_finish`);
     expect(ctxR80.harness.liveVolumes.has(`hp_bk_${oldX}`)).toBe(false);
@@ -1229,7 +1234,7 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     exitCode = 0;
     await ctx.runner.run(restoreReq(retry, "site1", "svc_site1"));
     await waitForSettled(ctx.runner, retry);
-    await waitForNoteGone(ctx.restoresDir, leftover);
+    await waitForNoteGone(ctx.runner, ctx.restoresDir, leftover, "site1");
     expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(false);
     errSpy.mockRestore();
   });
