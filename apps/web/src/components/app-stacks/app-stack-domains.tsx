@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  APP_ROUTE_PASSWORD_PATTERN,
   APP_ROUTE_USERNAME_PATTERN,
   MAX_APP_STACK_DOMAINS,
+  appRoutePasswordProblem,
   type AddAppStackDomainInput,
   type AppStackDetailDto,
   type AppStackDomainDto,
@@ -22,6 +22,7 @@ import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { AppStackDomainOptions } from "./app-stack-domain-options";
 import { appStackRefusalText } from "./app-stack-view";
+import { RoutePasswordSuggest, clearRoutePasswordField } from "./route-password-suggest";
 
 const tone = (s: string) => (s === "active" ? "success" : s === "failed" ? "destructive" : "secondary");
 
@@ -78,6 +79,8 @@ export function AppStackDomains({
   const [notice, setNotice] = useState<string | null>(null);
   const [protect, setProtect] = useState(false);
   const [username, setUsername] = useState(SETUP_USERNAME);
+  // Counts the addresses added: the suggestion starts over with each one.
+  const [suggestions, setSuggestions] = useState(0);
   // router.refresh() keeps client state: take the fresh server rows.
   useEffect(() => {
     if (initial) setRows(initial);
@@ -134,13 +137,16 @@ export function AppStackDomains({
       // The same rules as the options form and the API, checked here because a refused body does not say which field is wrong.
       const user = username.trim();
       const password = passwordRef.current?.value ?? "";
+      const why = password === "" ? null : appRoutePasswordProblem(password, user);
       const problem = !APP_ROUTE_USERNAME_PATTERN.test(user)
         ? t.options.problems.username
         : password === ""
           ? t.options.problems.passwordRequired
-          : !APP_ROUTE_PASSWORD_PATTERN.test(password)
+          : why === "length"
             ? t.options.problems.password
-            : null;
+            : why === "weak"
+              ? t.options.problems.weakPassword
+              : null;
       if (problem !== null) {
         setError(problem);
         return;
@@ -149,8 +155,10 @@ export function AppStackDomains({
     }
     if (await send("add", "POST", base, body)) {
       setHostname("");
-      // A refusal keeps the password typed; only an address that was added empties the field.
-      if (passwordRef.current) passwordRef.current.value = "";
+      // A refusal keeps the password typed; only an address that was added empties the field, hides it again and
+      // starts the suggestion over.
+      clearRoutePasswordField(passwordRef.current);
+      setSuggestions(suggestions + 1);
     }
   }
 
@@ -313,6 +321,13 @@ export function AppStackDomains({
                     <p id="app-domain-add-password-note" className="text-sm text-muted-foreground">
                       {t.options.passwordNew}
                     </p>
+                    <RoutePasswordSuggest
+                      key={suggestions}
+                      id="app-domain-add-password"
+                      fieldRef={passwordRef}
+                      busy={busy}
+                      onSuggest={() => setError(null)}
+                    />
                   </div>
                   <p role="status" className="text-sm font-medium sm:col-span-2">
                     {t.options.insecure}

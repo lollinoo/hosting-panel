@@ -107,6 +107,17 @@ describe("M6 web guards: browser-side hazards", () => {
     }
   });
 
+  it("the suggested password is drawn by the contracts' generator, held in no state and sent nowhere by its button (#347)", () => {
+    const c = code(path.join(src, "components/app-stacks/route-password-suggest.tsx"));
+    expect(c).toMatch(/\bgenerateAppRoutePassword\(\)/);
+    expect(c).not.toMatch(/Math\.random|\bfetch\b|keyedSend|XMLHttpRequest|sendBeacon|console\./);
+    const slots = [...c.matchAll(/const \[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*useState/g)].map((x) => x[1]!);
+    expect(slots.length, "the scan sees the state slots").toBeGreaterThan(0);
+    expect(slots.filter((n) => /password|secret|typed|value|token/i.test(n))).toEqual([]);
+    // It writes into the field of the form it sits in and has no field of its own.
+    expect(c).not.toMatch(/<Input\b|<input\b/);
+  });
+
   it("the browser never sets a secret value into a URL or query string", () => {
     for (const f of customerFiles) {
       expect(code(f), rel(f)).not.toMatch(/[?&](value|secret|password)=/i);
