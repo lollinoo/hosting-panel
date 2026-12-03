@@ -19,6 +19,8 @@ vi.mock("next/navigation", () => ({
 import { Button } from "@/components/ui/button";
 import { TotpCard } from "@/components/account/totp-card";
 import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
+import { AppTemplateEditor } from "@/components/admin/app-template-editor";
+import { SiteTemplateEditor } from "@/components/admin/site-template-editor";
 import { BackupTargets, targetErrorText } from "@/components/admin/backup-targets";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
@@ -471,5 +473,86 @@ describe("the two-step card says it is already on (#312)", () => {
     expect(has(await start(m), m.errors.VALIDATION_ERROR)).toBe(true);
     answer("INVALID_CREDENTIALS");
     expect(has(await start(m), m.account.currentPasswordWrong)).toBe(true);
+  });
+});
+
+describe("the template editors name the size of a source that is too large (#312)", () => {
+  const BIG = "a".repeat(65_537); // one byte over
+  const SITE = { csrfToken: "csrf", module: "wordpress", target: { kind: "create", name: "", description: "" } } as const;
+  const sources = {
+    site: (m: Messages, source: string) => callHooks(SiteTemplateEditor, { ...SITE, initialSource: source } as never, m),
+    app: (m: Messages, source: string) => callHooks(AppTemplateEditor, { csrfToken: "csrf", initialSource: source, target: { kind: "create" } }, m),
+  };
+  const status = { site: "template-source-status", app: "app-template-source-status" } as const;
+  const labels = (m: Messages) => ({ site: m.admin.templates.editor, app: m.admin.appTemplates.editor });
+
+  it("the English and the Italian sentence, word for word", () => {
+    expect(en.admin.templates.editor.tooLarge).toBe("The template is larger than 64 KB. Shorten it and try again.");
+    expect(itMsgs.admin.templates.editor.tooLarge).toBe("Il modello supera i 64 KB. Accorcialo e riprova.");
+    expect(en.admin.appTemplates.editor.tooLarge).toBe(en.admin.templates.editor.tooLarge);
+    expect(itMsgs.admin.appTemplates.editor.tooLarge).toBe(itMsgs.admin.templates.editor.tooLarge);
+  });
+
+  describe.each(["site", "app"] as const)("the %s template editor", (kind) => {
+    const statusLine = (tree: ReactNode) => textOf(els(tree).find((e) => e.props.id === status[kind]));
+
+    it.each(locales)("%s: the status line says it, not a syntax error with a byte count", (_name, m) => {
+      const { tree } = sources[kind](m, BIG);
+      expect(statusLine(tree)).toBe(labels(m)[kind].tooLarge);
+    });
+
+    it.each(locales)("%s: Validate and Save send nothing and show the sentence", async (_name, m) => {
+      const { tree, sets } = sources[kind](m, BIG);
+      await press(button(tree, labels(m)[kind].validate));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(has(sets, labels(m)[kind].tooLarge)).toBe(true);
+      sets.length = 0;
+      await press(button(tree, labels(m)[kind].saveCreate));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(has(sets, labels(m)[kind].tooLarge)).toBe(true);
+    });
+
+    it.each(locales)("%s: bytes are counted, not characters, and the limit itself is allowed", (_name, m) => {
+      const same = (source: string) => statusLine(sources[kind](m, source).tree);
+      expect(same("é".repeat(32_769))).toBe(labels(m)[kind].tooLarge); // 65,538 bytes in 32,769 characters
+      expect(same("é".repeat(32_768))).not.toBe(labels(m)[kind].tooLarge); // exactly 65,536 bytes
+      expect(same("# small\n")).not.toBe(labels(m)[kind].tooLarge);
+    });
+  });
+});
+
+describe("the site template editor says a template was archived meanwhile (#312)", () => {
+  const SOURCE = "# a new version\n";
+  const reply = (status: number, error?: { code: string; reason?: string }) =>
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).endsWith("/validate")
+        ? new Response(JSON.stringify({ data: { valid: true, errors: [], preview: {} } }), { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(
+            JSON.stringify({ error: { code: error!.code, message: "m", requestId: "r", retryable: false, details: error!.reason ? [{ reason: error!.reason, message: "m" }] : [] } }),
+            { status, headers: { "Content-Type": "application/json" } },
+          ),
+    );
+  const save = async (m: Messages) => {
+    const { tree, sets } = callHooks(
+      SiteTemplateEditor,
+      { csrfToken: "csrf", module: "wordpress", initialSource: SOURCE, target: { kind: "version", templateId: "stpl_custom", archived: false } } as never,
+      m,
+    );
+    await press(button(tree, m.admin.templates.editor.save));
+    return sets;
+  };
+
+  it.each(locales)("%s: a refused save of a version of an archived template says it is archived", async (_name, m) => {
+    reply(409, { code: "RESOURCE_LOCKED", reason: "template_archived" });
+    const sets = await save(m);
+    expect(has(sets, m.admin.templates.detail.archivedNotice)).toBe(true);
+    expect(has(sets, m.errors.RESOURCE_LOCKED)).toBe(false);
+  });
+
+  it.each(locales)("%s: another refusal keeps its sentence", async (_name, m) => {
+    reply(409, { code: "RESOURCE_LOCKED" });
+    expect(has(await save(m), m.errors.RESOURCE_LOCKED)).toBe(true);
+    reply(403, { code: "PERMISSION_DENIED" });
+    expect(has(await save(m), m.errors.PERMISSION_DENIED)).toBe(true);
   });
 });
