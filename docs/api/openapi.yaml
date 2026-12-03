@@ -448,7 +448,9 @@ paths:
             A wrong password does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
-          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password locks the account for 15 minutes, as at sign-in. The count has no time
+            window: a right password clears it, and so does the lock. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -508,7 +510,9 @@ paths:
             end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
-          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong code locks the account for 15 minutes, as at sign-in. The count has no time window:
+            a right sign-in clears it, and it starts fresh once a lock has passed. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/me/totp/disable:
@@ -542,7 +546,10 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "423":
-          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password, or the 5th wrong code, locks the account for 15 minutes, as at sign-in. The
+            two counts have no time window: a right password clears the first, a right sign-in the second, and a lock that has
+            passed starts the code count fresh. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
