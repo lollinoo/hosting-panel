@@ -5,7 +5,7 @@ import {
   SITE_FILES_MAX_FILE_BYTES,
   type SiteFileEntryDto,
 } from "@hosting-panel/contracts";
-import { errorMessage, type Messages } from "@/i18n";
+import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 
 export const CHUNK_BYTES = SITE_FILE_CHUNK_BYTES;
@@ -453,6 +453,19 @@ export function describeFileOpOutcome(
 ): string | null {
   if (op.status !== "failed") return null;
   return fileErrorText(m, op.errorCode ?? "", "zip");
+}
+
+/** The count of selected items in the toolbar: a count of one has its own sentence (#340). */
+export function selectedCountText(m: Messages, count: number): string {
+  const t = m.site.files;
+  return format(count === 1 ? t.selectedOne : t.selected, { count });
+}
+
+/** The notice after a zip or an unzip finished: a count of one has its own sentence (#340). */
+export function fileOpDoneText(m: Messages, kind: "archive" | "extract", name: string, count: number): string {
+  const t = m.site.files;
+  if (kind === "archive") return format(count === 1 ? t.compress.doneOne : t.compress.done, { name, count });
+  return format(count === 1 ? t.extract.doneOne : t.extract.done, { count });
 }
 
 /** Triggers a native browser file download using a temporary anchor element. */

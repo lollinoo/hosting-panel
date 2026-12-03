@@ -157,7 +157,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         />
       </Section>
       <Section id="resources" title={d.section.resources}>
-        <AppStackResources cpuMilli={s.cpuMilli} memoryBytes={s.memoryBytes} components={s.components} m={m} />
+        <AppStackResources cpuMilli={s.cpuMilli} memoryBytes={s.memoryBytes} components={s.components} m={m} locale={locale} />
       </Section>
       <Section id="history" title={d.section.history}>
         <AppStackHistory deployments={deployments} m={m} locale={locale} />

@@ -162,13 +162,22 @@ describe("parseResourceLimits", () => {
 
 describe("resourceUsageText", () => {
   it("shows the processor and the memory, each as used of the maximum", () => {
-    expect(resourceUsageText(en.admin.sites.customers, 500, 4000, 256 * MIB, 8 * GIB)).toBe(
+    expect(resourceUsageText(en.admin.sites.customers, 500, 4000, 256 * MIB, 8 * GIB, "en")).toBe(
       "Processor: 0.5 vCPU of 4 vCPU in use · memory: 256 MiB of 8 GiB in use",
     );
-    expect(resourceUsageText(itMsgs.admin.sites.customers, 500, 4000, 256 * MIB, 8 * GIB)).toBe(
-      "Processore: 0.5 vCPU su 4 vCPU in uso · memoria: 256 MiB su 8 GiB in uso",
+    expect(resourceUsageText(en.admin.sites.customers, 0, 1, 0, 1, "en")).toContain("0 vCPU of 0 vCPU");
+  });
+
+  it("writes the decimal comma in the Italian console, and the dot in the English one (#340)", () => {
+    expect(resourceUsageText(itMsgs.admin.sites.customers, 500, 4000, 256 * MIB, 8 * GIB, "it")).toBe(
+      "Processore: 0,5 vCPU su 4 vCPU in uso · memoria: 256 MiB su 8 GiB in uso",
     );
-    expect(resourceUsageText(en.admin.sites.customers, 0, 1, 0, 1)).toContain("0 vCPU of 0 vCPU");
+    expect(resourceUsageText(itMsgs.admin.sites.customers, 1500, 2500, 1536 * MIB, 2560 * MIB, "it")).toBe(
+      "Processore: 1,5 vCPU su 2,5 vCPU in uso · memoria: 1,5 GiB su 2,5 GiB in uso",
+    );
+    expect(resourceUsageText(en.admin.sites.customers, 1500, 2500, 1536 * MIB, 2560 * MIB, "en")).toBe(
+      "Processor: 1.5 vCPU of 2.5 vCPU in use · memory: 1.5 GiB of 2.5 GiB in use",
+    );
   });
 });
 
@@ -181,8 +190,8 @@ describe("the processor and memory maxima in the customer row", () => {
       const t = m.admin.sites.customers;
       const out = table(m, [ACME, ODD], locale);
       expect(out).toContain(t.colResources);
-      expect(out).toContain(resourceUsageText(t, 500, 4000, 256 * MIB, 8 * GIB));
-      expect(out).toContain(resourceUsageText(t, 1234, 1234, 8_326_918_144, 8_326_918_144));
+      expect(out).toContain(resourceUsageText(t, 500, 4000, 256 * MIB, 8 * GIB, locale));
+      expect(out).toContain(resourceUsageText(t, 1234, 1234, 8_326_918_144, 8_326_918_144, locale));
       expect(out).toContain(t.resourceIntro);
       // The site and application limits of the same row are still there.
       expect(out).toContain(t.colSites);
@@ -223,7 +232,7 @@ describe("the processor and memory maxima in the customer row", () => {
       const out = table(m, [ACME], locale, false);
       expect(out).not.toContain(t.colResources);
       expect(out).not.toContain(t.resourceIntro);
-      expect(out).not.toContain(resourceUsageText(t, 500, 4000, 256 * MIB, 8 * GIB));
+      expect(out).not.toContain(resourceUsageText(t, 500, 4000, 256 * MIB, 8 * GIB, locale));
       expect(out).not.toContain(t.resourceEditAria.split("{name}")[0]!);
     }
     const bare = html(en, createElement(CustomerSiteLimits, { customers: [ACME], csrfToken: "csrf" }));

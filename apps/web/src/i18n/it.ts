@@ -4,6 +4,7 @@ export const it = {
   common: {
     save: "Salva",
     cancel: "Annulla",
+    close: "Chiudi",
     logout: "Esci",
     dateLocale: "it-IT",
     language: "Lingua",
@@ -469,6 +470,7 @@ export const it = {
       truncated:
         "Questa cartella contiene troppi elementi: ne mostriamo solo i primi. Sposta alcuni elementi in sottocartelle per vederli tutti.",
       selected: "{count} selezionati",
+      selectedOne: "{count} selezionato",
       nameRule: "Il nome non può essere vuoto, contenere / o essere composto solo da punti.",
       dropHint: "Rilascia qui i file per caricarli in questa cartella",
       folderUploadHint:
@@ -568,6 +570,7 @@ export const it = {
         working:
           "Compressione in corso... Le cartelle grandi possono richiedere qualche minuto. Puoi continuare a usare questa pagina.",
         done: "{name} è pronto, con {count} elementi.",
+        doneOne: "{name} è pronto, con {count} elemento.",
       },
       extract: {
         title: "Estrai {name}",
@@ -577,6 +580,7 @@ export const it = {
         working:
           "Estrazione in corso... Gli zip grandi possono richiedere qualche minuto. Puoi continuare a usare questa pagina.",
         done: "Estratti {count} elementi.",
+        doneOne: "Estratto {count} elemento.",
       },
       editor: {
         title: "Modifica {name}",
@@ -1156,6 +1160,7 @@ export const it = {
         titleAll: "Aggiornare tutto?",
         bodyOne: "{name} passa dalla versione {from} alla {to}.",
         bodyAll: "Verranno installati {count} aggiornamenti: prima WordPress, poi i plugin, poi i temi.",
+        bodyAllOne: "Verrà installato {count} aggiornamento: prima WordPress, poi i plugin, poi i temi.",
         downtime: "Durante l'aggiornamento il sito potrebbe non essere raggiungibile per qualche istante.",
         backupTaken: "Prima viene fatta una copia del sito. Se qualcosa va storto, puoi ripristinarla dalla scheda Backup.",
         backupNone:
