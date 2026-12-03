@@ -111,6 +111,32 @@ export async function serverGet<T>(
   };
 }
 
+/** The largest page the list routes answer, and the most pages one read follows (10 000 rows). */
+const LIST_PAGE_LIMIT = 100;
+const LIST_MAX_PAGES = 100;
+
+/**
+ * Every row of a cursor-paged list route: asks for the largest page and follows `page.nextCursor` until `hasMore` is
+ * false. A page that fails, a cursor that does not move on, or a list longer than the bound fails the whole read:
+ * a partial list is never answered as if it were all of it.
+ */
+export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T[]>> {
+  const rows: T[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let n = 0; n < LIST_MAX_PAGES; n++) {
+    const r = await serverGet<T[]>(`${path}?limit=${LIST_PAGE_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    if (!r.ok) return r;
+    if (!Array.isArray(r.data)) break;
+    rows.push(...r.data);
+    if (!r.page?.hasMore) return { ok: true, data: rows };
+    cursor = r.page.nextCursor ?? undefined;
+    if (cursor === undefined || cursors.has(cursor)) break;
+    cursors.add(cursor);
+  }
+  return { ok: false, outcome: "error" };
+}
+
 const orNull = <T>(r: ServerResult<T>): T | null => (r.ok ? r.data : null);
 const orEmpty = <T>(r: ServerResult<T[]>): T[] => (r.ok ? r.data : []);
 
@@ -166,9 +192,9 @@ export async function fetchServerOrg(orgId: string): Promise<OrganizationDetailD
   return orNull(await serverGet<OrganizationDetailDto>(`v1/organizations/${orgId}`));
 }
 
-/** null = the list could not be loaded (not "no sites"). */
+/** Every site the caller may read. null = the list could not be loaded (not "no sites"). */
 export async function fetchServerOrgSites(orgId: string): Promise<SiteSummaryDto[] | null> {
-  return orNull(await serverGet<SiteSummaryDto[]>(`v1/organizations/${orgId}/sites`));
+  return orNull(await serverGetAllPages<SiteSummaryDto>(`v1/organizations/${orgId}/sites`));
 }
 
 export async function fetchServerOrgSite(orgId: string, siteId: string): Promise<ServerResult<SiteDetailDto>> {
@@ -356,7 +382,7 @@ export async function fetchServerOrgAppTemplate(orgId: string, templateId: strin
 }
 
 export async function fetchServerOrgAppStacks(orgId: string): Promise<ServerResult<AppStackSummaryDto[]>> {
-  return serverGet<AppStackSummaryDto[]>(`v1/organizations/${enc(orgId)}/app-stacks`);
+  return serverGetAllPages<AppStackSummaryDto>(`v1/organizations/${enc(orgId)}/app-stacks`);
 }
 
 export async function fetchServerOrgAppStack(orgId: string, stackId: string): Promise<ServerResult<AppStackDetailDto>> {

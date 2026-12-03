@@ -139,7 +139,7 @@ beforeEach(() => {
 
 describe("navigation entry", () => {
   const appsLink = (h: string) => h.match(/<a[^>]*href="\/apps"[^>]*>([^<]*)<\/a>/);
-  const STACKS = `v1/organizations/${ORG}/app-stacks`;
+  const STACKS = `v1/organizations/${ORG}/app-stacks?limit=100`;
 
   it("the apps layout always shows «Applications», marked on /apps; only the flag on outside a visit reads the stacks", async () => {
     answer({ [STACKS]: ok([STACK]) });
@@ -258,9 +258,9 @@ describe("gate", () => {
 describe("/apps — my applications", () => {
   it("lists each application with its status, version, address and update time", async () => {
     const sick = { ...STACK, id: "stk_b/2", name: "<b>sick</b>", status: "degraded", unhealthyCount: 1, primaryHostname: null } as const;
-    answer({ [`v1/organizations/${ORG}/app-stacks`]: ok([STACK, sick]) });
+    answer({ [`v1/organizations/${ORG}/app-stacks?limit=100`]: ok([STACK, sick]) });
     const h = await render(AppsPage);
-    expect(fetchUpstream).toHaveBeenCalledWith(`v1/organizations/${ORG}/app-stacks`, expect.anything());
+    expect(fetchUpstream).toHaveBeenCalledWith(`v1/organizations/${ORG}/app-stacks?limit=100`, expect.anything());
     expect(h).toContain(`<h1`);
     expect(h).toContain(en.apps.list.title);
     expect(h).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.list.create}</a>`));
@@ -280,7 +280,7 @@ describe("/apps — my applications", () => {
   });
 
   it("an empty list says so and still offers a new application", async () => {
-    answer({ [`v1/organizations/${ORG}/app-stacks`]: ok([]) });
+    answer({ [`v1/organizations/${ORG}/app-stacks?limit=100`]: ok([]) });
     const h = await render(AppsPage);
     expect(h).toContain(`${en.apps.list.empty} ${en.shell.emptyBody}`);
     expect(h).toContain('href="/apps/new"');

@@ -24,8 +24,8 @@ import { AppStackList } from "@/components/app-stacks/app-stack-list";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";
-const STACKS = `v1/organizations/${ORG}/app-stacks`;
-const ADDRESSES = `v1/organizations/${ORG}/managed-sites`;
+const STACKS = `v1/organizations/${ORG}/app-stacks?limit=100`;
+const ADDRESSES = `v1/organizations/${ORG}/managed-sites?limit=100`;
 const visit = { organizationId: ORG, organizationName: "Customer A", expiresAt: NOW };
 const context = (over: Record<string, unknown> = {}) => ({
   session: { csrfToken: "csrf", user: { name: "Someone" } },
