@@ -2630,7 +2630,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2693,7 +2693,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2735,7 +2735,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2844,7 +2844,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site, in both modes (`acme` and `manual`); the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site, in both modes (`acme` and `manual`) (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
