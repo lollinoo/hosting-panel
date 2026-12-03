@@ -10,6 +10,7 @@ import {
   type AdminAppStackBackupDto,
   type AdminAppStackBackupsDto,
   type AdminAppStackDto,
+  type AdminBackupTargetDto,
 } from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
@@ -43,8 +44,10 @@ vi.mock("next/navigation", () => ({
 
 import AdminAppStackPage from "@/app/admin/apps/[stackId]/page";
 import AdminAppStackTerminalPage from "@/app/admin/apps/[stackId]/terminal/[componentKey]/page";
+import * as backupTargetsRoute from "@/app/api/admin/app-stacks/[stackId]/backup-targets/route";
 import * as logsRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/logs/route";
 import * as terminalRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/terminal/route";
+import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-destinations";
 import { TerminalConsole } from "@/components/admin/terminal-console";
 import {
   ADMIN_BACKUPS_POLL_LIMIT_MS,
@@ -149,9 +152,44 @@ const backupRow = (over: Partial<AdminAppStackBackupDto> = {}): AdminAppStackBac
   ...over,
 });
 const backupList = (backups: AdminAppStackBackupDto[] = [backupRow()], available = true): AdminAppStackBackupsDto => ({ available, backups });
-/** The page reads the application, then its backups: one answer for each path. */
-const serve = (stackAnswer: unknown, backupsAnswer: unknown = ok(backupList())) =>
-  fetchUpstream.mockImplementation(async (path: string) => (path.endsWith("/backups") ? backupsAnswer : stackAnswer));
+const target = (id: string, kind: "local" | "s3", name: string, over: Partial<AdminBackupTargetDto> = {}): AdminBackupTargetDto => ({
+  id,
+  kind,
+  name,
+  enabled: true,
+  customerSelectable: false,
+  legacy: false,
+  archivedAt: null,
+  retentionDays: null,
+  s3: kind === "s3" ? { endpoint: "https://LEAK-endpoint.example.test", region: "eu-1", bucket: "LEAK-bucket", prefix: "LEAK-prefix", accessKeyId: "LEAK-key", secretAccessKeySet: true } : null,
+  local: kind === "local" ? { root: "/LEAK-root", initializedAt: null } : null,
+  lastTest: null,
+  usage: { policies: [], copies: 0 },
+  createdAt: "2026-11-01T10:00:00Z",
+  updatedAt: "2026-11-01T10:00:00Z",
+  ...over,
+});
+const TARGETS = [
+  target("bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "local", "Disk of the server"),
+  target("bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "s3", "Offsite"),
+  target("bkt_cccccccccccccccccccccccccccccccc", "s3", "Cold storage"),
+  target("bkt_dddddddddddddddddddddddddddddddd", "s3", "Paused one", { enabled: false }),
+  target("bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "s3", "Old bucket", { enabled: false, archivedAt: "2026-11-20T10:00:00Z" }),
+];
+const listing = (targets: AdminBackupTargetDto[] = TARGETS) => ok({ targets, localRootConfigured: true });
+
+// What the page reads, by address: the application, its backups (#61), the destinations chosen for it (null: the
+// default ones) and the server's destinations.
+const serve = (over: { stack?: unknown; backups?: unknown; choice?: unknown; targets?: unknown } = {}) =>
+  fetchUpstream.mockImplementation(async (path: string) => {
+    if (path === `v1/admin/app-stacks/${STACK}`) return over.stack ?? ok(stack());
+    if (path === `v1/admin/app-stacks/${STACK}/backups`) return over.backups ?? ok(backupList());
+    if (path === `v1/admin/app-stacks/${STACK}/backup-targets`) return over.choice ?? ok({ targetIds: null });
+    if (path === "v1/admin/backup-targets") return over.targets ?? listing();
+    throw new Error(`unexpected read: ${path}`);
+  });
+/** The application and its backups; every other read answers as usual. */
+const serveBackups = (stackAnswer: unknown, backupsAnswer: unknown) => serve({ stack: stackAnswer, backups: backupsAnswer });
 
 beforeEach(() => {
   fetchUpstream.mockReset();
@@ -175,9 +213,19 @@ describe("the page of one application", () => {
   };
 
   it.each(locales)("shows whose it is, its template, its address and its state (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     const out = await page(m);
-    expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual([`v1/admin/app-stacks/${STACK}`, `v1/admin/app-stacks/${STACK}/backups`]);
+    // The application first: nothing else is read for one that does not exist.
+    const reads = fetchUpstream.mock.calls.map((c) => c[0] as string);
+    expect(reads[0]).toBe(`v1/admin/app-stacks/${STACK}`);
+    expect([...reads].sort()).toEqual(
+      [
+        `v1/admin/app-stacks/${STACK}`,
+        `v1/admin/app-stacks/${STACK}/backups`,
+        `v1/admin/app-stacks/${STACK}/backup-targets`,
+        "v1/admin/backup-targets",
+      ].sort(),
+    );
     expect(out).toContain(">notes</h1>");
     expect(out).toContain(`>${m.admin.appTemplates.stackStatus.running}<`);
     expect(out).toContain(`>${m.admin.appStack.customer}</dt><dd>Beta</dd>`);
@@ -188,7 +236,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("lists each component with its health and one link to its terminal (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     const out = (await page(m)).split(`>${m.admin.appStack.logsTitle}<`)[0]!; // the components, before the logs and the backups
     const rows = out.split("<tr").slice(2); // after the heading row
     expect(rows).toHaveLength(2);
@@ -200,11 +248,11 @@ describe("the page of one application", () => {
     expect(rows[1]).toContain(`>${m.apps.health.unhealthy}<`);
     expect(rows[1]).toContain(`href="/admin/apps/${STACK}/terminal/cache"`);
     expect(out.split("/terminal/").length - 1).toBe(2);
-    expect(out).not.toContain("<form");
+    for (const row of rows) expect(row.split("</tr>")[0]).not.toContain("<form");
   });
 
   it.each(locales)("offers the logs of its components and says the reads are recorded (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     const out = await page(m);
     expect(out).toContain(m.admin.appStack.logsHint);
     expect(out).toContain(`>${m.apps.logs.load}<`);
@@ -213,28 +261,28 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("says, in a neutral line, that its containers have settings of an earlier release, and only then (#172, %s)", async (_l, m) => {
-    serve(ok(stack({ olderSettings: true })));
+    serve({ stack: ok(stack({ olderSettings: true })) });
     const older = await page(m);
     expect(older).toContain(m.admin.appStack.olderSettings);
     expect(older).not.toContain('role="alert"');
-    serve(ok(stack()));
+    serve();
     expect(await page(m)).not.toContain(m.admin.appStack.olderSettings);
   });
 
   it("an application without an address says so", async () => {
-    serve(ok(stack({ primaryHostname: null })));
+    serve({ stack: ok(stack({ primaryHostname: null })) });
     expect(await page()).toContain(`<dd>${en.admin.appStack.noAddress}</dd>`);
   });
 
   it("shows no parameter, private value, plan or id of the engine: only what the answer's fields carry", async () => {
-    serve(ok({ ...stack(), parameters: [{ key: "k", value: "LEAK-1" }], plan: "LEAK-2", containerId: "LEAK-3" }));
+    serve({ stack: ok({ ...stack(), parameters: [{ key: "k", value: "LEAK-1" }], plan: "LEAK-2", containerId: "LEAK-3" }) });
     const out = await page();
     expect(out).not.toContain("LEAK-");
     expect(out).not.toContain("org_beta");
   });
 
   it("an unknown application is the not-found page; a stack id that is not one path segment never reaches the API", async () => {
-    fetchUpstream.mockResolvedValue(fail(404, "NOT_FOUND"));
+    serve({ stack: fail(404, "NOT_FOUND") });
     await expect(page()).rejects.toThrow("NOT_FOUND");
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     fetchUpstream.mockClear();
@@ -243,11 +291,11 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("applications off on this server, and a failed read, each have their own sentence (%s)", async (_l, m) => {
-    fetchUpstream.mockResolvedValue(fail(422, "NOT_SUPPORTED"));
+    serve({ stack: fail(422, "NOT_SUPPORTED") });
     const off = await page(m);
     expect(off).toContain(m.admin.appStack.notAvailable);
     expect(off).not.toContain("<table");
-    fetchUpstream.mockResolvedValue(fail(500, "INTERNAL_ERROR"));
+    serve({ stack: fail(500, "INTERNAL_ERROR") });
     const failed = await page(m);
     expect(failed).toContain(m.shell.loadErrorTitle);
     expect(failed).not.toContain(m.admin.appStack.notAvailable);
@@ -259,7 +307,7 @@ describe("the page of one application", () => {
   const whenOf = (iso: string, m: Messages) => formatTime(iso, m === en ? "en" : "it", "UTC");
 
   it.each(locales)("has a Backups section: when, kind and destination of each good backup, and a Download button (%s)", async (_l, m) => {
-    serve(
+    serveBackups(
       ok(stack()),
       ok(
         backupList([
@@ -290,7 +338,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("says the archive holds raw files, may hold passwords, and that nothing here starts a backup or a restore (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     const hint = bk(m).hint;
     // The facts the owner asked the page to state: a tar archive, the raw data files (not a SQL dump), the passwords.
     expect(hint).toMatch(/tar/);
@@ -305,14 +353,14 @@ describe("the page of one application", () => {
 
   it.each(locales)("an archive being prepared says so and offers no second download; a ready one is a link to the file, with its time (%s)", async (_l, m) => {
     const readyUntil = "2026-11-22T11:30:00.000Z";
-    serve(ok(stack()), ok(backupList([backupRow({ archive: { status: "preparing", readyUntil: null, problem: null } })])));
+    serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "preparing", readyUntil: null, problem: null } })])));
     const preparing = await page(m);
     expect(preparing).not.toContain(bk(m).onlyOne);
     expect(preparing).toContain(bk(m).preparing);
     expect(preparing).not.toContain(`>${bk(m).prepare}<`);
     expect(preparing).not.toContain(`>${bk(m).fetch}<`);
 
-    serve(ok(stack()), ok(backupList([backupRow({ archive: { status: "ready", readyUntil, problem: null } })])));
+    serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "ready", readyUntil, problem: null } })])));
     const ready = await page(m);
     expect(ready).toContain(`href="/api/admin/app-stacks/${STACK}/backups/${BACKUP}/download"`);
     expect(ready).toMatch(/<a [^>]*download=""/);
@@ -323,20 +371,20 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("a failed archive says why, with its own sentence for no room, and can be asked for again (%s)", async (_l, m) => {
-    serve(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "no_space" } })])));
+    serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "no_space" } })])));
     const noRoom = await page(m);
     expect(noRoom).toContain(format(bk(m).failed, { reason: bk(m).noSpace }));
     expect(noRoom).not.toContain(m.apps.backups.problem.no_space);
     expect(noRoom).toContain(`>${bk(m).prepare}<`);
 
-    serve(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "timeout" } })])));
+    serveBackups(ok(stack()), ok(backupList([backupRow({ archive: { status: "failed", readyUntil: null, problem: "timeout" } })])));
     const other = await page(m);
     expect(other).toContain(format(bk(m).failed, { reason: appStackBackupProblemText(m, "timeout") }));
     expect(other).not.toContain(bk(m).noSpace);
   });
 
   it.each(locales)("a backup kept in two places names each in a choice; one kept in one place has none (%s)", async (_l, m) => {
-    serve(
+    serveBackups(
       ok(stack()),
       ok(
         backupList([
@@ -353,18 +401,18 @@ describe("the page of one application", () => {
     expect(two).toContain(`aria-label="${bk(m).copy}"`);
     expect(two).toContain(`<option value="${TARGET_A}"`);
     expect(two).toContain(`<option value="${TARGET_B}"`);
-    serve(ok(stack()));
+    serve();
     expect(await page(m)).not.toContain(`aria-label="${bk(m).copy}"`);
   });
 
   it.each(locales)("no backup, backups off on this server and a list that could not be read each have their own sentence (%s)", async (_l, m) => {
-    serve(ok(stack()), ok(backupList([])));
+    serveBackups(ok(stack()), ok(backupList([])));
     expect(await page(m)).toContain(bk(m).none);
-    serve(ok(stack()), ok(backupList([], false)));
+    serveBackups(ok(stack()), ok(backupList([], false)));
     const off = await page(m);
     expect(off).toContain(bk(m).unavailable);
     expect(off).not.toContain(bk(m).none);
-    serve(ok(stack()), fail(500, "INTERNAL_ERROR"));
+    serveBackups(ok(stack()), fail(500, "INTERNAL_ERROR"));
     const failed = await page(m);
     expect(failed).toContain(bk(m).loadError);
     expect(failed).toContain(`>${bk(m).title}</`);
@@ -373,7 +421,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("a download that ended before its first byte leaves a sentence in the address; any other value says nothing (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     const gone = await page(m, STACK, "gone");
     expect(gone).toContain(bk(m).gone);
     expect(gone).not.toContain(bk(m).fetchFailed);
@@ -389,8 +437,102 @@ describe("the page of one application", () => {
   });
 
   it("shows no snapshot, job or repository detail of the backup: only the fields of the answer", async () => {
-    serve(ok(stack()), ok(backupList([{ ...backupRow(), snapshotId: "LEAK-1", operationId: "LEAK-2", repository: "LEAK-3" } as AdminAppStackBackupDto])));
+    serveBackups(ok(stack()), ok(backupList([{ ...backupRow(), snapshotId: "LEAK-1", operationId: "LEAK-2", repository: "LEAK-3" } as AdminAppStackBackupDto])));
     expect(await page()).not.toContain("LEAK-");
+  });
+
+  // The attributes of one radio of the destinations (the order React writes them in is not the test's concern).
+  const radio = (out: string, value: string) => (out.match(/<input[^>]*type="radio"[^>]*>/g) ?? []).find((tag) => tag.includes(`value="${value}"`)) ?? "";
+
+  it.each(locales)("without a choice of its own it says the default destinations are used, and offers to choose (%s)", async (_l, m) => {
+    serve();
+    const out = await page(m);
+    const d = m.admin.appStack.destinations;
+    expect(out).toContain(`>${d.title}<`);
+    expect(out).toContain(d.useDefault);
+    expect(out).toContain(d.useChosen);
+    expect(radio(out, "default")).toContain('checked=""');
+    expect(radio(out, "chosen")).not.toContain("checked");
+    expect(out).not.toContain(d.first);
+    expect(out).toContain(d.retention);
+    expect(out).not.toContain(d.unusableAll);
+    expect(out).not.toContain(d.unusableSome);
+    expect(out).not.toContain(d.loadFailed);
+  });
+
+  it.each(locales)("a choice shows its destinations in order, among the live ones, with no name of a place that is not a name (%s)", async (_l, m) => {
+    serve({ choice: ok({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }) });
+    const out = await page(m);
+    const d = m.admin.appStack.destinations;
+    expect(radio(out, "chosen")).toContain('checked=""');
+    expect(radio(out, "default")).not.toContain("checked");
+    expect(out).toContain(d.first);
+    expect(out).toContain(d.second);
+    const selects = out.split("<select").slice(1);
+    // The component's own log select comes last; the two destinations come first, in priority order.
+    expect(selects[0]).toMatch(/<option value="bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"[^>]*selected=""/);
+    expect(selects[1]).toMatch(/<option value="bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"[^>]*selected=""/);
+    for (const part of [selects[0]!, selects[1]!]) {
+      expect(part).toContain(`>${format(m.admin.backups.policy.option, { name: "Cold storage", kind: m.admin.backups.targets.kind.s3 })}<`);
+      expect(part).not.toContain("bkt_dddddddddddddddddddddddddddddddd");
+      expect(part).not.toContain("bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+    }
+    expect(out).not.toContain(d.unusableAll);
+    expect(out).not.toContain(d.unusableSome);
+    expect(out).not.toContain("LEAK-");
+  });
+
+  it.each(locales)("a chosen destination that was archived or switched off is still listed, marked, and the page warns (%s)", async (_l, m) => {
+    const d = m.admin.appStack.destinations;
+    const kind = m.admin.backups.targets.kind.s3;
+    serve({ choice: ok({ targetIds: ["bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] }) });
+    const some = await page(m);
+    expect(some).toContain(`>${format(d.optionArchived, { name: "Old bucket", kind })}<`);
+    expect(some).toContain(d.unusableSome);
+    expect(some).not.toContain(d.unusableAll);
+    expect(some).toContain('role="alert"');
+    serve({ choice: ok({ targetIds: ["bkt_dddddddddddddddddddddddddddddddd"] }) });
+    const switchedOff = await page(m);
+    expect(switchedOff).toContain(`>${format(d.optionDisabled, { name: "Paused one", kind })}<`);
+    expect(switchedOff).toContain(d.unusableAll);
+    serve({ choice: ok({ targetIds: ["bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "bkt_dddddddddddddddddddddddddddddddd"] }) });
+    const all = await page(m);
+    expect(all).toContain(d.unusableAll);
+    expect(all).not.toContain(d.unusableSome);
+    // A destination that is gone from the list altogether is named by nothing and counts as unusable.
+    serve({ choice: ok({ targetIds: ["bkt_ffffffffffffffffffffffffffffffff"] }) });
+    const gone = await page(m);
+    expect(gone).toContain(d.unusableAll);
+    expect(gone).not.toContain("bkt_ffffffffffffffffffffffffffffffff");
+  });
+
+  it.each(locales)("an archived destination is not offered to someone who did not choose it (%s)", async (_l, m) => {
+    serve({ choice: ok({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] }) });
+    const out = await page(m);
+    const first = out.split("<select")[1]!;
+    expect(first).not.toContain('value="bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"');
+    expect(first).not.toContain('value="bkt_dddddddddddddddddddddddddddddddd"');
+    expect(first).toContain('value="bkt_cccccccccccccccccccccccccccccccc"');
+    expect(first).toContain('value="bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
+  });
+
+  it.each(locales)("a choice or a list that cannot be read says so and leaves the rest of the page (%s)", async (_l, m) => {
+    for (const over of [{ choice: fail(500, "INTERNAL_ERROR") }, { targets: fail(500, "INTERNAL_ERROR") }, { choice: fail(422, "NOT_SUPPORTED") }]) {
+      serve(over);
+      const out = await page(m);
+      expect(out).toContain(m.admin.appStack.destinations.loadFailed);
+      expect(out).not.toContain(m.admin.appStack.destinations.useDefault);
+      expect(out).toContain(m.admin.appStack.componentsTitle);
+      expect(out).toContain(`href="/admin/apps/${STACK}/terminal/web"`);
+    }
+  });
+
+  it("an application that does not exist, or has the applications off, reads no destination", async () => {
+    serve({ stack: fail(404, "NOT_FOUND") });
+    await expect(page()).rejects.toThrow("NOT_FOUND");
+    serve({ stack: fail(422, "NOT_SUPPORTED") });
+    await page();
+    expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual([`v1/admin/app-stacks/${STACK}`, `v1/admin/app-stacks/${STACK}`]);
   });
 
   it("without a sign-in it goes to the login page and reads nothing", async () => {
@@ -716,6 +858,96 @@ describe("the logs card on the administrator's page", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+describe("the destinations of one application", () => {
+  // useState order of the component: 0 the saved choice, 1 default or chosen, 2 first, 3 second, 4 busy, 5 notice.
+  const URL_OF = `/api/admin/app-stacks/${STACK}/backup-targets`;
+  const props = (saved: string[] | null) => ({ stackId: STACK, csrfToken: "csrf", saved, targets: TARGETS });
+  const submit = async (saved: string[] | null, state: Record<number, unknown>, m: Messages = en) => {
+    const { tree, sets } = callHooks(AppStackBackupDestinations, props(saved), m, state);
+    const form = els(tree).find((e) => e.type === "form")!;
+    await (form.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    return sets;
+  };
+  const sentBody = () => JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string) as unknown;
+  const notice = (sets: Array<[number, unknown]>) => sets.filter(([k]) => k === 5).map(([, v]) => v as { ok: boolean; text: string } | null);
+
+  it("chooses one destination: a PUT to the application's own address with the ids, the CSRF token and a key", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] } }));
+    const sets = await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(URL_OF);
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toEqual({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] });
+    const headers = new Headers(init.headers);
+    expect(headers.get("X-CSRF-Token")).toBe("csrf");
+    expect(headers.get("Idempotency-Key")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sets).toContainEqual([0, ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]);
+    expect(notice(sets).at(-1)).toEqual({ ok: true, text: en.admin.appStack.destinations.saved });
+  });
+
+  it("chooses two, the first one chosen being the first in the body", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] } }));
+    await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 3: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+    expect(sentBody()).toEqual({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] });
+    fetchMock.mockClear();
+    await submit(["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], { 1: "chosen", 2: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 3: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    expect(sentBody()).toEqual({ targetIds: ["bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] });
+  });
+
+  it("goes back to the default destinations with null, and a second destination left empty is one destination", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: null } }));
+    const sets = await submit(["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], { 1: "default", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    expect(sentBody()).toEqual({ targetIds: null });
+    expect(sets).toContainEqual([0, null]);
+    fetchMock.mockClear();
+    await submit(["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 3: "" });
+    expect(sentBody()).toEqual({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] });
+  });
+
+  it("sends nothing when nothing changed, when no destination is chosen, and when the two are the same", async () => {
+    let sets = await submit(null, { 1: "default" });
+    expect(notice(sets).at(-1)).toEqual({ ok: true, text: en.admin.backups.policy.unchanged });
+    sets = await submit(["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 3: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+    expect(notice(sets).at(-1)).toEqual({ ok: true, text: en.admin.backups.policy.unchanged });
+    sets = await submit(null, { 1: "chosen", 2: "" });
+    expect(notice(sets).at(-1)).toEqual({ ok: false, text: en.admin.appStack.destinations.required });
+    sets = await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 3: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    expect(notice(sets).at(-1)).toEqual({ ok: false, text: en.admin.appStack.destinations.distinct });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(locales)("a refusal says why in the page's language and keeps the saved choice (%s)", async (_l, m) => {
+    fetchMock.mockImplementation(async () => answer(404, err("NOT_FOUND")));
+    const sets = await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, m);
+    expect(sets.filter(([k]) => k === 0)).toEqual([]);
+    expect(notice(sets).at(-1)).toEqual({ ok: false, text: m.errors.NOT_FOUND });
+    fetchMock.mockImplementation(async () => {
+      throw new Error("network");
+    });
+    expect(notice(await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, m)).at(-1)).toEqual({ ok: false, text: m.errors.generic });
+  });
+
+  it("a second save while one is running sends nothing", async () => {
+    await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 4: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("the page's component lists only what a name and a kind say", () => {
+    for (const m of [en, itMsgs]) {
+      const out = html(m, createElement(AppStackBackupDestinations, props(["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])));
+      expect(out).not.toContain("LEAK-");
+      expect(out).not.toContain("/LEAK-root");
+    }
+  });
+
+  it("the two sentences of a component have the same keys in both languages and name no site", () => {
+    expect(Object.keys(itMsgs.admin.appStack.destinations).sort()).toEqual(Object.keys(en.admin.appStack.destinations).sort());
+    for (const text of Object.values(en.admin.appStack.destinations)) expect(text).not.toMatch(/\bsites?\b/i);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 describe("the two routes of the panel", () => {
   type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
   const params = { stackId: STACK, componentKey: "web" };
@@ -802,5 +1034,51 @@ describe("the two routes of the panel", () => {
     fetchUpstream.mockResolvedValue({ ok: false, status: 403, error: err("PERMISSION_DENIED") });
     expect((await getLogs()).status).toBe(403);
     for (const s of spies) expect(s).not.toHaveBeenCalled();
+  });
+  const putTargets = (body: unknown, headers: Record<string, string> = {}, over: Partial<typeof params> = {}) => {
+    const all: Record<string, string> = { Host: "localhost:3000", Origin: "http://localhost:3000", "X-CSRF-Token": "csrf", "Content-Type": "application/json", ...headers };
+    for (const [k, v] of Object.entries(all)) if (v === "") delete all[k];
+    return (backupTargetsRoute.PUT as unknown as Handler)(new Request("http://localhost:3000/api/x", { method: "PUT", headers: all, body: JSON.stringify(body) }), {
+      params: Promise.resolve({ ...params, ...over }),
+    });
+  };
+
+  it("backup destinations: only PUT, forwarded to the administrator's route of the API with the ids in the body", async () => {
+    expect(methods(backupTargetsRoute)).toEqual(["PUT"]);
+    fetchUpstream.mockResolvedValue(ok({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] }));
+    for (const body of [{ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] }, { targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }, { targetIds: null }]) {
+      fetchUpstream.mockClear();
+      const res = await putTargets(body);
+      expect(res.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+      const [path, opts] = fetchUpstream.mock.calls[0] as [string, { method: string; accessToken?: string; body?: unknown }];
+      expect(path).toBe(`v1/admin/app-stacks/${STACK}/backup-targets`);
+      expect(opts).toMatchObject({ method: "PUT", accessToken: "tok" });
+      expect(opts.body).toEqual(body);
+    }
+  });
+
+  it("backup destinations: a body that is not one or two distinct ids, or null, is 400 and nothing goes upstream", async () => {
+    const bodies = [{}, { targetIds: [] }, { targetIds: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, { targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] }, { targetIds: ["a", "b", "c"] }, { targetIds: [1] }, { targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], extra: 1 }, { targetIds: undefined }, [], null, "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"];
+    for (const body of bodies) expect((await putTargets(body)).status, JSON.stringify(body)).toBe(400);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("backup destinations: a stack id of a wrong shape is 400; no session is 401; no CSRF token or another origin is 403; nothing goes upstream", async () => {
+    for (const bad of badSegments) expect((await putTargets({ targetIds: null }, {}, { stackId: bad })).status, `stackId=${bad}`).toBe(400);
+    const refused: ReadonlyArray<Record<string, string>> = [{ "X-CSRF-Token": "" }, { "X-CSRF-Token": "other" }, { Origin: "http://evil.example.test" }, { Origin: "null" }];
+    for (const h of refused) expect((await putTargets({ targetIds: null }, h)).status, JSON.stringify(h)).toBe(403);
+    getSessionFromRequest.mockResolvedValue(null);
+    expect((await putTargets({ targetIds: null })).status).toBe(401);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("backup destinations: the API's refusal passes through with its status and code", async () => {
+    fetchUpstream.mockResolvedValue({ ok: false, status: 404, error: err("NOT_FOUND") });
+    const res = await putTargets({ targetIds: ["bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("NOT_FOUND");
+    fetchUpstream.mockResolvedValue({ ok: false, status: 403, error: err("PERMISSION_DENIED") });
+    expect((await putTargets({ targetIds: null })).status).toBe(403);
   });
 });

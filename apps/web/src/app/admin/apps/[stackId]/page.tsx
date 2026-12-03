@@ -4,11 +4,17 @@ import { ArrowLeft } from "lucide-react";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
-import { fetchServerAdminAppStack, fetchServerAdminAppStackBackups } from "@/lib/server-api";
+import {
+  fetchServerAdminAppStack,
+  fetchServerAdminAppStackBackups,
+  fetchServerAdminAppStackBackupTargets,
+  fetchServerAdminBackupTargets,
+} from "@/lib/server-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-destinations";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
@@ -32,8 +38,13 @@ export default async function AdminAppStackPage({
     if (r.outcome === "notFound") notFound();
     return <AppStackUnavailable m={m} code={r.code} />;
   }
-  // Only for an application that exists and is on this server: a missing or unavailable one asks for nothing more.
-  const backups = await fetchServerAdminAppStackBackups(stackId);
+  // Only for an application that exists and is on this server: a missing or unavailable one asks for nothing more, and
+  // a failed read leaves only its own section out.
+  const [backups, choice, targets] = await Promise.all([
+    fetchServerAdminAppStackBackups(stackId),
+    fetchServerAdminAppStackBackupTargets(stackId),
+    fetchServerAdminBackupTargets(),
+  ]);
   const t = m.admin.appStack;
   const stack = r.data;
 
@@ -92,6 +103,16 @@ export default async function AdminAppStackPage({
           </Table>
         </CardContent>
       </Card>
+      {choice && targets ? (
+        <AppStackBackupDestinations stackId={stack.id} csrfToken={session.csrfToken} saved={choice.targetIds} targets={targets.targets} />
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t.destinations.title}</CardTitle>
+            <CardDescription>{t.destinations.loadFailed}</CardDescription>
+          </CardHeader>
+        </Card>
+      )}
       <Card>
         <CardHeader>
           <CardTitle>{t.logsTitle}</CardTitle>
