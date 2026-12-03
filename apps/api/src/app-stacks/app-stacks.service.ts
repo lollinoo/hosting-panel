@@ -61,6 +61,7 @@ import {
   getAppStack,
   getAppStackDeployment,
   getAppStackLockHolder,
+  getAppStackPrimaryDomain,
   getAppStackRevision,
   getAppTemplateVersion,
   getPublishedAppTemplateVersion,
@@ -302,8 +303,9 @@ export class AppStacksService {
           parameters: input.parameters,
           secretVersions: new Map(generate.map(({ parameterKey }) => [parameterKey, 1])),
           ids: { ...ids, revisionId: newAppEntityId("srev") },
-          // A stack that is just created has no address yet.
-          platform: { applicationHost: null },
+          // The address the application is installed with, when it comes with one: the first of the request is the primary
+          // address (ADR-0037 R14). Without one, a template that reads its address gets the empty string until it has one.
+          platform: { applicationHost: input.domains[0]?.hostname ?? null },
         },
         this.validation,
       ).revision;
@@ -800,7 +802,7 @@ export class AppStacksService {
         parameters: parameters ?? stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: this.#ids(stack, stack.templateVersionId),
-        platform: { applicationHost: null },
+        platform: { applicationHost: await this.#applicationHost(stack) },
       },
       this.validation,
     );
@@ -808,8 +810,10 @@ export class AppStacksService {
     const publicChanged = parameters !== undefined && !sameEntries(c.entries, stored);
     const newRevision = desired === null || desired.revision.planHash !== c.plan.planHash || publicChanged;
     // A replaced private value is the one change that never depends on the catalog (ADR-0035 AP5, issue #299): the plan
-    // equals the desired one but for its private values, checked from the two plans, never from the request.
-    const privateValuesOnly = newRevision && desired !== null && !publicChanged && onlyPrivateValuesDiffer(desired.plan, c.plan);
+    // equals the desired one but for its private values, checked from the two plans, never from the request. The
+    // application's own address is no choice of the customer either: it follows the primary address, so a plan that moves
+    // only that is as independent of the catalog (a deploy that follows a change of the address of an unpublished version).
+    const privateValuesOnly = newRevision && desired !== null && !publicChanged && onlyPrivateValuesDiffer(desired.plan, c.plan, c.platformEnvironment);
     if (
       newRevision &&
       !privateValuesOnly &&
@@ -855,7 +859,7 @@ export class AppStacksService {
         parameters: parameters ?? carryOverParameters(spec, entriesOf(await listAppStackParameters(db, scope))),
         secretVersions,
         ids: this.#ids(stack, version.id),
-        platform: { applicationHost: null },
+        platform: { applicationHost: await this.#applicationHost(stack) },
       },
       this.validation,
     );
@@ -933,6 +937,11 @@ export class AppStacksService {
       .where(and(eq(operations.organizationId, ctx.organizationId), eq(operations.idempotencyKey, ctx.idempotencyKey)))
       .limit(1);
     return prior !== undefined;
+  }
+
+  /** What a template reads as HP_APP_HOST: the primary address of the stack as it is now, whatever its DNS or certificate state. */
+  async #applicationHost(stack: AppStackRow): Promise<string | null> {
+    return (await getAppStackPrimaryDomain(this.dbClient.db, { organizationId: stack.organizationId, stackId: stack.id }))?.hostname ?? null;
   }
 
   #ids(stack: AppStackRow, templateVersionId: string) {

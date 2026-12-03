@@ -142,8 +142,9 @@ describe("POST /v1/admin/app-templates/import-compose: a Compose file read into 
     expect(payloadOf("mariadb").Image).toBe(`mariadb@${digestOf(mariadbImage)}`);
     expect([...payloadOf("wordpress").Env].sort()).toEqual(
       [
-        // The value of the address line, which the import maps to the platform value HP_APP_HOST (empty until the install reads the first address).
-        "SITE_ADDRESS=",
+        // The value of the address line, which the import maps to the platform value HP_APP_HOST: the address the
+        // application was installed with, its primary address.
+        `SITE_ADDRESS=${hostname}`,
         "WORDPRESS_DB_HOST=mariadb",
         "WORDPRESS_DB_NAME=wordpress",
         "WORDPRESS_TABLE_PREFIX=wp_",

@@ -761,6 +761,116 @@ x-hp-ingress:
       expect(await opsOf(stackId)).toHaveLength(0);
     });
 
+    // The ordinary paths read the primary address as it is now: the install, the first deploy of a draft, an upgrade, and a
+    // deploy that follows a way back (ADR-0036 section 8.12).
+    const stackPath = (stackId: string, verb: string) => `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/${verb}`;
+    const queue = (stackId: string, verb: "deploy" | "upgrade" | "rollback", body: Json) =>
+      h.call(h.a.token, "POST", stackPath(stackId, verb), body, { "Idempotency-Key": randomUUID() });
+    const planOf = (stackId: string, body: Json) => h.call(h.a.token, "POST", stackPath(stackId, "plan"), body);
+
+    it("an application installed with an address is started with it, with no later deploy", async () => {
+      const created = await h.call(
+        h.a.token,
+        "POST",
+        `/v1/organizations/${h.a.orgId}/app-stacks`,
+        { templateVersionId: reader.versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true, domains: [appDomain("install.reader.test")] },
+        { "Idempotency-Key": randomUUID() },
+      );
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      expect(planEnv((await revisionsOf(stackId))[0]!)).toEqual([
+        { name: "SITE_HOST", value: "install.reader.test" },
+        { name: "SITE_URL", value: "https://install.reader.test" },
+      ]);
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=install.reader.test", "SITE_URL=https://install.reader.test"]);
+      expect(await revisionsOf(stackId)).toHaveLength(1);
+    });
+
+    it("a draft that was given an address deploys with it, and the plan shown before says the same", async () => {
+      const stackId = (await createStack(h.a, reader.versionId, false)).body.data.stackId as string;
+      expect((await add(stackId, appDomain("draft-first.reader.test"))).status).toBe(201);
+      const shown = await planOf(stackId, {});
+      expect(shown.status, shown.raw).toBe(200);
+      const queued = await queue(stackId, "deploy", {});
+      expect(queued.status, queued.raw).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(1);
+      expect(revisions[0]!.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(revisions[0]!)).toContainEqual({ name: "SITE_URL", value: "https://draft-first.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=draft-first.reader.test", "SITE_URL=https://draft-first.reader.test"]);
+    });
+
+    it("an upgrade carries the primary address into the new version", async () => {
+      const own = await h.publish(ADDRESS_SOURCE, `address-up-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("up.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/versions`, {
+        source: ADDRESS_SOURCE.replace("memory: 256M", "memory: 320M"),
+        makeDefault: true,
+      });
+      expect(added.status, added.raw).toBe(201);
+      const body = { templateVersionId: added.body.data.versionId as string };
+      const shown = await planOf(stackId, body);
+      expect(shown.status, shown.raw).toBe(200);
+      const up = await queue(stackId, "upgrade", { ...body, planHash: shown.body.data.planHash });
+      expect(up.status, up.raw).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions.map((r) => r.templateVersionId)).toEqual([own.versionId, own.versionId, body.templateVersionId]);
+      expect(planEnv(revisions[2]!)).toContainEqual({ name: "SITE_URL", value: "https://up.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=up.reader.test", "SITE_URL=https://up.reader.test"]);
+    });
+
+    it("a way back restores the address of the old revision, and a deploy gives the current one, even when the template is out of the catalog", async () => {
+      const own = await h.publish(ADDRESS_SOURCE, `address-back-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("back.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      await settle(stackId);
+      // The revision of the way back is the old plan as it was: the limit the runbook states.
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=", "SITE_URL="]);
+
+      const archived = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {});
+      expect(archived.status, archived.raw).toBe(200);
+      const deployed = await queue(stackId, "deploy", {});
+      expect(deployed.status, deployed.raw).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(4);
+      expect(revisions[3]!.templateVersionId).toBe(own.versionId);
+      expect(planEnv(revisions[3]!)).toContainEqual({ name: "SITE_URL", value: "https://back.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=back.reader.test", "SITE_URL=https://back.reader.test"]);
+    });
+
+    it("a deploy that changes more than the address is still refused when the template is out of the catalog", async () => {
+      const titled = ADDRESS_SOURCE.replace(
+        "services:\n",
+        'x-hp-parameters:\n  - key: title\n    label: Title\n    type: string\n    default: "Notes"\n    customer: true\nservices:\n',
+      ).replace("    environment:\n", '    environment:\n      - name: SITE_TITLE\n        value: "${title}"\n');
+      const own = await h.publish(titled, `address-more-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("more.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      await settle(stackId);
+      expect((await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {})).status).toBe(200);
+      const before = await revisionsOf(stackId);
+      // A public value changes with the address: the catalog decides, and the version is out of it.
+      expectRefusal(await queue(stackId, "deploy", { parameters: [{ key: "title", value: "Other" }] }), 400, "VALIDATION_ERROR", {
+        reason: "STACK_TEMPLATE_UNPUBLISHED",
+      });
+      expect(await revisionsOf(stackId)).toHaveLength(before.length);
+    });
+
     it("a template that does not read the address keeps today's change: no revision, the routes refresh", async () => {
       const stackId = await running(web);
       const before = await revisionsOf(stackId);
