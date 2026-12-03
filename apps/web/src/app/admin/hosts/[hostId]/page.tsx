@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { HostDaemonStatus } from "@hosting-panel/contracts";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
+import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
 import {
@@ -86,9 +87,9 @@ export default async function AdminHostDetailPage({
 }) {
   const { hostId } = await params;
   const session = await getServerSession();
-  const m = getMessages(await getRequestLocale());
+  const locale = await getRequestLocale();
+  const m = getMessages(locale);
   const t = m.admin.host;
-  const dateLocale = m.common.dateLocale;
   const host = await fetchServerHost(hostId);
 
   if (!host) {
@@ -270,7 +271,7 @@ export default async function AdminHostDetailPage({
                 {telemetry && (
                   <span className="text-[11px] font-mono text-muted-foreground flex items-center gap-1">
                     <Clock aria-hidden className="h-3 w-3" />
-                    {format(t.updatedAt, { time: new Date(telemetry.collectedAt).toLocaleTimeString(dateLocale) })}
+                    <LocalTime iso={telemetry.collectedAt} locale={locale} sentence={format(t.updatedAt, { time: "{time}" })} timeOnly />
                   </span>
                 )}
               </div>
@@ -315,12 +316,16 @@ export default async function AdminHostDetailPage({
                   <div>
                     <div className="font-semibold font-mono">{"hp-docker-executor"}</div>
                     <div className="text-[11px] text-muted-foreground">
-                      {executorHeartbeat
-                        ? format(t.heartbeat, {
-                            version: executorHeartbeat.version,
-                            time: new Date(executorHeartbeat.lastSeenAt).toLocaleTimeString(dateLocale),
-                          })
-                        : t.noHeartbeat}
+                      {executorHeartbeat ? (
+                        <LocalTime
+                          iso={executorHeartbeat.lastSeenAt}
+                          locale={locale}
+                          sentence={format(t.heartbeat, { version: executorHeartbeat.version, time: "{time}" })}
+                          timeOnly
+                        />
+                      ) : (
+                        t.noHeartbeat
+                      )}
                     </div>
                   </div>
                   <Badge
@@ -335,12 +340,16 @@ export default async function AdminHostDetailPage({
                   <div>
                     <div className="font-semibold font-mono">{"hp-host-agent"}</div>
                     <div className="text-[11px] text-muted-foreground">
-                      {hostAgentHeartbeat
-                        ? format(t.heartbeat, {
-                            version: hostAgentHeartbeat.version,
-                            time: new Date(hostAgentHeartbeat.lastSeenAt).toLocaleTimeString(dateLocale),
-                          })
-                        : t.noHeartbeat}
+                      {hostAgentHeartbeat ? (
+                        <LocalTime
+                          iso={hostAgentHeartbeat.lastSeenAt}
+                          locale={locale}
+                          sentence={format(t.heartbeat, { version: hostAgentHeartbeat.version, time: "{time}" })}
+                          timeOnly
+                        />
+                      ) : (
+                        t.noHeartbeat
+                      )}
                     </div>
                   </div>
                   <Badge
@@ -437,7 +446,7 @@ export default async function AdminHostDetailPage({
                           </Badge>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground font-mono">
-                          {new Date(alloc.createdAt).toLocaleDateString(dateLocale)}
+                          <LocalTime iso={alloc.createdAt} locale={locale} />
                         </TableCell>
                       </TableRow>
                     ))

@@ -1,5 +1,5 @@
 import { siteTypeKeyOf, type PlatformCapabilitiesDto, type SiteTypeKey } from "@hosting-panel/contracts";
-import type { Messages } from "@/i18n";
+import type { Locale, Messages } from "@/i18n";
 import { WORDPRESS_WEB_SITE_TYPE } from "./wordpress";
 
 /** What the web app shows differently per site type (ADR 0029). */
@@ -9,7 +9,7 @@ export interface WebSiteType {
   readonly tabs: readonly { readonly key: keyof Messages["site"]["tabs"]; readonly path: string }[];
   headerAction(origin: string): { readonly href: string; readonly label: "wpAdmin" } | null;
   readonly progressSteps: readonly (keyof Messages["site"]["progress"])[];
-  readonly OverviewCard: ((props: { orgId: string; siteId: string; m: Messages; when: Intl.DateTimeFormat }) => Promise<React.ReactNode>) | null;
+  readonly OverviewCard: ((props: { orgId: string; siteId: string; m: Messages; locale: Locale }) => Promise<React.ReactNode>) | null;
 }
 export const WEB_SITE_TYPES: Readonly<Record<SiteTypeKey, WebSiteType>> = { wordpress: WORDPRESS_WEB_SITE_TYPE };
 /** The web module of a stored type; null for null or a key this release does not know. */
