@@ -10688,13 +10688,18 @@ components:
       in: header
       name: Idempotency-Key
       required: true
+      description: >-
+        1 to 255 printable ASCII characters. A key that starts with `app-backup:` is kept for the server's own nightly
+        backups of applications and gets 400 `VALIDATION_ERROR` on any route
       schema:
         type: string
     IdempotencyKeyRuntimeHeader:
       in: header
       name: Idempotency-Key
       required: false
-      description: Required when runtime execution is enabled (`runtimeBackend != 'disabled'`)
+      description: >-
+        Required when runtime execution is enabled (`runtimeBackend != 'disabled'`). A key that starts with
+        `app-backup:` is kept for the server's own nightly backups of applications and gets 400 `VALIDATION_ERROR`
       schema:
         type: string
     CursorQuery:
@@ -15812,13 +15817,15 @@ components:
               description: The run day of the night, in UTC
             reason:
               type: string
-              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready]
+              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed]
               description: >-
                 `operation_in_progress`: another operation of the customer's held the application (or its status was
                 one of an operation under way); `degraded`, `failed` and `unknown`: the application was in that
                 status and is left for a person to look at; `no_data`: it keeps no data to save; `no_space`: a backup
                 destination answered that it has no room, so the application was not stopped; `not_ready`: it is not
-                a running or stopped application (a draft, or one being deleted)
+                a running or stopped application (a draft, or one being deleted); `queue_failed`: the backup could
+                not be queued for a reason none of these name, so the night went on to the next application (the
+                server logs the application and the error code; it raises no alert)
         canChange:
           type: boolean
           description: The caller holds `app.control` on this application
@@ -17306,8 +17313,10 @@ components:
               required: [stackId, stackName, organizationName, at, reason]
               description: >-
                 The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
-                skipped because a backup destination had no room (`no_space`). It clears when a later night saves the
-                application, and when the switch is turned off. An outcome that is not known stays the
+                skipped because a backup destination had no room (`no_space`). A failed backup clears only when a later
+                backup of the application succeeds; a skipped night clears when a later night queues the application or
+                skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
+                the switch was last turned on does not count. An outcome that is not known stays the
                 `operation_unknown` alert and adds none of its own
               properties:
                 stackId: { type: string }
