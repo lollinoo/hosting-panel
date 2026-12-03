@@ -1724,7 +1724,7 @@ export const it = {
         unregistered: "Questo server non è ancora registrato nel pannello (lo fa l'installazione, nel suo passo di setup), quindi da qui non si possono applicare le regole di base. Entra via SSH ed esegui sudo hp-accounts setup --name NOME --hostname NOME --ipv4 INDIRIZZO (il nome di questo server e il suo indirizzo IPv4 pubblico), poi ricarica questa pagina.",
         unreadable: "Il firewall del server non si può leggere ora: qui sotto ci sono le liste salvate, senza sapere se sono attive. Ricarica la pagina tra un minuto; se persiste, scrivi sul server, via SSH: systemctl status hp-host-agent.",
         disabled: "Su questo server il pannello non gestisce il firewall.",
-        current: "Le regole di base sono caricate e aggiornate.",
+        current: "Le regole di base sono caricate. Applicale di nuovo dopo un aggiornamento che dice che sono cambiate, o dopo una modifica fatta a mano alle regole del firewall del pannello.",
         apply: "Applica le regole di base",
         applyTitle: "Applicare le regole di base e chiudere le altre porte in ingresso?",
         applyBody: "Restano aperte alle connessioni in ingresso solo le porte 22 (SSH), 80 e 443, insieme alle porte aperte in questa pagina; tutto il resto in ingresso si chiude, tranne l'SFTP dei siti sulla porta 2222, che va a un container e non passa da queste regole. Se SSH su questo server ascolta su un'altra porta, non applicare: lo perderesti. Poi il server carica i blocchi salvati qui. Di solito basta meno di un minuto.",

@@ -631,6 +631,22 @@ describe("4. no self-lockout, and the page tells the truth", () => {
     }
   });
 
+  // Issue #287: the update message and ADR 0028 limit 27 send the administrator to this button while the rules still read current.
+  it("base rules current: the same apply is offered, with every change control enabled", async () => {
+    for (const [, m] of LANGS) {
+      const tree = await firewallPage(fw(), m);
+      const t = m.admin.firewall;
+      expect(html(m, tree)).toContain(t.base.current);
+      expect(els(tree).find((e) => e.type === FirewallPorts)!.props.disabled).toBe(false);
+      expect(els(tree).find((e) => e.type === FirewallBlocks)!.props.disabled).toBe(false);
+      const apply = els(tree).filter((e) => e.type === ConfirmAction);
+      expect(apply.map((e) => e.props.label)).toEqual([t.base.apply]);
+      expect(apply[0]!.props.url).toBe("/api/bff/hosts/host_a1/security");
+      expect(apply[0]!.props.body).toEqual({ policyRef: "apply_dedicated_nftables_22_80_443" });
+      expect(apply[0]!.props.dialog).toEqual({ title: t.base.applyTitle, body: t.base.applyBody, confirm: t.base.applyConfirm });
+    }
+  });
+
   it("base rules absent on a server without a host row: the sentence asks to apply them, so the page must offer a way", async () => {
     const tree = await firewallPage(fw({ baseRules: "absent", hostId: null } as Partial<FirewallDto>));
     const h = html(en, tree);
@@ -647,7 +663,8 @@ describe("4. no self-lockout, and the page tells the truth", () => {
       for (const [, m] of LANGS) {
         const tree = await firewallPage(d, m);
         expect(html(m, tree)).toContain(m.admin.firewall.notInForce.banner);
-        expect(els(tree).filter((e) => e.type === ConfirmAction).map((e) => e.props.label)).toEqual([m.admin.firewall.notInForce.again]);
+        // The rules read current, so Apply base rules is there too (issue #287); Apply again is the banner's.
+        expect(els(tree).filter((e) => e.type === ConfirmAction).map((e) => e.props.label)).toEqual([m.admin.firewall.base.apply, m.admin.firewall.notInForce.again]);
         expect(html(m, createElement(FirewallStateBadge, { inForce: false }))).toContain(m.admin.firewall.state.notInForce);
       }
     }
