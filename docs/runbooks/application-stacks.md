@@ -1187,7 +1187,10 @@ in the editor or through the API, still refuses all four. Nothing is stored by t
 1. **What is read.**
    - An anchor in front of a whole value after `key:` or `-` (`&name`, 1 to 64 letters, digits, `_`, `-` or `.`), and an
      alias to it (`*name`) in a block or in a flow collection. An alias names an anchor written earlier in the file and
-     complete; a later anchor of the same name replaces the earlier one for the aliases after it.
+     complete; a later anchor of the same name, written once the earlier value is complete, replaces the earlier one for
+     the aliases after it. A name is **open** from its `&` until its value is complete: inside that value no alias and no
+     anchor may use it, even when an earlier anchor already has the name (Compose refuses the first as a value that
+     contains itself, and reads the second another way than a plain reading of the file would).
    - `<<` with one mapping (`<<: *base`, or one written there) or a list of mappings (`<<: [*a, *b]`). A key the mapping
      writes itself wins over a merged one; between two merged mappings, the first of the list wins. The merged keys stand
      where `<<` stands.
@@ -1203,8 +1206,8 @@ in the editor or through the API, still refuses all four. Nothing is stored by t
 
    | Code | Cause | What to do |
    | :--- | :--- | :--- |
-   | `ALIAS` | The anchor is not written before the alias, is not complete yet (an alias inside the value it names), or the alias has no valid name or has an anchor of its own. | Write the anchor first, or the value out. |
-   | `ANCHOR` | An anchor with a bad name, in front of a key, in a flow collection or on the whole document, or two anchors on one value. | Put it after `key:` or `-`, in front of the whole value. |
+   | `ALIAS` | The anchor is not written before the alias, is not complete yet (an alias inside the value it names, also when an earlier anchor has the same name), or the alias has no valid name or has an anchor of its own. | Write the anchor first, or the value out. |
+   | `ANCHOR` | An anchor with a bad name, in front of a key, in a flow collection or on the whole document, two anchors on one value, or an anchor inside the value of an anchor of the same name. | Put it after `key:` or `-`, in front of the whole value, and give each anchor its own name. |
    | `MERGE_KEY` | The value of `<<` is not a mapping or a list of mappings, or `<<` is written in quotes. | Merge a mapping, or write the keys. |
    | `BLOCK_SCALAR` | Text after the header, a digit of `0`, a block scalar as a key, in a flow collection or as the document, or a blank line before the text with more spaces than the text. | Use `|` or `>`, at most one of `-` and `+` and one digit 1 to 9, and the text indented under its key. |
    | `TAG` | Any tag: `!reset` and `!override` of Compose, `!!str`. | Remove it and write the result of the tag. |
