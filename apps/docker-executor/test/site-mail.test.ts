@@ -39,6 +39,18 @@ describe("site mail files", () => {
     );
   });
 
+  it("the sendmail program reads each recipient of a To, Cc or Bcc line by entry, not every x@y token of the line (#284)", () => {
+    const program = SITE_MAIL_FILES["hp-sendmail.php"];
+    // The old reading took every token of the whole header value, a display name and a comment included.
+    expect(program).not.toMatch(/preg_match_all\([^\n]*\$h\[2\]/);
+    expect(program).toContain("hp_rcpts($h[2])");
+    // A list written with `;` ends its entries there too, outside a quoted string and a comment.
+    expect(program).toContain("elseif ($c === ',' || $c === ';')");
+    // It still runs under `php -n` with core functions only, and a CR or LF in an address is still refused.
+    expect(program).toContain("function hp_addr($a)");
+    expect(program).toContain("hp_addr($r)");
+  });
+
   it("ensureSiteMailFiles writes 0644 under umask 0007 and rewrites in place", async () => {
     const dir = path.join(await tempDir(), "site-mail");
     const previous = process.umask(0o007);
@@ -159,5 +171,76 @@ describe("sendmail shim (real php)", () => {
     const result = await runShim(smtp.port, message);
     expect(result.code).toBe(1);
     expect(result.stderr).not.toContain("hello");
+  });
+
+  // The recipients the program hands to the server (RCPT TO), in order.
+  async function recipientsOf(headers: string, args: string[] = []): Promise<string[]> {
+    const smtp = await fakeSmtp("250 queued");
+    const result = await runShim(smtp.port, `${headers}\r\nSubject: s\r\n\r\nhello`, args);
+    expect(result.code).toBe(0);
+    return smtp.commands.filter((c) => c.startsWith("RCPT TO:")).map((c) => c.slice("RCPT TO:<".length, -1));
+  }
+
+  describe("recipients of a To, Cc or Bcc line (#284)", () => {
+    it.skipIf(!hasPhp)("mails only the address in angle brackets when a quoted display name holds another one", async () => {
+      expect(await recipientsOf('To: "Old Shop (info@old.example)" <info@new.example>')).toEqual(["info@new.example"]);
+      expect(await recipientsOf('To: "info@old.example" <info@new.example>')).toEqual(["info@new.example"]);
+      // A comma inside the quoted name does not end the entry, and a quoted pair does not end the name.
+      expect(await recipientsOf('To: "Doe, Jane info@old.example" <jane@new.example>, b@y.example')).toEqual(["jane@new.example", "b@y.example"]);
+      expect(await recipientsOf('Cc: "Say \\"hi\\" info@old.example" <info@new.example>')).toEqual(["info@new.example"]);
+    });
+
+    it.skipIf(!hasPhp)("adds no recipient for an address in a comment, and keeps the address next to it", async () => {
+      expect(await recipientsOf("To: team@b.example (help@a.example)")).toEqual(["team@b.example"]);
+      expect(await recipientsOf("Cc: (help@a.example) team@b.example")).toEqual(["team@b.example"]);
+      expect(await recipientsOf("To: Team <team@b.example> (help@a.example (old@a.example))")).toEqual(["team@b.example"]);
+      expect(await recipientsOf("Bcc: team@b.example (help@a.example)")).toEqual(["team@b.example"]);
+    });
+
+    it.skipIf(!hasPhp)("gives the same recipients as before for a plain list and for Name <address> entries", async () => {
+      expect(await recipientsOf("To: a@x.example, b@y.example")).toEqual(["a@x.example", "b@y.example"]);
+      expect(await recipientsOf("To: Name <a@x.example>")).toEqual(["a@x.example"]);
+      expect(await recipientsOf("To: Name <a@x.example>, Other Name <b@y.example>, c@z.example")).toEqual(["a@x.example", "b@y.example", "c@z.example"]);
+      expect(await recipientsOf("To: a@x.example\r\nCc: b@y.example\r\nBcc: c@z.example")).toEqual(["a@x.example", "b@y.example", "c@z.example"]);
+      // A repeated address is mailed once, and a folded header line is read whole.
+      expect(await recipientsOf("To: a@x.example, A <a@x.example>,\r\n b@y.example")).toEqual(["a@x.example", "b@y.example"]);
+      // A group is read as before: its members are the recipients, the group name is not.
+      expect(await recipientsOf("To: Team: A <a@x.example>, b@y.example;")).toEqual(["a@x.example", "b@y.example"]);
+    });
+
+    it.skipIf(!hasPhp)("mails every entry of a list separated by a semicolon, and not a semicolon inside a quoted name", async () => {
+      expect(await recipientsOf("To: A <a@x.example>; b@y.example")).toEqual(["a@x.example", "b@y.example"]);
+      expect(await recipientsOf("To: a@x.example; b@y.example, c@z.example")).toEqual(["a@x.example", "b@y.example", "c@z.example"]);
+      // A semicolon in a quoted string or a comment does not split, and the name still gives no address.
+      expect(await recipientsOf('To: "Smith; John" <j@x.example>')).toEqual(["j@x.example"]);
+      expect(await recipientsOf("To: j@x.example (Smith; old@x.example)")).toEqual(["j@x.example"]);
+    });
+
+    it.skipIf(!hasPhp)("reads an empty group as before: it adds no recipient, and a valid Cc is still mailed", async () => {
+      expect(await recipientsOf("To: undisclosed-recipients:;\r\nCc: a@x.example")).toEqual(["a@x.example"]);
+    });
+
+    it.skipIf(!hasPhp)("fails with no recipients when a line holds an address only in a name or a comment", async () => {
+      for (const header of ['To: "a@x.example"', "To: (a@x.example)", "To: undisclosed-recipients:;"]) {
+        const smtp = await fakeSmtp("250 queued");
+        const result = await runShim(smtp.port, `${header}\r\nSubject: s\r\n\r\nhello`);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain("no recipients");
+        expect(smtp.commands).toEqual([]);
+      }
+    });
+
+    it.skipIf(!hasPhp)("still refuses a CR or LF in an address, and sends none in a command", async () => {
+      const smtp = await fakeSmtp("250 queued");
+      const result = await runShim(smtp.port, "To: a@x.example\r\nSubject: s\r\n\r\nhello", ["-f", "me@x.example\r\nRCPT TO:<evil@y.example>"]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("invalid address");
+      expect(smtp.commands).toEqual([]);
+      // A bare CR inside a header line never reaches a command.
+      const odd = await fakeSmtp("250 queued");
+      await runShim(odd.port, "To: a@x.example\rRCPT TO:<evil@y.example>\r\nSubject: s\r\n\r\nhello");
+      expect(odd.commands.filter((c) => c.startsWith("RCPT TO:")).length).toBeGreaterThan(0);
+      for (const command of odd.commands) expect(command).not.toMatch(/[\r\n]/);
+    });
   });
 });
