@@ -232,6 +232,7 @@ export const it = {
       add: "Aggiungi",
       adding: "Aggiunta...",
       pending: "Stiamo aggiornando gli indirizzi del tuo sito. Ci vuole un momento.",
+      followSlow: "Ci vuole più tempo del solito. Prosegue da solo: ricarica la pagina più tardi per vedere a che punto sono i tuoi indirizzi.",
       conflict: "Questo indirizzo web è già usato da un altro sito. Toglilo prima dall'altro sito, oppure chiedi al tuo amministratore.",
       conflictHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine. Se continua a non funzionare, chiedi al tuo amministratore.",
       errors: {

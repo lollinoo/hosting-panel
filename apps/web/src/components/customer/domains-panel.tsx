@@ -82,7 +82,10 @@ export function DomainsPanel({
   const [hostname, setHostname] = useState("");
   const [www, setWww] = useState<boolean | null>(null); // null = follow the suggestion
   const [copied, setCopied] = useState<string | null>(null);
-  const startedAt = useRef(Date.now());
+  // Each accepted change starts its own follow of POLL_LIMIT_MS: the counter is in the effect's dependencies, so the
+  // timer is made again, whatever the page has been doing before (issue #327). `followStopped` is the limit being reached.
+  const [followRun, setFollowRun] = useState(0);
+  const [followStopped, setFollowStopped] = useState(false);
   const manualOn = tls?.manualAvailable === true;
   const [certificates, setCertificates] = useState<TlsCertificateDto[]>(tls?.certificates ?? []);
   const [choosing, setChoosing] = useState<Set<string>>(new Set()); // rows whose "imported certificate" radio is picked but not confirmed
@@ -101,19 +104,37 @@ export function DomainsPanel({
 
   useEffect(() => {
     if (!polling) return;
+    const startedAt = Date.now();
+    let live = true;
     const timer = setInterval(async () => {
-      if (Date.now() - startedAt.current > POLL_LIMIT_MS) return clearInterval(timer);
+      if (Date.now() - startedAt > POLL_LIMIT_MS) {
+        clearInterval(timer);
+        setFollowStopped(true);
+        return;
+      }
       try {
         const res = await fetch(basePath, { cache: "no-store" });
         const body = await res.json().catch(() => null);
+        // An answer that lands after a newer follow started, or after the panel went, is an older list.
+        if (!live) return;
         if (res.ok && body?.data) setData(body.data);
         if (challenge && manualOn) await refreshCertificates();
       } catch {
         // the next tick tries again
       }
     }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [polling, basePath]);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [polling, basePath, followRun]);
+
+  /** An accepted change: the list it answered with, and a fresh follow. */
+  const accepted = (next?: SiteDomainsDto | null) => {
+    if (next) setData(next);
+    setFollowStopped(false);
+    setFollowRun((n) => n + 1);
+  };
 
   async function send(
     name: string,
@@ -133,8 +154,7 @@ export function DomainsPanel({
       });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.data) {
-        startedAt.current = Date.now();
-        setData(json.data);
+        accepted(json.data);
         return true;
       }
       const details = json?.error?.details ?? [];
@@ -194,7 +214,6 @@ export function DomainsPanel({
       setError(tlsErrorText(m, res.code, details) ?? domainErrorText(t, res.code, details) ?? errorMessage(m, res.code));
       return;
     }
-    startedAt.current = Date.now();
     setChoosing((c) => (c.delete(p.domain.id), new Set(c)));
     await takeDomains(res.data);
     void refreshCertificates();
@@ -202,12 +221,10 @@ export function DomainsPanel({
   // The domains an accepted change answered with; when the answer is not the expected shape, the list is read again.
   const takeDomains = async (answer: unknown) => {
     const parsed = SiteDomainsDtoSchema.safeParse((answer as { data?: unknown } | null)?.data);
-    if (parsed.success) setData(parsed.data);
-    else {
-      const again = await fetch(basePath, { cache: "no-store" }).catch(() => null);
-      const json = await again?.json().catch(() => null);
-      if (again?.ok && json?.data) setData(json.data);
-    }
+    if (parsed.success) return accepted(parsed.data);
+    const again = await fetch(basePath, { cache: "no-store" }).catch(() => null);
+    const json = await again?.json().catch(() => null);
+    accepted(again?.ok && json?.data ? json.data : null);
   };
   const suggested = suggestWwwPair(hostname.trim().toLowerCase());
   const includeWww = www ?? suggested;
@@ -234,7 +251,6 @@ export function DomainsPanel({
       setError(tlsErrorText(m, res.code, details) ?? domainErrorText(t, res.code, details) ?? errorMessage(m, res.code));
       return;
     }
-    startedAt.current = Date.now();
     setCaptured(null);
     setHostname("");
     setWww(null);
@@ -280,6 +296,12 @@ export function DomainsPanel({
           </table>
         </CardContent>
       </Card>
+
+      {followStopped && polling && (
+        <Alert role="status">
+          <AlertDescription>{t.followSlow}</AlertDescription>
+        </Alert>
+      )}
 
       {data.routesPending && (
         <Alert role="status">
@@ -500,8 +522,7 @@ export function DomainsPanel({
           initialDomainId={importing.domain.id}
           domains={data.domains}
           onDone={(next) => {
-            startedAt.current = Date.now();
-            if (next) setData(next);
+            accepted(next);
             void refreshCertificates();
           }}
           onClose={() => setImporting(null)}

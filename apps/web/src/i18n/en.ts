@@ -231,6 +231,7 @@ export const en: Messages = {
       add: "Add",
       adding: "Adding...",
       pending: "Updating your site's addresses. This takes a moment.",
+      followSlow: "This is taking longer than usual. It continues on its own: reload the page later to see where your addresses stand.",
       conflict: "This web address is already used by another site. Remove it from the other site first, or ask your administrator.",
       conflictHeld: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site. If it still doesn't work, ask your administrator.",
       errors: {
