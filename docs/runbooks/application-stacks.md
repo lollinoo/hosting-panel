@@ -762,7 +762,9 @@ administrator's console has no such action, and nobody writes proxy configuratio
    ```
 3. **The password.** The panel keeps only a verifier of it (it starts with `$apr1$`), in the database row and in the
    route file; nobody can read the password back. A forgotten password is replaced from **Opzioni** with a new one of
-   at least 12 characters. Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
+   at least 12 characters that is not easy to guess (the form refuses repeated letters, simple sequences, common words
+   and the user name, and **Suggest a password** fills in a generated one that is shown only once, so copy it before
+   saving; a password set before this rule keeps working until it is changed). Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
    verifier can be attacked offline. The application never receives the user name or the password. The protection also
    refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, may stop.
 4. **The password travels in clear over HTTP** until the address has a usable certificate, and always on a server
