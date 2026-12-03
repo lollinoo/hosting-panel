@@ -106,7 +106,7 @@ export type AppSingleImageTemplateResult =
 const MIB = 1_048_576;
 const isPlainText = (value: unknown, max: number, min = 0): value is string =>
   typeof value === "string" && value.length >= min && value.length <= max && appStackTextProblem(value) === null && !/[\r\n]/.test(value);
-/** A YAML double-quoted scalar: the JSON form of a string is one. */
+/** A YAML double-quoted scalar: the JSON form of a string is one. A word such as TRUE, null or false is text only when quoted. */
 const quoted = (text: string): string => JSON.stringify(text);
 /** In a value a "$" starts a placeholder: a literal one is written twice. */
 const literal = (text: string): string => text.replaceAll("$", "$$$$");
@@ -220,7 +220,7 @@ export function buildAppSingleImageTemplate(
   if (parameters.length > 0) {
     lines.push("x-hp-parameters:");
     for (const setting of parameters) {
-      lines.push(`  - key: ${appSingleImageParameterKey(setting)}`, `    label: ${quoted(setting.label)}`);
+      lines.push(`  - key: ${quoted(appSingleImageParameterKey(setting))}`, `    label: ${quoted(setting.label)}`);
       if (setting.kind === "private") lines.push("    type: secret", `    required: ${String(setting.required)}`);
       else lines.push("    type: string", `    default: ${quoted(setting.default)}`);
       lines.push("    customer: true");
@@ -231,10 +231,10 @@ export function buildAppSingleImageTemplate(
   if (input.settings.length > 0) {
     lines.push("    environment:");
     for (const setting of input.settings) {
-      lines.push(`      - name: ${setting.name}`);
+      lines.push(`      - name: ${quoted(setting.name)}`);
       if (setting.kind === "fixed") lines.push(`        value: ${quoted(literal(setting.value))}`);
       else if (setting.kind === "customer") lines.push(`        value: ${quoted(`\${${appSingleImageParameterKey(setting)}}`)}`);
-      else lines.push(`        secret: ${appSingleImageParameterKey(setting)}`);
+      else lines.push(`        secret: ${quoted(appSingleImageParameterKey(setting))}`);
     }
   }
   if (input.dataPath !== null) lines.push("    volumes:", `      - ${quoted(`${APP_SINGLE_IMAGE_VOLUME_KEY}:${input.dataPath}`)}`);

@@ -72,12 +72,12 @@ describe("buildAppSingleImageTemplate", () => {
         "  category: productivity",
         '  description: "Shared notes for a team."',
         "x-hp-parameters:",
-        "  - key: site_title",
+        '  - key: "site_title"',
         '    label: "Title of the site"',
         "    type: string",
         '    default: "My notes"',
         "    customer: true",
-        "  - key: admin_key",
+        '  - key: "admin_key"',
         '    label: "Administrator key"',
         "    type: secret",
         "    required: true",
@@ -86,14 +86,14 @@ describe("buildAppSingleImageTemplate", () => {
         "  app:",
         `    image: registry.test/acme/notes:2.4.1@${DIGEST}`,
         "    environment:",
-        "      - name: APP_MODE",
+        '      - name: "APP_MODE"',
         '        value: "production"',
-        "      - name: PRICE_LABEL",
+        '      - name: "PRICE_LABEL"',
         '        value: "5 $$ a month"',
-        "      - name: SITE_TITLE",
+        '      - name: "SITE_TITLE"',
         '        value: "${site_title}"',
-        "      - name: ADMIN_KEY_FILE",
-        "        secret: admin_key",
+        '      - name: "ADMIN_KEY_FILE"',
+        '        secret: "admin_key"',
         "    volumes:",
         '      - "data:/var/lib/notes"',
         "    expose:",
@@ -154,6 +154,26 @@ describe("buildAppSingleImageTemplate", () => {
       expect(result.source.endsWith("\n")).toBe(true);
       expect(result.source).not.toMatch(/[\r\t]/);
     }
+  });
+
+  it("writes a name or a key the template parser would read as a typed word as the text it is", () => {
+    const result = build({
+      settings: [
+        { kind: "customer", name: "TRUE", label: "Switch", default: "x" },
+        { kind: "fixed", name: "NULL", value: "y" },
+        { kind: "private", name: "FALSE_FILE", label: "Key", required: true },
+      ],
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.problems));
+    const parsed = parseTemplateYaml(result.source);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+    const root = parsed.value as { "x-hp-parameters": Array<{ key: unknown }>; services: { app: { environment: Array<Record<string, unknown>> } } };
+    expect(root["x-hp-parameters"].map((parameter) => parameter.key)).toEqual(["true", "false"]);
+    expect(root.services.app.environment).toEqual([
+      { name: "TRUE", value: "${true}" },
+      { name: "NULL", value: "y" },
+      { name: "FALSE_FILE", secret: "false" },
+    ]);
   });
 
   it("writes cpus as a decimal of at most three places and memory in whole megabytes", () => {
