@@ -199,6 +199,9 @@ export const MANUAL_TLS_PROBE_TIMEOUT_MS = 25_000;
 export const MANUAL_TLS_QUICK_TIMEOUT_MS = 10_000; // inventory, gc
 export const BACKUPS_TEST_TIMEOUT_MS = 40_000;
 export const BACKUPS_TIMEOUT_MS = 30_000;
+// The site-idle check runs under the web tier's wait for a site delete (8 s, apps/web upstream default): keep this
+// below it, so an executor that does not answer gives the API's own refusal and not a gateway error (issue #250).
+export const BACKUPS_SITE_IDLE_TIMEOUT_MS = 5_000;
 export const PANEL_CONTAINERS_TIMEOUT_MS = 10_000;
 export const PANEL_LOGS_TIMEOUT_MS = 35_000;
 export const TERMINAL_OPEN_TIMEOUT_MS = 20_000;
@@ -511,6 +514,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
    * Every kind of site job is a change (#202): an answer that cannot be read leaves the job's outcome unknown, and the
    * callers treat it as a lost one. The few that send a job again do it under a bound: the restore's database-password
    * job on every recovery pass and the import's undo, both ended by #199 after thirty minutes without a readable answer.
+   * The restore's address job is sent again only after the executor refused it as already running (#254); setting the
+   * address twice leaves the same site.
    * The executor runs a job once per send (the id is only a label), so a caller that sends the same id again runs it again.
    */
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
@@ -659,7 +664,9 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     const timeoutMs =
       req.action === "test" || req.action === "localInit"
         ? BACKUPS_TEST_TIMEOUT_MS
-        : BACKUPS_TIMEOUT_MS;
+        : req.action === "siteIdle"
+          ? BACKUPS_SITE_IDLE_TIMEOUT_MS
+          : BACKUPS_TIMEOUT_MS;
     const schema = BACKUPS_RESULT_SCHEMAS[req.action] as z.ZodTypeAny;
     if (BACKUPS_ANSWER_CLASS[req.action] === "change") {
       return (await this.sendChange("/v1/backups", req, timeoutMs, schema)) as BackupsResult<R["action"]>;
