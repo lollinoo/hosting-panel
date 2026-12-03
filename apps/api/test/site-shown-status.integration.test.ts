@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { HEALTH_STALE_AFTER_MS, SITE_RESTART_QUIET_MS } from "@hosting-panel/contracts";
 import {
   createDatabaseClient,
+  and,
   eq,
   observedStates,
+  operations,
   serviceInstances,
   sites,
   type DatabaseClient,
@@ -14,6 +16,7 @@ import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { siteDisplayStatuses } from "../src/sites/managed-sites.service.js";
+import { siteRetryChecks } from "../src/sites/site-retry.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 
 // Issue #341: a site has one shown status, in the customer's list, the managed-site list and page, the administrator's
@@ -235,5 +238,62 @@ describe("a site shows one status everywhere (issue #341)", () => {
     await want(second, "stopped");
     for (const id of serviceIds) await observe(id, "running");
     expect(await shown()).toEqual(everywhere("ready"));
+  });
+
+  // The administrator's list offers Try again only where the retry action would accept it (#341 review).
+  const adminRow = async () =>
+    (await call("GET", "/v1/admin/sites", adminToken)).body.data.sites.find((s: Json) => s.id === siteId) as Json;
+  const provision = () =>
+    dbClient.db.update(operations).set({ status: "failed" }).where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.provision")));
+
+  it("a ready site seen stopped is listed degraded and not retryable, and a retry would refuse it", async () => {
+    await observe(serviceIds[0]!, "stopped");
+    const row = await adminRow();
+    expect([row.status, row.retryable]).toEqual(["degraded", false]);
+    const retry = await call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" });
+    expect([retry.status, retry.body.error?.message]).toEqual([400, "There is nothing to retry."]);
+  });
+
+  it("a site whose provision failed is listed degraded and retryable, and a retry accepts it", async () => {
+    await store("degraded");
+    await provision();
+    await observe(serviceIds[0]!, "stopped");
+    const row = await adminRow();
+    expect([row.status, row.retryable]).toEqual(["degraded", true]);
+    expect((await call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" })).status).toBe(202);
+  });
+
+  it("a site whose delete was asked is not retryable, and a retry says why", async () => {
+    await store("degraded");
+    await provision();
+    expect((await adminRow()).retryable).toBe(true);
+    await dbClient.db.insert(operations).values({
+      id: `op_delete_${randomUUID().slice(0, 8)}`,
+      organizationId: orgId,
+      kind: "site.delete",
+      status: "failed",
+      resourceType: "site",
+      resourceId: siteId,
+    });
+    expect((await adminRow()).retryable).toBe(false);
+    const retry = await call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" });
+    expect([retry.status, retry.body.error?.details?.[0]?.reason]).toEqual([409, "delete_requested"]);
+  });
+
+  it("a stored status other than degraded is not retryable, whatever the provision says", async () => {
+    await provision();
+    expect((await adminRow()).retryable).toBe(false);
+  });
+
+  it("reads the retry checks of any number of sites in one query", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ id: `site_other_${i}`, siteType: "wordpress", status: "degraded" as const }));
+    const select = vi.spyOn(dbClient.db, "select");
+    const selectDistinctOn = vi.spyOn(dbClient.db, "selectDistinctOn");
+    const checks = await siteRetryChecks(dbClient.db, many);
+    expect(select.mock.calls.length + selectDistinctOn.mock.calls.length).toBe(1);
+    expect(checks.size).toBe(60);
+    expect(checks.get("site_other_0")).toEqual({ deleteAsked: false, type: null });
+    select.mockRestore();
+    selectDistinctOn.mockRestore();
   });
 });

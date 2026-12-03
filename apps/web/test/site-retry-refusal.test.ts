@@ -137,3 +137,29 @@ describe.each([
     expect(shown).not.toContain(m.site.manage.deleteRequested);
   });
 });
+
+describe.each([
+  ["en", en],
+  ["it", itMsgs],
+] as const)("the administrator's list offers Try again where a retry would accept it (#341), %s", (_name, m) => {
+  const offered = (row: Partial<AdminSiteDto>) => {
+    const p = { sites: [{ ...degraded, ...row } as AdminSiteDto], customers: [], csrfToken: "csrf" };
+    return buttons(slot(m).run(SitesTable, p), m.admin.sites.retry).length;
+  };
+
+  it("a degraded row the retry would refuse has no Try again", () => {
+    expect(offered({ retryable: false })).toBe(0);
+  });
+
+  it("a degraded row the retry would accept has it", () => {
+    expect(offered({ retryable: true })).toBe(1);
+  });
+
+  it("a degraded row from an API that does not say has it, as before", () => {
+    expect(offered({})).toBe(1);
+  });
+
+  it("a row that is not degraded, from an API that does not say, has none", () => {
+    expect(offered({ status: "ready" })).toBe(0);
+  });
+});

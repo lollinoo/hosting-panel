@@ -89,11 +89,12 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { assertNoDeleteAsked } from "./delete-requested.js";
+import { assertNoDeleteAsked, deleteRequested } from "./delete-requested.js";
 import { LogReadGate } from "./log-read-gate.js";
 import { coverageError, heldNameError, restoreCertificateThrottle } from "./site-domains.service.js";
 import { siteLimitError } from "./site-limit.js";
 import { readServiceObservation } from "./service-observation.js";
+import { siteRetryChecks } from "./site-retry.js";
 import {
   assertTemplateUsable,
   loadTemplateForCreate,
@@ -490,16 +491,12 @@ export class ManagedSitesService {
       ? await this.#replay(organizationId, idempotencyKey, siteId)
       : null;
     if (replay) return replay;
-    // A failed delete leaves the site degraded, which Try again accepts: it would build the site again (#322).
-    await assertNoDeleteAsked(this.dbClient.db, siteId);
-
     const db = this.dbClient.db;
-    const type = findApiSiteType(site.siteType);
-    const latest = await latestSiteOperation(db, {
-      siteId,
-      kind: "site.provision",
-    });
-    if (!type || site.status !== "degraded" || latest?.status !== "failed") {
+    // A failed delete leaves the site degraded, which Try again accepts: it would build the site again (#322).
+    const check = (await siteRetryChecks(db, [site])).get(siteId)!;
+    if (check.deleteAsked) throw deleteRequested();
+    const type = check.type;
+    if (!type) {
       throw new ControlPlaneError(
         "VALIDATION_ERROR",
         "There is nothing to retry.",
@@ -924,6 +921,7 @@ export class ManagedSitesService {
       .where(inArray(sites.siteType, [...SITE_TYPE_KEYS]))
       .orderBy(asc(sites.name), asc(sites.id));
     const shown = await siteDisplayStatuses(db, rows.map(({ site }) => site), new Date());
+    const retry = await siteRetryChecks(db, rows.map(({ site }) => site));
     const templates = await listSiteTemplateRefs(db, rows.map(({ site }) => site));
     const customers = await db
       .selectDistinct({
@@ -955,6 +953,7 @@ export class ManagedSitesService {
         name: site.name,
         slug: site.slug,
         status: shown.get(site.id) ?? site.status,
+        retryable: retry.get(site.id)?.type != null,
         phpVersion: site.phpVersion,
         siteType: siteTypeKeyOf(site.siteType),
         primaryDomain: primaryDomain ?? null,

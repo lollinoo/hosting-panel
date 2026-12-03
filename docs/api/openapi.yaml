@@ -11565,6 +11565,12 @@ components:
                 site type is not one a template can describe
               allOf:
                 - $ref: "#/components/schemas/AdminSiteTemplateRef"
+            retryable:
+              type: boolean
+              description: >-
+                Whether the `retry` action would be accepted for this site now: its stored status is `degraded`,
+                its last provision failed and no delete was asked. A site listed `degraded` only because a service
+                stopped running is not retryable.
             owner:
               type: object
               nullable: true
