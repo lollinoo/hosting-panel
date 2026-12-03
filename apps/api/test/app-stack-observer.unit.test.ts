@@ -874,6 +874,22 @@ describe("AppStackObserverService (PGlite)", () => {
       ]);
     });
 
+    it("reads the layers last in the pass, so the DNS, the certificates and the routes never wait behind a slow read", async () => {
+      const stack = await seedStack({ status: "running", standard: ["app"] });
+      // The address lives on another stack: the route refresh this pass queues for it would make it unobservable until the next.
+      await seedStack({ status: "stopped", domains: [{ hostname: "last.example.com", status: "active", dnsStatus: "ok" }] });
+      sizes.set(stack.id, [{ componentKey: "app", writableBytes: GIB }]);
+      const seen: { lookups: number; certificates: number }[] = [];
+      onSizesRead = () => {
+        seen.push({ lookups: lookups.length, certificates: calls.filter((c) => c.method === "getCertificateStatus").length });
+      };
+
+      await observer().reconcileOnce(NOW);
+
+      expect(sizeReads()).toEqual([stack.id]);
+      expect(seen).toEqual([{ lookups: lookups.length, certificates: 1 }]);
+    });
+
     it("never starts, stops, restarts, recreates or deploys, whatever the size: a measure is a read", async () => {
       const huge = await seedStack({ status: "running", standard: ["app", "cache"] });
       sizes.set(huge.id, [

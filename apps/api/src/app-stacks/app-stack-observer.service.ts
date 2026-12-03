@@ -215,10 +215,9 @@ export class AppStackObserverService {
     optionsChanged = false,
   ): Promise<void> {
     if (this.config.runtimeBackend === "disabled") return;
+    const passStart = Date.now();
     if (only === null) {
-      const passStart = Date.now();
       await this.#observeHealth(now, passStart);
-      await this.#measureWritable(now, passStart);
       // Links between a database and an application that are still to attach or to detach (ADR-0039).
       await this.links?.retry();
     }
@@ -284,6 +283,9 @@ export class AppStackObserverService {
       else await work().catch(() => undefined);
     }
     if (enqueued) this.outboxWorker.triggerAsync();
+    // Last, within what is left of the pass budget: a size read can take up to the IPC timeout on the very layers it
+    // looks for, and the links, the DNS, the certificates and the routes must not wait behind it.
+    if (only === null) await this.#measureWritable(now, passStart);
   }
 
   /**
