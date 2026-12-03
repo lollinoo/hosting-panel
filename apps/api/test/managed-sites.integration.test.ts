@@ -811,8 +811,8 @@ describe("managed WordPress sites API", () => {
     const { siteId } = await createAndRun();
     const at = "2026-11-08T10:00:00.000Z";
     // An override (U+202E), an isolate (U+2066), ESC, NUL and an unpaired surrogate, then a line that must stay as it is.
-    const hostile = "open ‮gpj.exe ⁦x\u001B[31m red\u0000 end\uD83D";
-    const kept = "family 👨‍👩‍👧 and\ttab, zero width non-joiner a‌b";
+    const hostile = "open \u202Egpj.exe \u2066x\u001B[31m red\u0000 end\uD83D";
+    const kept = "family 👨\u200D👩\u200D👧 and\ttab, zero width non-joiner a\u200Cb";
     sim.setServiceLogs((await webService(siteId)).id, [
       { at, stream: "stdout", text: hostile },
       { at, stream: "stderr", text: kept },
