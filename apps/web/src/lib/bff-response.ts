@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import {
   findForbiddenPublicDtoKeys,
+  redactSensitiveString,
   redactSensitiveValue,
   type ErrorCode,
   type ErrorDetail,
@@ -57,4 +58,27 @@ export function bffErrorResponse(
       "Cache-Control": "no-store, max-age=0",
     },
   });
+}
+
+/** The part of a failed `safeParse` the refusal reads: the issues of the schema, as `ZodError` holds them. */
+export interface BodyIssues {
+  readonly issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string; readonly code: string }[];
+}
+
+/**
+ * The refusal of a body the schema of the API would refuse: the same 400 for every route, with one detail per issue,
+ * built as the API's error filter builds it (the path joined as `field`, the issue's message with secrets blanked, its
+ * code as `reason`), so a form that marks the field from the API's answer marks it from this one.
+ */
+export function bffInvalidBodyResponse(error: BodyIssues): NextResponse {
+  return bffErrorResponse(
+    "VALIDATION_ERROR",
+    "Dati della richiesta non validi",
+    400,
+    error.issues.map((issue) => ({
+      ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+      message: redactSensitiveString(issue.message),
+      reason: issue.code,
+    })),
+  );
 }

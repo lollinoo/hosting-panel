@@ -1,7 +1,7 @@
 import { CreateHostAllocationInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
-import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
+import { bffJsonResponse, bffInvalidBodyResponse } from "@/lib/bff-response";
 import { fetchUpstream } from "@/lib/upstream";
 import { readBoundedJsonBody } from "@/lib/bff-proxy";
 
@@ -22,7 +22,7 @@ export async function POST(
   const body = read.body;
   // The API parses the body with the host of the path over any the body names.
   const checked = CreateHostAllocationInputSchema.safeParse({ ...(body as Record<string, unknown>), hostId });
-  if (!checked.success) return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
+  if (!checked.success) return bffInvalidBodyResponse(checked.error);
 
   const idempotencyKey = req.headers.get("idempotency-key");
 

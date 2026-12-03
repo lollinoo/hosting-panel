@@ -2,7 +2,7 @@
 // anything goes upstream, like the routes of the forwarding helpers do (#181). A body the API would refuse is a 400
 // from the web tier, and the body a page sends today still reaches the API as it was read.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SUPPORTED_PHP_VERSIONS } from "@hosting-panel/contracts";
+import { CreateManagedSiteInputSchema, SUPPORTED_PHP_VERSIONS } from "@hosting-panel/contracts";
 
 const fetchUpstream = vi.fn();
 vi.mock("@/lib/upstream", () => ({ fetchUpstream: (...a: unknown[]) => fetchUpstream(...a) }));
@@ -364,5 +364,73 @@ describe("#259: the BFF routes that call fetchUpstream themselves check the body
     expect((await call(route, { hostId: "other", organizationId: "org_1" })).status).toBe(200);
     expect((await call(route, { hostId: { x: 1 }, organizationId: "org_1" })).status).toBe(200);
     expect(fetchUpstream).toHaveBeenCalledTimes(2);
+  });
+});
+
+// The review of #259: the refusal says which fields are wrong, as the API's error filter did (one detail per issue of the
+// schema), because the forms mark the field from it (new-site.tsx) and a general sentence alone leaves the customer to guess.
+describe("#259: a refused body names the fields the API would", () => {
+  type Detail = { field?: string; message: string; reason?: string };
+  const refuse = async (route: Route, body: unknown) => {
+    const res = await call(route, body);
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: { code: string; message: string; details: Detail[] } };
+    expect(json.error.code).toBe("VALIDATION_ERROR");
+    expect(json.error.message).toBe(REFUSAL);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    return json.error.details;
+  };
+  const named = (name: string) => ROUTES.find((r) => r.name === name)!;
+
+  beforeEach(() => {
+    fetchUpstream.mockReset();
+    fetchUpstream.mockResolvedValue({ ok: true, status: 200, data: { data: {} } });
+  });
+
+  it("a site with a domain that has a scheme marks the domain", async () => {
+    const details = await refuse(named("new site (customer)"), { ...SITE_BODY, domain: "https://hotel.example" });
+    expect(details).toHaveLength(1);
+    expect(details[0]!.field).toBe("domain");
+    expect(details[0]!.message.length).toBeGreaterThan(0);
+    expect(details[0]!.reason?.length).toBeGreaterThan(0);
+  });
+
+  it("each wrong field of one body is a detail, in the order of the schema, with the schema's own reason", async () => {
+    const body = { ...SITE_BODY, name: "x".repeat(81), adminUser: "an admin", adminEmail: "no-at-sign", adminPassword: "short" };
+    const details = await refuse(named("new site (customer)"), body);
+    const issues = CreateManagedSiteInputSchema.safeParse(body);
+    if (issues.success) throw new Error("the body must be refused");
+    expect(details.map((d) => d.field)).toEqual(issues.error.issues.map((i) => i.path.join(".")));
+    expect(details.map((d) => d.reason)).toEqual(issues.error.issues.map((i) => i.code));
+    expect(details.map((d) => d.field)).toEqual(["name", "adminUser", "adminEmail", "adminPassword"]);
+  });
+
+  it("a body that is not an object has a detail with no field, as the API answers it", async () => {
+    const details = await refuse(named("site action"), null);
+    expect(details).toHaveLength(1);
+    expect("field" in details[0]!).toBe(false);
+    expect(details[0]!.reason).toBe("invalid_type");
+  });
+
+  it("the allocation is answered with the API's own paths: the organization and the mode, never the host", async () => {
+    const route = named("host allocation");
+    expect((await refuse(route, { hostingMode: "dedicated" })).map((d) => d.field)).toEqual(["organizationId"]);
+    expect((await refuse(route, { organizationId: "org_1", hostingMode: "turbo" })).map((d) => d.field)).toEqual(["hostingMode"]);
+    expect((await refuse(route, { hostId: 7, organizationId: 7 })).map((d) => d.field)).toEqual(["organizationId"]);
+  });
+
+  it("every body a route refuses comes with at least one detail that has a message and a reason", async () => {
+    for (const route of ROUTES) {
+      for (const [label, body] of route.refused) {
+        const details = await refuse(route, body);
+        expect(details.length, `${route.name}: ${label}`).toBeGreaterThan(0);
+        for (const d of details) {
+          expect(typeof d.message, `${route.name}: ${label}`).toBe("string");
+          expect(d.message.length, `${route.name}: ${label}`).toBeGreaterThan(0);
+          expect(typeof d.reason, `${route.name}: ${label}`).toBe("string");
+        }
+        fetchUpstream.mockClear();
+      }
+    }
   });
 });
