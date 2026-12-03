@@ -18,7 +18,7 @@ import {
   encodeAppStackHealthLabel,
   type AppStackContainerCreatePayload,
 } from "../src/app-stacks/index.js";
-import { appStackTestPlan } from "./support/app-stack-plans.js";
+import { TEST_ALLOWLIST, V2_CREATE_SECRETS, appStackTestPlan, appStackTestPlanV2 } from "./support/app-stack-plans.js";
 
 const ROOT = "/run/hosting-panel/secrets";
 const ctx = { secretsRootDir: ROOT };
@@ -383,13 +383,14 @@ describe("the body version says when the container body changed (#172)", () => {
   const VERSION_LABEL = "io.hostingpanel.app_body_version";
 
   /**
-   * One digest of the bodies this builder writes for the fixed plan of this file, by version of the builder. A body
+   * One digest of the bodies this builder writes for the fixed plans of this file (the v1 plan, all "strict", and the
+   * v2 plan, with "standard" components, environment secrets and an allowlisted image), by version of the builder. A body
    * that changes without a new number leaves every existing container with the old body and no page that says so: a
    * mismatch here means raise APP_STACK_CONTAINER_BODY_VERSION and add the new digest under the new number, in the same
    * change. The older entries stay as history and are never edited.
    */
   const BODY_DIGEST_BY_VERSION: Readonly<Record<number, string>> = {
-    1: "5584f3bad2c4105942f6f873e6eac22e6b7478e43836126b459d90498ac656c6",
+    1: "e02726ebacb22ccb240c58cab26c6459a81db4b665adc1c0916781499c64c6e1",
   };
 
   /** Keys in code unit order, so that the text does not depend on a locale. */
@@ -402,14 +403,23 @@ describe("the body version says when the container body changed (#172)", () => {
 
   /** The version label is the number itself; the component hash follows the plan, which has its own rule: neither says what the builder wrote. */
   function bodyDigest(): string {
-    const bodies = ["web", "worker"].map((key) => {
-      const body = buildAppStackContainerCreatePayload(plan, key, ctx);
+    const withoutVersionLabels = (body: AppStackContainerCreatePayload) => {
       const Labels = Object.fromEntries(
         Object.entries(body.Labels).filter(([label]) => label !== VERSION_LABEL && label !== "io.hostingpanel.app_component_hash"),
       );
       return { ...body, Labels };
-    });
-    return createHash("sha256").update(canonical(bodies)).digest("hex");
+    };
+    const v1 = ["web", "worker"].map((key) => withoutVersionLabels(buildAppStackContainerCreatePayload(plan, key, ctx)));
+    const planV2 = appStackTestPlanV2();
+    const ctxV2 = {
+      ...ctx,
+      allowlist: TEST_ALLOWLIST,
+      secretContents: Object.fromEntries(V2_CREATE_SECRETS.map((secret) => [secret.parameterKey, secret.content])),
+    };
+    const v2 = planV2.components.map((component) =>
+      withoutVersionLabels(buildAppStackContainerCreatePayload(planV2, component.key, ctxV2)),
+    );
+    return createHash("sha256").update(canonical([v1, v2])).digest("hex");
   }
 
   it("the bodies of the fixed plan are the ones the current version stands for", () => {
