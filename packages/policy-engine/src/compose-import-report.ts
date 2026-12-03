@@ -50,6 +50,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "PARAMETER_REQUIRED", // changed
   "PARAMETER_DEFAULT_DROPPED", // changed
   "PARAMETERS_TOO_MANY", // refused
+  "PARAMETER_OVERRIDE_UNKNOWN", // dropped: the administrator's choice names no parameter of the draft, or one it cannot apply to
   "INGRESS_FROM_VARIABLE", // changed
   "INGRESS_PORT_DEFAULTED", // info
   "INGRESS_PORT_UNKNOWN", // refused

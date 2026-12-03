@@ -12,7 +12,7 @@ import {
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { isMapping } from "./compose-import-document.js";
-import { describeGenerate, type DraftParameter, type ParameterRegistry, type VariableCensus } from "./compose-import-parameters.js";
+import { describeSecret, type DraftParameter, type ParameterRegistry, type VariableCensus } from "./compose-import-parameters.js";
 import type { ImportReport } from "./compose-import-report.js";
 import {
   checkByHand,
@@ -195,11 +195,10 @@ export function convertComposeEnvironment(
   const ingress: { port: number | null; path: TemplatePath }[] = [];
 
   const replaced = (entry: ComposeEnvEntry, parameter: DraftParameter): void => {
-    const made = parameter.secret ? describeGenerate(parameter.generate) : "";
     report.changed(
       "SECRET_GENERATED",
       entry.path,
-      `The value of ${entry.name} is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter '${parameter.key}' (${made}). The value of the file is not kept.`,
+      `The value of ${entry.name} is a secret, or stands under a name that looks like one: it is replaced by the ${describeSecret(parameter, true)}. The value of the file is not kept.`,
     );
     out.push({ name: entry.name, secret: parameter.key });
   };
@@ -375,7 +374,7 @@ export function convertComposeEnvironment(
       report.changed(
         "SECRET_EXTRACTED",
         entry.path,
-        `A part of the value of ${name} is a secret (the password of an address, or a secret the file also writes elsewhere): that part is replaced by the generated secret parameter '${key}', and the rest of the value is kept.${check}`,
+        `A part of the value of ${name} is a secret (the password of an address, or a secret the file also writes elsewhere): that part is replaced by the ${registry.describe(key, false)}, and the rest of the value is kept.${check}`,
       );
     }
     if (asWritten) report.info("SECRET_ADDRESS_UNCLEAR", entry.path, unreadableAddress(`the value of ${name}`, true));

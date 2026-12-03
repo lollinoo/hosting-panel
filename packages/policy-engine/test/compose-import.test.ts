@@ -402,3 +402,132 @@ describe("codes and key lists", () => {
     expect(Object.isFrozen(COMPOSE_IMPORT_KEY_LEVELS)).toBe(true);
   });
 });
+
+describe("the overrides of the import page (#49)", () => {
+  const withOverrides = (compose: string, parameters: unknown): ComposeImportResult =>
+    importComposeToAppTemplate({
+      compose,
+      parameters,
+      digests: new Map(listComposeImages(compose).map((image, index) => [image, digest(index + 1)])),
+    });
+  const customerFilled = (key: string, label: string): object => ({ key, label, type: "secret", required: true, customer: true, generate: null });
+  const withoutField = (result: ComposeImportResult): unknown => JSON.parse(JSON.stringify(result));
+
+  it.each(FIXTURES)("without overrides, %s gives the draft and the report it gave before", (name) => {
+    const compose = fixture(name);
+    expect(withoutField(withOverrides(compose, undefined))).toEqual(withoutField(run(compose)));
+    expect(withoutField(withOverrides(compose, []))).toEqual(withoutField(run(compose)));
+  });
+
+  it("a label replaces the variable name the first draft used, for a secret and for a variable alike", () => {
+    const spec = specOf(
+      withOverrides(fixture("wordpress-mariadb"), [
+        { key: "password_root", label: "Database administrator password" },
+        { key: "wordpress_db_name", label: "Database name" },
+      ]),
+    );
+    expect(spec.parameters).toEqual([
+      generated("user_wordpress", "SERVICE_USER_WORDPRESS", "user", 16),
+      generated("password_wordpress", "SERVICE_PASSWORD_WORDPRESS", "password", 32),
+      { key: "wordpress_db_name", label: "Database name", type: "string", default: "wordpress", customer: false },
+      generated("password_root", "Database administrator password", "password", 32),
+    ]);
+  });
+
+  it("a secret the customer fills in has no generation rule, is required, and stays a secret parameter", () => {
+    const result = withOverrides(fixture("wordpress-mariadb"), [{ key: "password_root", filledBy: "customer" }]);
+    const spec = specOf(result);
+    expect(spec.parameters.map((parameter) => parameter.key)).toEqual(["user_wordpress", "password_wordpress", "wordpress_db_name", "password_root"]);
+    expect(spec.parameters[3]).toEqual(customerFilled("password_root", "SERVICE_PASSWORD_ROOT"));
+    expect(spec.parameters[0]).toEqual(generated("user_wordpress", "SERVICE_USER_WORDPRESS", "user", 16));
+    expect(service(spec, "mariadb").environment).toContainEqual({ name: "MARIADB_ROOT_PASSWORD", secretParameter: "password_root" });
+    if (!result.ok) throw new Error("refused");
+    expect(result.source).toContain('  - key: "password_root"\n    label: "SERVICE_PASSWORD_ROOT"\n    type: secret\n    required: true\n    customer: true\n');
+    expect(result.source.split('key: "password_root"')[1]?.split("\n  - key:")[0]).not.toContain("generate");
+  });
+
+  it("the report says the customer fills it in, and no longer that the platform generates it", () => {
+    const result = withOverrides(fixture("wordpress-mariadb"), [{ key: "password_root", filledBy: "customer" }]);
+    const note = result.report.find((candidate) => candidate.path === "services.mariadb.environment.MARIADB_ROOT_PASSWORD");
+    expect(note).toMatchObject({ level: "info", code: "SECRET_FROM_VARIABLE" });
+    expect(note?.message).toContain("'password_root'");
+    expect(note?.message).toContain("the customer fills in");
+    expect(note?.message).not.toMatch(/generated|characters/);
+    // The others are untouched.
+    expect(result.report.find((candidate) => candidate.path === "services.wordpress.environment.WORDPRESS_DB_USER")?.message).toContain("generated secret parameter");
+  });
+
+  it("takes the generation note away from a secret the customer fills in, and keeps the draft otherwise equal", () => {
+    const compose = fixture("tracker-postgres-redis");
+    const plain = run(compose);
+    const result = withOverrides(compose, [{ key: "password_postgres", filledBy: "customer" }]);
+    const kept = (r: ComposeImportResult) => r.report.filter((note) => !/password_postgres|PASSWORD_POSTGRES/.test(note.message));
+    expect(kept(result)).toEqual(kept(plain));
+    expect(specOf(result).parameters.find((parameter) => parameter.key === "password_postgres")).toMatchObject({ customer: true, generate: null });
+    for (const note of result.report) expect(note.message).toMatch(/^[\x20-\x7e]+$/);
+  });
+
+  it("a literal secret of the file, replaced by a parameter, can be handed to the customer: every note about it agrees", () => {
+    const result = withOverrides(fixture("literal-secrets"), [{ key: "forum_mail_password", filledBy: "customer", label: "Password of the mail relay" }]);
+    const spec = specOf(result);
+    expect(spec.parameters[3]).toEqual(customerFilled("forum_mail_password", "Password of the mail relay"));
+    expect(service(spec, "app").environment).toContainEqual({ name: "FORUM_MAIL_URL", value: "smtp://mailer:${forum_mail_password}@mail.example.invalid:587" });
+    const note = result.report.find((candidate) => candidate.code === "SECRET_EXTRACTED");
+    expect(note?.message).toContain("'forum_mail_password'");
+    expect(note?.message).toContain("the customer fills in");
+    expect(note?.message).not.toContain("generated");
+    const shared = withOverrides(fixture("literal-secrets"), [{ key: "forum_db_password", filledBy: "customer" }]);
+    const sharedNotes = shared.report.filter((candidate) => candidate.message.includes("'forum_db_password'"));
+    expect(sharedNotes.length).toBeGreaterThan(0);
+    for (const candidate of sharedNotes) expect(candidate.message).not.toMatch(/generated secret|\(password of/);
+    expect(JSON.stringify(shared)).not.toContain("correct-horse-battery-staple");
+  });
+
+  it("'platform' on a generated secret changes nothing", () => {
+    const compose = fixture("wordpress-mariadb");
+    expect(withoutField(withOverrides(compose, [{ key: "password_root", filledBy: "platform" }]))).toEqual(withoutField(run(compose)));
+  });
+
+  it("an override for a key the draft does not have is one report line, and the draft is the one without it", () => {
+    const compose = fixture("wordpress-mariadb");
+    const plain = run(compose);
+    const result = withOverrides(compose, [{ key: "no_such_key", label: "Nothing", filledBy: "customer" }]);
+    if (!plain.ok || !result.ok) throw new Error("refused");
+    expect(result.source).toBe(plain.source);
+    expect(result.report.slice(0, plain.report.length)).toEqual(plain.report);
+    expect(result.report.slice(plain.report.length)).toEqual([
+      {
+        level: "dropped",
+        code: "PARAMETER_OVERRIDE_UNKNOWN",
+        path: "parameters.no_such_key",
+        message: expect.stringMatching(/^[\x20-\x7e]+$/) as unknown as string,
+      },
+    ]);
+    expect(JSON.stringify(result.report)).not.toContain("Nothing");
+  });
+
+  it("a choice that does not apply to a parameter is ignored with the same line, and its label still applies", () => {
+    const compose = fixture("wordpress-mariadb");
+    const result = withOverrides(compose, [{ key: "wordpress_db_name", label: "Database name", filledBy: "customer" }]);
+    const spec = specOf(result);
+    expect(spec.parameters[2]).toEqual({ key: "wordpress_db_name", label: "Database name", type: "string", default: "wordpress", customer: false });
+    expect(notes(result).filter((note) => note.includes("PARAMETER_OVERRIDE_UNKNOWN"))).toEqual(["dropped PARAMETER_OVERRIDE_UNKNOWN parameters.wordpress_db_name"]);
+  });
+
+  it.each([
+    ["a text", "password_root", "parameters"],
+    ["a mapping", { key: "password_root" }, "parameters"],
+    ["an entry that is not a mapping", ["password_root"], "parameters[0]"],
+    ["an entry without a key", [{ label: "Name" }], "parameters[0]"],
+    ["a key that is not a text", [{ key: 4 }], "parameters[0]"],
+    ["a label with a control character", [{ key: "password_root", label: "a\u0007b" }], "parameters[0]"],
+    ["an empty label", [{ key: "password_root", label: "" }], "parameters[0]"],
+    ["a label over 80 characters", [{ key: "password_root", label: "l".repeat(81) }], "parameters[0]"],
+    ["a choice that is neither", [{ key: "password_root", filledBy: "anyone" }], "parameters[0]"],
+    ["a key named twice", [{ key: "password_root" }, { key: "password_root", label: "Again" }], "parameters[1]"],
+  ])("refuses %s", (_title, parameters, path) => {
+    const result = withOverrides(fixture("wordpress-mariadb"), parameters);
+    expect(result.ok).toBe(false);
+    expect(notes(result)).toContain(`refused VALUE_INVALID ${path}`);
+  });
+});

@@ -26,6 +26,7 @@ import {
   type ComposeEnvEntry,
 } from "./compose-import-environment.js";
 import { checkComposeKeys } from "./compose-import-keys.js";
+import { readParameterOverrides } from "./compose-import-overrides.js";
 import { LITERAL_SECRETS_MAX, ParameterRegistry, VariableCensus } from "./compose-import-parameters.js";
 import { ImportReport, type ComposeImportNote } from "./compose-import-report.js";
 import { convertHealthcheck, convertLimits, readComposeHealthcheck } from "./compose-import-runtime.js";
@@ -53,6 +54,11 @@ export interface ComposeImportInput {
   readonly category?: string;
   /** Image reference, as `listComposeImages` gives it -> the digest resolved for it ("sha256:<64 hex>"). */
   readonly digests: ReadonlyMap<string, string>;
+  /**
+   * What the administrator decided about the parameters of a first draft, by the key it gave them (#49): a label and,
+   * for a secret, that the customer fills it in. Anything else is refused. Without it the draft is the same as before.
+   */
+  readonly parameters?: unknown;
 }
 
 export type ComposeImportResult =
@@ -216,7 +222,8 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
     recordEnvironmentVariables(census, service.environment);
     recordCommandVariables(census, own(service.raw, "command"));
   }
-  const registry = new ParameterRegistry(report, census);
+  const overrides = readParameterOverrides(report, own(input, "parameters"));
+  const registry = new ParameterRegistry(report, census, overrides);
   // The secrets written in the clear are known before the first value is converted: the same text is the same secret everywhere.
   claimLiteralSecrets(
     registry,
@@ -291,6 +298,13 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
   }
   if (ingress.length > LIMITS.ingress) report.refused("INGRESS_TOO_MANY", ["services"], `A stack has at most ${LIMITS.ingress} ingress entries; this file asks for ${ingress.length}.`);
   const parameters = registry.used();
+  for (const [key, choice] of overrides) {
+    const made = parameters.find((parameter) => parameter.key === key);
+    if (made === undefined) report.dropped("PARAMETER_OVERRIDE_UNKNOWN", ["parameters", key], `The draft has no parameter '${key}': the override is ignored.`);
+    else if (choice.filledBy === "customer" && !made.secret) {
+      report.dropped("PARAMETER_OVERRIDE_UNKNOWN", ["parameters", key], `The parameter '${key}' is not a secret: it cannot be handed to the customer as one: that part of the override is ignored.`);
+    }
+  }
   const secrets = parameters.filter((parameter) => parameter.secret).length;
   if (parameters.length > LIMITS.parameters) {
     report.refused("PARAMETERS_TOO_MANY", [], `A template has at most ${LIMITS.parameters} parameters; the variables and secrets of this file need ${parameters.length}.`);

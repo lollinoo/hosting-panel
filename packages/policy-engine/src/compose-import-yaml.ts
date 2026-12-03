@@ -58,10 +58,13 @@ export function emitDraft(draft: Draft): string {
     if (parameter.secret) {
       put(2, "type: secret");
       put(2, "required: true");
-      put(2, "customer: false");
-      put(2, "generate:");
-      put(3, `kind: ${parameter.generate.kind}`);
-      put(3, `length: ${parameter.generate.length}`);
+      // The customer types a secret the administrator did not leave to the platform: no generation rule, as the validator reads it.
+      put(2, `customer: ${parameter.generate === null}`);
+      if (parameter.generate !== null) {
+        put(2, "generate:");
+        put(3, `kind: ${parameter.generate.kind}`);
+        put(3, `length: ${parameter.generate.length}`);
+      }
     } else {
       put(2, "type: string");
       put(2, `default: ${quote(parameter.default)}`);
