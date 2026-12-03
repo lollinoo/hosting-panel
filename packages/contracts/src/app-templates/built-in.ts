@@ -1,5 +1,5 @@
 /** A template the panel seeds at boot as a disabled draft (built_in = true). Never shown to customers until a server
- *  administrator enables it (spec §3.4); the owner confirms its images (BLOCKED.md #4). */
+ *  administrator enables it (spec §3.4); the owner confirms its images. */
 export interface AppBuiltInTemplate {
   readonly templateId: string;
   readonly versionId: string;

@@ -15,7 +15,7 @@ export interface AppImageAllowlistEntry {
 export const APP_IMAGE_SCRATCH_PATH_PATTERN = /^\/run\/(?!secrets$)[a-z][a-z0-9_-]{0,31}$/;
 export const APP_IMAGE_SCRATCH_PATHS_MAX = 2;
 
-/** What the built-in templates need, nothing more; each row needs the owner's confirmation (BLOCKED.md #4). */
+/** What the built-in templates need, nothing more; each row needs the owner's confirmation. */
 export const APP_IMAGE_ALLOWLIST: readonly AppImageAllowlistEntry[] = Object.freeze([
   Object.freeze({
     repository: "nginxinc/nginx-unprivileged",
