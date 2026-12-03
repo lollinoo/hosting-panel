@@ -1216,10 +1216,14 @@ export async function readRestoreNote(
   }
 
   let raw: string;
-  const fh = await open(
-    notePath,
-    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
-  );
+  let fh;
+  try {
+    fh = await open(notePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    // Removed between the check and the open (a clean-up that ended meanwhile): it reads as gone (#358).
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
   try {
     raw = await fh.readFile("utf8");
   } finally {
