@@ -494,6 +494,7 @@ export const en: Messages = {
         leaveWarning: "Uploads are still running. Leaving this page stops them.",
         sessionEnded:
           "Your session has ended. Sign in again in another tab, then choose Try again: the upload continues where it stopped.",
+        unanswered: "The panel did not answer. Try again in a moment: the upload continues where it stopped.",
         replaceTitle: "Replace existing files?",
         replaceBody:
           "These files already exist in this folder: {names}. If you replace them, the current versions are lost.",

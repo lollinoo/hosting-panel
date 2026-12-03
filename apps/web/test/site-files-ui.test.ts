@@ -35,6 +35,7 @@ import {
   createInAppNavigationHandler,
   drainUploadQueue,
   prepareQueuedUploads,
+  readUploadSession,
   type UploadItem,
 } from "@/components/customer/file-uploads";
 import {
@@ -1305,4 +1306,42 @@ describe("Cycle 1 review-round-2 regression tests", () => {
       expect(uniformHtml).not.toContain(m.site.files.editor.mixedLineEndings);
     }
   });
+});
+
+describe("the session read of a paused upload (#282)", () => {
+  const reply = (status: number, body: string) => () =>
+    Promise.resolve(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
+
+  for (const [lang, m] of [["en", en], ["it", itMsgs]] as const) {
+    it(`${lang}: only "not signed in" is the end of the session; a failed read says the panel did not answer`, async () => {
+      const { sessionEnded, unanswered } = m.site.files.upload;
+      expect(unanswered).not.toBe("");
+      expect(unanswered).not.toBe(sessionEnded);
+
+      const envelope = JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "x", requestId: "r", retryable: true, details: [] } });
+      for (const status of [404, 429, 502, 503, 504]) {
+        expect(await readUploadSession(reply(status, envelope), m)).toEqual({ kind: "unanswered", error: unanswered });
+      }
+      // The API cannot be reached from the browser, or answers with something that is not the panel's JSON.
+      expect(await readUploadSession(() => Promise.reject(new TypeError("Failed to fetch")), m)).toEqual({
+        kind: "unanswered",
+        error: unanswered,
+      });
+      expect(await readUploadSession(reply(200, "<html>bad gateway</html>"), m)).toEqual({ kind: "unanswered", error: unanswered });
+
+      // The panel answered, and the answer is a verdict.
+      expect(await readUploadSession(reply(200, JSON.stringify({ authenticated: false })), m)).toEqual({
+        kind: "ended",
+        error: sessionEnded,
+      });
+      expect(await readUploadSession(reply(200, JSON.stringify({ authenticated: true })), m)).toEqual({
+        kind: "ended",
+        error: sessionEnded,
+      });
+      expect(await readUploadSession(reply(200, JSON.stringify({ authenticated: true, csrfToken: "csrf-2" })), m)).toEqual({
+        kind: "alive",
+        csrfToken: "csrf-2",
+      });
+    });
+  }
 });
