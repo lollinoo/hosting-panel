@@ -1047,7 +1047,7 @@ export class OrganizationsController {
 
     // The schema normalised it as the typed route's domain; the same check against other sites and the servers follows.
     if (body.initialDomain) {
-      await assertNewSiteAddressesFree(this.dbClient.db, [body.initialDomain]);
+      await assertNewSiteAddressesFree(this.dbClient.db, [body.initialDomain], "initialDomain");
     }
 
     const result = await createSiteTransactional(this.dbClient.db, {

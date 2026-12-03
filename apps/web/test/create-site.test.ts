@@ -297,6 +297,13 @@ describe("createErrorView", () => {
   it("keeps the existing mapping: domain conflict, invalid fields by their last path part, anything else", () => {
     for (const [, m] of locales) {
       expect(view(m, "DOMAIN_CONFLICT")).toEqual({ error: null, fieldErrors: { domain: m.site.create.domainConflict }, refresh: false });
+      // A name still being withdrawn from a site (issue #293): its own sentence, on the same field.
+      expect(view(m, "DOMAIN_CONFLICT", [{ field: "domain", reason: "domain_held" }])).toEqual({
+        error: null,
+        fieldErrors: { domain: m.site.create.domainHeld },
+        refresh: false,
+      });
+      expect(m.site.create.domainHeld).not.toBe(m.site.create.domainConflict);
       expect(view(m, "VALIDATION_ERROR", [{ field: "body.adminEmail" }, { field: "phpVersion" }, {}])).toEqual({
         error: null,
         fieldErrors: { adminEmail: m.site.create.fieldInvalid, phpVersion: m.site.create.fieldInvalid },

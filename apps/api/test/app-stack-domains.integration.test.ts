@@ -9,6 +9,7 @@ import {
   eq,
   newAppEntityId,
   resourceQuotas,
+  sites,
   tlsCertificates,
   tlsCertificateVersions,
 } from "@hosting-panel/database";
@@ -184,6 +185,34 @@ describe("application stack domains HTTP API (H6)", () => {
     });
     expectRefusal(siteAdd, 409, "DOMAIN_CONFLICT");
     expect(siteAdd.body.error.message).toBe(CONFLICT);
+  });
+
+  // A site's removed address keeps its name while the site's published route file still serves it (issue #293): the
+  // refusal has a reason and words of its own, and still names no site and no customer.
+  it("refuses a hostname a site removed while its route file still serves it, with the held-name reason, until it is withdrawn", async () => {
+    const site = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/managed-sites`, { ...SITE, name: "Hotel Held", domain: "hotel-held.it" }, { "Idempotency-Key": randomUUID() });
+    expect(site.status, site.raw).toBe(202);
+    const siteId = site.body.data.siteId as string;
+    const route = (hostname: string) => ({ hostname, tls: false, httpsRedirect: false, redirectTo: null });
+    await h.dbClient.db
+      .update(sites)
+      .set({ appliedRoutes: [route("hotel-held.it"), route("removed.example.test")] })
+      .where(eq(sites.id, siteId));
+    const stackId = await draft();
+    const res = await add(stackId, appDomain("removed.example.test"));
+    expectRefusal(res, 409, "DOMAIN_CONFLICT");
+    expect(res.body.error.details).toEqual([{ field: "domains", message: res.body.error.message, reason: "domain_held" }]);
+    expect(res.body.error.message).toMatch(/still being withdrawn/);
+    expect(res.body.error.message).not.toBe(CONFLICT);
+    expect(res.raw).not.toContain(siteId);
+    expect(res.raw).not.toContain(h.a.orgId);
+    expect(await rows(stackId)).toHaveLength(0);
+
+    await h.dbClient.db
+      .update(sites)
+      .set({ appliedRoutes: [route("hotel-held.it")] })
+      .where(eq(sites.id, siteId));
+    expect((await add(stackId, appDomain("removed.example.test"))).status).toBe(201);
   });
 
   it("refuses a hostname that another organisation's manual certificate covers", async () => {

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { DOMAIN_HELD_REASON } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -29,7 +30,7 @@ export function CreateSiteForCustomerDialog({ customers, csrfToken }: { customer
     });
     setBusy(false);
     // The answer carries no field names here and nothing is highlighted, so the sentence names the fields itself.
-    if (!sent.ok) return setError(sent.code === "DOMAIN_CONFLICT" ? m.site.create.domainConflict : sent.code === "VALIDATION_ERROR" ? t.createInvalid : adminSiteErrorText(m, sent));
+    if (!sent.ok) return setError(sent.code === "DOMAIN_CONFLICT" ? (sent.reason === DOMAIN_HELD_REASON ? m.site.create.domainHeld : m.site.create.domainConflict) : sent.code === "VALIDATION_ERROR" ? t.createInvalid : adminSiteErrorText(m, sent));
     setOpen(false);
     router.refresh();
   }

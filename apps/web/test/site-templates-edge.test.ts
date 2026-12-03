@@ -680,6 +680,13 @@ describe("the administrator's create dialog does not point at fields it never hi
     await (els(tree).find((e) => e.type === SiteForm)!.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
     expect(sets.filter(([k]) => k === 3).at(-1)).toEqual([3, en.site.create.domainConflict]);
   });
+
+  it.each(locales)("a name still being withdrawn from a site has its own sentence (%s, issue #293)", async (_l, m) => {
+    keyedSend.mockResolvedValue({ ok: false, code: "DOMAIN_CONFLICT", reason: "domain_held" });
+    const { tree, sets } = callHooks(CreateSiteForCustomerDialog, { customers: [], csrfToken: "c" }, m, { 0: true });
+    await (els(tree).find((e) => e.type === SiteForm)!.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
+    expect(sets.filter(([k]) => k === 3).at(-1)).toEqual([3, m.site.create.domainHeld]);
+  });
 });
 
 describe("a template save that is sent again after a lost reply", () => {

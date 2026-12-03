@@ -1855,8 +1855,9 @@ paths:
           description: >-
             The organization already has a site with this `slug` (`ALREADY_EXISTS`, `details[0].reason: slug_taken`);
             `initialDomain` is already another site's, an application's or a server's name or address
-            (`DOMAIN_CONFLICT`) or a manual certificate captures it (`CERTIFICATE_IN_USE`); or the customer's site
-            limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`)
+            (`DOMAIN_CONFLICT`; `details[0].reason: domain_held` for a name an address removed from a site still has
+            in the site's published routes) or a manual certificate captures it (`CERTIFICATE_IN_USE`); or the
+            customer's site limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/sites/{siteId}:
@@ -2262,7 +2263,9 @@ paths:
         "409":
           description: >-
             Conflict, or the customer's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`)
+            `details[0].reason: site_limit_reached`); `domain` is a name an address removed from a site still has in
+            the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route
+            file without it is published, in a few minutes or after the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/managed-sites/{siteId}:
@@ -2464,6 +2467,11 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            The name is used elsewhere (`DOMAIN_CONFLICT`; the other owner is never named), or an address removed from
+            a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`,
+            also for the same site; it is free once a route file without it is published, in a few minutes or after
+            the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: With `tlsVersionId`, the certificate does not cover a new name (`CERTIFICATE_HOSTNAME_MISMATCH`) or expires within 24 hours (`CERTIFICATE_EXPIRED`); nothing is created
@@ -3289,6 +3297,11 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
+          description: >-
+            The name is used elsewhere (`DOMAIN_CONFLICT`; the other owner is never named), or an address removed from
+            a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`,
+            also for the same site; it is free once a route file without it is published, in a few minutes or after
+            the site's next successful address change)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: With `tlsVersionId`, the certificate does not cover a new name (`CERTIFICATE_HOSTNAME_MISMATCH`) or expires within 24 hours (`CERTIFICATE_EXPIRED`); nothing is created
@@ -4598,7 +4611,9 @@ paths:
         "409":
           description: >-
             Conflict, or the owner's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`); a site held by platform-ops is never limited
+            `details[0].reason: site_limit_reached`); a site held by platform-ops is never limited; `domain` is a
+            name an address removed from a site still has in the site's published routes (`DOMAIN_CONFLICT`,
+            `details[0].reason: domain_held`; it is free once a route file without it is published)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/sites/{siteId}:
@@ -5861,7 +5876,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
+          description: "The name is taken (`ALREADY_EXISTS`, `details[0].reason: name_taken`), a web address is in use (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT`, `details[0].reason: domain_held`; it is free once a route file without it is published), the application limit is reached (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`), an application that deploys now would use more processor or memory than the customer has (`QUOTA_EXCEEDED`, `details[0].reason: cpu_limit_reached` or `memory_limit_reached`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet, or need a dedicated server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6763,7 +6778,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), or the application is being deleted (`RESOURCE_LOCKED`)
+          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail reason `domain_held`), or the application is being deleted (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"

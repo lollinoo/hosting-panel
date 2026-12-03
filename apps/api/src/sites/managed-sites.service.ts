@@ -49,6 +49,7 @@ import {
   insertSiteDomains,
   isNotNull,
   latestSiteOperation,
+  listPublishedHostnames,
   listResourceLimitsByOrganization,
   listSiteDomains,
   listSiteTemplateRefs,
@@ -87,7 +88,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { LogReadGate } from "./log-read-gate.js";
-import { coverageError, restoreCertificateThrottle } from "./site-domains.service.js";
+import { coverageError, heldNameError, restoreCertificateThrottle } from "./site-domains.service.js";
 import { siteLimitError } from "./site-limit.js";
 import {
   assertTemplateUsable,
@@ -184,8 +185,11 @@ export function newSiteError(err: unknown): unknown {
   return coverageError(renderRefusal(err));
 }
 
-/** A new site's addresses, already normalised, are no other site's and no server's name or address (the panel's included). */
-export async function assertNewSiteAddressesFree(db: HostingPanelDatabase, names: string[]): Promise<void> {
+/**
+ * A new site's addresses, already normalised, are no other site's and no server's name or address (the panel's
+ * included). `field` is the request field that holds the first address.
+ */
+export async function assertNewSiteAddressesFree(db: HostingPanelDatabase, names: string[], field = "domain"): Promise<void> {
   const [usedDomain] = await db
     .select({ id: domains.id })
     .from(domains)
@@ -198,9 +202,11 @@ export async function assertNewSiteAddressesFree(db: HostingPanelDatabase, names
       or(inArray(hosts.hostname, names), inArray(hosts.ipv4Address, names)),
     )
     .limit(1);
-  if (usedDomain || panelHost) {
-    throw new ControlPlaneError("DOMAIN_CONFLICT", ADDRESS_TAKEN);
-  }
+  if (usedDomain || panelHost) throw new ControlPlaneError("DOMAIN_CONFLICT", ADDRESS_TAKEN);
+  // An address removed from a site while its route file is published still has its name served there: held like an
+  // address, with a refusal of its own. Asked after the rows above, so a removal landing in between is seen by one of
+  // the two.
+  if ((await listPublishedHostnames(db, names)).length > 0) throw heldNameError(field);
 }
 
 function slugify(name: string): string {

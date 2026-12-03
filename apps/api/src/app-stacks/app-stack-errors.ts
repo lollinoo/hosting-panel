@@ -16,7 +16,7 @@ import {
 } from "@hosting-panel/database";
 import { appNotFound, appRefusal } from "../app-templates/app-template-errors.js";
 import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
-import { coverageError } from "../sites/site-domains.service.js";
+import { coverageError, heldNameError } from "../sites/site-domains.service.js";
 import { appStackQuotaError } from "./app-stack-limit.js";
 
 /** Same text as site-domains.service.ts (asserted by site tests; keep identical). */
@@ -131,6 +131,9 @@ function mapDomainError(err: AppStackDomainError): ControlPlaneError {
       return appNotFound();
     case "DOMAIN_CONFLICT":
       return new ControlPlaneError("DOMAIN_CONFLICT", APP_DOMAIN_CONFLICT);
+    case "DOMAIN_HELD":
+      // A site address removed while its route file still serves the name: the same refusal as a site add (issue #293).
+      return heldNameError("domains");
     case "DOMAIN_LIMIT": {
       const message = `An application can have at most ${String(MAX_APP_STACK_DOMAINS)} web addresses.`;
       return appRefusal("VALIDATION_ERROR", message, { field: "domains", message, reason: "STACK_QUOTA_EXCEEDED" });
