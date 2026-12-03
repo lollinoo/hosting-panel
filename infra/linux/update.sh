@@ -4,6 +4,8 @@
 # Installed as /usr/local/sbin/hp-update (a wrapper that runs the current release's copy).
 # Never touches docker.service, containers, the ingress proxy or nftables.
 # The new release's bootstrap (step 5) installs the OS packages that release needs and the server lacks.
+# Step 4 installs the Node.js the new release names (RELEASE.json "node") next to the release; step 6 points
+# /usr/bin/node at it together with `current`, and a rollback points it back.
 # ==============================================================================
 
 usage() {
@@ -22,8 +24,8 @@ Usage: sudo hp-update [--version <v> | --archive <path>] [--allow-downgrade] [--
   --dry-run          Print the plan; changes nothing, needs neither root nor network.
 
 Exit codes: 0 ok (or already up to date), 1 step failed or another update is running,
-2 bad arguments, downgrade refused or archive VERSION differs from its file name, 4 checksum failure,
-6 new release unhealthy: rolled back, 7 rollback unhealthy too,
+2 bad arguments, downgrade refused or archive VERSION differs from its file name,
+4 checksum failure (of the release or of its Node.js), 6 new release unhealthy: rolled back, 7 rollback unhealthy too,
 8 downgrade refused: the target release lacks a feature in use (or it cannot be checked).
 EOF
 }
@@ -34,6 +36,8 @@ SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 . "${SCRIPT_DIR}/lib/release.sh"
 # shellcheck source=lib/common.sh
 . "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=lib/node.sh
+. "${SCRIPT_DIR}/lib/node.sh"
 
 UNITS=(hp-host-agent hp-docker-executor hp-api hp-web)
 DOWNLOAD_DIR="" # private mktemp -d dir (0700), removed on every exit
@@ -141,7 +145,7 @@ main() {
 
   if [[ "${EUID}" -eq 0 ]]; then
     local o
-    for o in HP_ROOT HP_SYSTEMCTL HP_HEALTH_CMD HP_BOOTSTRAP_CMD HP_FEATURES_CMD; do
+    for o in HP_ROOT HP_SYSTEMCTL HP_HEALTH_CMD HP_BOOTSTRAP_CMD HP_FEATURES_CMD HP_NODE_LINK HP_NODE_DIR HP_NODE_DIST; do
       [[ -z "${!o:-}" ]] || die 2 "${o} is a test override and is refused when running as root"
     done
   elif ((dry_run == 0)) && [[ -z "${HP_ROOT:-}" ]]; then
@@ -153,28 +157,46 @@ main() {
 
   if ((dry_run)); then
     prev="$(current_version "${root}")"
+    local staged=""
+    if [[ -n "${archive}" ]]; then
+      # The archive's bootstrap runs here, so only a verified private copy is read, as in a live update.
+      DOWNLOAD_DIR="$(mktemp -d)" || die 1 "Cannot create a private download directory."
+      trap on_exit EXIT
+      staged="$(stage_release_archive "${archive}" "${DOWNLOAD_DIR}")" || die 1 "Cannot copy the archive into ${DOWNLOAD_DIR}."
+      verify_release_archive "${staged}" || die 4 "Release archive checksum verification failed: ${archive}"
+      archive_has_version "${staged}" "${version}" ||
+        die 2 "The archive does not contain hosting-panel-${version}/VERSION = ${version}; refusing a mislabelled archive."
+    fi
     step 1 "Resolve and fetch the release"
     if [[ -n "${archive}" ]]; then plan "use ${archive}"; else plan "would download release ${version} from github.com/${HP_RELEASE_REPO}"; fi
     step 2 "Verify checksum"
     plan "would verify the archive against its .sha256 (exit 4 on mismatch) and that its VERSION is ${version} (exit 2)"
     step 3 "Version check"
     plan "current: ${prev:-<none>}; same version exits 0, older needs --allow-downgrade and, when it lacks a feature in use (manual-tls, backup-targets, site-templates, app-stacks, app-format-v2, app-routing-options, app-stack-backups, app-stack-links, notifications, app-tasks), --allow-feature-loss (exit 8)"
-    step 4 "Install the release"
+    step 4 "Install the release and its Node.js"
     plan "would extract into ${root}/releases/${version}"
+    if [[ -n "${staged}" ]]; then
+      local dn="" drc=0
+      dn="$(tar -xzOf "${staged}" "hosting-panel-${version}/RELEASE.json" 2>/dev/null | release_node_version)" || drc=$?
+      if ((drc == 1)); then
+        plan "RELEASE.json names a Node.js version that is not x.y.z: the update would stop here (exit 1)"
+      elif ((drc != 0)); then
+        plan "the release names no Node.js: $(node_link) stays as it is"
+      elif node_installed "${dn}"; then
+        plan "Node.js v${dn} is already installed ($(node_link) runs it): nothing to download"
+      else
+        plan "would install Node.js v${dn} from $(node_dist)/v${dn}/node-v${dn}-linux-x64.tar.xz (checked against SHASUMS256.txt) into $(node_base)/node-v${dn}, before the bootstrap; $(node_link) would point at it with the switch of current and back on a rollback"
+      fi
+    else
+      plan "would install the Node.js that RELEASE.json (node) of the release names, unless $(node_link) already runs it; pass --archive to print its version"
+    fi
     step 5 "Bootstrap (units, wrappers, tmpfiles) and daemon-reload"
     plan "would run ${root}/releases/${version}/infra/linux/bootstrap-dedicated.sh ${BOOTSTRAP_ARGS[*]}; systemctl daemon-reload"
-    if [[ -n "${archive}" ]]; then
-      # The archive's bootstrap runs here, so only a verified private copy is read, as in a live update.
-      DOWNLOAD_DIR="$(mktemp -d)" || die 1 "Cannot create a private download directory."
-      trap on_exit EXIT
-      archive="$(stage_release_archive "${archive}" "${DOWNLOAD_DIR}")" || die 1 "Cannot copy the archive into ${DOWNLOAD_DIR}."
-      verify_release_archive "${archive}" || die 4 "Release archive checksum verification failed: ${archive}"
-      archive_has_version "${archive}" "${version}" ||
-        die 2 "The archive does not contain hosting-panel-${version}/VERSION = ${version}; refusing a mislabelled archive."
-      tar -xzf "${archive}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/infra" ||
+    if [[ -n "${staged}" ]]; then
+      tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/infra" ||
         die 1 "Cannot read hosting-panel-${version}/infra from ${archive}."
       # A release built before the image list has no IMAGES; its bootstrap does not read it either.
-      tar -xzf "${archive}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/IMAGES" 2>/dev/null || true
+      tar -xzf "${staged}" -C "${DOWNLOAD_DIR}" "hosting-panel-${version}/IMAGES" 2>/dev/null || true
       bash "${DOWNLOAD_DIR}/hosting-panel-${version}/infra/linux/bootstrap-dedicated.sh" --dry-run "${BOOTSTRAP_ARGS[@]}" | sed 's/^/    /'
     else
       plan "pass --archive to print the new release's packages, users, keys, directories, units, images and ports"
@@ -243,11 +265,33 @@ main() {
   fi
   info "${prev} -> ${version}"
 
-  step 4 "Install the release"
+  step 4 "Install the release and its Node.js"
   # A leftover dir (e.g. from a failed update) is replaced; install_release refuses the current one.
   HP_FORCE_REINSTALL=1 install_release "${archive}" "${root}" >/dev/null || die 1 "Could not install release ${version}."
 
   local new_dir="${root}/releases/${version}"
+  # The Node.js the release names is unpacked now, before anything is switched or restarted; step 6 points
+  # /usr/bin/node at it. A failure stops the update here, like a failed bootstrap: the services still run ${prev}.
+  local node_ver="" node_prev="" nrc=2
+  if [[ -r "${new_dir}/RELEASE.json" ]]; then
+    nrc=0
+    node_ver="$(release_node_version <"${new_dir}/RELEASE.json")" || nrc=$?
+  fi
+  ((nrc != 1)) || die 1 "RELEASE.json of ${version} names a Node.js version that is not x.y.z; services still run ${prev} (not restarted)."
+  if [[ -z "${node_ver}" ]]; then
+    info "Release ${version} names no Node.js: $(node_link) stays as it is"
+  else
+    if node_installed "${node_ver}"; then
+      info "Node.js v${node_ver} is already installed"
+    else
+      node_prev="$(node_link_target)" ||
+        die 1 "$(node_link) is a file, not a link to a Node.js folder; refusing to replace it. Remove it and run hp-update again (services still run ${prev})."
+      info "Installing Node.js v${node_ver}"
+      nrc=0
+      node_fetch "${node_ver}" || nrc=$?
+      ((nrc == 0)) || die "$((nrc == 4 ? 4 : 1))" "Node.js v${node_ver} could not be installed; services still run ${prev} (not restarted)."
+    fi
+  fi
   step 5 "Bootstrap (units, wrappers, tmpfiles) and daemon-reload"
   if ! run_bootstrap "${new_dir}" || ! "${SYSTEMCTL}" daemon-reload; then
     restore_prev_units "${prev_dir}"
@@ -255,7 +299,12 @@ main() {
   fi
 
   step 6 "Switch current"
+  if [[ -n "${node_ver}" ]] && ! node_activate "${node_ver}"; then
+    restore_prev_units "${prev_dir}"
+    die 1 "Node.js v${node_ver} cannot be used; services still run ${prev} (not restarted)."
+  fi
   if ! swap_current "${root}" "${version}"; then
+    [[ -z "${node_ver}" || -z "${node_prev}" ]] || node_set_link "${node_prev}" || printf '[WARN] could not point %s back at %s\n' "$(node_link)" "${node_prev}" >&2
     restore_prev_units "${prev_dir}"
     die 1 "Could not point current at ${version}; services still run ${prev} (not restarted)."
   fi
@@ -270,6 +319,10 @@ main() {
   else
     printf '[ERROR] %s is unhealthy; rolling back to %s\n' "${version}" "${prev}" >&2
     swap_current "${root}" "${prev}" || die 7 "Rollback failed: could not point current back at ${prev} (update to ${version} failed)."
+    # The Node.js link goes back before ${prev} restarts, so it runs on the Node.js it was built for.
+    if [[ -n "${node_ver}" && -n "${node_prev}" ]]; then
+      node_set_link "${node_prev}" || die 7 "Rollback failed: could not point $(node_link) back at ${node_prev} (update to ${version} failed)."
+    fi
     restore_prev_units "${prev_dir}"
     if restart_units && health; then
       STEP=0
@@ -282,6 +335,8 @@ main() {
 
   step 9 "Prune old releases"
   prune_releases "${root}" 3 || printf '[WARN] pruning old releases failed\n' >&2
+  # A Node.js folder stays while a kept release names it, the one the link points into stays always.
+  [[ -z "${node_ver}" ]] || node_prune "${root}" || printf '[WARN] pruning old Node.js folders failed\n' >&2
   STEP=0
   printf '\nupdated %s → %s\n' "${prev}" "${version}"
 }

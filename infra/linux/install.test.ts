@@ -552,6 +552,12 @@ describe("install.sh --archive", () => {
     }
   });
 
+  it("step 4 installs the Node.js of the release with the functions hp-update shares (lib/node.sh)", () => {
+    const src = readFileSync(resolve(__dirname, "install.sh"), "utf8");
+    for (const s of ["lib/node.sh", "node_fetch ", "node_activate "]) expect(src).toContain(s);
+    expect(src).not.toContain("nodejs.org/dist/v${");
+  });
+
   it("lists libatomic1 among the apt prerequisites (Node 26 needs it)", () => {
     expect(dry().out).toMatch(/apt-get install -y .*\blibatomic1\b/);
   });
