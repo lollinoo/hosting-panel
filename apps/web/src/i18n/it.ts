@@ -400,6 +400,11 @@ export const it = {
           doneTitle: "Inviato al server",
           done: "Il server sta applicando il certificato e lo controlla. Può servire un minuto; gli indirizzi si aggiornano da soli.",
           doneKept: "Il certificato è salvato e pronto. Non è ancora in uso per nessun indirizzo.",
+          // Le frasi proprie della finestra di importazione per due codici la cui frase comune direbbe troppo poco (#311).
+          quotaExceeded:
+            "È stato raggiunto un limite. Il tuo account può contenere 100 certificati importati e ogni certificato 20 versioni. Elimina un certificato che non usi più oppure, se questo ha troppe versioni, importalo come nuovo certificato.",
+          rateLimited:
+            "Troppe richieste sui certificati in questo momento. Attendi qualche minuto e riprova. Se hai importato molti certificati nell'ultima ora, la prossima importazione può essere accettata entro un'ora.",
         },
       },
     },

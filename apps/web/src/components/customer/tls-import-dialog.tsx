@@ -58,8 +58,13 @@ export interface ImportStepModel {
 /** What the person reads for a refusal of the import, review and delete calls. */
 export function importErrorText(m: Messages, code: string, reason?: string): string {
   if (code === CSRF_STALE_CODE) return m.errors.csrfStale;
-  // A code that is not about the certificate reads as its shared sentence (a limit, a suspended account, an ended session).
-  return tlsErrorText(m, code, reason ? [{ reason }] : []) ?? errorMessage(m, code);
+  const certificate = tlsErrorText(m, code, reason ? [{ reason }] : []);
+  if (certificate !== null) return certificate;
+  // The two limits of an import, and the wait of up to an hour, need more than the shared sentence says.
+  if (code === "QUOTA_EXCEEDED") return m.site.domains.tls.wizard.quotaExceeded;
+  if (code === "RATE_LIMITED") return m.site.domains.tls.wizard.rateLimited;
+  // Any other code reads as its shared sentence (a suspended account, an ended session).
+  return errorMessage(m, code);
 }
 
 /** Where the wizard goes after the import call. `keyKept`: keyedSend kept the Idempotency-Key (5xx or lost reply). */

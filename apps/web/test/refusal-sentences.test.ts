@@ -238,17 +238,59 @@ describe("the notification settings say why a change was refused", () => {
 const has = (sets: Array<[number, unknown]>, value: unknown) => sets.some(([, v]) => JSON.stringify(v) === JSON.stringify(value));
 
 describe("the certificate import dialog (#311)", () => {
-  it.each(cases)("%s in %s: a refusal that is not about the certificate reads as the shared sentence", (_code, _name, r, m) => {
-    expect(importErrorText(m, r.code)).toBe(sentence(r, m));
-    expect(importErrorText(m, r.code)).not.toBe(m.errors.generic);
-  });
+  // QUOTA_EXCEEDED and RATE_LIMITED have the dialog's own sentences (below).
+  it.each(cases.filter(([code]) => code !== "QUOTA_EXCEEDED"))(
+    "%s in %s: a refusal that is not about the certificate reads as the shared sentence",
+    (_code, _name, r, m) => {
+      expect(importErrorText(m, r.code)).toBe(sentence(r, m));
+      expect(importErrorText(m, r.code)).not.toBe(m.errors.generic);
+    },
+  );
 
-  it.each(locales)("%s: the hourly cap, a lack of permission and the certificate's own refusals keep their sentences", (_name, m) => {
-    expect(importErrorText(m, "RATE_LIMITED")).toBe(m.errors.RATE_LIMITED);
+  it.each(locales)("%s: a lack of permission and the certificate's own refusals keep their sentences", (_name, m) => {
     expect(importErrorText(m, "PERMISSION_DENIED")).toBe(m.errors.PERMISSION_DENIED);
     expect(importErrorText(m, "CERTIFICATE_KEY_MISMATCH")).toBe(m.errors.CERTIFICATE_KEY_MISMATCH);
     expect(importErrorText(m, "INTERNAL_ERROR")).toBe(m.errors.INTERNAL_ERROR);
     expect(importErrorText(m, "")).toBe(m.errors.generic);
+  });
+});
+
+describe("the certificate import dialog names its own limits (#311 review)", () => {
+  const own = (m: Messages) => ({ QUOTA_EXCEEDED: m.site.domains.tls.wizard.quotaExceeded, RATE_LIMITED: m.site.domains.tls.wizard.rateLimited });
+
+  it.each(locales)("%s: a limit says which limits exist and both ways out, in the dialog's own sentence", (_name, m) => {
+    const text = importErrorText(m, "QUOTA_EXCEEDED");
+    expect(text).toBe(own(m).QUOTA_EXCEEDED);
+    expect(text).not.toBe(m.errors.QUOTA_EXCEEDED);
+    // the 100 certificates and the 20 versions, delete one or import it as a new certificate
+    expect(text).toMatch(/100/);
+    expect(text).toMatch(/20/);
+    expect(text).toMatch(/new certificate|nuovo certificato/i);
+    expect(text).toMatch(/delete|elimina/i);
+  });
+
+  it.each(locales)("%s: the rate limit says the next import can be accepted within the hour", (_name, m) => {
+    const text = importErrorText(m, "RATE_LIMITED");
+    expect(text).toBe(own(m).RATE_LIMITED);
+    expect(text).not.toBe(m.errors.RATE_LIMITED);
+    expect(text).toMatch(/hour|ora/i);
+    // the same code also means "too many checks right now" and "other changes in progress": it must not say only one
+    expect(text).toMatch(/wait|attendi/i);
+  });
+
+  it("the sentences, word for word", () => {
+    expect(own(en).QUOTA_EXCEEDED).toBe(
+      "A limit has been reached. Your account can hold 100 imported certificates, and each certificate 20 versions. Delete a certificate you no longer use or, if this one has too many versions, import it as a new certificate.",
+    );
+    expect(own(en).RATE_LIMITED).toBe(
+      "Too many certificate requests right now. Wait a few minutes and try again. If you imported many certificates in the last hour, the next import can be accepted within the hour.",
+    );
+  });
+
+  it.each(locales)("%s: the shared sentences stay as they are for every other page", (_name, m) => {
+    expect(errorMessage(m, "QUOTA_EXCEEDED")).toBe(m.errors.QUOTA_EXCEEDED);
+    expect(errorMessage(m, "RATE_LIMITED")).toBe(m.errors.RATE_LIMITED);
+    expect(m.errors.QUOTA_EXCEEDED).not.toMatch(/100|certificat/i);
   });
 });
 
