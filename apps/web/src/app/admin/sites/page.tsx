@@ -54,7 +54,8 @@ export default async function AdminSitesPage({ searchParams }: { searchParams: P
           {olderOnly && <p className="text-sm text-muted-foreground">{t.olderFilterNote}</p>}
         </div>
       )}
-      {list ? (
+      {/* Under the filter the table is the list of applications: when it could not be read, the alert above says so and an empty table would say none runs older settings. */}
+      {list && olderOnly && stacksFailed ? null : list ? (
         <Card>
           <CardContent className="pt-6">
             <SitesTable

@@ -238,6 +238,15 @@ describe("/admin/sites page", () => {
       expect(hrefOfFilter(out, en.admin.sites.olderFilterOn)).toBe("/admin/sites");
     });
 
+    it("when the applications cannot be read, says so and does not say that none runs older settings", async () => {
+      answers["v1/admin/app-stacks?olderSettings=true"] = fail(500);
+      const out = await renderWith("true");
+      expect(out).toContain(en.admin.sites.stacksLoadError);
+      expect(out).not.toContain(en.admin.sites.olderEmpty);
+      expect(out).not.toContain(">wp-a<");
+      expect(hrefOfFilter(out, en.admin.sites.olderFilterOn)).toBe("/admin/sites");
+    });
+
     it.each(["false", "1", "TRUE", ""])("any other value (%j) is the whole list", async (value) => {
       const out = await renderWith(value);
       expect(paths()).toEqual(["v1/admin/app-stacks", "v1/admin/sites", "v1/me"]);
