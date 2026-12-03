@@ -6985,7 +6985,9 @@ paths:
         saved all the same and nothing is queued: the application's `routesPending` stays true until the panel's first
         pass after the run publishes it. `protection` puts the new address behind a user name and a password from its
         first route file; only a verifier of the password is stored, never the password, and it is audited as the user
-        name and `passwordSet: true`. An application that opens its first-time setup in the browser (the built-in
+        name and `passwordSet: true`. A password too easy to guess is refused (`VALIDATION_ERROR`, a `details` entry
+        with `field: protection.password` and a message that names the reason, never the password) and nothing is
+        stored. An application that opens its first-time setup in the browser (the built-in
         WordPress, ADR-0036 §8.11) refuses an address without `protection` while it has no address that is live (not
         being removed), not a redirect and not behind a password (`VALIDATION_ERROR`, `details[0].field: protection`,
         `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
@@ -7039,7 +7041,10 @@ paths:
         Replaces the four options of the address together (ADR-0037): the redirect to another address of the same
         application, the password protection, compression and the paths. An option sent empty is cleared. The password
         is write-only: send `protection.username` alone to keep the one already set (`VALIDATION_ERROR`,
-        `details[0].reason: password_required` when none is set). A redirect goes to another address of this
+        `details[0].reason: password_required` when none is set). A new password that is too easy to guess is
+        refused the same way as when an address is added (`VALIDATION_ERROR`, a `details` entry with
+        `field: protection.password`); the password already stored is never looked at again, so an address whose
+        password was set before that rule is edited, with `protection.username` alone, as before. A redirect goes to another address of this
         application that does not redirect itself and that no address redirects to (`redirect_target`,
         `redirect_chain`), and an address that redirects takes no password and no path. Each path points at an entry
         point of both the revision that runs and the desired one (`unknown_ingress`, `details[0].field:
@@ -15329,7 +15334,11 @@ components:
               writeOnly: true
               minLength: 12
               maxLength: 128
-              description: Printable ASCII characters, as the routing form of an address asks
+              description: >-
+                Printable ASCII characters, as the routing form of an address asks. Refused when it is too easy to
+                guess (`VALIDATION_ERROR` on `protection.password`, message "Too easy to guess: avoid repeated letters,
+                simple sequences and common words."): one character repeated or two alternating, a plain run or a row
+                of the keyboard, a common word (digits and symbols at either end are not counted), or the user name
 
     AppStackDomainPathRoute:
       type: object
@@ -15378,7 +15387,12 @@ components:
               writeOnly: true
               minLength: 12
               maxLength: 128
-              description: Printable ASCII characters. Leave it out to keep the password already set
+              description: >-
+                Printable ASCII characters. Leave it out to keep the password already set. A new one is refused when it
+                is too easy to guess (`VALIDATION_ERROR` on `protection.password`, message "Too easy to guess: avoid
+                repeated letters, simple sequences and common words."): one character repeated or two alternating, a
+                plain run or a row of the keyboard, a common word (digits and symbols at either end are not counted),
+                or the user name. The one already stored is never looked at again
         pathRoutes:
           type: array
           maxItems: 4
