@@ -1,5 +1,5 @@
 import { AppStackExecutorError } from "./app-stacks/errors.js";
-import { readHostRouteSpans, type HostRouteReader } from "./host-routes.js";
+import { logToStderr, readHostRouteSpans, type HostRouteReader } from "./host-routes.js";
 import { ExecutorCodedError } from "./traefik-config.js";
 
 /**
@@ -32,6 +32,22 @@ export type NetworkRangeRequest = (
 export type NetworkCreateBody = Readonly<Record<string, unknown>>;
 
 type Span = readonly [first: number, last: number];
+
+/** One line of the executor's log. */
+export type NetworkRangeLog = (entry: Record<string, unknown>) => void;
+
+const fallbackLogged = new WeakSet<NetworkRangeLog>();
+
+/** The fallback is said once per log (the default log lives as long as the executor), never with an address, a route or a name. */
+function logFallbackOnce(log: NetworkRangeLog): void {
+  if (fallbackLogged.has(log)) return;
+  fallbackLogged.add(log);
+  try {
+    log({ event: "network_range_routed_fallback" });
+  } catch {
+    // A log that fails must not fail the deploy.
+  }
+}
 
 /** The first and last address of an IPv4 CIDR; null for anything else, so an IPv6 or odd entry never blocks a block. */
 function spanOf(cidr: unknown): Span | null {
@@ -95,15 +111,20 @@ function isPoolOverlap(res: { readonly statusCode: number; readonly body: Buffer
  * block that Docker accepts: the executor reads the routing table and skips those blocks. The default route is
  * ignored, and so is a route that Docker made for one of its own networks (the list already holds that subnet). A
  * table that cannot be read leaves the list as the only check. A block can still be refused as overlapping (a lost
- * race with another create): the next block is tried, up to NETWORK_RANGE_ATTEMPTS times. Every other answer, 201 and
- * 409 included, goes back to the caller. No block left (or none that the Engine accepts) is STACK_NETWORK_RANGE_FULL,
- * never an engine outage.
+ * race with another create): the next block is tried, up to NETWORK_RANGE_ATTEMPTS times.
+ *
+ * When the routes alone leave no block (a LAN or VPC route that covers the whole range), the range is not full for
+ * Docker: the network is created as it was before the range existed, with no subnet, so Docker picks a pool from its
+ * own and avoids the host's routes by itself. That answer, whatever it is, goes back to the caller. Every other
+ * answer, 201 and 409 included, goes back to the caller too. A range that Docker's own networks fill (or none that
+ * the Engine accepts) is STACK_NETWORK_RANGE_FULL, never an engine outage.
  */
 export async function createNetworkInRange(
   request: NetworkRangeRequest,
   body: NetworkCreateBody,
   prefix: number,
   hostRoutes: HostRouteReader = readHostRouteSpans,
+  log: NetworkRangeLog = logToStderr,
 ): Promise<{ readonly statusCode: number; readonly body: Buffer }> {
   const used = await usedSpans(request);
   const dockerOwn = new Set(used.map(([from, to]) => `${String(from)}-${String(to)}`));
@@ -111,15 +132,21 @@ export async function createNetworkInRange(
   const taken: Span[] = [...used, ...routed];
   const size = 2 ** (32 - prefix);
   const refused: number[] = [];
-  for (let attempt = 0; attempt < NETWORK_RANGE_ATTEMPTS; attempt += 1) {
-    let block: number | null = null;
+  const firstFree = (blocked: readonly Span[]): number | null => {
     for (let first = RANGE_FIRST; first <= RANGE_LAST; first += size) {
       if (refused.includes(first)) continue;
-      if (taken.some(([from, to]) => from <= first + size - 1 && first <= to)) continue;
-      block = first;
-      break;
+      if (blocked.some(([from, to]) => from <= first + size - 1 && first <= to)) continue;
+      return first;
     }
-    if (block === null) throw rangeFull();
+    return null;
+  };
+  for (let attempt = 0; attempt < NETWORK_RANGE_ATTEMPTS; attempt += 1) {
+    const block = firstFree(taken);
+    if (block === null) {
+      if (firstFree(used) === null) throw rangeFull();
+      logFallbackOnce(log);
+      return request("POST", "/networks/create", body);
+    }
     const res = await request("POST", "/networks/create", { ...body, IPAM: { Config: [{ Subnet: `${cidrOf(block)}/${String(prefix)}` }] } });
     if (!isPoolOverlap(res)) return res;
     refused.push(block);
