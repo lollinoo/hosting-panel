@@ -3103,6 +3103,10 @@ x-hp-ingress:
         apply: "Applica",
         rawLabels:
           "Questi parametri hanno ancora come etichetta il nome di una variabile del file: {keys}. Scrivi per ognuno un'etichetta che il cliente possa leggere, nel passo «Parametri» qui sopra (poi «Applica») o nel sorgente qui sotto.",
+        categoryUnknown:
+          "La categoria della bozza, «{category}», non è una di quelle che la piattaforma sa nominare: il catalogo la mostra com'è scritta. Scegli una delle categorie note e importa di nuovo, oppure lasciala.",
+        categoryChoose: "Scegli una categoria",
+        categoryAgain: "Importa di nuovo con questa categoria",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Il sorgente non è valido.",

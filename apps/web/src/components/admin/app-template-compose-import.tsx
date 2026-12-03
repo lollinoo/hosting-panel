@@ -100,13 +100,29 @@ export function canApplyCompose(rows: readonly ComposeParameterRow[]): boolean {
   return rows.length > 0 && rows.every((row) => plainText(row.label) !== "");
 }
 
+const asMap = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/** The top-level key of a draft source as the template reader sees it; undefined when the source does not parse. */
+function draftSection(source: string, key: string): unknown {
+  const parsed = parseTemplateYaml(source);
+  return parsed.ok ? asMap(parsed.value)?.[key] : undefined;
+}
+
 /** The labels the importer gave to the parameters of a draft source (the names of the variables of the file), valid or not. */
 export function composeDraftLabels(source: string): string[] {
-  const parsed = parseTemplateYaml(source);
-  if (!parsed.ok || typeof parsed.value !== "object" || parsed.value === null || Array.isArray(parsed.value)) return [];
-  const parameters = parsed.value["x-hp-parameters"];
+  const parameters = draftSection(source, "x-hp-parameters");
   if (!Array.isArray(parameters)) return [];
-  return parameters.flatMap((p) => (typeof p === "object" && p !== null && !Array.isArray(p) && typeof p.label === "string" ? [p.label] : []));
+  return parameters.flatMap((p) => {
+    const label = asMap(p)?.label;
+    return typeof label === "string" ? [label] : [];
+  });
+}
+
+/** The category of a draft source: the file's own or the one the administrator asked for. */
+export function composeDraftCategory(source: string): string | null {
+  const category = asMap(draftSection(source, "x-hp-stack"))?.category;
+  return typeof category === "string" ? category : null;
 }
 
 /** Why an import gave no report. The import stores nothing, so an answer that never arrived lost nothing. */
@@ -221,6 +237,8 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
   const edited = useRef(false);
   // The labels the importer wrote for the file as pasted: the variable names. They stay the ones to replace through every Apply.
   const rawLabels = useRef<ReadonlySet<string>>(new Set());
+  // The choices of the last Apply: a new import of the same file (another category) keeps them.
+  const applied = useRef<readonly ImportComposeParameter[] | undefined>(undefined);
 
   // A report describes the file it was made for: an edit drops it.
   function edit(next: string) {
@@ -230,6 +248,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
   }
 
   async function run(parameters?: readonly ImportComposeParameter[]) {
+    applied.current = parameters;
     setBusy(true);
     setError(null);
     setAnswer(null);
@@ -255,13 +274,15 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
   }
 
   // The import runs again and replaces the draft, so what was edited in it would be lost.
-  function apply(parameters: ImportComposeParameter[]) {
+  function importAgain(parameters?: readonly ImportComposeParameter[]) {
     if (edited.current && !window.confirm(t.editor.discard)) return;
     return run(parameters);
   }
 
   if (answer !== null && answer.source !== null) {
     const invalid = answer.validation !== null && !answer.validation.valid;
+    const draftCategory = composeDraftCategory(answer.source);
+    const unknownCategory = draftCategory !== null && !Object.hasOwn(t.category, draftCategory) ? draftCategory : null;
     return (
       <div className="space-y-6">
         <Alert variant={invalid ? "warning" : "default"} role="status">
@@ -276,7 +297,35 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
           </section>
         )}
         {answer.validation !== null && answer.validation.parameters.length > 0 && (
-          <ComposeParameters parameters={answer.validation.parameters} onApply={apply} />
+          <ComposeParameters parameters={answer.validation.parameters} onApply={importAgain} />
+        )}
+        {unknownCategory !== null && (
+          <section className="space-y-3" aria-labelledby="compose-import-draft-category-label">
+            <Alert variant="warning" role="status">
+              <AlertDescription>{format(i.categoryUnknown, { category: unknownCategory })}</AlertDescription>
+            </Alert>
+            <div className="max-w-sm space-y-1.5">
+              <Label id="compose-import-draft-category-label" htmlFor="compose-import-draft-category">
+                {i.category}
+              </Label>
+              <select
+                id="compose-import-draft-category"
+                value={category}
+                className={SELECT_CLASS}
+                onChange={(ev) => setCategory(ev.target.value)}
+              >
+                <option value="">{i.categoryChoose}</option>
+                {Object.entries(t.category).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button type="button" variant="outline" disabled={category === ""} onClick={() => importAgain(applied.current)}>
+              {i.categoryAgain}
+            </Button>
+          </section>
         )}
         <div>
           <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(t.editor.discard)) setAnswer(null); }}>

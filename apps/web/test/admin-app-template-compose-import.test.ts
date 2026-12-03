@@ -35,6 +35,7 @@ import {
   ComposeParameters,
   canApplyCompose,
   canImportCompose,
+  composeDraftCategory,
   composeDraftLabels,
   composeImportBody,
   composeImportRefusalText,
@@ -97,7 +98,7 @@ const disabledButton = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""
 // Calls the client component once with stand-in hooks; `over` forces the value of a state slot (by call order):
 // 0 compose, 1 name, 2 category, 3 busy, 4 error, 5 answer.
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-// `refs` forces the first value of a ref (by call order: 0 edited, 1 the labels the importer wrote), and `made` returns them.
+// `refs` forces the first value of a ref (by call order: 0 edited, 1 the labels the importer wrote, 2 the choices applied), and `made` returns them.
 function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}, refs: Record<number, unknown> = {}) {
   let s = 0;
   const sets: Array<[number, unknown]> = [];
@@ -240,6 +241,14 @@ describe("the choices about the parameters of a draft (#49)", () => {
     expect(composeRawLabelKeys(new Set(["TITLE"]), PARAMETERS)).toEqual(["title"]);
     expect(composeRawLabelKeys(new Set(), PARAMETERS)).toEqual([]);
     expect(composeRawLabelKeys(raw, [])).toEqual([]);
+  });
+
+  it("the category of a draft is read from its source", () => {
+    expect(composeDraftCategory(DRAFT.replace("name: Notes\n", 'name: Notes\n  category: "mycat"\n'))).toBe("mycat");
+    expect(composeDraftCategory(DRAFT)).toBeNull();
+    expect(composeDraftCategory('x-hp-stack:\n  category: 7\n')).toBeNull();
+    expect(composeDraftCategory("services: [unclosed")).toBeNull();
+    expect(composeDraftCategory("")).toBeNull();
   });
 
   it("the labels of a draft are read from its source, valid or not", () => {
@@ -572,6 +581,83 @@ describe("AppTemplateComposeImport", () => {
       const out = html(itMsgs, step({}, itMsgs).tree);
       for (const text of [it_.parameters, it_.parametersHint, it_.filledByPlatform, it_.filledByCustomer, it_.notSecret, it_.apply]) expect(out).toContain(text);
       expect(out).toContain(format(it_.labelOf, { key: "db_password" }));
+    });
+  });
+
+  describe("the category warning (#49)", () => {
+    const confirm = vi.fn((_message: string) => true);
+    beforeEach(() => {
+      confirm.mockReset();
+      confirm.mockReturnValue(true);
+      vi.stubGlobal("window", { confirm });
+    });
+    const withCategory = (category: string): ComposeImportDto => ({ ...DRAFTED, source: DRAFT.replace("name: Notes\n", `name: Notes\n  category: "${category}"\n`) });
+    const UNKNOWN = withCategory("mycat");
+    const field = (tree: ReactNode) => els(tree).find((e) => e.props.id === "compose-import-draft-category")!;
+
+    it("a category the panel has no name for says so beside the draft, with the select of the known ones and the way to import again", () => {
+      const { tree } = importer({ 0: COMPOSE, 5: UNKNOWN });
+      const out = html(en, tree);
+      expect(out).toContain(format(i.categoryUnknown, { category: "mycat" }));
+      expect(out).toMatch(new RegExp(`<label[^>]*for="compose-import-draft-category"[^>]*>${i.category}</label>`));
+      const select = field(tree);
+      expect(select.type).toBe("select");
+      expect(select.props.value).toBe("");
+      expect(els(select.props.children).filter((e) => e.type === "option").map((o) => [o.props.value, textOf(o)])).toEqual([
+        ["", i.categoryChoose],
+        ...Object.entries(t.category),
+      ]);
+      // Nothing to import again with until one is picked.
+      expect(out).toMatch(disabledButton(i.categoryAgain));
+      expect(html(en, importer({ 0: COMPOSE, 2: "productivity", 5: UNKNOWN }).tree)).not.toMatch(disabledButton(i.categoryAgain));
+    });
+
+    it("a known category, or none, has no warning", () => {
+      for (const known of Object.keys(t.category)) {
+        const out = html(en, importer({ 5: withCategory(known) }).tree);
+        expect(out).not.toContain('id="compose-import-draft-category"');
+      }
+      expect(html(en, importer({ 5: DRAFTED }).tree)).not.toContain('id="compose-import-draft-category"');
+      expect(html(en, importer({ 5: { ...DRAFTED, source: "services: [unclosed" } }).tree)).not.toContain('id="compose-import-draft-category"');
+    });
+
+    it("picking a category is the category of the form", () => {
+      const { tree, sets } = importer({ 0: COMPOSE, 5: UNKNOWN });
+      (field(tree).props.onChange as (ev: unknown) => void)({ target: { value: "productivity" } });
+      expect(sets).toEqual([[2, "productivity"]]);
+    });
+
+    it("Import again sends the file with that category and the choices already applied, and keeps the answer", async () => {
+      answer(200, { data: DRAFTED });
+      const applied = [{ key: "db_password", label: "Database password", filledBy: "customer" }];
+      const { tree, sets } = importer({ 0: COMPOSE, 1: "Notes", 2: "productivity", 5: UNKNOWN }, en, { 2: applied });
+      await click(tree, i.categoryAgain);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual({
+        compose: COMPOSE,
+        name: "Notes",
+        category: "productivity",
+        parameters: applied,
+      });
+      expect(sets).toEqual([[3, true], [4, null], [5, null], [5, DRAFTED], [3, false]]);
+    });
+
+    it("Import again replaces the draft, so an edited draft asks first and «no» sends nothing", async () => {
+      answer(200, { data: DRAFTED });
+      confirm.mockReturnValue(false);
+      const { tree, sets } = importer({ 0: COMPOSE, 2: "productivity", 5: UNKNOWN });
+      (els(tree).find((e) => e.type === AppTemplateEditor)!.props.onDirtyChange as (dirty: boolean) => void)(true);
+      await click(tree, i.categoryAgain);
+      expect(confirm).toHaveBeenCalledWith(t.editor.discard);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sets).toEqual([]);
+    });
+
+    it("speaks Italian", () => {
+      const it_ = itMsgs.admin.appTemplates.importer;
+      const out = html(itMsgs, importer({ 5: UNKNOWN }, itMsgs).tree);
+      expect(out).toContain(format(it_.categoryUnknown, { category: "mycat" }));
+      for (const text of [it_.category, it_.categoryChoose, it_.categoryAgain]) expect(out).toContain(text);
     });
   });
 

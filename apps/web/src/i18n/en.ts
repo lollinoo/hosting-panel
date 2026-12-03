@@ -3076,6 +3076,10 @@ x-hp-ingress:
         apply: "Apply",
         rawLabels:
           "These parameters still have the name of a variable of the file as their label: {keys}. Write a label the customer can read for each, in the Parameters step above (then Apply) or in the source below.",
+        categoryUnknown:
+          "The category of the draft, «{category}», is not one the panel has a name for: the catalog shows it as written. Choose one of the known categories and import again, or keep it.",
+        categoryChoose: "Choose a category",
+        categoryAgain: "Import again with this category",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Invalid source.",
