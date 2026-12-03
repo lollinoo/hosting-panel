@@ -51,7 +51,7 @@ import { appTemplateRefusalText, isStoredVersionRefusal } from "@/components/adm
 import Link from "next/link";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -736,6 +736,75 @@ describe("editing the details", () => {
       await (button(tree, m.admin.templates.detail.save).props.onClick as () => Promise<void>)();
       await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: m.admin.appTemplates.reasons.slug_taken }]));
       expect(sets).not.toContainEqual([3, false]);
+    });
+  });
+
+  describe("an archived template changes its slug and nothing else (issue #350)", () => {
+    const archived = () => props(detail(ARCHIVED)); // its slug is "old"
+    const slugDialog = (tree: unknown) =>
+      els(tree).find((e) => e.type === DialogContent && els(e.props.children).some((c) => c.props.id === "app-template-slug"))!;
+    const slugField = (tree: unknown) => els(slugDialog(tree).props.children).find((e) => e.props.id === "app-template-slug")!;
+    const other = ["app-template-name", "app-template-description", "app-template-category"];
+
+    it.each(locales)("the page offers the slug change, and neither the details nor the content entry (%s)", (_l, m) => {
+      const t = m.admin.appTemplates.detail;
+      const out = mount(detail(ARCHIVED), m);
+      expect(out).toContain(`>${t.editSlug}<`);
+      expect(out).not.toContain(t.editDetails);
+      expect(out).not.toContain(t.editContent);
+      expect(out).not.toContain('href="/admin/templates/apps/atpl_old/edit"');
+      expect(out).not.toContain(`>${t.archive}<`);
+    });
+
+    it.each(locales)("the button opens a dialog with the slug field and none of the other fields (%s)", (_l, m) => {
+      const t = m.admin.appTemplates.detail;
+      const { tree, sets } = callHooks(AppTemplateDetail, archived(), m);
+      (button(tree, t.editSlug).props.onClick as () => void)();
+      expect(sets).toEqual(expect.arrayContaining([[3, true], [1, null], [7, "old"]]));
+
+      const open = callHooks(AppTemplateDetail, archived(), m, { 3: true });
+      const dialog = slugDialog(open.tree);
+      expect(slugField(open.tree).props.value).toBe("old");
+      expect(textOf(els(dialog.props.children).find((e) => e.type === DialogTitle))).toBe(t.editSlug);
+      expect(els(dialog.props.children).some((e) => textOf(e) === t.slugOnlyHint)).toBe(true);
+      for (const id of other) expect(els(dialog.props.children).some((e) => e.props.id === id || e.props.htmlFor === id), id).toBe(false);
+      expect(els(dialog.props.children).some((e) => textOf(e) === t.detailsHint)).toBe(false);
+    });
+
+    it.each(locales)("saving sends the slug alone, with no name, description or category (%s)", async (_l, m) => {
+      keyedSend.mockResolvedValue({ ok: true, data: {} });
+      const { tree, sets } = callHooks(AppTemplateDetail, archived(), m, { 3: true, 7: "old-two" });
+      await (button(tree, m.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      expect(keyedSend.mock.calls).toHaveLength(1);
+      expect(keyedSend.mock.calls[0]![3]).toBe("PATCH");
+      expect(keyedSend.mock.calls[0]![4]).toBe("/api/admin/app-templates/atpl_old");
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ slug: "old-two" });
+      await vi.waitFor(() => expect(sets).toContainEqual([3, false]));
+    });
+
+    it.each(locales)("nothing to save while the slug is unchanged, and a built-in's slug or one out of the pattern is refused (%s)", (_l, m) => {
+      const saveDisabled = (slug: string) =>
+        button(callHooks(AppTemplateDetail, archived(), m, { 3: true, 7: slug }).tree, m.admin.templates.detail.save).props.disabled;
+      expect(saveDisabled("old-two")).toBe(false);
+      for (const slug of ["old", "valkey", "postgresql", "", "Old", "o", "old_two"]) expect(saveDisabled(slug), slug).toBe(true);
+      const { tree } = callHooks(AppTemplateDetail, archived(), m, { 3: true, 7: "mariadb" });
+      expect(els(slugDialog(tree).props.children).some((e) => e.props.role === "alert" && textOf(e) === m.admin.appTemplates.reasons.slug_taken)).toBe(true);
+    });
+
+    it("a refusal of the slug shows its sentence in the dialog and keeps it open", async () => {
+      keyedSend.mockResolvedValue({ ok: false, code: "ALREADY_EXISTS", reason: "slug_taken" });
+      const { tree, sets } = callHooks(AppTemplateDetail, archived(), en, { 3: true, 7: "board" });
+      await (button(tree, en.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: en.admin.appTemplates.reasons.slug_taken }]));
+      expect(sets).not.toContainEqual([3, false]);
+    });
+
+    it("a live template offers the details entry, not the slug-only one, and a built-in still has no slug field", () => {
+      const t = en.admin.appTemplates.detail;
+      expect(mount(detail(BOARD), en)).not.toContain(`>${t.editSlug}<`);
+      expect(mount(detail(BUILT_IN), en)).not.toContain(`>${t.editSlug}<`);
+      const { tree } = callHooks(AppTemplateDetail, props(detail(BUILT_IN)), en, { 3: true });
+      expect(els(tree).some((e) => e.props.id === "app-template-slug")).toBe(false);
     });
   });
 

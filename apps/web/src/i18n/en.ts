@@ -2946,6 +2946,8 @@ export const en: Messages = {
         editContentHint: "The default version opens. Saving creates a new version: existing versions and installed applications do not change.",
         slug: "Slug",
         slugHint: "Lowercase letters, digits and dashes, 2–48 characters. The slugs of the built-in templates are reserved; a built-in template keeps its own.",
+        editSlug: "Change slug",
+        slugOnlyHint: "This template is archived, so only its slug can change. Giving it another slug frees the old one for another template, such as a built-in one.",
       },
       editor: {
         source: "Template source",

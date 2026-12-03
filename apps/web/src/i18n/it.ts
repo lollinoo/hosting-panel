@@ -2973,6 +2973,8 @@ export const it = {
         editContentHint: "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.",
         slug: "Slug",
         slugHint: "Minuscole, cifre e trattini, 2–48 caratteri. Gli slug dei modelli di sistema sono riservati; un modello di sistema tiene il proprio.",
+        editSlug: "Cambia slug",
+        slugOnlyHint: "Questo modello è archiviato, quindi si può cambiare solo il suo slug. Con un altro slug quello vecchio si libera per un altro modello, per esempio uno di sistema.",
       },
       editor: {
         source: "Sorgente del modello",

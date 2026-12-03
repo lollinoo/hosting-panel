@@ -64,6 +64,8 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   const slugReserved = slugChanged && isBuiltInAppTemplateSlug(slug);
   const slugInvalid = slugReserved || (slugChanged && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
   const archived = template.archivedAt !== null;
+  // An archived template keeps everything but its slug (the server refuses the rest): the dialog offers that field alone, to free the slug a built-in needs.
+  const slugOnly = archived && slugEditable;
   const heldDefault = template.versions.find((v) => v.id === template.defaultVersionId);
   // The notice of a stored default that no longer passes follows the page: after the refresh it names the default now held.
   const shown = notice?.ofDefault && heldDefault ? storedVersionNotice(heldDefault) : notice;
@@ -116,8 +118,19 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   async function saveDetails() {
     // The server accepts no control character: pasted line breaks and tabs become one space.
     const oneLine = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
-    const body = { name: oneLine(name), description: oneLine(description) || null, category, ...(slugChanged ? { slug } : {}) };
+    const body = slugOnly
+      ? { slug }
+      : { name: oneLine(name), description: oneLine(description) || null, category, ...(slugChanged ? { slug } : {}) };
     if (await run("details", "PATCH", url, body, t.detail.saved)) setEditing(false);
+  }
+
+  function openDetails() {
+    setName(template.name);
+    setDescription(template.description ?? "");
+    setCategory(template.category);
+    setSlug(template.slug);
+    setNotice(null);
+    setEditing(true);
   }
 
   function closeDetails() {
@@ -181,13 +194,18 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           <div className="flex flex-wrap gap-2">
             {!archived && (
               <>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setName(template.name); setDescription(template.description ?? ""); setCategory(template.category); setSlug(template.slug); setNotice(null); setEditing(true); }}>
+                <Button type="button" variant="outline" disabled={busy !== null} onClick={openDetails}>
                   {t.detail.editDetails}
                 </Button>
                 <Button asChild variant="outline">
                   <Link href={`/admin/templates/apps/${encodeURIComponent(template.id)}/edit`}>{t.detail.editContent}</Link>
                 </Button>
               </>
+            )}
+            {slugOnly && (
+              <Button type="button" variant="outline" disabled={busy !== null} onClick={openDetails}>
+                {t.detail.editSlug}
+              </Button>
             )}
             {canArchiveAppTemplate(template) && (
               <Button type="button" variant="destructive" disabled={busy !== null} onClick={() => setArchiving(true)}>
@@ -287,26 +305,30 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
       <Dialog open={editing} onOpenChange={(open) => { if (!open) closeDetails(); }}>
         <DialogContent aria-describedby="app-template-details-hint">
           <DialogHeader>
-            <DialogTitle>{t.detail.editDetails}</DialogTitle>
-            <p id="app-template-details-hint" className="text-sm text-muted-foreground">{t.detail.detailsHint}</p>
+            <DialogTitle>{slugOnly ? t.detail.editSlug : t.detail.editDetails}</DialogTitle>
+            <p id="app-template-details-hint" className="text-sm text-muted-foreground">{slugOnly ? t.detail.slugOnlyHint : t.detail.detailsHint}</p>
           </DialogHeader>
           <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="app-template-name">{t.col.name}</Label>
-              <Input id="app-template-name" value={name} maxLength={APP_TEMPLATE_LIMITS.stackName} onChange={(e) => setName(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="app-template-description">{m.admin.templates.detail.description}</Label>
-              <Textarea id="app-template-description" rows={3} value={description} maxLength={APP_TEMPLATE_LIMITS.stackDescription} onChange={(e) => setDescription(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="app-template-category">{t.col.category}</Label>
-              <select id="app-template-category" value={category} className={SELECT_CLASS} onChange={(e) => setCategory(e.target.value)}>
-                {appTemplateCategoryOptions(m, template.category).map((o) => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
-                ))}
-              </select>
-            </div>
+            {!slugOnly && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="app-template-name">{t.col.name}</Label>
+                  <Input id="app-template-name" value={name} maxLength={APP_TEMPLATE_LIMITS.stackName} onChange={(e) => setName(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="app-template-description">{m.admin.templates.detail.description}</Label>
+                  <Textarea id="app-template-description" rows={3} value={description} maxLength={APP_TEMPLATE_LIMITS.stackDescription} onChange={(e) => setDescription(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="app-template-category">{t.col.category}</Label>
+                  <select id="app-template-category" value={category} className={SELECT_CLASS} onChange={(e) => setCategory(e.target.value)}>
+                    {appTemplateCategoryOptions(m, template.category).map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
             {slugEditable && (
               <div className="space-y-1.5">
                 <Label htmlFor="app-template-slug">{t.detail.slug}</Label>
@@ -335,7 +357,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           )}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy !== null} onClick={closeDetails}>{m.common.cancel}</Button>
-            <Button type="button" disabled={busy !== null || name.trim() === "" || slugInvalid} onClick={() => void saveDetails()}>{m.admin.templates.detail.save}</Button>
+            <Button type="button" disabled={busy !== null || (slugOnly ? !slugChanged : name.trim() === "") || slugInvalid} onClick={() => void saveDetails()}>{m.admin.templates.detail.save}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
