@@ -1,4 +1,5 @@
-import { and, appStackComponents, appStackDomains, appStacks, auditEvents, eq, hostAllocations, organizations } from "@hosting-panel/database";
+import { and, appStackComponents, appStackDomains, appStackRevisions, appStacks, auditEvents, eq, hostAllocations, organizations, sql } from "@hosting-panel/database";
+import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
@@ -134,6 +135,49 @@ describe("GET /v1/admin/app-stacks", () => {
       expect(usage.status, usage.raw).toBe(200);
       expect((usage.body.data.stacks as Json[])[0]!.status, JSON.stringify(readings)).toBe(shown);
     }
+  });
+
+  it("#247: shows the failure of an application whose stored plan holds the mark of a platform feature, in the list and in the usage as on the page", async () => {
+    const ids = await h.publish();
+    const created = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks`, { templateVersionId: ids.versionId, name: "marked", deploy: false }, { "Idempotency-Key": "key-marked" });
+    expect(created.status, created.raw).toBe(201);
+    const stackId = created.body.data.stackId as string;
+    const secret = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/secrets`, { parameterKey: "app_secret", value: "first-value" });
+    expect(secret.status, secret.raw).toBe(200);
+    const deploy = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/deploy`, {}, { "Idempotency-Key": "deploy-marked" });
+    expect(deploy.status, deploy.raw).toBe(202);
+    const [row] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId));
+    await h.dbClient.db.update(appStacks).set({ status: "running", appliedRevisionId: row!.desiredRevisionId }).where(eq(appStacks.id, stackId));
+    // The plan was stored before the rule that refuses the mark (issue #135): the mark is in a value of `app`. A stored
+    // revision never changes, so the trigger that keeps it so is off for this one write only.
+    const [revision] = await h.dbClient.db.select().from(appStackRevisions).where(eq(appStackRevisions.id, row!.desiredRevisionId!));
+    const plan = structuredClone(revision!.plan) as Json;
+    const app = (plan.components as Json[]).find((c) => c.key === "app")!;
+    app.environment = [...(app.environment as Json[]), { name: "NOTE", value: "hello HP_TASK_RUN=srun_1" }];
+    plan.planHash = computeAppStackPlanHash(plan as never);
+    await h.dbClient.db.execute(sql`ALTER TABLE app_stack_revisions DISABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    try {
+      await h.dbClient.db.update(appStackRevisions).set({ plan, planHash: plan.planHash as string }).where(eq(appStackRevisions.id, revision!.id));
+    } finally {
+      await h.dbClient.db.execute(sql`ALTER TABLE app_stack_revisions ENABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    }
+    // A fresh reading says `app` is down: every component of this application is essential, so it fails.
+    for (const [componentKey, health] of [["app", "stopped"], ["cache", "healthy"]] as const) {
+      await h.dbClient.db
+        .update(appStackComponents)
+        .set({ health, healthObservedAt: new Date(Date.now() - 30_000) })
+        .where(and(eq(appStackComponents.stackId, stackId), eq(appStackComponents.componentKey, componentKey)));
+    }
+
+    const detail = await h.call(h.adminToken, "GET", `${ROUTE}/${stackId}`);
+    expect(detail.status, detail.raw).toBe(200);
+    expect(detail.body.data.status).toBe("failed");
+    const list = await h.call(h.adminToken, "GET", ROUTE);
+    expect(list.status, list.raw).toBe(200);
+    expect((list.body.data.stacks as Json[])[0]!.status).toBe("failed");
+    const usage = await h.call(h.adminToken, "GET", `/v1/admin/app-templates/${ids.templateId}/usage`);
+    expect(usage.status, usage.raw).toBe(200);
+    expect((usage.body.data.stacks as Json[])[0]!.status).toBe("failed");
   });
 
   it("shows the first active address by hostname, else the first address, else null", async () => {

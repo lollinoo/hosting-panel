@@ -7,6 +7,7 @@ import {
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
+  StoredStackPlanSchema,
   redactSensitiveString,
   type AppStackStatus,
   type ApprovedStackPlan,
@@ -288,7 +289,9 @@ export class AppStackObserverService {
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
-        const plan = await this.#appliedPlan(stack);
+        // The stored plan: this read sends the executor the ids of the stack, never a plan (getAppStackStatus below), and
+        // only the keys of its components are used, so a plan the whole rule refuses still has its health read (issue #247).
+        const plan = await this.#observedPlan(stack);
         if (plan === null) return;
         // The reading is as old as the moment its read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
@@ -316,11 +319,22 @@ export class AppStackObserverService {
     }
   }
 
+  /** The whole rule: what is published through the proxy reaches the executor, so a plan it refuses is not used. */
   async #appliedPlan(stack: StackRef): Promise<ApprovedStackPlan | null> {
+    const parsed = ApprovedStackPlanSchema.safeParse(await this.#storedPlan(stack));
+    return parsed.success ? parsed.data : null;
+  }
+
+  /** The stored reading, for the health pass only (issue #247): it never sends a plan anywhere. */
+  async #observedPlan(stack: StackRef): Promise<ApprovedStackPlan | null> {
+    const parsed = StoredStackPlanSchema.safeParse(await this.#storedPlan(stack));
+    return parsed.success ? parsed.data : null;
+  }
+
+  async #storedPlan(stack: StackRef): Promise<unknown> {
     if (stack.appliedRevisionId === null) return null;
     const revision = await getAppStackRevision(this.dbClient.db, { ...stack, revisionId: stack.appliedRevisionId });
-    const parsed = ApprovedStackPlanSchema.safeParse(revision?.plan);
-    return parsed.success ? parsed.data : null;
+    return revision?.plan;
   }
 
   async #checkDns(stack: ManagedStack, now: Date, force: (domainId: string) => boolean): Promise<void> {
