@@ -83,6 +83,7 @@ import {
   type BackupContainerSpec,
   type RestoreNote,
 } from "../src/restore-jobs.js";
+import { SITE_PURGE_TIMEOUT_MS } from "../src/client.js";
 import { WORDPRESS_EXECUTOR_SITE_TYPE as WP } from "../src/site-types/index.js";
 import { RESTORE_MAINTENANCE_FILE_CONTENT } from "../src/site-types/wordpress-restore.js";
 
@@ -184,7 +185,9 @@ describe("restore-jobs constants and scripts", () => {
     expect(BACKUP_RESTORE_SETTLE_START_MS).toBe(150_000);
     expect(BACKUP_ARCHIVE_TIMEOUT_MS).toBe(7_200_000);
     expect(BACKUP_ARCHIVE_TTL_MS).toBe(3_600_000);
-    expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBe(60_000);
+    // The purge call is given up on after SITE_PURGE_TIMEOUT_MS and still has work to do after the drops: they may take
+    // at most half of it, whatever value the budget has.
+    expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS * 2).toBeLessThanOrEqual(SITE_PURGE_TIMEOUT_MS);
 
     const exitCodes = [
       RESTORE_EXIT_DB_UNREACHABLE,
