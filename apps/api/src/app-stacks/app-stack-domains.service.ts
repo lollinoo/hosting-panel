@@ -5,6 +5,7 @@ import {
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
   appFirstRunInBrowser,
+  isTerminalOperationStatus,
   type AddAppStackDomainInput,
   type AppStackDomainDto,
   type AppStackDomainPathRoute,
@@ -17,6 +18,7 @@ import {
   eq,
   getAppStack,
   getAppStackRevision,
+  getAppStackPrimaryDomain,
   getAppTemplateVersion,
   listAppStackDomains,
   lockAppStackLimitUsage,
@@ -38,6 +40,7 @@ import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-temp
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { recentlyChecked } from "../sites/domain-policy.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
+import { addressRevision, queueAddressRevision } from "./app-stack-address-values.js";
 import { validatedSpec } from "./app-stack-compile.js";
 import { appStackDomainDtos, assignedAddressDetails } from "./app-stack-dto.js";
 import { mapAppStackError } from "./app-stack-errors.js";
@@ -52,6 +55,12 @@ import { apr1Verifier } from "./apr1.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
+
+/** ADR-0042: while a run of a task holds the stack none can be queued, for at most the time limit of the task. */
+function taskRunning(): ControlPlaneError {
+  const message = "A task of the application is running. Try again in a few minutes.";
+  return appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: "task_running" }, true);
+}
 
 /** No address is added or changed on an application that is being removed. */
 function assertNotLeaving(stack: AppStackRow): void {
@@ -93,6 +102,7 @@ export class AppStackDomainsService {
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
         await lockAppStackLimitUsage(t, ctx.organizationId);
+        const before = await this.#primaryHost(t, stack);
         const rows = await addAppStackDomainsTransactional(t, {
           organizationId: ctx.organizationId,
           stackId: stack.id,
@@ -111,7 +121,7 @@ export class AppStackDomainsService {
             details: assignedAddressDetails(row),
           });
         }
-        return { inserted: rows, queued: rows.length > 0 && (await this.#queueRefresh(t, locked, "wait")) };
+        return { inserted: rows, queued: rows.length > 0 && (await this.#queueFollow(ctx, t, locked, before, "wait")) };
       }),
     );
     if (inserted.length > 0) await this.#reconcile(stack, inserted.map((row) => row.id), false, queued);
@@ -140,6 +150,7 @@ export class AppStackDomainsService {
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
         await lockAppStackLimitUsage(t, ctx.organizationId);
+        const before = await this.#primaryHost(t, stack);
         const { after } = await updateAppStackDomainRoutingTransactional(t, {
           organizationId: ctx.organizationId,
           stackId: stack.id,
@@ -174,7 +185,8 @@ export class AppStackDomainsService {
             ...(input.primary === true ? { primary: true } : {}),
           },
         });
-        return { applies: when, queued: when === "shortly" && (await this.#queueRefresh(t, locked, "refuse")) };
+        const followed = await this.#queueFollow(ctx, t, locked, before, "refuse", when === "shortly");
+        return { applies: when, queued: followed };
       }),
     );
     await this.#reconcile(stack, [], true, queued);
@@ -192,6 +204,7 @@ export class AppStackDomainsService {
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
         await lockAppStackLimitUsage(t, ctx.organizationId);
+        const before = await this.#primaryHost(t, stack);
         if (!(await removeAppStackDomainTransactional(t, { organizationId: ctx.organizationId, stackId: stack.id, domainId }))) {
           throw appNotFound();
         }
@@ -204,7 +217,7 @@ export class AppStackDomainsService {
           targetId: stack.id,
           details: { domainId, hostname: row.hostname },
         });
-        return this.#queueRefresh(t, locked, "refuse");
+        return this.#queueFollow(ctx, t, locked, before, "refuse");
       }),
     );
     await this.#reconcile(stack, [], false, queued);
@@ -273,6 +286,54 @@ export class AppStackDomainsService {
     return row;
   }
 
+  /** The host of the primary address of the stack now, or null when it has none. */
+  async #primaryHost(db: DatabaseExecutor, stack: AppStackRow): Promise<string | null> {
+    return (await getAppStackPrimaryDomain(db, { organizationId: stack.organizationId, stackId: stack.id }))?.hostname ?? null;
+  }
+
+  /**
+   * What follows a change of the addresses, in the caller's transaction, which holds the stack row. An application whose
+   * template reads its own address (ADR-0036 section 8.12) is given the new primary address by a deploy queued here, with
+   * the change itself: the address and the value never differ for longer than the deploy takes, and no other action can
+   * come between them. Every other change is the route refresh of today. `refresh` is false when the options of an address
+   * changed and the routes do not need one.
+   */
+  async #queueFollow(
+    ctx: AppStackRequestContext,
+    t: HostingPanelDatabase,
+    locked: AppStackRow,
+    before: string | null,
+    whileTaskRuns: "wait" | "refuse",
+    refresh = true,
+  ): Promise<boolean> {
+    const host = await this.#primaryHost(t, locked);
+    if (host !== before) {
+      const candidate = await addressRevision(t, this.validation, locked, host);
+      if (candidate !== null) {
+        const last = await lastOperation(t, locked.id);
+        if (!appStackRoutesFollowAddresses(locked, last)) {
+          // An open action holds the application: nothing is waited for here, the customer tries again when it ends.
+          if (last !== undefined && !isTerminalOperationStatus(last.status)) {
+            const message = "Another action is still running on this application. Try again when it ends.";
+            throw appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: "operation_running" }, true);
+          }
+          // Stopped, failed or never installed: a deploy would start it, and the value cannot wait for a start that reads
+          // the plan as it is.
+          throw notNow(locked, last, "This application reads its own web address, so this change cannot reach it");
+        }
+        try {
+          await queueAddressRevision(t, ctx, locked, candidate);
+        } catch (err) {
+          // ADR-0042: while a run of a task holds the stack none can be queued; the change is never left half made.
+          if ((err as { code?: unknown } | null)?.code !== "RESOURCE_LOCKED" || !(await taskRunHoldsStack(t, locked.id))) throw err;
+          throw taskRunning();
+        }
+        return true;
+      }
+    }
+    return refresh && (await this.#queueRefresh(t, locked, whileTaskRuns));
+  }
+
   /**
    * ADR-0037: the route refresh, in the caller's transaction, when the routes of the stack follow its addresses now:
    * no action can then be queued before the change reaches the route file. ADR-0042: while a run of a task holds the
@@ -286,8 +347,7 @@ export class AppStackDomainsService {
     } catch (err) {
       if ((err as { code?: unknown } | null)?.code !== "RESOURCE_LOCKED" || !(await taskRunHoldsStack(t, locked.id))) throw err;
       if (whileTaskRuns === "wait") return false;
-      const message = "A task of the application is running. Try again in a few minutes.";
-      throw appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: "task_running" }, true);
+      throw taskRunning();
     }
   }
 

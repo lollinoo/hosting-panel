@@ -49,6 +49,12 @@ export const APP_STACK_ROUTE_REFRESH_BACKOFF_MS = 10 * 60_000;
 export const APP_STACK_ROUTE_REFRESH_INTERVAL_MS = 5 * 60_000;
 /** Idempotency key prefix of the observer's route refresh, a stack.deploy that only changes routes (spec §3.9). */
 export const APP_STACK_ROUTES_KEY_PREFIX = "sys_routes_";
+/**
+ * Idempotency key prefix of the deploy a change of the primary address queues for an application that reads its address
+ * (ADR-0036 section 8.12). The domain routes carry no Idempotency-Key, and the key has a random part, so it is never
+ * replayed: each change of the address is its own deploy.
+ */
+export const APP_STACK_ADDRESS_KEY_PREFIX = "addr_";
 /** Customer log reads. */
 export const APP_STACK_LOG_TAIL_DEFAULT = 200;
 export const APP_STACK_LOG_TAIL_MAX = 500;

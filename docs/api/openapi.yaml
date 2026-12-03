@@ -7254,7 +7254,14 @@ paths:
         for each new address, so a customer who removes every address is asked again. Once an address is open to
         everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
         affected. The first address of an application is its primary address (`isPrimary`, ADR-0037 R14); a later one
-        is not. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        is not. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.12) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the change moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7287,7 +7294,13 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`)
+          description: >-
+            The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an
+            address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail
+            reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the
+            site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`), or the
+            application reads its own address and the deploy that carries the new one cannot be queued now
+            (`RESOURCE_LOCKED`, `details[0].reason` is `operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7323,8 +7336,15 @@ paths:
         written. While a run of a task of the application executes (ADR-0042, at most its time limit) the refresh
         cannot be queued: a change that must reach the published route file is refused with the same 409, retryable,
         `details[0].field: status` and `details[0].reason: task_running`, and nothing is written; it goes through once
-        the run has ended. The audit row holds the user name and whether a password was sent, never the password. No
-        Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        the run has ended. The audit row holds the user name and whether a password was sent, never the password.
+        Choosing another primary address (`primary: true`) moves the address that an application whose template reads
+        its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.12) is given: a deploy of a new revision carries it,
+        queued in the same transaction (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7368,7 +7388,9 @@ paths:
           description: >-
             The application is being deleted, or a route file of it may be in place that the panel cannot rewrite now
             (`RESOURCE_LOCKED`, `details[0].reason` is the status, or `task_running` while a run of a task executes), or
-            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`), or a change of the
+            primary address of an application that reads its own address cannot be carried by a deploy now
+            (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7392,7 +7414,14 @@ paths:
         refresh cannot be queued: a removal that has to withdraw a published route is refused with the same 409,
         retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. Removing the
         primary address promotes the oldest address left that does not redirect and is not being removed (ADR-0037
-        R14), and an application with none left has no primary. No Idempotency-Key.
+        R14), and an application with none left has no primary. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.12) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the removal moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -7430,7 +7459,9 @@ paths:
           description: >-
             A route file of the application may be in place that the panel cannot rewrite now (`RESOURCE_LOCKED`,
             `details[0].reason` is the status, or `task_running` while a run of a task executes); the address is kept. Or
-            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`). Or the
+            address is the primary one of an application that reads its own address and the deploy that carries the
+            next one cannot be queued now (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
