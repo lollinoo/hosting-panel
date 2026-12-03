@@ -288,6 +288,7 @@ export class AppTemplatesService {
       this.dbClient.db.transaction(async (tx) => {
         const updated = await updateAppTemplate(tx as unknown as HostingPanelDatabase, {
           templateId,
+          slug: input.slug,
           name: input.name,
           description: input.description === "" ? null : input.description,
           category: input.category,
