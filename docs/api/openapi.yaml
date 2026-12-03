@@ -2219,7 +2219,10 @@ paths:
             Only operations about one of these resources (a site, a service, a domain, an application,
             a host). Repeat the parameter for more than one value. At most 100 values, each an id of up
             to 128 letters, digits, `_` or `-`; more, or any other value, is refused
-            (`VALIDATION_ERROR`).
+            (`VALIDATION_ERROR`). The whole request line also counts against the server's header size
+            limit (16 KiB, Node's default), so how many values fit depends on their length: 100 ids of
+            128 characters do not, and a request past that limit is refused with `431` before the route
+            reads it.
           style: form
           explode: true
           schema:
