@@ -6041,7 +6041,7 @@ paths:
     post:
       tags: [App Stacks]
       operationId: deployAppStack
-      summary: Deploy an application with its current settings, or with new ones (app.control; audited as app.stack.deploy)
+      summary: Deploy an application with its current settings, or with new ones (app.control; with `parameters` also app.update; audited as app.stack.deploy)
       description: >-
         A new revision is built only when the settings or the plan changed (a rotated secret changes the plan);
         otherwise the current revision is deployed again. A new revision on a version that is no longer published
@@ -6081,6 +6081,7 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `app.control` on the application, or a body with `parameters` and missing `app.update` on it (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -6991,7 +6992,7 @@ paths:
     post:
       tags: [App Stacks]
       operationId: createAppStackLink
-      summary: Connect an application to a database of the same customer (app.update; audited as app.stack.link.create)
+      summary: Connect an application to a database of the same customer (app.update on the application, app.read and app.update on the database; audited as app.stack.link.create)
       description: >-
         `stackId` is the application. The link starts `pending` and becomes `active` once the database is attached to
         the private network of the application; nothing is restarted, and a link that cannot be applied yet stays
@@ -7026,6 +7027,7 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `app.update` on the application, or missing `app.read` or `app.update` on the database named in the body (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
