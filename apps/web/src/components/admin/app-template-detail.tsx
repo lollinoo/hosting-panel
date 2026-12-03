@@ -3,7 +3,13 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { APP_TEMPLATE_LIMITS, type AdminAppTemplateDetailDto, type AdminAppTemplateUsageDto } from "@hosting-panel/contracts";
+import {
+  APP_TEMPLATE_LIMITS,
+  APP_TEMPLATE_SLUG_PATTERN,
+  isBuiltInAppTemplateSlug,
+  type AdminAppTemplateDetailDto,
+  type AdminAppTemplateUsageDto,
+} from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,6 +57,12 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   const [name, setName] = useState(template.name);
   const [description, setDescription] = useState(template.description ?? "");
   const [category, setCategory] = useState(template.category);
+  const [slug, setSlug] = useState(template.slug); // declared last: the other states keep their places
+  // A built-in template keeps its slug (the seed looks for it): no field. The form and the server agree on a built-in's slug through the contracts helper.
+  const slugEditable = !template.builtIn;
+  const slugChanged = slugEditable && slug !== template.slug;
+  const slugReserved = slugChanged && isBuiltInAppTemplateSlug(slug);
+  const slugInvalid = slugReserved || (slugChanged && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
   const archived = template.archivedAt !== null;
   const heldDefault = template.versions.find((v) => v.id === template.defaultVersionId);
   // The notice of a stored default that no longer passes follows the page: after the refresh it names the default now held.
@@ -104,7 +116,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
   async function saveDetails() {
     // The server accepts no control character: pasted line breaks and tabs become one space.
     const oneLine = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
-    const body = { name: oneLine(name), description: oneLine(description) || null, category };
+    const body = { name: oneLine(name), description: oneLine(description) || null, category, ...(slugChanged ? { slug } : {}) };
     if (await run("details", "PATCH", url, body, t.detail.saved)) setEditing(false);
   }
 
@@ -169,7 +181,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           <div className="flex flex-wrap gap-2">
             {!archived && (
               <>
-                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setName(template.name); setDescription(template.description ?? ""); setCategory(template.category); setNotice(null); setEditing(true); }}>
+                <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setName(template.name); setDescription(template.description ?? ""); setCategory(template.category); setSlug(template.slug); setNotice(null); setEditing(true); }}>
                   {t.detail.editDetails}
                 </Button>
                 <Button asChild variant="outline">
@@ -295,6 +307,26 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
                 ))}
               </select>
             </div>
+            {slugEditable && (
+              <div className="space-y-1.5">
+                <Label htmlFor="app-template-slug">{t.detail.slug}</Label>
+                <Input
+                  id="app-template-slug"
+                  value={slug}
+                  maxLength={48}
+                  spellCheck={false}
+                  aria-invalid={slugInvalid}
+                  aria-describedby={slugReserved ? "app-template-slug-hint app-template-slug-error" : "app-template-slug-hint"}
+                  onChange={(e) => setSlug(e.target.value)}
+                />
+                <p id="app-template-slug-hint" className={slugInvalid && !slugReserved ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+                  {t.detail.slugHint}
+                </p>
+                {slugReserved && (
+                  <p id="app-template-slug-error" role="alert" className="text-sm text-destructive">{t.reasons.slug_taken}</p>
+                )}
+              </div>
+            )}
           </div>
           {notice && !notice.ok && (
             <Alert variant="destructive" role="alert">
@@ -303,7 +335,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
           )}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy !== null} onClick={closeDetails}>{m.common.cancel}</Button>
-            <Button type="button" disabled={busy !== null || name.trim() === ""} onClick={() => void saveDetails()}>{m.admin.templates.detail.save}</Button>
+            <Button type="button" disabled={busy !== null || name.trim() === "" || slugInvalid} onClick={() => void saveDetails()}>{m.admin.templates.detail.save}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

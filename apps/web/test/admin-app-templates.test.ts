@@ -52,6 +52,8 @@ import Link from "next/link";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 const NOW = "2026-11-21T10:00:00.000Z";
 const locales = [
@@ -665,6 +667,76 @@ describe("editing the details", () => {
     const { tree } = callHooks(AppTemplateDetail, props(), en, { 4: " Board\tTeam\n" });
     await (button(tree, en.admin.templates.detail.save).props.onClick as () => Promise<void>)();
     expect(keyedSend.mock.calls[0]![5]).toMatchObject({ name: "Board Team" });
+  });
+
+  describe("the slug (issue #350)", () => {
+    const slugField = (tree: unknown) => els(tree).find((e) => e.props.id === "app-template-slug");
+
+    it.each(locales)("a template that is not built-in has a slug field with its current slug and a hint (%s)", (_l, m) => {
+      const t = m.admin.appTemplates.detail;
+      const { tree, sets } = callHooks(AppTemplateDetail, props(), m);
+      const field = slugField(tree)!;
+      expect(field.type).toBe(Input);
+      expect(field.props.value).toBe("board");
+      expect(field.props.maxLength).toBe(48);
+      expect(els(tree).some((e) => e.type === Label && e.props.htmlFor === "app-template-slug" && textOf(e) === t.slug)).toBe(true);
+      expect(els(tree).some((e) => e.props.id === "app-template-slug-hint" && textOf(e) === t.slugHint)).toBe(true);
+      expect(field.props["aria-describedby"]).toBe("app-template-slug-hint");
+      (button(tree, t.editDetails).props.onClick as () => void)();
+      expect(sets).toContainEqual([7, "board"]);
+    });
+
+    it.each(locales)("a built-in template has no slug field, and its dialog sends none (%s)", async (_l, m) => {
+      keyedSend.mockResolvedValue({ ok: true, data: {} });
+      const { tree } = callHooks(AppTemplateDetail, props(detail(BUILT_IN)), m, { 7: "http-cache-two" });
+      expect(slugField(tree)).toBeUndefined();
+      expect(els(tree).some((e) => e.props.htmlFor === "app-template-slug" || e.props.id === "app-template-slug-hint")).toBe(false);
+      await (button(tree, m.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ name: "Http cache", description: null, category: "web" });
+    });
+
+    it("typing sets the slug; a changed slug is sent with the other fields, an unchanged one is not", async () => {
+      keyedSend.mockResolvedValue({ ok: true, data: {} });
+      const typed = callHooks(AppTemplateDetail, props(), en);
+      (slugField(typed.tree)!.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: "board-two" } });
+      expect(typed.sets).toContainEqual([7, "board-two"]);
+      const changed = callHooks(AppTemplateDetail, props(), en, { 7: "board-two" });
+      await (button(changed.tree, en.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ name: "Board", description: "A team board", category: "collaboration", slug: "board-two" });
+      keyedSend.mockClear();
+      const same = callHooks(AppTemplateDetail, props(), en, { 7: "board" });
+      await (button(same.tree, en.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ name: "Board", description: "A team board", category: "collaboration" });
+    });
+
+    it.each(locales)("a slug of a built-in or out of the pattern cannot be saved, and the dialog says why (%s)", (_l, m) => {
+      const save = (slug: string) => {
+        const { tree } = callHooks(AppTemplateDetail, props(), m, { 7: slug });
+        return { disabled: button(tree, m.admin.templates.detail.save).props.disabled, field: slugField(tree)!, tree };
+      };
+      expect(save("board-two").disabled).toBe(false);
+      expect(save("board").disabled).toBe(false);
+      for (const slug of ["valkey", "mariadb", "postgresql", "http-cache", "worker-storage", "wordpress-mariadb"]) {
+        const reserved = save(slug);
+        expect(reserved.disabled, slug).toBe(true);
+        expect(reserved.field.props["aria-invalid"], slug).toBe(true);
+        expect(els(reserved.tree).some((e) => e.props.role === "alert" && textOf(e) === m.admin.appTemplates.reasons.slug_taken), slug).toBe(true);
+      }
+      for (const slug of ["", "B", "Board", "1board", "board_two", "a"]) {
+        const invalid = save(slug);
+        expect(invalid.disabled, slug).toBe(true);
+        expect(invalid.field.props["aria-invalid"], slug).toBe(true);
+      }
+      expect(els(save("board-two").tree).some((e) => e.props.role === "alert")).toBe(false);
+    });
+
+    it.each(locales)("a refusal for a slug another template holds shows its sentence in the dialog (%s)", async (_l, m) => {
+      keyedSend.mockResolvedValue({ ok: false, code: "ALREADY_EXISTS", reason: "slug_taken" });
+      const { tree, sets } = callHooks(AppTemplateDetail, props(), m, { 7: "board-two" });
+      await (button(tree, m.admin.templates.detail.save).props.onClick as () => Promise<void>)();
+      await vi.waitFor(() => expect(sets).toContainEqual([1, { ok: false, text: m.admin.appTemplates.reasons.slug_taken }]));
+      expect(sets).not.toContainEqual([3, false]);
+    });
   });
 
   it.each(locales)("the detail page shows the category in the header, an unknown one raw (%s)", async (locale, m) => {

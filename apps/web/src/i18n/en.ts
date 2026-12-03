@@ -2944,6 +2944,8 @@ export const en: Messages = {
         detailsHint: "Customers see this name, description and category. New versions do not change them: you change them only here.",
         editContent: "Edit content",
         editContentHint: "The default version opens. Saving creates a new version: existing versions and installed applications do not change.",
+        slug: "Slug",
+        slugHint: "Lowercase letters, digits and dashes, 2–48 characters. The slugs of the built-in templates are reserved; a built-in template keeps its own.",
       },
       editor: {
         source: "Template source",
@@ -2976,7 +2978,7 @@ export const en: Messages = {
         createRetried: "The previous save may have succeeded: check the template list.",
         archived: "Archived template: no versions can be added.",
         slug: "Slug",
-        slugHint: "Lowercase letters, digits and dashes, 2–48 characters; it cannot change later.",
+        slugHint: "Lowercase letters, digits and dashes, 2–48 characters; you can change it later on the template page.",
         unchanged: "Same source as the latest version: nothing was stored.",
         storedInvalid: "This version no longer passes the current checks:",
         discard: "The changes to the source are not saved. Discard them?",
