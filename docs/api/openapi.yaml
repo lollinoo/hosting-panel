@@ -16625,7 +16625,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck]
         details:
           type: object
           description: >-
@@ -16639,6 +16639,7 @@ components:
             backup_storage_test_failed `{testedAt, targetId, targetKind: s3|local, problem|null}`;
             backup_target_space_low `{targetId, targetKind: local, availableBytes, totalBytes, testedAt}`;
             backup_site_without_target `{siteId, siteName}`;
+            panel_backup_without_target `{}`;
             backup_partial `{siteId, siteName, backupId, at}`;
             component_down `{component, state: down|degraded, reason|null}`;
             site_container_down `{siteId, siteName, observed}`;
@@ -16747,6 +16748,14 @@ components:
               properties:
                 siteId: { type: string }
                 siteName: { type: string }
+            - title: panel_backup_without_target
+              type: object
+              description: >-
+                The nightly panel copy is set up but the panel policy has no usable destination
+                (none chosen, or the chosen ones are disabled or archived), while some other
+                target is usable, so the copy is skipped every night. `subject` is `panel`, `since`
+                is null and there are no details
+              additionalProperties: false
             - title: backup_partial
               type: object
               description: >-

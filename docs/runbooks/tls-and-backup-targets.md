@@ -259,7 +259,7 @@ protected only by the successful copy until a new backup succeeds on both.
 ## 9. Identify and fix an unmounted destination, a full disk, a corrupted repository and expired S3 credentials
 
 Find the failing destination first: **Amministrazione › Backup › Destinazioni** (last test outcome and problem), the health
-page alerts (`backup_target_space_low`, `backup_site_without_target`, `backup_partial`) and the failed backup's problem code.
+page alerts (`backup_target_space_low`, `backup_site_without_target`, `panel_backup_without_target`, `backup_partial`) and the failed backup's problem code.
 
 | Problem code | Meaning | What to do |
 | --- | --- | --- |
