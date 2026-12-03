@@ -139,6 +139,7 @@ export const it = {
       publish_site: "Pubblicazione del sito",
       finish: "Fatto",
       failed: "Non siamo riusciti a completare la preparazione del sito. Riprova — se non funziona di nuovo, contatta il tuo amministratore.",
+      unconfirmed: "Non siamo riusciti a confermare come sia finita la preparazione del sito. Controlla il sito, poi riprova — se non funziona di nuovo, contatta il tuo amministratore.",
       retry: "Riprova",
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
@@ -2022,6 +2023,8 @@ export const it = {
         "L'operazione ha subito un'interruzione o un timeout dopo l'invio ed è nello stato unknown. Il blocco esclusivo resta attivo: il riconciliatore legge lo stato osservato senza rieseguire la richiesta.",
       errorTitle: "Errore operazione: [{code}]",
       errorFallback: "L'esecuzione asincrona non è andata a buon fine.",
+      // Un'azione chiusa senza sapere come sia finita: dal pannello, che non ha potuto leggere la risposta, o da un amministratore a mano (issue #201).
+      errorUnconfirmed: "Non è stato possibile confermare l'esito di questa azione. Controlla lo stato attuale prima di riprovare.",
       pollTitle: "Avviso sull'operazione",
       pollFailed: "Impossibile aggiornare lo stato dell'operazione.",
       pollOffline: "Connessione temporaneamente non disponibile.",

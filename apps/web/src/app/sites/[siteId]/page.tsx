@@ -71,7 +71,7 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
             orgId={orgId}
             siteId={site.id}
             csrfToken={session.csrfToken}
-            initial={provision ? { id: provision.id, status: provision.status, steps: provision.steps } : null}
+            initial={provision ? { id: provision.id, status: provision.status, steps: provision.steps, errorCode: provision.errorCode } : null}
             steps={type.progressSteps}
           />
         </div>

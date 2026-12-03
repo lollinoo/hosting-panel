@@ -183,7 +183,7 @@ export function OperationTimeline({
             {format(t.errorTitle, { code: operation.errorCode || "INTERNAL_ERROR" })}
           </AlertTitle>
           <AlertDescription className="text-xs">
-            {operation.errorMessage || t.errorFallback}
+            {operation.errorCode === "OPERATION_AMBIGUOUS" ? t.errorUnconfirmed : operation.errorMessage || t.errorFallback}
           </AlertDescription>
         </Alert>
       )}
