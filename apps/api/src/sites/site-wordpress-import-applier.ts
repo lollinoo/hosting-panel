@@ -544,8 +544,8 @@ export class SiteWordpressImportApplier {
    * Closes an import whose end could not be settled for the whole bound (issue #199): the step still open fails with
    * the fixed text, the steps never begun are skipped, `lastImport` and its audit are written, and the operation
    * closes as not confirmed, all in one transaction. Nothing is sent to the executor: the files of the import and its
-   * gate stay as they are, and the administrator is the one to look at them. An operation unlocked by hand is left
-   * as it is.
+   * gate stay as they are, and the administrator is the one to look at them. The break-glass unlock does not close an
+   * import (issue #201): it is refused, and the runbook says what is settled by hand first.
    */
   async #unconfirmed(op: ImportOperation, outcome: Outcome, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {

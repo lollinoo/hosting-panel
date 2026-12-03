@@ -90,6 +90,95 @@ type WordpressOperation = typeof operations.$inferSelect;
 type SiteRef = { phpVersion: string; serviceInstanceId: string };
 type Outcome = Omit<SiteWordpressLastUpdateDto, "operationId" | "target" | "finishedAt">;
 
+/** The update request the routes stored in the outbox payload of the operation. */
+export async function readWordpressUpdateTarget(db: HostingPanelDatabase, op: WordpressOperation): Promise<SiteWordpressUpdateRequest> {
+  const [row] = await db
+    .select({ payload: outboxEvents.payload })
+    .from(outboxEvents)
+    .where(sql`${outboxEvents.payload}->>'operationId' = ${op.id}`)
+    .limit(1);
+  const parsed = SiteWordpressUpdateRequestSchema.safeParse((row?.payload as { target?: unknown } | undefined)?.target);
+  if (!parsed.success) {
+    throw new ControlPlaneError("VALIDATION_ERROR", "Missing or invalid update target.");
+  }
+  return parsed.data;
+}
+
+/** What an end writes besides the status of the operation: lastUpdate, the end audit and the copy row. */
+export async function writeWordpressUpdateEnd(
+  db: HostingPanelDatabase,
+  op: WordpressOperation,
+  target: SiteWordpressUpdateRequest | null,
+  outcome: Outcome,
+): Promise<void> {
+  const [site] = await db
+    .select({ id: sites.id })
+    .from(sites)
+    .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
+  // lastUpdate needs a readable target and a site to belong to.
+  if (target && site) {
+    const lastUpdate = SiteWordpressLastUpdateDtoSchema.parse({
+      operationId: op.id,
+      target,
+      finishedAt: new Date().toISOString(),
+      ...outcome,
+    });
+    await saveSiteWordpressLastUpdate(db, { organizationId: op.organizationId, siteId: op.resourceId, lastUpdate });
+  }
+  await appendAuditEvent(db, {
+    actorId: null,
+    actorType: "system",
+    organizationId: op.organizationId,
+    action: "site.wordpress.update.finished",
+    targetType: "site",
+    targetId: op.resourceId,
+    details: {
+      operationId: op.id,
+      target,
+      status: outcome.status,
+      problem: outcome.problem,
+      backup: outcome.backup,
+      updated: outcome.items.filter((i) => i.status === "updated").length,
+      failed: outcome.items.filter((i) => i.status === "failed").length,
+    },
+  });
+  await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
+}
+
+/** An update whose copy job nobody could read ends as when the executor no longer knows it: stopped before any change. */
+const UNKNOWN_COPY_END: Outcome = { status: "failed", problem: "interrupted", backup: "failed", items: [] };
+
+/**
+ * How an update ends from its steps alone, when the copy has ended and what the executor did is not asked: before the
+ * update job was sent (its step is still pending or skipped) nothing was changed; after it, nobody knows. The worker's
+ * recovery and the break-glass unlock both read the steps this way.
+ */
+function updateEndAfterCopy(backupStatus: string, updateStatus: string): Outcome & { readonly problem: WordpressProblem } {
+  const backup = backupStatus === "succeeded" ? "taken" : backupStatus === "skipped" ? "skipped" : "failed";
+  // "skipped" is left by an end that could not be written after the copy: the update never ran.
+  if (updateStatus === "pending" || updateStatus === "skipped") {
+    return { status: "failed", problem: backup === "failed" ? "backup_failed" : "interrupted", backup, items: [] };
+  }
+  return { status: "failed", problem: "outcome_unknown", backup, items: [] };
+}
+
+/**
+ * The resource side of closing an update whose outcome nobody read (issue #201), inside the caller's transaction:
+ * `lastUpdate`, its end audit row and the copy row, as the recovery writes them, from the steps alone. The executor is
+ * not asked. A target that no longer parses or a site that is gone writes no `lastUpdate`, as the recovery does.
+ */
+export async function writeWordpressUpdateUnconfirmed(tx: HostingPanelDatabase, op: WordpressOperation): Promise<void> {
+  const steps = new Map(
+    (await tx.select({ key: operationSteps.key, status: operationSteps.status }).from(operationSteps).where(eq(operationSteps.operationId, op.id))).map(
+      (s) => [s.key, s.status],
+    ),
+  );
+  const target = await readWordpressUpdateTarget(tx, op).catch(gone("VALIDATION_ERROR"));
+  const backupStatus = steps.get("backup") ?? "skipped";
+  const outcome = isTerminalStepStatus(backupStatus) ? updateEndAfterCopy(backupStatus, steps.get("update") ?? "pending") : UNKNOWN_COPY_END;
+  await writeWordpressUpdateEnd(tx, op, target, outcome);
+}
+
 /** Runs the WordPress operations of the outbox lane: the check, and the update with its copy first. */
 export class SiteWordpressApplier {
   public constructor(
@@ -140,11 +229,10 @@ export class SiteWordpressApplier {
       // The update job is sent only after the copy step ended (#applyUpdate), so while that step is open nothing of the
       // site was changed. A read of the copy that is given up ends the update as when the executor no longer knows
       // the copy job: stopped before anything was changed, closed with the copy as #183 closes an operation.
-      const unknownCopy: Outcome = { status: "failed", problem: "interrupted", backup: "failed", items: [] };
       const settled = reads
         ? await this.backupsApplier.settleBackupJobWithin(op.id, reads, async (tx) => {
             await this.#skipRest(op.id, tx);
-            await this.#writeEnd(tx, op, target, unknownCopy);
+            await writeWordpressUpdateEnd(tx, op, target, UNKNOWN_COPY_END);
           })
         : await this.backupsApplier.settleBackupJob(op.id);
       if (settled === "pending" || settled === "unconfirmed") {
@@ -157,17 +245,13 @@ export class SiteWordpressApplier {
       const problem = settled.code === "OPERATION_INTERRUPTED" ? "interrupted" : "backup_failed";
       return this.#interrupted(op, target, "failed", problem);
     }
-    const backup = backupStatus === "succeeded" ? "taken" : backupStatus === "skipped" ? "skipped" : "failed";
-    // "skipped" is left by an end that could not be written after the copy: the update never ran.
-    const update = steps.get("update") ?? "pending";
-    if (update === "pending" || update === "skipped") {
-      return this.#interrupted(op, target, backup, backup === "failed" ? "backup_failed" : "interrupted");
-    }
+    const end = updateEndAfterCopy(backupStatus, steps.get("update") ?? "pending");
+    if (end.problem !== "outcome_unknown") return this.#interrupted(op, target, end.backup, end.problem);
 
     await this.#step(op.id, "update", "failed", PROBLEM_SENTENCES.outcome_unknown);
     if (site && target) await this.#settle(op, site, "_r");
     else await this.#step(op.id, "settle", "failed", SETTLE_FAILED);
-    await this.#finish(op, target, { status: "failed", problem: "outcome_unknown", backup, items: [] }, "OPERATION_INTERRUPTED");
+    await this.#finish(op, target, end, "OPERATION_INTERRUPTED");
     return "settled";
   }
 
@@ -326,17 +410,8 @@ export class SiteWordpressApplier {
   }
 
   /** The update request the routes stored in the outbox payload of the operation. */
-  async #target(op: WordpressOperation): Promise<SiteWordpressUpdateRequest> {
-    const [row] = await this.dbClient.db
-      .select({ payload: outboxEvents.payload })
-      .from(outboxEvents)
-      .where(sql`${outboxEvents.payload}->>'operationId' = ${op.id}`)
-      .limit(1);
-    const parsed = SiteWordpressUpdateRequestSchema.safeParse((row?.payload as { target?: unknown } | undefined)?.target);
-    if (!parsed.success) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "Missing or invalid update target.");
-    }
-    return parsed.data;
+  #target(op: WordpressOperation): Promise<SiteWordpressUpdateRequest> {
+    return readWordpressUpdateTarget(this.dbClient.db, op);
   }
 
   async #interrupted(
@@ -355,47 +430,6 @@ export class SiteWordpressApplier {
     await this.#step(opId, "settle", "skipped", "Skipped because nothing was updated", db);
   }
 
-  /** What an end writes besides the status of the operation: lastUpdate, the end audit and the copy row. */
-  async #writeEnd(
-    db: HostingPanelDatabase,
-    op: WordpressOperation,
-    target: SiteWordpressUpdateRequest | null,
-    outcome: Outcome,
-  ): Promise<void> {
-    const [site] = await db
-      .select({ id: sites.id })
-      .from(sites)
-      .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
-    // lastUpdate needs a readable target and a site to belong to.
-    if (target && site) {
-      const lastUpdate = SiteWordpressLastUpdateDtoSchema.parse({
-        operationId: op.id,
-        target,
-        finishedAt: new Date().toISOString(),
-        ...outcome,
-      });
-      await saveSiteWordpressLastUpdate(db, { organizationId: op.organizationId, siteId: op.resourceId, lastUpdate });
-    }
-    await appendAuditEvent(db, {
-      actorId: null,
-      actorType: "system",
-      organizationId: op.organizationId,
-      action: "site.wordpress.update.finished",
-      targetType: "site",
-      targetId: op.resourceId,
-      details: {
-        operationId: op.id,
-        target,
-        status: outcome.status,
-        problem: outcome.problem,
-        backup: outcome.backup,
-        updated: outcome.items.filter((i) => i.status === "updated").length,
-        failed: outcome.items.filter((i) => i.status === "failed").length,
-      },
-    });
-    await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
-  }
-
   /** Saves lastUpdate, writes the end audit and settles the operation and its copy row, in one transaction. */
   async #finish(
     op: WordpressOperation,
@@ -405,7 +439,7 @@ export class SiteWordpressApplier {
   ): Promise<void> {
     await this.dbClient.db.transaction(async (tx) => {
       const db = tx as unknown as HostingPanelDatabase;
-      await this.#writeEnd(db, op, target, outcome);
+      await writeWordpressUpdateEnd(db, op, target, outcome);
       // Same moves as succeedOperation / failOperation, inside this transaction.
       const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
       if (!row || isTerminalOperationStatus(row.status)) return;

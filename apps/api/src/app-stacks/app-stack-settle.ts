@@ -131,6 +131,21 @@ export async function writeAppStackSettlement(
   }
 }
 
+/**
+ * What an operation whose outcome nobody read leaves behind (issues #183 and #201): the deployment fails with
+ * OPERATION_AMBIGUOUS and the application is left `unknown`, to be checked (every action is offered again); a delete
+ * leaves `delete_failed`, whose only action is Delete again. Nothing is sent and nothing is undone, since what the
+ * action did is not known. The worker's give-up and the break-glass unlock both close a stack operation with this.
+ */
+export function writeAppStackUnconfirmed(tx: HostingPanelDatabase, op: OperationRow, deploymentId: string | null): Promise<void> {
+  return writeAppStackSettlement(tx, op, deploymentId, {
+    outcome: "failed",
+    problem: "OPERATION_AMBIGUOUS",
+    stackStatus: op.kind === "stack.delete" ? "delete_failed" : "unknown",
+    failedStep: null,
+  });
+}
+
 /** Ambiguity: deployment unknown (problem OPERATION_AMBIGUOUS) and stack unknown (deleting stays deleting), one tx. Never throws. */
 export async function parkAppStackOperationUnknown(
   db: HostingPanelDatabase,

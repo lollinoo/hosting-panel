@@ -65,6 +65,20 @@ class PanelSettled extends Error {
   }
 }
 
+/**
+ * The resource side of closing a panel backup whose copy job nobody could read (issues #183 and #201), inside the
+ * caller's transaction: the copies still running and the night's line become failed with interrupted. The dump file is
+ * not touched here: the worker removes it after its commit, and after an unlock by hand the sweep at the next start does.
+ */
+export async function writePanelBackupUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  for (const copy of await listPanelBackupCopies(tx, operationId)) {
+    if (copy.status === "running") {
+      await settlePanelBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
+    }
+  }
+  await recordPanelBackupOutcome(tx, { at: new Date(), status: "failed", problem: "interrupted" });
+}
+
 /** Runs and recovers the nightly copy of the panel database (panel.backups.create). */
 export class PanelBackupApplier {
   readonly #logger = new Logger(PanelBackupApplier.name);
@@ -220,12 +234,7 @@ export class PanelBackupApplier {
    */
   async #unconfirmed(opId: string, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
-      for (const copy of await listPanelBackupCopies(tx, opId)) {
-        if (copy.status === "running") {
-          await settlePanelBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
-        }
-      }
-      await recordPanelBackupOutcome(tx, { at: new Date(), status: "failed", problem: "interrupted" });
+      await writePanelBackupUnconfirmed(tx, opId);
       const [dumpStep] = await tx
         .select({ status: operationSteps.status })
         .from(operationSteps)

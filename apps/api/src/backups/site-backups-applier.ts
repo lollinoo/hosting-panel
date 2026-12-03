@@ -190,6 +190,20 @@ export function extractKnownErrorCode(err: unknown): ErrorCode | null {
     : null;
 }
 
+/**
+ * The resource side of closing a site backup whose copy job nobody could read (issues #183 and #201), inside the caller's
+ * transaction: each copy still running fails as interrupted, as for a job the executor no longer knows, and the row
+ * settles from its copies, so a copy saved before stays restorable. The worker's give-up and the break-glass unlock both
+ * close with this.
+ */
+export async function writeSiteBackupUnconfirmed(tx: HostingPanelDatabase, backupId: string): Promise<void> {
+  const copies = (await listSiteBackupCopies(tx, [backupId])).get(backupId) ?? [];
+  for (const copy of copies.filter((c) => c.status === "running")) {
+    await settleSiteBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
+  }
+  await settleSiteBackupAggregate(tx, backupId);
+}
+
 /** Executes and recovers site backup and prune operations against the executor. */
 @Injectable()
 export class SiteBackupsApplier {
@@ -389,7 +403,8 @@ export class SiteBackupsApplier {
    * interrupted, as a job the executor no longer knows does, and the row settles from its copies: a copy saved before
    * stays restorable. The operation fails as not confirmed, never succeeded, since a job may still run. One audit row,
    * none per copy. The released `site:<id>` lock lets another backup, restore or download of the site be asked: the
-   * executor refuses each (RESOURCE_LOCKED) while the old job runs. An operation unlocked by hand is left as it is.
+   * executor refuses each (RESOURCE_LOCKED) while the old job runs. The break-glass unlock closes the copies the same way
+   * (issue #201), so a closing that finds the operation unlocked meanwhile writes nothing.
    */
   async #unconfirmed(
     opId: string,
@@ -398,11 +413,7 @@ export class SiteBackupsApplier {
     alsoClose?: (tx: HostingPanelDatabase) => Promise<void>,
   ): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
-      const copies = (await listSiteBackupCopies(tx, [backupId])).get(backupId) ?? [];
-      for (const copy of copies.filter((c) => c.status === "running")) {
-        await settleSiteBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
-      }
-      await settleSiteBackupAggregate(tx, backupId);
+      await writeSiteBackupUnconfirmed(tx, backupId);
       await this.#failSteps(opId, RECOVERY_UNCONFIRMED_TEXT, tx);
       await alsoClose?.(tx);
     });

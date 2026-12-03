@@ -126,6 +126,23 @@ interface RestoreContext {
   readonly serviceInstanceId: string;
 }
 
+/**
+ * The resource side of closing a restore whose end nobody read (issues #199 and #201), inside the caller's transaction:
+ * the row fails as `outcome_unconfirmed`. The site may have been switched or not: the customer is told to look at it. The
+ * worker's give-up and the break-glass unlock both close with this; the steps and the operation are closed around it.
+ */
+export function writeSiteRestoreUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  return settleSiteRestore(tx, operationId, { status: "failed", problem: "outcome_unconfirmed" });
+}
+
+/**
+ * The same for a download: the archive fails as interrupted, as for a job the executor no longer knows, so nobody is
+ * offered a file that may not exist.
+ */
+export function writeSiteDownloadUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  return settleSiteArchive(tx, operationId, { status: "failed", readyUntil: null, problem: "interrupted" });
+}
+
 /** Executes and recovers M3b site restore and backup download archive operations. */
 export class SiteRestoreApplier {
   public constructor(
@@ -492,12 +509,13 @@ export class SiteRestoreApplier {
    * with the fixed text, the operation fails as not confirmed, all in one transaction. The site may have been
    * switched or not: the customer is told to look at it. Nothing is written as `restore.finished` (it did not
    * finish as far as the panel knows) and nothing is sent to the executor; the released `site:<id>` lock lets
-   * another action be asked, and the executor refuses a restore while an earlier one is unsettled. An operation
-   * unlocked by hand is left as it is.
+   * another action be asked, and the executor refuses a restore while an earlier one is unsettled. The break-glass
+   * unlock closes a restore the same way (issue #201), the row included, so a closing that finds the operation
+   * unlocked meanwhile writes nothing.
    */
   async #restoreUnconfirmed(op: BackupOperationRef, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {
-      await settleSiteRestore(tx, op.id, { status: "failed", problem: "outcome_unconfirmed" });
+      await writeSiteRestoreUnconfirmed(tx, op.id);
       await this.#failRestoreSteps(op.id, RECOVERY_UNCONFIRMED_TEXT, tx);
     });
     return closed ? "unconfirmed" : "pending";
@@ -528,12 +546,12 @@ export class SiteRestoreApplier {
    * Closes a download whose archive job could not be read for the whole bound (issue #183): the archive fails as
    * interrupted, as a job the executor no longer knows does, so nobody is offered a file that may not exist; the
    * operation fails as not confirmed. The released `site:<id>` lock lets another backup, restore or download of the
-   * site be asked: the executor refuses each (RESOURCE_LOCKED) while the old job runs. An operation unlocked by hand is
-   * left as it is.
+   * site be asked: the executor refuses each (RESOURCE_LOCKED) while the old job runs. The break-glass unlock closes a
+   * download the same way (issue #201), so a closing that finds the operation unlocked meanwhile writes nothing.
    */
   async #downloadUnconfirmed(opId: string, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
-      await settleSiteArchive(tx, opId, { status: "failed", readyUntil: null, problem: "interrupted" });
+      await writeSiteDownloadUnconfirmed(tx, opId);
       await this.parent.safeUpdateStep(opId, "prepare", "failed", RECOVERY_UNCONFIRMED_TEXT, tx);
     });
     return closed ? "unconfirmed" : "pending";
