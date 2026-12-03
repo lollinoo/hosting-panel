@@ -3064,6 +3064,16 @@ x-hp-ingress:
         level: { refused: "Refused ({n})", dropped: "Left out ({n})", changed: "Changed ({n})", info: "Notes ({n})" },
         again: "Import another file",
         draft: "Template draft",
+        parameters: "Parameters",
+        parametersHint:
+          "Each parameter is labelled with the name of the variable in the file, and the customer reads that label: write the one you want. The platform never shows the customer a secret it generates; choose «The customer fills it in» for a secret the customer must type. Apply imports the file again with your choices, so any change you made to the draft below is lost.",
+        labelOf: "Label of {key}",
+        filledBy: "Filled in by",
+        filledByOf: "Who fills in {key}",
+        filledByPlatform: "The platform generates it",
+        filledByCustomer: "The customer fills it in",
+        notSecret: "Not a secret",
+        apply: "Apply",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Invalid source.",

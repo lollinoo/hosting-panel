@@ -3,9 +3,15 @@
 import { useRef, useState } from "react";
 import {
   APP_TEMPLATE_LIMITS,
+  COMPOSE_IMPORT_FILLED_BY,
+  appTemplateSecretGenerate,
+  parseTemplateYaml,
+  type AppTemplateValidationDto,
   type ComposeImportDto,
+  type ComposeImportFilledBy,
   type ComposeImportLevel,
   type ComposeImportNoteDto,
+  type ImportComposeParameter,
 } from "@hosting-panel/contracts";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
 import { appTemplateRefusalText } from "@/components/admin/app-template-text";
@@ -14,6 +20,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
@@ -43,10 +50,58 @@ export function canImportCompose(s: { compose: string; busy: boolean }): boolean
   return !s.busy && s.compose.trim() !== "" && !composeTooLarge(s.compose);
 }
 
-/** The request for the pasted file: a blank name and the «from the file» category are not sent, so the file's own apply. */
-export function composeImportBody(s: { compose: string; name: string; category: string }): { compose: string; name?: string; category?: string } {
-  const name = s.name.replace(/\p{Cc}+/gu, " ").trim();
-  return { compose: s.compose, ...(name === "" ? {} : { name }), ...(s.category === "" ? {} : { category: s.category }) };
+/** A name or a label as the API takes it: no control character, no space at either end. */
+const plainText = (text: string): string => text.replace(/\p{Cc}+/gu, " ").trim();
+
+/**
+ * The request for the pasted file: a blank name and the «from the file» category are not sent, so the file's own apply.
+ * The administrator's choices about the parameters go along only when there are some.
+ */
+export function composeImportBody(s: {
+  compose: string;
+  name: string;
+  category: string;
+  parameters?: readonly ImportComposeParameter[] | undefined;
+}): { compose: string; name?: string; category?: string; parameters?: ImportComposeParameter[] } {
+  const name = plainText(s.name);
+  return {
+    compose: s.compose,
+    ...(name === "" ? {} : { name }),
+    ...(s.category === "" ? {} : { category: s.category }),
+    ...(s.parameters === undefined || s.parameters.length === 0 ? {} : { parameters: [...s.parameters] }),
+  };
+}
+
+type DraftParameter = AppTemplateValidationDto["parameters"][number];
+/** What the Parameters step edits: the label of a parameter and, for a secret, who fills it in (null: not a secret). */
+export type ComposeParameterRow = { key: string; label: string; filledBy: ComposeImportFilledBy | null };
+
+/** One row per parameter of the draft, as the draft has it now. */
+export function composeParameterRows(parameters: readonly DraftParameter[]): ComposeParameterRow[] {
+  return parameters.map((p) => ({
+    key: p.key,
+    label: p.label,
+    filledBy: p.type !== "secret" ? null : appTemplateSecretGenerate(p) === null ? "customer" : "platform",
+  }));
+}
+
+/** The choices of the step as the import takes them: the label for every parameter, who fills in for every secret. */
+export function composeOverrides(rows: readonly ComposeParameterRow[]): ImportComposeParameter[] {
+  return rows.map((row) => ({ key: row.key, label: plainText(row.label), ...(row.filledBy === null ? {} : { filledBy: row.filledBy }) }));
+}
+
+/** The API refuses a blank label, so the step does not send one. */
+export function canApplyCompose(rows: readonly ComposeParameterRow[]): boolean {
+  return rows.length > 0 && rows.every((row) => plainText(row.label) !== "");
+}
+
+/** The labels the importer gave to the parameters of a draft source (the names of the variables of the file), valid or not. */
+export function composeDraftLabels(source: string): string[] {
+  const parsed = parseTemplateYaml(source);
+  if (!parsed.ok || typeof parsed.value !== "object" || parsed.value === null || Array.isArray(parsed.value)) return [];
+  const parameters = parsed.value["x-hp-parameters"];
+  if (!Array.isArray(parameters)) return [];
+  return parameters.flatMap((p) => (typeof p === "object" && p !== null && !Array.isArray(p) && typeof p.label === "string" ? [p.label] : []));
 }
 
 /** Why an import gave no report. The import stores nothing, so an answer that never arrived lost nothing. */
@@ -77,6 +132,72 @@ export function ComposeReport({ report }: { report: readonly ComposeImportNoteDt
 }
 
 /**
+ * The step between the report and the draft: the importer labels a parameter with the name of the variable of the file,
+ * and the customer reads the label. The administrator writes the labels and chooses who fills in each secret; Apply
+ * imports the file again with those choices, so the source stays what the importer wrote and nobody edits YAML.
+ */
+export function ComposeParameters({ parameters, onApply }: { parameters: readonly DraftParameter[]; onApply: (overrides: ImportComposeParameter[]) => void }) {
+  const t = useMessages().admin.appTemplates;
+  const i = t.importer;
+  const [rows, setRows] = useState(composeParameterRows(parameters));
+  const change = (key: string, part: Partial<ComposeParameterRow>) => setRows(rows.map((row) => (row.key === key ? { ...row, ...part } : row)));
+  const filledByText = { platform: i.filledByPlatform, customer: i.filledByCustomer } satisfies Record<ComposeImportFilledBy, string>;
+  return (
+    <section className="space-y-3" aria-labelledby="compose-import-parameters">
+      <h2 id="compose-import-parameters" className="text-lg font-semibold">
+        {i.parameters}
+      </h2>
+      <p className="text-sm text-muted-foreground">{i.parametersHint}</p>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t.editor.paramKey}</TableHead>
+            <TableHead>{t.editor.paramLabel}</TableHead>
+            <TableHead>{i.filledBy}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.key}>
+              <TableCell className="font-mono">{row.key}</TableCell>
+              <TableCell>
+                <Input
+                  value={row.label}
+                  maxLength={APP_TEMPLATE_LIMITS.parameterLabel}
+                  aria-label={format(i.labelOf, { key: row.key })}
+                  onChange={(ev) => change(row.key, { label: ev.target.value })}
+                />
+              </TableCell>
+              <TableCell>
+                {row.filledBy === null ? (
+                  i.notSecret
+                ) : (
+                  <select
+                    value={row.filledBy}
+                    className={SELECT_CLASS}
+                    aria-label={format(i.filledByOf, { key: row.key })}
+                    onChange={(ev) => change(row.key, { filledBy: ev.target.value as ComposeImportFilledBy })}
+                  >
+                    {COMPOSE_IMPORT_FILLED_BY.map((who) => (
+                      <option key={who} value={who}>
+                        {filledByText[who]}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <Button type="button" disabled={!canApplyCompose(rows)} onClick={() => onApply(composeOverrides(rows))}>
+        {i.apply}
+      </Button>
+    </section>
+  );
+}
+
+/**
  * «Importa da Compose»: the administrator pastes a Compose file, the API answers with a draft template and the report of
  * what it changed, and the draft continues in the template editor, which is where it is saved. Nothing is stored before
  * that, here or on the server.
@@ -101,7 +222,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
     setError(null);
   }
 
-  async function run() {
+  async function run(parameters?: readonly ImportComposeParameter[]) {
     setBusy(true);
     setError(null);
     setAnswer(null);
@@ -109,7 +230,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
       const res = await fetch(IMPORT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify(composeImportBody({ compose, name, category })),
+        body: JSON.stringify(composeImportBody({ compose, name, category, parameters })),
       });
       const body = (await res.json().catch(() => null)) as {
         data?: ComposeImportDto;
@@ -122,6 +243,12 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
       setError(m.errors.generic);
     }
     setBusy(false);
+  }
+
+  // The import runs again and replaces the draft, so what was edited in it would be lost.
+  function apply(parameters: ImportComposeParameter[]) {
+    if (edited.current && !window.confirm(t.editor.discard)) return;
+    return run(parameters);
   }
 
   if (answer !== null && answer.source !== null) {
@@ -138,6 +265,9 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
             </h2>
             <ComposeReport report={answer.report} />
           </section>
+        )}
+        {answer.validation !== null && answer.validation.parameters.length > 0 && (
+          <ComposeParameters parameters={answer.validation.parameters} onApply={apply} />
         )}
         <div>
           <Button type="button" variant="outline" onClick={() => { if (!edited.current || window.confirm(t.editor.discard)) setAnswer(null); }}>
@@ -220,7 +350,7 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" disabled={!canImportCompose({ compose, busy })} onClick={run}>
+        <Button type="button" disabled={!canImportCompose({ compose, busy })} onClick={() => run()}>
           {busy ? i.running : i.run}
         </Button>
         <p role="status" className="text-sm text-muted-foreground">
