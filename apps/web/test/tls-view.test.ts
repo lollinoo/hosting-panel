@@ -128,6 +128,28 @@ describe("tlsErrorText", () => {
     }
   });
 
+  it("a reason text keeps the sentence that says what to do next, as the text of its code says it (issue #280)", () => {
+    // These reasons replace the text of the code on the import dialog, the switch and the add, so they carry its second sentence.
+    const whatToDo = (text: string) => text.slice(text.indexOf(". ") + 2);
+    for (const m of [itMsgs, en]) {
+      const pairs: Array<[keyof typeof m.site.domains.tls.reason, string]> = [
+        ["key_mismatch", m.errors.CERTIFICATE_KEY_MISMATCH],
+        ["not_yet_valid", m.errors.CERTIFICATE_NOT_YET_VALID],
+        ["expired", m.errors.CERTIFICATE_EXPIRED],
+        ["not_covered", m.errors.CERTIFICATE_HOSTNAME_MISMATCH],
+        ["manual_overlap", m.site.domains.tls.problem.manual_overlap],
+      ];
+      for (const [reason, codeText] of pairs) {
+        const sentence = whatToDo(codeText);
+        expect(sentence.length, reason).toBeGreaterThan(10);
+        expect(sentence, reason).not.toBe(codeText);
+        const text = m.site.domains.tls.reason[reason];
+        expect(text.endsWith(sentence), reason).toBe(true);
+        expect(text, reason).not.toBe(sentence);
+      }
+    }
+  });
+
   it("a CERTIFICATE_IN_USE with no reason, or a reason with no text of its own, keeps the code's text", () => {
     for (const m of [itMsgs, en]) {
       expect(tlsErrorText(m, "CERTIFICATE_IN_USE", [])).toBe(errorMessage(m, "CERTIFICATE_IN_USE"));
