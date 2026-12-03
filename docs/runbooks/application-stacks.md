@@ -854,7 +854,7 @@ administrator's console has no such action, and nobody writes proxy configuratio
 
 ## 11. Backup and restore of an application
 
-Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K13) wait for the owner's
+Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K14) wait for the owner's
 approval.
 
 1. **Who and where.** A customer owner or a hosting administrator of the organisation, on the application page
@@ -1085,11 +1085,61 @@ approval.
       expires), and the job container of the preparation is `hp_bk_<operationId>_tar` (procedure 9 lists leftovers).
     - **Downgrade.** The migration `0039` adds five empty columns to `app_stack_backups`; an older release ignores
       them and no gate is added: an archive is transient.
-12. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping, no destination
-    per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
-    device files, an S3 destination, two destinations at once, the nightly phase, the download of step 11 (its three
-    steps in `infra/linux/accept-app-stack-backups.mjs` are written and wait for a run). A copy is taken with the application
-    stopped, so a database inside it is saved as its files on disk.
+12. **The destinations of one application** (server administrator, `ADR-0038` K14).
+    - **Choose.** **Amministrazione › Applicazioni**, **Apri**, then the section **Destinazioni dei backup** (between the
+      components and the logs). **Usa le destinazioni predefinite** is what every application does until someone chooses:
+      the usable destinations of the default policy of the sites. **Scegli le destinazioni per questa applicazione**
+      takes one or two of the server's destinations, the first has priority 1; the same one cannot be picked twice. The
+      choice applies to the next backup, by hand or at night; the copies already made stay where they are, and the
+      clean-up and a restore follow the destinations of those copies. The retention days stay those of the default
+      policy. Only the server administrator sees and changes it: the customer's page does not show where the copies go.
+      Each save writes the audit row `app_stack.backup_targets.update` (the destination ids and nothing else); a save
+      that is refused (a destination that does not exist or is archived: 404) writes nothing and keeps the old choice
+      (`PUT /v1/admin/app-stacks/<stackId>/backup-targets`, body `{ "targetIds": null }` or
+      `{ "targetIds": ["bkt_…", "bkt_…"] }`).
+    - **A chosen destination is archived or switched off.** The choice is kept and the page marks that destination
+      («archiviata» or «disattivata») with a warning. When none of the chosen destinations can be used, the application is
+      **not saved anywhere**, and never on the default destinations: a backup by hand is refused (the customer reads that
+      backups are not active yet and to contact the hosting provider), and the nightly run (switch on) does not stop the
+      application, closes the night with the skip `no_destination` and raises the alert `app_backup_failed` with the
+      reason `no_destination` (step 10, **The alert**). It clears when a later night queues the application or
+      skips it for another reason, or when the switch is turned off. The way out is to open the application and choose
+      other destinations, or to switch the chosen ones on again (**Amministrazione › Backup**). A destination an
+      application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps the choice. An application
+      with no choice, while the default policy has no usable destination, waits for one and records nothing; the other
+      applications are saved.
+    - **Read it.**
+      ```bash
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, target_id, priority from app_stack_backup_targets order by stack_id, priority"
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, details from audit_events where action = 'app_stack.backup_targets.update' order by timestamp desc limit 10"
+      ```
+    - **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+      `app-backup-targets` and an application that is not deleted has a destination chosen: an older release does not
+      read the choice and would save that application to the default destinations, the ones the administrator left out,
+      without saying so. The choice counts whatever the destinations are, archived ones included (the application keeps
+      its choice, and an older release would ignore it all the same); the choice left in a deleted application does
+      not count, because nothing reads it. See what blocks, and the nights skipped for `no_destination`:
+      ```bash
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, t.target_id, t.priority from app_stack_backup_targets t join app_stacks s on s.id = t.stack_id where s.deleted_at is null order by s.id, t.priority"
+      ```
+      To go back without forcing, open each application in **Amministrazione › Applicazioni** and press **Usa le
+      destinazioni predefinite**, then run the downgrade again (an application whose last night is `no_destination` may
+      still not be read by the older release, which does not know the reason: wait for a night to pass without the
+      skip). The other way out is `--allow-feature-loss`, which leaves those applications saved to the default
+      destinations; an older release also cannot delete a destination an application chose (the foreign key refuses
+      it). The migration `0040` is additive, so the automatic rollback of a failed update stays ungated.
+    - **The real-Docker check** (procedure 9) ends with a second local destination under the same root (the steps
+      `second-destination-init`, `chosen-second-destination-takes-the-backup` and
+      `cleared-choice-lands-in-the-default-destination`): a backup told to use the second writes only in its own
+      `stacks/<stackId>` folder, and the next one, with no choice, only in the default destination's. Which destination
+      the panel names (the choice itself) is the API's decision and is covered by its tests; an S3 destination cannot
+      run there.
+13. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping,
+    and a destination per application only for the server administrator (step 12, `ADR-0038` K14). Not tried on real
+    Docker: hard links, extended attributes, file capabilities, device files, an S3 destination, two destinations at
+    once, the nightly phase, the download of step 11 (its three steps in `infra/linux/accept-app-stack-backups.mjs` are
+    written and wait for a run). A copy is taken with the application stopped, so a database inside it is saved as its
+    files on disk.
 
 ## 12. Databases and private links
 

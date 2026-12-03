@@ -1,5 +1,7 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Post, Put, Query, Req } from "@nestjs/common";
 import {
+  APP_AUDIT_ACTIONS,
+  APP_AUDIT_TARGET_TYPES,
   APP_STACK_LOG_TAIL_DEFAULT,
   AdminAppStacksQuerySchema,
   AppStackLogsQuerySchema,
@@ -10,6 +12,7 @@ import {
   type AdminAppStackDto,
   type AdminAppStacksDto,
   type AppStackArchiveChunkDto,
+  type AppStackBackupTargetsDto,
   type AppStackComponentLogsDto,
   type AppTerminalSessionDto,
 } from "@hosting-panel/contracts";
@@ -30,9 +33,10 @@ const ArchiveReadQuerySchema = SiteFileReadQuerySchema.omit({ path: true });
 
 /**
  * The server administrator's routes on customers' applications. The list and the page of one application only read;
- * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041) and download one
- * backup as a tar archive (ADR-0038 K13). Nothing here deploys, stops, changes or deletes an application: that stays
- * with its customer, and the download reads the copy in the repository, never the application.
+ * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041), download one
+ * backup as a tar archive (ADR-0038 K13) and choose the destinations its backups go to (ADR-0038 K14). Nothing here
+ * deploys, stops, changes or deletes an application: that stays with its customer, and the download reads the copy in
+ * the repository, never the application.
  */
 @Controller("v1/admin/app-stacks")
 export class AdminAppStacksController {
@@ -82,6 +86,43 @@ export class AdminAppStacksController {
       details: { componentKey, tail },
     });
     return { data: logs };
+  }
+
+  /** The destinations chosen for one application, in priority order; null = the default destinations. Ids only. */
+  @Get(":stackId/backup-targets")
+  public async backupTargets(@Req() req: FastifyRequest, @Param("stackId") stackId: string): Promise<{ data: AppStackBackupTargetsDto }> {
+    await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    return { data: await this.stacks.backupTargets(stackId) };
+  }
+
+  /** Chooses one or two destinations (or null: the default ones); the change and its audit row are one transaction. */
+  @Put(":stackId/backup-targets")
+  @HttpCode(HttpStatus.OK)
+  public async setBackupTargets(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Body() body: unknown,
+  ): Promise<{ data: AppStackBackupTargetsDto }> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    return {
+      data: await this.stacks.setBackupTargets(stackId, body, (tx, organizationId, targetIds) =>
+        this.authz.recordAudit(
+          auth,
+          req,
+          {
+            organizationId,
+            action: APP_AUDIT_ACTIONS.backupTargetsChange,
+            targetType: APP_AUDIT_TARGET_TYPES.stack,
+            targetId: stackId,
+            // Ids only: no name, endpoint, bucket or path of a destination.
+            details: { targetIds },
+          },
+          tx,
+        ),
+      ),
+    };
   }
 
   /** Opens a terminal session in the container of one component, after a fresh six-digit code. */

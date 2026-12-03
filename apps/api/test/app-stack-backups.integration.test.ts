@@ -8,6 +8,7 @@ import {
   MANUAL_BACKUPS_KEPT,
   PLATFORM_OPS_ORG_ID,
   RESERVED_IDEMPOTENCY_KEY_PREFIXES,
+  findForbiddenPublicDtoKeys,
   isTerminalOperationStatus,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
@@ -17,12 +18,15 @@ import {
   appStackBackups,
   appStackComponents,
   appStacks,
+  archiveBackupTarget,
   auditEvents,
   backupPolicies,
   backupTargets,
   eq,
+  getAppStackTargetIds,
   getPolicy,
   hostingAdminScopes,
+  insertS3Target,
   operations,
   operationSteps,
   organizations,
@@ -31,6 +35,7 @@ import {
   resourceQuotas,
   rolePermissions,
   roles,
+  setAppStackTargets,
   setPolicyTargets,
   siteBackups,
   startNightlyRun,
@@ -43,7 +48,7 @@ import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-night
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN } from "../src/tokens.js";
-import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
+import { APP_TEST_ALLOWLIST, APP_TEST_MASTER_KEY, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // ADR-0038 through HTTP, on the backend where backups exist: the three routes, the real worker and the executor
 // simulator. What each step of the worker does is in app-stack-backup-runtime.unit.test.ts.
@@ -178,6 +183,56 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect((await list(withData)).body.data).toEqual({ backups: [], unavailableReason: null, goBackTo: null });
     // Without data the destination does not matter.
     expect((await list(noData)).body.data.unavailableReason).toBe("no_data");
+  });
+
+  it("saves an application to the destinations chosen for it only; an unusable choice gives no backup, never the default; the customer sees no destination", async () => {
+    const remote = (
+      await insertS3Target(db(), APP_TEST_MASTER_KEY, {
+        name: "Remoto-Scelto",
+        endpoint: "https://s3.k13.example",
+        region: "eu-1",
+        bucket: "k13",
+        prefix: "scelta-api",
+        accessKeyId: "key",
+        secretAccessKey: "secret",
+        customerSelectable: false,
+        actorId: null,
+      })
+    ).id;
+    const chosen = await stopped("scelta-per-app");
+    const plain = await stopped("scelta-del-server");
+    await setAppStackTargets(db(), chosen, [remote]);
+    const copiesOf = async (stackId: string, backupId: string) =>
+      (await db().select().from(appStackBackupCopies).where(eq(appStackBackupCopies.backupId, backupId))).map((copy) => [stackId === chosen, copy.priority, copy.targetId]);
+
+    // The copies follow the choice, and the other application goes where the server's default says.
+    const chosenBackup = await saved(chosen);
+    const plainBackup = await saved(plain);
+    expect(await copiesOf(chosen, chosenBackup)).toEqual([[true, 1, remote]]);
+    expect(await copiesOf(plain, plainBackup)).toEqual([[false, 1, LOCAL]]);
+    // Nothing the customer reads names a destination or tells that the administrator chose one.
+    const listed = await list(chosen);
+    expect(AppStackBackupsDtoSchema.parse(listed.body.data).backups[0]!.copies).toEqual([expect.objectContaining({ priority: 1, status: "succeeded" })]);
+    expect(findForbiddenPublicDtoKeys(listed.body.data)).toEqual([]);
+    expect(listed.raw).not.toContain(remote);
+    expect(listed.raw).not.toContain("Remoto-Scelto");
+    expect(listed.raw).not.toContain(LOCAL);
+
+    // The chosen destination is archived: the choice stays, and the application has no destination (the default is not used).
+    await archiveBackupTarget(db(), remote);
+    expect(await getAppStackTargetIds(db(), chosen)).toEqual([remote]);
+    expect((await list(chosen)).body.data.unavailableReason).toBe("no_destination");
+    expect((await list(plain)).body.data.unavailableReason).toBeNull();
+    const before = await h.counts();
+    expectRefusal(await backup(chosen), 400, "VALIDATION_ERROR", { field: "backup", reason: "no_destination" });
+    expect(await h.counts()).toEqual(before);
+    expect((await stackRow(chosen)).status).toBe("stopped");
+
+    // No choice any more: the application goes back to the server's default.
+    await setAppStackTargets(db(), chosen, null);
+    expect((await list(chosen)).body.data.unavailableReason).toBeNull();
+    const again = await saved(chosen);
+    expect(await copiesOf(chosen, again)).toEqual([[true, 1, LOCAL]]);
   });
 
   it("a running application is stopped, saved and started again; the list follows it and names no destination", async () => {

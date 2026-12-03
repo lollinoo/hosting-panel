@@ -50,6 +50,7 @@ import type {
   AdminAppTemplateUsageDto,
   AdminAppStackDto,
   AdminAppStackBackupsDto,
+  AppStackBackupTargetsDto,
   AdminAppStacksDto,
   CustomerAppTemplatesDto,
   CustomerAppTemplateDto,
@@ -402,6 +403,12 @@ export async function fetchServerAdminAppStack(stackId: string): Promise<ServerR
 export async function fetchServerAdminAppStackBackups(stackId: string): Promise<AdminAppStackBackupsDto | null> {
   if (!segments(stackId)) return null;
   return orNull(await serverGet<AdminAppStackBackupsDto>(`v1/admin/app-stacks/${enc(stackId)}/backups`));
+}
+
+/** The destinations chosen for one application (ADR-0038 K14), ids only; `targetIds` null = the default destinations. null = could not be loaded. */
+export async function fetchServerAdminAppStackBackupTargets(stackId: string): Promise<AppStackBackupTargetsDto | null> {
+  if (!segments(stackId)) return null;
+  return orNull(await serverGet<AppStackBackupTargetsDto>(`v1/admin/app-stacks/${enc(stackId)}/backup-targets`));
 }
 
 export async function fetchServerOrgAppTemplates(orgId: string): Promise<ServerResult<CustomerAppTemplatesDto>> {

@@ -103,7 +103,7 @@ function adminTarget(id: string, kind: "s3" | "local", over: Partial<AdminBackup
     s3: kind === "s3" ? { endpoint: "https://s3.example.com", region: "eu-west-1", bucket: "panel-bkp", prefix: "hp", accessKeyId: "AKIA1234", secretAccessKeySet: true } : null,
     local: kind === "local" ? { root: "/var/lib/hosting-panel/local-repos", initializedAt: null } : null,
     lastTest: null,
-    usage: { policies: [], copies: 0 },
+    usage: { policies: [], copies: 0, applications: 0 },
     createdAt: NOW,
     updatedAt: NOW,
     ...over,

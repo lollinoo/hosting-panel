@@ -5877,6 +5877,90 @@ paths:
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/app-stacks/{stackId}/backup-targets:
+    get:
+      tags: [App Stacks]
+      operationId: adminGetAppStackBackupTargets
+      summary: Read the backup destinations chosen for one customer's application (server administrator only)
+      description: >-
+        `targetIds` are the destinations the administrator chose, in priority order (the first is priority 1), exactly
+        as stored: a destination archived or switched off since is still listed, and the application then has no
+        backup until the choice is changed (`ADR-0038` K14). `null` means no choice of its own: the application is saved
+        to the destinations of the default policy, as every application was before. Ids only; the names come from
+        `GET /v1/admin/backup-targets`. The customer's own page does not carry the choice. A deleted application is
+        404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: The choice
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupTargetsDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [App Stacks]
+      operationId: adminSetAppStackBackupTargets
+      summary: Choose the backup destinations of one customer's application (server administrator only; audited as app_stack.backup_targets.update)
+      description: >-
+        One or two distinct destinations, the first one is priority 1, or `null` to go back to the destinations of the
+        default policy. It applies to the next backup, manual or nightly; the backups already made keep the copies they
+        have, and their prune and restore follow those copies. A destination that does not exist or is archived is 404
+        (`Backup destination not found`) and nothing changes; one that is only switched off is accepted, and is not
+        used until it is switched on. A choice made only of destinations that cannot be used (archived, switched off)
+        gives no backup, never a fall back to the default destinations: the nightly run records the night as not
+        saved (`no_destination`) and the health alert `app_backup_failed` says so. The retention days stay those of the
+        default policy. Every change writes one `app_stack.backup_targets.update` audit row (organisation = the
+        customer the application belongs to) with the destination ids and nothing else, in the same transaction.
+        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAppStackBackupTargetsInput"
+      responses:
+        "200":
+          description: The choice after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupTargetsDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, or a destination that does not exist or is archived (`NOT_FOUND`); writes no audit row
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/app-stacks/{stackId}/backups:
     get:
       tags: [App Stacks]
@@ -8347,7 +8431,7 @@ paths:
           description: Destination not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The destination is still referenced or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead
+          description: The destination is still referenced (a policy, a copy, or the choice of an application that is not deleted) or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead, which keeps an application's choice and leaves that application without backups until an administrator chooses again
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/backup-targets/{targetId}/test:
@@ -13158,7 +13242,7 @@ components:
               nullable: true
         usage:
           type: object
-          required: [policies, copies]
+          required: [policies, copies, applications]
           properties:
             policies:
               type: array
@@ -13168,6 +13252,10 @@ components:
             copies:
               type: integer
               minimum: 0
+            applications:
+              type: integer
+              minimum: 0
+              description: Applications that are not deleted and chose this destination (ADR-0038 K14). While it is not 0 the destination cannot be deleted (409 `BACKUP_TARGET_IN_USE`); archiving it keeps the choice and leaves those applications without backups until an administrator chooses again.
         createdAt:
           type: string
           format: date-time
@@ -15292,6 +15380,36 @@ components:
           type: boolean
           description: More than 200 applications exist
 
+    SetAppStackBackupTargetsInput:
+      type: object
+      additionalProperties: false
+      required: [targetIds]
+      properties:
+        targetIds:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          nullable: true
+          description: The destinations of the application, the first one is priority 1; `null` uses the destinations of the default policy
+          items:
+            $ref: "#/components/schemas/BackupTargetId"
+
+    AppStackBackupTargetsDto:
+      type: object
+      additionalProperties: false
+      required: [targetIds]
+      properties:
+        targetIds:
+          type: array
+          maxItems: 2
+          nullable: true
+          description: >-
+            The destinations chosen for the application in priority order, an archived or switched-off one included;
+            `null` when it has no choice of its own. Ids only: no name, path, bucket or key
+          items:
+            $ref: "#/components/schemas/BackupTargetId"
+
     AdminAppStackDto:
       type: object
       required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components]
@@ -16333,7 +16451,7 @@ components:
               description: The run day of the night, in UTC
             reason:
               type: string
-              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed]
+              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed, no_destination]
               description: >-
                 `operation_in_progress`: another operation of the customer's held the application (or its status was
                 one of an operation under way); `degraded`, `failed` and `unknown`: the application was in that
@@ -16341,7 +16459,9 @@ components:
                 destination answered that it has no room, so the application was not stopped; `not_ready`: it is not
                 a running or stopped application (a draft, or one being deleted); `queue_failed`: the backup could
                 not be queued for a reason none of these name, so the night went on to the next application (the
-                server logs the application and the error code; it raises no alert)
+                server logs the application and the error code; it raises no alert); `no_destination`: the server
+                administrator chose destinations for this application and none of them can be used (switched off or
+                archived), so it was not saved, not even to the default destinations, and not stopped
         canChange:
           type: boolean
           description: The caller holds `app.control` on this application
@@ -17666,7 +17786,7 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space|no_destination}`;
             app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
@@ -17857,7 +17977,8 @@ components:
               required: [stackId, stackName, organizationName, at, reason]
               description: >-
                 The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
-                skipped because a backup destination had no room (`no_space`). A failed backup clears only when a later
+                skipped because a backup destination had no room (`no_space`) or because none of the destinations chosen
+                for the application can be used (`no_destination`). A failed backup clears only when a later
                 backup of the application succeeds; a skipped night clears when a later night queues the application or
                 skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
                 the switch was last turned on does not count. An outcome that is not known stays the
@@ -17867,7 +17988,7 @@ components:
                 stackName: { type: string }
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
-                reason: { type: string, enum: [failed, no_space] }
+                reason: { type: string, enum: [failed, no_space, no_destination] }
             - title: app_writable_layer_large
               type: object
               description: >-

@@ -272,7 +272,7 @@ describe("admin backup targets API", () => {
         archivedAt: null,
         local: null,
         lastTest: null,
-        usage: { copies: 0, policies: [] },
+        usage: { copies: 0, policies: [], applications: 0 },
         s3: { endpoint: S3.endpoint, region: S3.region, bucket: S3.bucket, prefix: "panel", accessKeyId: S3.accessKeyId, secretAccessKeySet: true },
       });
       expect(res.raw).not.toContain(CANARY);

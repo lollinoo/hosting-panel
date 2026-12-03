@@ -1572,6 +1572,7 @@ export const it = {
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",
         no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
+        no_destination: "la notte del {date} l'applicazione non è stata salvata perché nessuna delle destinazioni di backup scelte per lei si può usare (spenta o archiviata), e non è stata fermata. Scegli altre destinazioni nella sua pagina, o riaccendi quelle scelte.",
       },
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
@@ -2477,6 +2478,8 @@ export const it = {
         kind: { s3: "S3", local: "Locale" },
         legacy: "Impostazioni storiche",
         copiesCount: "{count} backup",
+        applicationsCount: "Scelta da {count} applicazioni",
+        applicationsCountOne: "Scelta da {count} applicazione",
         state: {
           enabled: "Attiva",
           disabled: "Disattivata",
@@ -2512,7 +2515,7 @@ export const it = {
           notAllowed: "Non si può eliminare: contiene backup oppure sono le impostazioni storiche. Archiviala.",
         },
         inUse:
-          "Questa destinazione è ancora usata da una regola o contiene backup, quindi non si può eliminare. Archiviala: i suoi backup restano ripristinabili.",
+          "Questa destinazione è ancora usata da una regola, contiene backup o è stata scelta per un'applicazione, quindi non si può eliminare. Archiviarla lascia ripristinabili i suoi backup, ma un'applicazione che l'ha scelta resta senza backup finché un amministratore non sceglie di nuovo.",
         capacity: "Spazio libero {free} su {total}",
         capacityUnknown: "Spazio non ancora misurato: usa «Prova» per leggerlo.",
         lowSpace:
@@ -2864,6 +2867,27 @@ export const it = {
         onlyOne: "Per l'applicazione si conserva un solo archivio: prepararne un altro elimina questo.",
       },
       olderSettings: "Questa applicazione funziona ancora con le impostazioni dei container di un rilascio precedente del pannello. Vengono sostituite alla sua prossima installazione, al prossimo aggiornamento o al ritorno a una versione precedente.",
+      destinations: {
+        title: "Destinazioni dei backup",
+        hint: "Dove vengono salvati i backup di questa applicazione, quelli notturni e quelli fatti a mano. Le altre applicazioni non cambiano.",
+        loadFailed: "Non riusciamo a caricare le destinazioni di questa applicazione. Ricarica la pagina.",
+        useDefault: "Usa le destinazioni predefinite",
+        useChosen: "Scegli le destinazioni per questa applicazione",
+        first: "Prima destinazione",
+        second: "Seconda destinazione (facoltativa)",
+        choose: "Scegli una destinazione",
+        none: "Nessuna",
+        chosenHint: "Scegli una destinazione, oppure due per conservare ogni backup in due posti.",
+        optionArchived: "{name} ({kind}, archiviata)",
+        optionDisabled: "{name} ({kind}, disattivata)",
+        unusableAll:
+          "Tutte le destinazioni scelte per questa applicazione sono archiviate o disattivate, quindi non ne viene fatto il backup finché non ne scegli altre. L'esecuzione notturna registra il fallimento e genera un avviso.",
+        unusableSome: "Una destinazione scelta è archiviata o disattivata: i backup vanno solo all'altra.",
+        required: "Scegli una destinazione.",
+        distinct: "Scegli due destinazioni diverse.",
+        saved: "Destinazioni salvate.",
+        retention: "Per quanto tempo si conservano i backup non cambia qui: è sempre quello delle regole predefinite.",
+      },
       terminal: {
         title: "Terminale: {component} di {name}, cliente {customer}",
         back: "Torna a {name}",
@@ -3325,7 +3349,7 @@ x-hp-ingress:
     CERTIFICATE_SNI_MISMATCH: "I visitatori non riceverebbero il certificato atteso per questo nome di dominio, quindi non è stato cambiato nulla. Controlla i certificati degli altri domini e, se non è chiaro, chiedi al tuo amministratore.",
     CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
-    BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
+    BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup, contiene ancora dei backup o è stata scelta per un'applicazione, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino. Un'applicazione che l'ha scelta resta senza backup finché un amministratore non sceglie di nuovo.",
     // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
     ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
     // La sessione non c'è più: riprovare dà la stessa risposta (#311).
@@ -3622,6 +3646,7 @@ x-hp-ingress:
           no_space: "il server non aveva abbastanza spazio libero (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
           not_ready: "l'applicazione era in creazione o in eliminazione",
           queue_failed: "non è stato possibile mettere in coda il backup: contatta il tuo fornitore di hosting",
+          no_destination: "nessuna destinazione di backup era disponibile (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
         },
       },
       status: { running: "In corso", succeeded: "Completato", partial: "Parziale", failed: "Non riuscito" },

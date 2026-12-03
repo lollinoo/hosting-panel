@@ -214,9 +214,9 @@ export async function enqueueAppStackBackupTransactional(
       source = row;
     }
 
-    const targets = await resolveAppStackBackupTargets(tx);
+    const targets = await resolveAppStackBackupTargets(tx, stack.id);
     if (targets.length === 0) {
-      throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination is configured on this server.");
+      throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination can be used for this application.");
     }
 
     // A backup, by hand or a safety one, copies incomplete data while a restore that failed has left them so: writing

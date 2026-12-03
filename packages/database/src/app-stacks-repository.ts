@@ -33,6 +33,7 @@ import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-tem
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { ACTIVE_OPERATION_LOCK_STATUSES, enqueueOperationTransactional } from "./operations-repository.js";
 import {
+  appStackBackupTargets,
   appStackComponents,
   appStackDeployments,
   appStackDomains,
@@ -847,6 +848,9 @@ export async function updateAppStackDeploymentTransactional(
       })
       .where(eq(appStackVolumes.stackId, stack.id));
     await db.delete(appStackComponents).where(eq(appStackComponents.stackId, stack.id));
+    // The backup destinations an administrator chose for it (ADR-0038 K14) go in this transaction: the row stays (deleted_at),
+    // so the cascade of the foreign key never fires, and the choice would keep the destination from ever being deleted.
+    await db.delete(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stack.id));
   }
   // Issue #112: routes published from the addresses of their fingerprint (those being removed are never among them),
   // or no route file at all, hold no name being removed any more.

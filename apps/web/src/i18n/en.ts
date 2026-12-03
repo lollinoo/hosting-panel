@@ -1547,6 +1547,7 @@ export const en: Messages = {
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",
         no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
+        no_destination: "on the night of {date} the application was not saved because none of the backup destinations chosen for it can be used (switched off or archived), and it was not stopped. Choose other destinations on its page, or switch the chosen ones on.",
       },
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
@@ -2452,6 +2453,8 @@ export const en: Messages = {
         kind: { s3: "S3", local: "Local" },
         legacy: "Original settings",
         copiesCount: "{count} backups",
+        applicationsCount: "Chosen by {count} applications",
+        applicationsCountOne: "Chosen by {count} application",
         state: {
           enabled: "Enabled",
           disabled: "Disabled",
@@ -2487,7 +2490,7 @@ export const en: Messages = {
           notAllowed: "It can't be deleted: it holds backups or it is the original settings. Archive it instead.",
         },
         inUse:
-          "This destination is still used by a policy or holds backups, so it can't be deleted. Archive it: its backups stay restorable.",
+          "This destination is still used by a policy, holds backups or was chosen for an application, so it can't be deleted. Archiving it keeps its backups restorable, but an application that chose it has no backups until an administrator chooses again.",
         capacity: "{free} free of {total}",
         capacityUnknown: "Space not measured yet: use “Test” to read it.",
         lowSpace:
@@ -2837,6 +2840,27 @@ export const en: Messages = {
         onlyOne: "Only one archive is kept for the application: preparing another one removes this one.",
       },
       olderSettings: "This application still runs with container settings from an earlier release of the panel. They are replaced by its next install, upgrade or return to a previous version.",
+      destinations: {
+        title: "Backup destinations",
+        hint: "Where the backups of this application are saved, the nightly ones and the ones made by hand. Other applications are not affected.",
+        loadFailed: "The destinations of this application can't be loaded. Reload the page.",
+        useDefault: "Use the default destinations",
+        useChosen: "Choose destinations for this application",
+        first: "First destination",
+        second: "Second destination (optional)",
+        choose: "Choose a destination",
+        none: "None",
+        chosenHint: "Choose one destination, or two to keep each backup in two places.",
+        optionArchived: "{name} ({kind}, archived)",
+        optionDisabled: "{name} ({kind}, switched off)",
+        unusableAll:
+          "Every destination chosen for this application is archived or switched off, so it is not backed up until you choose others. The nightly run records the failure and raises an alert.",
+        unusableSome: "A chosen destination is archived or switched off: backups go only to the other one.",
+        required: "Choose a destination.",
+        distinct: "Choose two different destinations.",
+        saved: "Destinations saved.",
+        retention: "How long backups are kept does not change here: it is always the retention of the default policy.",
+      },
       terminal: {
         title: "Terminal: {component} of {name}, customer {customer}",
         back: "Back to {name}",
@@ -3297,7 +3321,7 @@ x-hp-ingress:
     CERTIFICATE_SNI_MISMATCH: "Visitors would not get the expected certificate for this domain name, so nothing was changed. Check the certificates of the other domains and ask your administrator if it is unclear.",
     CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
-    BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
+    BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy, still holds backups or was chosen for an application, so it cannot be deleted. Archive it instead, so any backups stay available to restore. An application that chose it has no backups until an administrator chooses again.",
     // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
     ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
     // The session is gone: trying again gets the same answer (#311).
@@ -3595,6 +3619,7 @@ x-hp-ingress:
           no_space: "the server did not have enough free space (the application was not stopped): contact your hosting provider",
           not_ready: "the application was being created or deleted",
           queue_failed: "the backup could not be queued: contact your hosting provider",
+          no_destination: "no backup destination was available (the application was not stopped): contact your hosting provider",
         },
       },
       status: { running: "In progress", succeeded: "Completed", partial: "Partial", failed: "Failed" },

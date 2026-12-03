@@ -293,13 +293,40 @@ describe("update.sh downgrade gate (features in use)", () => {
     expect(readFileSync(f.log, "utf8")).toBe("");
   });
 
+  it("refuses a downgrade while an application has backup destinations of its own (exit 8), and says how to lift it (ADR-0038 K14)", () => {
+    const known = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule";
+    const f = gated("echo app-backup-targets", `${known} app-backup-targets`);
+    // the target knows everything but the choice of the destinations of one application
+    const r = update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade"], f.env);
+    expect(r.code, r.err).toBe(8);
+    expect(r.err).toMatch(/0\.1\.0 does not know app-backup-targets, which this panel uses/);
+    for (const t of [
+      "set the backup destinations of every application back to the default ones",
+      "would save each of those applications to the default destinations",
+      "--allow-feature-loss",
+    ]) {
+      expect(r.err).toContain(t);
+    }
+    // ("backup-targets" is left out: it is the end of the name of this feature)
+    for (const t of ["manual-tls", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule"]) {
+      expect(r.err).not.toContain(t);
+    }
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+    // Forced: the older release is installed, and the choice stays unreachable.
+    const forced = gated("echo app-backup-targets", `${known} app-backup-targets`);
+    const done = update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade", "--allow-feature-loss"], forced.env);
+    expect(done.code, done.err).toBe(0);
+    expect(done.err).toContain("app-backup-targets stays unreachable");
+  });
+
   it("refuses a downgrade while an application template declares tasks (exit 8), unless forced (ADR-0042)", () => {
-    const features = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule";
+    const features = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets";
     const f = gated("echo app-tasks", features);
     const r = update(["--archive", old(), "--allow-downgrade"], f.env);
     expect(r.code, r.err).toBe(8);
     for (const t of ["app-tasks", "--allow-feature-loss", "declares tasks"]) expect(r.err).toContain(t);
-    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-backup-schedule"]) {
+    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-backup-schedule", "app-backup-targets"]) {
       expect(r.err).not.toContain(t);
     }
     expect(cur(f.root)).toBe("releases/0.2.0");
