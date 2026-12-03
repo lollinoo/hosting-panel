@@ -35,6 +35,9 @@ what the code does.
   - **written as a limit:** not changed; a document says what a person cannot rely on and what to
     do instead.
   - **open:** not changed. Only medium and low findings are open, each with its reason.
+  - **no longer applies:** read again against the code, the finding does not hold: the code or a
+    test already did what it asks when the audit was written, or a later change removed what it
+    was about. The row names what holds instead.
 - **A file that was never committed.** Earlier texts of this report, of ADRs 0021, 0025, 0031, 0032
   and 0035, of the acceptance reports HCP-SPEC-004 and HCP-SPEC-005, of the runbook on TLS and backup
   targets and of a few code comments pointed to a file `BLOCKED.md` for what waits for the owner.
@@ -43,12 +46,12 @@ what the code does.
 
 ### Counts
 
-| Weight | Found | Repaired | Written as a limit | Open |
-|---|---|---|---|---|
-| critical | 2 | 2 | 0 | 0 |
-| high | 9 | 9 | 0 | 0 |
-| medium | 24 | 23 | 1 | 0 |
-| low | 82 | 23 | 5 | 54 |
+| Weight | Found | Repaired | Written as a limit | Open | No longer applies |
+|---|---|---|---|---|---|
+| critical | 2 | 2 | 0 | 0 | 0 |
+| high | 9 | 9 | 0 | 0 | 0 |
+| medium | 24 | 23 | 1 | 0 | 0 |
+| low | 82 | 22 | 5 | 54 | 1 |
 
 How the rows are counted:
 
@@ -253,13 +256,13 @@ L60, L62, L67, L68, L73, L74, L81 and L82): only L7, L16, L47 and L52 needed new
 | L77 | `docker-engine-adapter.ts` (about line 1826) | A recreated `hp_mariadb` is joined to `hp_pma_net` again only at the next sign-on. | `aud-data` | **open.** A recreated `hp_mariadb` rejoins only the `site_internal` networks, not `hp_pma_net`; `ensurePhpMyAdmin` joins it again at the next sign-on, so a user never sees it. |
 | L78 | `ipc-schemas.ts` | An executor older than the API is not detected; no version check. | `aud-data` | **open.** The health answers of the executor and the host agent carry a `version` string that the API only records, and no IPC message carries a protocol version; the API and the executor ship in one release. |
 | L79 | the terminal | Its opening lock was never tested on a real PostgreSQL. | `aud-console` | **open.** `admin-terminal.service.ts` reads the site lock outside any transaction; the API tests run on PGlite, and the two terminal acceptance scripts use no PostgreSQL. |
-| L80 | `bootstrap-dedicated.sh` (about line 144) | No test asserts the dry-run line of the refreshed rules file. | `aud-host` | **repaired** before the audit was written: `apps/host-agent/test/host-job-units.test.ts`, "the bootstrap dry run names the eight files, the directory, the boot copy and the enable line", expects `/etc/nftables.d/hosting-panel.nft` in the dry-run output (commit `09b4de87`, 2026-11-17). It checks the path, not the words "only if it exists". |
+| L80 | `bootstrap-dedicated.sh` (about line 144) | No test asserts the dry-run line of the refreshed rules file. | `aud-host` | **no longer applies**: a test already asserted it before the audit was written, so nothing was changed. `apps/host-agent/test/host-job-units.test.ts`, "the bootstrap dry run names the eight files, the directory, the boot copy and the enable line", expects `/etc/nftables.d/hosting-panel.nft` in the dry-run output (commit `09b4de87`, 2026-11-17). It checks the path, not the words "only if it exists". |
 | L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** `3000` appears in `infra/linux/install.test.ts` and nowhere in `update.test.ts`. |
 | L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** Both files skip those cases without cgroup v2 or Docker (`skipIf(!hasHost)`); a CI runner has both, so they run there. |
 
-Low rows: 82. Repaired 23 (in the code with a test: L1, L5, L6, L7, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51,
-L75, L80; in the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 5 (L9, L36, L44, L53, L71). Open: 54
-(L2 to L53 less the twenty-four others above, and L54 to L82 less L71, L75 and L80). No row is "no longer applies".
+Low rows: 82. Repaired 22 (in the code with a test: L1, L5, L6, L7, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51,
+L75; in the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 5 (L9, L36, L44, L53, L71). Open: 54
+(L2 to L53 less the twenty-four others above, and L54 to L82 less L71, L75 and L80). No longer applies: 1 (L80).
 
 ## Findings the lead judged not a defect
 
