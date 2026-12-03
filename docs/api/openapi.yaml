@@ -59,6 +59,8 @@ tags:
     description: Server administrator catalogue of application templates (ADR-0035)
   - name: App Stacks
     description: Application stacks a customer installs from the published application templates, and the catalogue they choose from (ADR-0035)
+  - name: Admin Registry Logins
+    description: The logins the server uses to download application images from a registry that asks for one, one per registry host (ADR-0036, server administrator only)
   - name: TLS Certificates
     description: Imported (PEM) certificates, their versions and which domains serve them; the administrator's inventory and alerts
   - name: Admin Backups
@@ -5526,7 +5528,9 @@ paths:
         with one, both are `null`. The administrator reviews the draft and saves it with
         `POST /v1/admin/app-templates`, which validates again. Every image is pinned by digest: for an image the file
         names by tag, the server asks its registry for the digest (a read-only lookup, up to 8 images, which can
-        take some tens of seconds); an image the registry does not know is refused in the report by name. Passwords and
+        take some tens of seconds), with the registry login of the image's host when the administrator has saved one
+        (`/v1/admin/registry-logins`); an image the registry does not know, or does not give to that login, is refused
+        in the report by name. Passwords and
         keys written in the file become secrets the platform generates at installation, and are never returned.
         `parameters` lets the administrator label them and hand a secret to the customer. Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
         the capability flag `applicationTemplatesAvailable` is false, or when the file names an image without a digest
@@ -5801,6 +5805,196 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/registry-logins:
+    get:
+      tags: [Admin Registry Logins]
+      operationId: adminListRegistryLogins
+      summary: List the registry logins (server administrator only; the token is never returned)
+      description: >-
+        One login per registry host. A row has the host, the username, `tokenSet` (always `true`: the token is
+        write-only and no route answers it) and `publishedTemplateVersions`, the number of published template versions
+        (the default version of an enabled, not archived template) that have an image on that host.
+      responses:
+        "200":
+          description: The logins, by host
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogins"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Admin Registry Logins]
+      operationId: adminCreateRegistryLogin
+      summary: Add the login for one registry host (server administrator only)
+      description: >-
+        The server presents this login when it downloads, or looks up the digest of, an image whose name starts with
+        the host (an image with no registry part is on `docker.io`). A template, a plan, a revision or a customer never
+        names a login: the host of the image name alone picks it. The token is stored encrypted with the secrets key and
+        is never returned, logged or audited; the audit row (`admin.registry_login.create`) holds the id and the host.
+        A host that is not a public registry name (an IP address, a name on a private network, this server) is refused.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRegistryLoginInput"
+      responses:
+        "201":
+          description: The new login, without its token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogin"
+        "400":
+          description: >-
+            Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; `details[0].field` is `host`, `username` or
+            `token`; the refusal never repeats a value it was given)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: The installation already has a login for this host (`ALREADY_EXISTS`, `details[0].field` is `host`); replace it instead
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/registry-logins/{loginId}:
+    put:
+      tags: [Admin Registry Logins]
+      operationId: adminReplaceRegistryLogin
+      summary: Replace the username and the token of a login (server administrator only; its host never changes)
+      description: >-
+        The old token is discarded. The token is write-only: to change the host, remove the login and add another.
+        The audit row (`admin.registry_login.update`) holds the id and the host.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceRegistryLoginInput"
+      responses:
+        "200":
+          description: The login, without its token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogin"
+        "400":
+          description: Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; the refusal never repeats a value it was given)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Admin Registry Logins]
+      operationId: adminRemoveRegistryLogin
+      summary: Remove a login (server administrator only), even when published templates still name its host
+      description: >-
+        Published templates keep working as written; their next installs and updates from this host go without a login
+        and fail with the closed pull error (`STACK_IMAGE_PULL_FAILED`) if the registry asks for one. The answer carries
+        `publishedTemplateVersions` so the page can say how many versions that is. The audit row
+        (`admin.registry_login.remove`) holds the id and the host.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      responses:
+        "200":
+          description: The login that went and the number of published template versions that still name its host
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLoginRemoved"
+        "400":
+          description: Missing Idempotency-Key (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/registry-logins/{loginId}/test:
+    post:
+      tags: [Admin Registry Logins]
+      operationId: adminTestRegistryLogin
+      summary: Look up the digest of one image of the login's host, with the login (server administrator only; nothing is downloaded)
+      description: >-
+        The administrator names one image. It must pass the same rules as a template image (a public registry name, a
+        tag or no tag, no digest) and its host must be the login's. The server asks the registry for the image's digest
+        with the login, as it does before a deploy. A registry that refuses the login and a registry that does not know
+        the image look alike, and both answer 200 with `ok: false`. The audit row (`admin.registry_login.test`) holds
+        the id, the host and the outcome; no token is read back or returned.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestRegistryLoginInput"
+      responses:
+        "200":
+          description: Whether the registry gave a digest for the image with this login
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLoginTestResult"
+        "400":
+          description: >-
+            Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; for the image, `details[0].field` is `image`
+            and `details[0].reason` is `invalid`, `registry_not_public` or `host_mismatch`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The executor could not look up the image right now (`DOCKER_ENGINE_UNAVAILABLE`, retryable,
+            "The server could not look up the image right now. Try again in a few minutes.")
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks:
@@ -10853,6 +11047,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/BackupTargetId"
+    RegistryLoginIdParam:
+      in: path
+      name: loginId
+      required: true
+      schema:
+        $ref: "#/components/schemas/RegistryLoginId"
     BackupPolicyScopeParam:
       in: path
       name: scope
@@ -14909,6 +15109,126 @@ components:
           type: string
           minLength: 1
           description: The `HCP-STACK/v1` or `HCP-STACK/v2` document, at most 65536 UTF-8 bytes
+
+    RegistryLoginId:
+      type: string
+      pattern: "^rlg_[a-f0-9]{32}$"
+      description: Identifier of a registry login
+
+    RegistryLogin:
+      type: object
+      additionalProperties: false
+      required: [id, host, username, tokenSet, publishedTemplateVersions, updatedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/RegistryLoginId"
+        host:
+          type: string
+          description: The registry host an image name starts with, lowercase and with its port if it has one (`docker.io` for Docker Hub)
+        username:
+          type: string
+          minLength: 1
+        tokenSet:
+          type: boolean
+          enum: [true]
+          description: Always `true`. The token is write-only and is never returned, here or anywhere else.
+        publishedTemplateVersions:
+          type: integer
+          minimum: 0
+          description: >-
+            Published template versions (the default version of an enabled, not archived template) with an image on
+            this host
+        updatedAt:
+          type: string
+          format: date-time
+
+    RegistryLogins:
+      type: object
+      additionalProperties: false
+      required: [logins]
+      properties:
+        logins:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegistryLogin"
+
+    CreateRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [host, username, token]
+      properties:
+        host:
+          type: string
+          description: >-
+            The registry host an image name starts with, for example `ghcr.io` or `registry.example.com:5000`; `docker.io`
+            for Docker Hub. Trimmed and lowercased. No scheme, no path, no IP address and no name on a private network.
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Trimmed; no control character
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The token or password. Trimmed; no control character. Stored encrypted, never returned, logged or audited.
+
+    ReplaceRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [username, token]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Trimmed; no control character
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The new token or password. Trimmed; no control character. Stored encrypted, never returned, logged or audited.
+
+    TestRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: An image name of the login's host, with its tag if it needs one and without a digest, for example `ghcr.io/acme/app:1.4`
+
+    RegistryLoginTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, digest]
+      properties:
+        ok:
+          type: boolean
+          description: Whether the registry gave a digest for the image with this login
+        digest:
+          type: string
+          nullable: true
+          pattern: "^sha256:[a-f0-9]{64}$"
+          description: The image's digest when `ok` is `true`, otherwise `null`
+
+    RegistryLoginRemoved:
+      type: object
+      additionalProperties: false
+      required: [id, host, publishedTemplateVersions]
+      properties:
+        id:
+          $ref: "#/components/schemas/RegistryLoginId"
+        host:
+          type: string
+        publishedTemplateVersions:
+          type: integer
+          minimum: 0
+          description: Published template versions that still have an image on this host, which now go without a login
 
     ImportComposeInput:
       type: object

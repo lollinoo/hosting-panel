@@ -6,6 +6,7 @@ Operator procedures for application stacks (`ADR-0035`). Design record:
 `docs/architecture/adr/0037-application-routing-options.md`) are procedure 10. Backup and restore of an application
 (`ADR-0038`): `docs/architecture/adr/0038-application-backups.md`. Databases and the private links between a database
 and an application (`ADR-0039`, `docs/architecture/adr/0039-application-databases.md`) are in procedure 12.
+Images from a registry that asks for a login (`ADR-0036` §8.12) are procedure 21.
 
 `<stackId>` is the id in the address of the application page (`/apps/<stackId>`, it starts with `stk_`);
 `<componentKey>` and `<volumeKey>` are the names the template gives a component and a volume. The database commands
@@ -1542,3 +1543,106 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 21. Administrator: images from a registry that asks for a login
+
+An image of a private repository (on `ghcr.io`, on a company registry, or a private repository of Docker Hub) is
+downloaded only with a login. **Amministrazione › Accessi ai registri** keeps one login per registry host (`ADR-0036`
+§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`). A template, a plan, a
+revision or a customer never names a login: the server picks the one whose host starts the image name, and sends it
+only on the two calls that need it, the download of the image and the lookup of its digest (the Compose import and the
+test below). The token is stored encrypted with the secrets key and is never shown again, not even to an administrator;
+it is in no answer, no log, no audit row and no environment of an application.
+
+1. **Which host a login is for.** The host is the part of the image name before the first `/`, when it looks like a
+   registry (it has a dot or a port, or it is `localhost`): `ghcr.io/acme/app:1.4` is on `ghcr.io`,
+   `registry.example.com:5000/app@sha256:...` on `registry.example.com:5000`. A name with no registry part, as `nginx` or
+   `acme/app`, is on `docker.io`, and so is `index.docker.io/...`: type `docker.io` for Docker Hub (the page refuses `index.docker.io`). Write the host
+   in lowercase, with no `https://`, no path and no capital letter. The host must be a public registry name, as for every
+   image of a template: an IP address, `localhost`, a name on a private network and this server are refused.
+2. **Add a login.** In **Accessi ai registri** fill **Registro**, **Nome utente** and **Token o password**, then press
+   **Aggiungi accesso**. Use a token that can only read (pull) the repositories the templates need: a personal access
+   token with `read:packages` on `ghcr.io`, a read-only access token on Docker Hub. A second login for a host that already
+   has one is refused («Esiste già un accesso per questo registro»): replace it instead.
+3. **Test it.** **Prova** on the row asks for one image of that host, with its tag and without a digest
+   (`ghcr.io/acme/app:1.4`). The server asks the registry for that image's digest with the login, as the Compose import
+   does, and downloads nothing. The page shows the digest, which you can compare with the one the registry shows. A
+   registry that refuses the login and a registry that does not know the image look alike on purpose («Il registro non ha
+   accettato questo accesso, oppure non conosce l'immagine»): check the user name, the token (its scopes and its expiry) and
+   the image name. An image of another host is refused by the page before anything is sent.
+4. **Use it.** Write the template with the image pinned by digest as for any image (`ADR-0036`), or import the Compose
+   file: the lookup of a tag uses the login of the image's host, and an image the registry does not give to that login is
+   refused in the report, by name. Nothing else changes for the customer: **Installa**, **Avvia**, **Riavvia** and
+   **Reinstalla** download the image with the login when it is not on the server yet. An image already on the server is
+   not downloaded again, so replacing or removing a login changes nothing for it.
+5. **Replace the token.** **Sostituisci** asks for the user name and the new token; the host does not change (to change
+   it, remove the login and add another). Use it when a token expires or is revoked. The old token is discarded. The
+   audit row is `admin.registry_login.update`, with the id and the host.
+6. **Remove a login.** **Rimuovi** is allowed even when published templates still have an image on that host, and asks to
+   confirm with the number of published template versions that do (the default version of each enabled, not archived
+   template). Nothing changes in silence: the templates stay as they are, running applications keep running, and the next
+   install, update or reinstall of those versions fails at the download with the closed pull error, which an operation shows
+   as `STACK_IMAGE_PULL_FAILED` (`DOCKER_ENGINE_UNAVAILABLE` to the API client) with the same fixed text as for any failed
+   download: the customer is not told that a login existed. Add the login again (or disable the templates) to restore it.
+7. **The audit.** `admin.registry_login.create`, `.update`, `.remove` and `.test` name the id of the login and its host
+   (the test also says whether it worked), never the user name or the token. The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select registry_host, username, created_at, updated_at from registry_logins order by registry_host"
+   ```
+   The token is in no column you can read: the `token_*_base64` columns are ciphertext bound to the row.
+8. **When a download fails with a login saved.** Read the history line of the operation and the
+   executor's journal (`sudo journalctl -u hp-docker-executor`, which never holds a token or a registry's answer). Then,
+   in this order: test the login with the very image (step 3); check that the host of the login is the host of the image in
+   the template (the executor refuses a login whose host differs from the image's before it calls Docker, with the same
+   closed error); replace the token (step 5). A second account of the same registry cannot be added: there is one login per
+   host, so the token must be able to read every private repository the templates use on that host.
+
+### 21a. Verify the login on a real server (not yet done)
+
+Nothing in the repository pulls from a real private registry: the acceptance scripts download no image, a private
+registry needs a token only its owner can give, and the local test registry is refused by the rule that a registry must
+be a public name. The tests cover the contracts, the database, the executor (a fake Docker Engine that records the
+headers and the paths of the two calls), the API and the page. **What nobody has verified is that Docker Engine 29 accepts
+`X-Registry-Auth` with a real registry's token on `/images/create` and on `/distribution/<image>/json`, and how the Docker
+Hub limits count a pull with an account.** The owner runs the steps below once, on a test server, with a private image he or
+she owns and a read-only token, and writes the result in `docs/security/hcp-spec-005-acceptance-report.md` and in the
+«Non provato» line of `ADR-0036` §8.12.
+
+1. **Prepare.** A private repository with one small image (a tag and its digest, which you read in the registry's page), a
+   read-only token for it, and a test server with the panel. Read the token without writing it in the history or the process
+   list: `read -rs TOKEN` (the commands below never put it on a command line). Do not run `docker login` on the server: the
+   point is that the panel needs no stored credentials.
+2. **Before the login.** In **Modelli**, create a draft with one component that has the private image pinned by digest, and
+   publish it; install it for a test customer. Expect the installation to fail at the download with `STACK_IMAGE_PULL_FAILED`
+   (the registry says «unauthorized» or «denied», but its answer is never shown: the panel shows the fixed text). If the image is public, or
+   already on the server, the step proves nothing: remove it first on this test server only
+   (`docker image rm <repository>@sha256:<digest>`; the only place this runbook asks for it, and never for an image an
+   application of the server uses).
+3. **The test.** Add the login in **Accessi ai registri** and press **Prova** with the image and its tag. Expect «L'accesso
+   funziona» and the digest you read in the registry. Then press **Prova** with the right image and a wrong token
+   (**Sostituisci** first, then back) and expect «Il registro non ha accettato questo accesso»; expect the page to refuse an
+   image of another host before sending it.
+4. **The download.** Press **Reinstalla** (or install again) for the test customer: the image is downloaded and the
+   stack starts. On the server `sudo docker image ls --digests <repository>` shows the image with the digest of the
+   template. If the Engine refuses the header with a login that the registry accepts on its web page, stop and record the
+   Engine's error (it is in the executor's closed answer only as `STACK_IMAGE_PULL_FAILED`; run the same request by hand
+   with `curl --unix-socket /var/run/docker.sock` and an `X-Registry-Auth` header made on the spot, never from a file in the
+   repository).
+5. **No credential is left.** On the test server, none of these may hold the token. With `TOKEN` set as in step 1:
+   ```bash
+   sudo journalctl -u hp-api -u hp-docker-executor --since "-1 hour" | grep -c -F -f <(printf '%s' "$TOKEN")
+   sudo grep -rIl -F -f <(printf '%s' "$TOKEN") /etc/hosting-panel /var/lib/hosting-panel/ingress 2>/dev/null | head
+   sudo test ! -e /root/.docker/config.json && echo "no docker config written"
+   cd / && sudo -u postgres pg_dump -d hosting_panel | grep -c -F -f <(printf '%s' "$TOKEN")
+   ```
+   Every count is `0`, nothing is listed, and Docker has written no `config.json`. (The Docker Engine does not keep an
+   `X-Registry-Auth` after the request.) Then `unset TOKEN`.
+6. **Remove it.** Press **Rimuovi**: the confirmation says one published template version uses this host. Confirm, remove
+   the image from the test server as in step 2, and press **Reinstalla**: it fails at the download with
+   `STACK_IMAGE_PULL_FAILED`. Add the login again and the download works.
+7. **Docker Hub only.** With a private repository of Docker Hub, or an account only to lift the anonymous limit: add `docker.io`
+   as the host, run step 4 once, and read the account's pull count on Docker Hub (its usage page): the pull
+   must be counted for the account, where an anonymous pull is counted for the server's IP. This is the one thing that
+   cannot be read on the server.
+8. **Write the result.** In the acceptance report and in the «Non provato» line of `ADR-0036` §8.12, with the date, the
+   Engine version (`docker version`) and what was seen at each step. Until then the line stays.
