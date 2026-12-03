@@ -31,6 +31,13 @@ export const APP_STACK_HEALTH_POLL_MS = 5_000;
 export const APP_STACK_OBSERVE_BATCH = 20;
 export const APP_STACK_OBSERVE_PASS_BUDGET_MS = 45_000;
 /**
+ * Observer (issue #47): the size of the writable layer is read for at most this many applications per pass, one after the
+ * other (the Engine computes it by walking the layer, which costs disk reads), and for an application again only after this
+ * long. Measure and alert, never stop: the observer only reads.
+ */
+export const APP_STACK_MEASURE_BATCH = 2;
+export const APP_STACK_MEASURE_EVERY_MS = 15 * 60_000;
+/**
  * How long a request that changes what the observer applies (a link or a web address) waits for the observer's pass before
  * it answers with what is stored. It must stay below the web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can
  * wait behind others and then for the server for much longer, and the pass goes on after the answer.

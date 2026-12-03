@@ -8,6 +8,7 @@ import {
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
+  appStackComponentProfile,
   redactSensitiveString,
   type AppStackStatus,
   type ApprovedStackPlan,
@@ -20,6 +21,7 @@ import {
   appendAuditEvent,
   appStackComponents,
   appStackDomains,
+  appStackRevisions,
   appStacks,
   asc,
   desc,
@@ -31,12 +33,15 @@ import {
   inArray,
   isNotNull,
   isNull,
+  listAppStackComponents,
   listAppStackDomains,
   not,
   operations,
   or,
   recordAppStackComponentHealthTransactional,
+  recordAppStackComponentWritableTransactional,
   sql,
+  touchAppStackComponentWritableObservedTransactional,
   updateAppStackDomainState,
   type AppStackDomainRow,
   type AppStackRow,
@@ -57,6 +62,8 @@ import {
 } from "../tokens.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import {
+  APP_STACK_MEASURE_BATCH,
+  APP_STACK_MEASURE_EVERY_MS,
   APP_STACK_OBSERVE_BATCH,
   APP_STACK_OBSERVE_PASS_BUDGET_MS,
   APP_STACK_ROUTE_REFRESH_BACKOFF_MS,
@@ -77,6 +84,8 @@ const OBSERVED_STATUSES: AppStackStatus[] = ["running", "degraded", "failed", "u
 const noActiveOperation = sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${operations.lockKey} = 'stack:' || ${appStacks.id} AND ${inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])})`;
 /** What makes a stack worth reading; the write checks it again, because the read in between takes seconds. */
 const observable = and(isNull(appStacks.deletedAt), isNotNull(appStacks.appliedRevisionId), inArray(appStacks.status, OBSERVED_STATUSES), noActiveOperation);
+/** An applied plan with a component that runs the `standard` profile: the only one whose writable layer is measured (issue #47). */
+const hasStandardComponent = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackRevisions}, jsonb_array_elements(${appStackRevisions.plan} -> 'components') AS component WHERE ${appStackRevisions.id} = ${appStacks.appliedRevisionId} AND ${appStackRevisions.stackId} = ${appStacks.id} AND component ->> 'profile' = 'standard')`;
 const hasDomainRows = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackDomains} WHERE ${appStackDomains.stackId} = ${appStacks.id})`;
 
 interface StackRef {
@@ -98,9 +107,11 @@ interface ManagedStack extends StackRef {
 type DomainStateSet = Parameters<typeof updateAppStackDomainState>[1]["set"];
 
 /**
- * Every 60 s: component health of idle stacks, the DNS/ACME state of stack addresses, and a system `stack.deploy` that
- * only changes routes when a running stack's routes no longer match the addresses of its healthy targets. It never
- * starts, restarts or recreates a component and never writes app_stacks.status. All entry points share one promise chain.
+ * Every 60 s: component health of idle stacks, the size of the writable layer of the containers that can grow one, the
+ * DNS/ACME state of stack addresses, and a system `stack.deploy` that only changes routes when a running stack's routes no
+ * longer match the addresses of its healthy targets. It never starts, stops, restarts or recreates a component (a layer
+ * that grows large is an alert for the administrators, never a reason to stop it, issue #47) and never writes
+ * app_stacks.status. All entry points share one promise chain.
  */
 @Injectable()
 export class AppStackObserverService {
@@ -203,7 +214,9 @@ export class AppStackObserverService {
   ): Promise<void> {
     if (this.config.runtimeBackend === "disabled") return;
     if (only === null) {
-      await this.#observeHealth(now);
+      const passStart = Date.now();
+      await this.#observeHealth(now, passStart);
+      await this.#measureWritable(now, passStart);
       // Links between a database and an application that are still to attach or to detach (ADR-0039).
       await this.links?.retry();
     }
@@ -275,7 +288,7 @@ export class AppStackObserverService {
    * Oldest observation first, at most APP_STACK_OBSERVE_BATCH applied stacks; a failed read records `unknown` now, so
    * the stack moves to the back of the queue instead of starving the others.
    */
-  async #observeHealth(now: Date): Promise<void> {
+  async #observeHealth(now: Date, passStart: number): Promise<void> {
     const port = this.executor;
     if (!isStackExecutor(port)) return;
     const db = this.dbClient.db;
@@ -286,7 +299,6 @@ export class AppStackObserverService {
       .where(observable)
       .orderBy(sql`${oldest} ASC NULLS FIRST`, asc(appStacks.id))
       .limit(APP_STACK_OBSERVE_BATCH);
-    const passStart = Date.now();
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
@@ -313,6 +325,67 @@ export class AppStackObserverService {
               observed === null
                 ? plan.components.map((c) => ({ componentKey: c.key, health: "unknown" as const }))
                 : appStackHealthRows(plan, observed, "observer"),
+          });
+        });
+      };
+      await work().catch(() => undefined);
+    }
+  }
+
+  /**
+   * The size of the writable layer of the containers of an application that has a `standard` component (issue #47), for
+   * the administrators' alert. After the health pass and inside its budget: at most APP_STACK_MEASURE_BATCH applications
+   * per pass, one after the other, the one measured longest ago first, and one again only after APP_STACK_MEASURE_EVERY_MS.
+   * It reads and stores; it never starts, stops, restarts or recreates anything, whatever the size. A read that failed keeps
+   * the sizes known and only moves the time, so the application goes to the back of the queue.
+   */
+  async #measureWritable(now: Date, passStart: number): Promise<void> {
+    const port = this.executor;
+    if (!isStackExecutor(port)) return;
+    const db = this.dbClient.db;
+    const never = sql`'-infinity'::timestamptz`;
+    const measuredAt = sql`(SELECT min(coalesce(${appStackComponents.writableObservedAt}, ${never})) FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id})`;
+    const dueBefore = new Date(now.getTime() - APP_STACK_MEASURE_EVERY_MS);
+    const candidates: StackRef[] = await db
+      .select({ stackId: appStacks.id, organizationId: appStacks.organizationId, appliedRevisionId: appStacks.appliedRevisionId })
+      .from(appStacks)
+      .where(and(observable, hasStandardComponent, sql`${measuredAt} <= ${dueBefore.toISOString()}::timestamptz`))
+      .orderBy(sql`${measuredAt} ASC`, asc(appStacks.id))
+      .limit(APP_STACK_MEASURE_BATCH);
+    for (const stack of candidates) {
+      if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
+      const work = async () => {
+        const plan = await this.#observedPlan(stack);
+        // As old as the moment the read began: a change that settles during the read is newer than it.
+        const readAt = new Date(now.getTime() + (Date.now() - passStart));
+        // A plan that cannot be read is not asked about: it is tried again after the quarter hour, like a failed read.
+        const answer =
+          plan === null
+            ? null
+            : await port.getAppStackWritableSizes({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null);
+        await db.transaction(async (tx) => {
+          // The same lock and second look as the health write: a stop, a delete or an operation that committed during the
+          // read is seen, and one that comes later waits for this commit.
+          const scope = and(eq(appStacks.id, stack.stackId), eq(appStacks.organizationId, stack.organizationId));
+          const [locked] = await tx.select({ id: appStacks.id }).from(appStacks).where(scope).for("update");
+          if (locked === undefined) return;
+          const [still] = await tx.select({ id: appStacks.id }).from(appStacks).where(and(scope, observable)).limit(1);
+          if (still === undefined) return;
+          const ref = { organizationId: stack.organizationId, stackId: stack.stackId, observedAt: readAt };
+          if (plan === null || answer === null) {
+            const keys = plan === null ? (await listAppStackComponents(tx, ref)).map((c) => c.componentKey) : plan.components.map((c) => c.key);
+            await touchAppStackComponentWritableObservedTransactional(tx, { ...ref, componentKeys: keys });
+            return;
+          }
+          const sizes = new Map(answer.components.map((c) => [c.componentKey, c.writableBytes]));
+          await recordAppStackComponentWritableTransactional(tx, {
+            ...ref,
+            // A strict component's root filesystem is read-only: nothing is kept for it. A standard one the answer does not
+            // name, or names with no size, is unknown now, not a size that still holds.
+            components: plan.components.map((c) => ({
+              componentKey: c.key,
+              writableBytes: appStackComponentProfile(c) === "standard" ? (sizes.get(c.key) ?? null) : null,
+            })),
           });
         });
       };

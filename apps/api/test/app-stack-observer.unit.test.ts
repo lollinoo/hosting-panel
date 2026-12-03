@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
-import type { AppStackStatus, AppStackStatusIpcResult, ApprovedStackPlan, ApprovedStackPlanV1 } from "@hosting-panel/contracts";
+import type {
+  AppStackStatus,
+  AppStackStatusIpcResult,
+  AppStackWritableSizesIpcResult,
+  ApprovedStackPlan,
+  ApprovedStackPlanV1,
+} from "@hosting-panel/contracts";
 import {
   and,
   appStackComponents,
@@ -28,6 +34,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { APP_STACK_LINK_RETRY_BATCH, AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
 import {
+  APP_STACK_MEASURE_BATCH,
+  APP_STACK_MEASURE_EVERY_MS,
   APP_STACK_OBSERVE_BATCH,
   APP_STACK_ROUTE_REFRESH_INTERVAL_MS,
   appStackAddressesHash,
@@ -74,6 +82,11 @@ describe("AppStackObserverService (PGlite)", () => {
   /** The `failuresSince` of every certificate read. */
   let askedSince: string[];
   let triggerAsync: ReturnType<typeof vi.fn>;
+  /** What the Engine answers for the writable layers of a stack, by stack id (issue #47); a stack not here has no container. */
+  let sizes: Map<string, AppStackWritableSizesIpcResult["components"]>;
+  let sizesFail: Set<string>;
+  /** A promise it returns holds the size read until it settles. */
+  let onSizesRead: () => void | Promise<void>;
 
   const observation = (stackId: string): AppStackStatusIpcResult => {
     const base = { probe: "passed", componentHash: null, revisionId: null, startedAt: null, restartCount: 0, oomKilled: false } as const;
@@ -108,6 +121,15 @@ describe("AppStackObserverService (PGlite)", () => {
         const read = () => (failing.has(req.stackId) ? Promise.reject(new Error("engine down")) : Promise.resolve(observation(req.stackId)));
         return held ? held.then(read) : read();
       },
+      getAppStackWritableSizes: (req: { stackId: string }) => {
+        calls.push({ method: "getAppStackWritableSizes", stackId: req.stackId });
+        const held = onSizesRead();
+        const read = () =>
+          sizesFail.has(req.stackId)
+            ? Promise.reject(new Error("engine down"))
+            : Promise.resolve({ components: sizes.get(req.stackId) ?? [] });
+        return held ? held.then(read) : read();
+      },
       isRuntimeAvailable: true,
       // Only an applier given to the test asks it: every link is attached.
       syncAppStackLinks: (req: { stackId: string; consumerStackIds: string[] }) => {
@@ -139,7 +161,9 @@ describe("AppStackObserverService (PGlite)", () => {
     );
 
   const statusReads = () => calls.filter((c) => c.method === "getAppStackStatus").map((c) => c.stackId);
-  const mutatingCalls = () => calls.filter((c) => c.method !== "getAppStackStatus" && c.method !== "getCertificateStatus");
+  const sizeReads = () => calls.filter((c) => c.method === "getAppStackWritableSizes").map((c) => c.stackId);
+  const mutatingCalls = () =>
+    calls.filter((c) => c.method !== "getAppStackStatus" && c.method !== "getAppStackWritableSizes" && c.method !== "getCertificateStatus");
 
   async function seedStack(input: {
     status: AppStackStatus;
@@ -153,6 +177,10 @@ describe("AppStackObserverService (PGlite)", () => {
     only?: string;
     /** A plan stored before the mark of a platform feature was refused (issue #135): the mark is in a value of `app`. */
     mark?: string;
+    /** A version 2 plan whose components of these keys run the `standard` profile and the others the `strict` one (issue #47). */
+    standard?: readonly string[];
+    /** The last measure of the writable layer of every component: its time and, for the keys named, its size. */
+    measured?: { readonly at: Date | null; readonly bytes?: Readonly<Record<string, number | null>> };
   }): Promise<Seeded> {
     counter += 1;
     const id = `stk_obs_${String(counter).padStart(3, "0")}`;
@@ -176,13 +204,21 @@ describe("AppStackObserverService (PGlite)", () => {
                 }
               : {}),
           };
-    const plan: ApprovedStackPlan =
+    const marked: ApprovedStackPlan =
       input.mark === undefined
         ? unmarked
         : {
             ...unmarked,
             components: unmarked.components.map((c) => (c.key === "app" ? { ...c, environment: [...c.environment, { name: "NOTE", value: `hello ${input.mark!}` }] } : c)),
           };
+    const plan: ApprovedStackPlan =
+      input.standard === undefined
+        ? marked
+        : ({
+            ...marked,
+            schemaVersion: 2,
+            components: marked.components.map((c) => ({ ...c, profile: input.standard!.includes(c.key) ? "standard" : "strict", secretEnvironment: [] })),
+          } as ApprovedStackPlan);
     await db()
       .insert(appStacks)
       .values({
@@ -219,7 +255,17 @@ describe("AppStackObserverService (PGlite)", () => {
     for (const componentKey of ["app", "cache"]) {
       await db()
         .insert(appStackComponents)
-        .values({ stackId: id, organizationId: ORG, componentKey, health: "healthy", healthObservedAt: observedAt, appliedRevisionId: applied });
+        .values({
+          stackId: id,
+          organizationId: ORG,
+          componentKey,
+          health: "healthy",
+          healthObservedAt: observedAt,
+          appliedRevisionId: applied,
+          ...(input.measured === undefined
+            ? {}
+            : { writableObservedAt: input.measured.at, writableBytes: input.measured.bytes?.[componentKey] ?? null }),
+        });
     }
     for (const [i, domain] of (input.domains ?? []).entries()) {
       await db()
@@ -263,6 +309,12 @@ describe("AppStackObserverService (PGlite)", () => {
   const health = (stackId: string) =>
     db()
       .select({ componentKey: appStackComponents.componentKey, health: appStackComponents.health, healthObservedAt: appStackComponents.healthObservedAt })
+      .from(appStackComponents)
+      .where(eq(appStackComponents.stackId, stackId))
+      .orderBy(appStackComponents.componentKey);
+  const layers = (stackId: string) =>
+    db()
+      .select({ componentKey: appStackComponents.componentKey, bytes: appStackComponents.writableBytes, at: appStackComponents.writableObservedAt })
       .from(appStackComponents)
       .where(eq(appStackComponents.stackId, stackId))
       .orderBy(appStackComponents.componentKey);
@@ -319,6 +371,9 @@ describe("AppStackObserverService (PGlite)", () => {
     lookups = [];
     askedSince = [];
     triggerAsync = vi.fn();
+    sizes = new Map();
+    sizesFail = new Set();
+    onSizesRead = () => undefined;
   });
 
   afterEach(async () => {
@@ -578,6 +633,179 @@ describe("AppStackObserverService (PGlite)", () => {
       expect((await health(stack.id)).map((c) => c.healthObservedAt)).toEqual([null, null]);
       expect((await domainRow("off.example.com")).dnsStatus).toBe("unchecked");
       expect(await db().select().from(operations)).toEqual([]);
+    });
+  });
+
+  describe("writable layer pass (issue #47)", () => {
+    const GIB = 1024 ** 3;
+    const shown = async (stackId: string) => (await layers(stackId)).map((c) => [c.componentKey, c.bytes]);
+
+    it("measures a stack that has a standard component, stores nothing for a strict one, and keeps the health pass as it was", async () => {
+      const stack = await seedStack({ status: "running", standard: ["app"] });
+      sizes.set(stack.id, [
+        { componentKey: "app", writableBytes: 3 * GIB },
+        // The Engine reports every container; a strict component's root filesystem is read-only, so what it says is not kept.
+        { componentKey: "cache", writableBytes: 7 },
+      ]);
+
+      await observer().reconcileOnce(NOW);
+
+      expect(sizeReads()).toEqual([stack.id]);
+      expect(statusReads()).toEqual([stack.id]);
+      const rows = await layers(stack.id);
+      expect(rows.map((c) => [c.componentKey, c.bytes])).toEqual([["app", 3 * GIB], ["cache", null]]);
+      expect(rows.map((c) => stampedAt(c.at, NOW))).toEqual([true, true]);
+    });
+
+    it("does not read the layers of a stack with no standard component, a version 1 plan included", async () => {
+      const strict = await seedStack({ status: "running", standard: [] });
+      const v1 = await seedStack({ status: "running" });
+      sizes.set(strict.id, [{ componentKey: "app", writableBytes: 9 * GIB }]);
+
+      await observer().reconcileOnce(NOW);
+
+      expect(sizeReads()).toEqual([]);
+      for (const stack of [strict, v1]) expect((await layers(stack.id)).map((c) => [c.bytes, c.at])).toEqual([[null, null], [null, null]]);
+    });
+
+    it("reads only a stack the health pass reads: running, degraded, failed or unknown, with no operation, applied and not deleted", async () => {
+      const read = [
+        await seedStack({ status: "running", standard: ["app"] }),
+        await seedStack({ status: "degraded", standard: ["app"] }),
+        await seedStack({ status: "failed", standard: ["app"] }),
+      ];
+      const skipped = [
+        await seedStack({ status: "stopped", standard: ["app"] }),
+        await seedStack({ status: "draft", standard: ["app"], applied: false }),
+        await seedStack({ status: "updating", standard: ["app"] }),
+        await seedStack({ status: "deleted", standard: ["app"] }),
+      ];
+      const locked = await seedStack({ status: "running", standard: ["app"] });
+      await insertOperation(locked.id, "unknown", null);
+      // Two passes: the third observable stack is reached by the second one.
+      const o = observer();
+      await o.reconcileOnce(NOW);
+      await o.reconcileOnce(at(1));
+
+      expect(sizeReads().sort()).toEqual(read.map((s) => s.id).sort());
+      for (const stack of [...skipped, locked]) expect((await layers(stack.id)).map((c) => c.at)).toEqual([null, null]);
+    });
+
+    it(`reads at most ${String(APP_STACK_MEASURE_BATCH)} stacks per pass, never measured first, then the oldest, and a stack again only after ${String(APP_STACK_MEASURE_EVERY_MS / 60_000)} minutes`, async () => {
+      expect(APP_STACK_MEASURE_BATCH).toBe(2);
+      expect(APP_STACK_MEASURE_EVERY_MS).toBe(15 * 60_000);
+      const middle = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-60), bytes: { app: GIB } } });
+      const never = await seedStack({ status: "running", standard: ["app"], measured: { at: null } });
+      const recent = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-5), bytes: { app: GIB } } });
+      const oldest = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-120), bytes: { app: GIB } } });
+      const o = observer();
+
+      await o.reconcileOnce(NOW);
+      expect(sizeReads()).toEqual([never.id, oldest.id]);
+
+      calls = [];
+      await o.reconcileOnce(at(1));
+      expect(sizeReads()).toEqual([middle.id]);
+
+      // The one that was fresh when the pass started is due after its quarter hour; the others are not, until theirs.
+      calls = [];
+      await o.reconcileOnce(at(11));
+      expect(sizeReads()).toEqual([recent.id]);
+      calls = [];
+      await o.reconcileOnce(at(14));
+      expect(sizeReads()).toEqual([]);
+      // Three are due now, and the two that were measured first (the oldest measure) are read first.
+      await o.reconcileOnce(at(17));
+      expect(sizeReads()).toEqual([never.id, oldest.id]);
+    });
+
+    it("a size that is not reported, or a component the answer does not name, is stored as unknown, not kept as a size that still holds", async () => {
+      const stack = await seedStack({
+        status: "running",
+        standard: ["app", "cache"],
+        measured: { at: at(-60), bytes: { app: 9 * GIB, cache: 5 * GIB } },
+      });
+      sizes.set(stack.id, [{ componentKey: "app", writableBytes: null }]);
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await shown(stack.id)).toEqual([["app", null], ["cache", null]]);
+      expect((await layers(stack.id)).map((c) => stampedAt(c.at, NOW))).toEqual([true, true]);
+    });
+
+    it("a read that failed keeps the sizes known and only moves the time, so the stack goes to the back of the queue", async () => {
+      const failing1 = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-60), bytes: { app: 5 * GIB } } });
+      const other = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-50), bytes: { app: GIB } } });
+      sizesFail.add(failing1.id);
+      sizes.set(other.id, [{ componentKey: "app", writableBytes: 4 * GIB }]);
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await shown(failing1.id)).toEqual([["app", 5 * GIB], ["cache", null]]);
+      expect((await layers(failing1.id)).map((c) => stampedAt(c.at, NOW))).toEqual([true, true]);
+      expect(await shown(other.id)).toEqual([["app", 4 * GIB], ["cache", null]]);
+    });
+
+    it.each([
+      ["stopped", (id: string) => db().update(appStacks).set({ status: "stopped" }).where(eq(appStacks.id, id))],
+      ["taken by an operation", (id: string) => insertOperation(id, "unknown", null)],
+      ["deleted", (id: string) => db().update(appStacks).set({ status: "deleted", deletedAt: NOW }).where(eq(appStacks.id, id))],
+    ] as const)("a stack %s while the read ran is not written", async (_case, change) => {
+      const stack = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-60), bytes: { app: GIB } } });
+      sizes.set(stack.id, [{ componentKey: "app", writableBytes: 6 * GIB }]);
+      onSizesRead = async () => {
+        await change(stack.id);
+      };
+
+      await observer().reconcileOnce(NOW);
+
+      expect(sizeReads()).toEqual([stack.id]);
+      expect((await layers(stack.id)).map((c) => [c.componentKey, c.bytes, c.at?.toISOString()])).toEqual([
+        ["app", GIB, at(-60).toISOString()],
+        ["cache", null, at(-60).toISOString()],
+      ]);
+    });
+
+    it("never starts, stops, restarts, recreates or deploys, whatever the size: a measure is a read", async () => {
+      const huge = await seedStack({ status: "running", standard: ["app", "cache"] });
+      sizes.set(huge.id, [
+        { componentKey: "app", writableBytes: 100 * GIB },
+        { componentKey: "cache", writableBytes: 9 * GIB },
+      ]);
+      const o = observer();
+      await o.reconcileOnce(NOW);
+      await o.reconcileOnce(at(20));
+      await o.reconcileOnce(at(40));
+
+      expect(sizeReads()).toEqual([huge.id, huge.id, huge.id]);
+      // The port saw reads only: no method that is not a read of the Engine was called, and nothing was queued.
+      expect(calls.map((c) => c.method).filter((m) => !/^get/.test(m))).toEqual([]);
+      expect(mutatingCalls()).toEqual([]);
+      expect(await deploys(huge.id)).toEqual([]);
+      expect(await db().select().from(operations).where(eq(operations.resourceId, huge.id))).toEqual([]);
+      expect((await db().select({ status: appStacks.status }).from(appStacks).where(eq(appStacks.id, huge.id)))[0]!.status).toBe("running");
+    });
+
+    it("only a full pass measures: a change of one stack's addresses does not", async () => {
+      const stack = await seedStack({ status: "running", standard: ["app"] });
+      await observer().reconcileStack(ORG, stack.id, NOW);
+      expect(sizeReads()).toEqual([]);
+    });
+
+    it("starts no size read once the health reads have used the pass's 45 seconds", async () => {
+      await seedStack({ status: "running", standard: ["app"], observedAt: at(-3) });
+      let clock = Date.now();
+      const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+      onStatusRead = () => {
+        clock += 50_000;
+      };
+      try {
+        await observer().reconcileOnce(NOW);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(statusReads()).toHaveLength(1);
+      expect(sizeReads()).toEqual([]);
     });
   });
 
