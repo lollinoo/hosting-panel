@@ -1203,7 +1203,8 @@ managed WordPress site is not touched: it keeps its own mail path through the pa
 applications do not use that relay (`ADR-0018` §4).
 
 1. **What changes.** Nothing that runs. Version 3 has the same components, data areas, web addresses and passwords as
-   version 2, so its review shows no component changed and nothing restarted, and the upgrade replaces no container.
+   version 2, so its review shows no component changed and nothing restarted. The upgrade replaces no container,
+   except one built by an earlier release of the panel, which every deploy replaces (§8a).
 2. **When it arrives.** Like version 2: the first start of `hp-api` after the update adds it and makes it the default
    when the current default is a built-in version, and the description follows unless an administrator edited it. The
    check of step 2 of procedure 15 lists it as the newest version.

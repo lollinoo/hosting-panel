@@ -121,8 +121,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           </Alert>
         )}
         {/* Containers built by an earlier release of the panel: they keep those settings until the next deploy (issue #172).
-            Said only while nothing changes: a running change replaces them, and its end reads the containers again. */}
-        {s.olderSettings && !changing && (
+            Said only while nothing changes: a running change replaces them, and its end reads the containers again.
+            Not said after a failed delete either: the only action left is to delete again, so there is nothing to reinstall. */}
+        {s.olderSettings && !changing && s.status !== "delete_failed" && (
           <Alert role="status">
             <AlertDescription>{d.olderSettings}</AlertDescription>
           </Alert>

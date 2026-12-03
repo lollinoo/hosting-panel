@@ -617,6 +617,8 @@ describe("detail page", () => {
     expect(await shown({ olderSettings: false, status: "running" })).not.toContain(m.apps.detail.olderSettings);
     expect(await shown({ olderSettings: true, status: "stopped" })).toContain(m.apps.detail.olderSettings);
     expect(await shown({ olderSettings: true, status: "degraded" })).toContain(m.apps.detail.olderSettings);
+    // A failed delete can only be deleted again: the page does not ask for a Reinstall it cannot do.
+    expect(await shown({ olderSettings: true, status: "delete_failed" })).not.toContain(m.apps.detail.olderSettings);
   });
 
   it("the line about older settings is not shown while a change runs, nor while its outcome is in doubt (#172)", async () => {
