@@ -125,6 +125,24 @@ describe("application refusal texts", () => {
     expect(appStackProblemText(m, "STACK_QUOTA_EXCEEDED")).toBe(m.apps.reasons.STACK_QUOTA_EXCEEDED);
   });
 
+  it.each(locales)("%s: a refusal of the server's own safety checks says the server refused, nothing was done, and who to contact (#335)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const text = appStackProblemText(m, "STACK_SAFETY_REFUSED") ?? "";
+    expect(text).toBe(reasons.STACK_SAFETY_REFUSED);
+    expect(text).toMatch(name === "en" ? /this server refused/i : /questo server ha rifiutato/i);
+    expect(text).toMatch(name === "en" ? /this action was not done/i : /l'azione non è stata eseguita/i);
+    expect(text).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+    // Never the sentence of the software's list, never "not allowed", never "try again" (nothing the customer does fixes it).
+    expect(text).not.toBe(reasons.STACK_IMAGE_NOT_ALLOWED);
+    expect(text).not.toMatch(name === "en" ? /not approved|not allowed|try again/i : /non è approvato|non consentit|riprova/i);
+    expect(text).not.toMatch(/docker|container|contenitor|image|immagin|digest|hash/i);
+    for (const other of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const) expect(text).not.toBe(reasons[other]);
+    // The administrator's own list of reasons names it too, in words of its own.
+    const admin = m.admin.appTemplates.reasons as Record<string, string>;
+    expect(admin.STACK_SAFETY_REFUSED).toBeTruthy();
+    expect(admin.STACK_SAFETY_REFUSED).not.toBe(admin.STACK_IMAGE_NOT_ALLOWED);
+  });
+
   it.each(locales)("%s: appTemplateRefusalText has its own sentence for every APP_STACK_REASONS value and the admin reasons", (_n, m) => {
     const generic = errorMessage(m, "VALIDATION_ERROR");
     const reasons = m.admin.appTemplates.reasons as Record<string, string>;

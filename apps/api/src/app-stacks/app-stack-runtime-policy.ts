@@ -85,6 +85,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_NAMESPACE_CONFLICT",
   "STACK_IMAGE_DIGEST_MISMATCH",
   "STACK_PLAN_HASH_MISMATCH",
+  "STACK_SAFETY_REFUSED",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -135,6 +136,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
       code: "HOST_POLICY_DENIED",
       text: "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
     },
+    // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
+    // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
+    STACK_SAFETY_REFUSED: {
+      code: "HOST_POLICY_DENIED",
+      text: "This server refused the change for its own safety checks, so this action was not done. Contact the server administrator.",
+    },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",
@@ -146,8 +153,10 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     OPERATION_AMBIGUOUS: { code: "OPERATION_AMBIGUOUS", text: APP_STACK_UNCERTAIN_TEXT },
   });
 
+// A refusal with this code and no reason of its own is the executor's hardening or name check (#335): the software's
+// list refuses with STACK_IMAGE_NOT_ALLOWED, which the executor sends as the reason.
 const PROBLEM_BY_CODE: Readonly<Partial<Record<string, AppStackRuntimeProblem>>> = {
-  HOST_POLICY_DENIED: "STACK_IMAGE_NOT_ALLOWED",
+  HOST_POLICY_DENIED: "STACK_SAFETY_REFUSED",
   VALIDATION_ERROR: "STACK_TEMPLATE_INVALID",
   NOT_SUPPORTED: "STACK_UNSUPPORTED_FEATURE",
 };

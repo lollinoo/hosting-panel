@@ -2039,6 +2039,72 @@ describe("AppStackRuntime (RT3)", () => {
     });
   });
 
+  // The executor's hardening check and its name check refuse with the code and no reason (#335): the refusal is a fault of
+  // this server, not of the software's list.
+  describe("a refusal of the executor's own safety checks, with no reason, is told as it is (#335)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+    const NO_REASON = { code: "HOST_POLICY_DENIED" } as const;
+    const PROBLEM = "STACK_SAFETY_REFUSED";
+    const told = () => {
+      const { code, text } = APP_STACK_FAILURE[PROBLEM];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+      return text;
+    };
+
+    it("a first deploy fails with that problem, not with the list of software", async () => {
+      const text = told();
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", undefined, { beforeChange: true, ...NO_REASON });
+
+      expectFailure(await run(write), PROBLEM);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it("an upgrade of a running application leaves it running and stores that problem", async () => {
+      const text = told();
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]));
+      fake.failNext("createAppStackComponents", "definite", undefined, { beforeChange: true, ...NO_REASON });
+
+      expectFailure(await run(upgrade), PROBLEM);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(upgrade.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it("a refusal that carries the software's own reason keeps its problem and its text", async () => {
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", "STACK_IMAGE_NOT_ALLOWED", { beforeChange: true });
+
+      expectFailure(await run(write), "STACK_IMAGE_NOT_ALLOWED");
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed" });
+      expect(await opOf(write.operation!.id)).toMatchObject({ errorMessage: APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text });
+    });
+
+    it("a delete ends delete_failed with that problem and can be asked again", async () => {
+      const text = told();
+      const { stackId } = await running([CACHE, WEB]);
+      fake.failNext("removeAppStack", "definite", undefined, NO_REASON);
+      const del = await enqueue(stackId, "stack.delete");
+
+      expectFailure(await run(del), PROBLEM);
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+      expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
   describe("route refresh (the observer's system stack.deploy, trigger routes)", () => {
     const NOT_NEEDED = ["reserve", "pull", "prepare", "create", "start", "health"] as const;
     const refreshSteps = (publish: [string, string] = ["succeeded", APP_STACK_STEP_DONE_TEXT.publish]) => ({

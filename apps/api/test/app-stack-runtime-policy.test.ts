@@ -11,7 +11,7 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import type { AppStackDomainRow } from "@hosting-panel/database";
-import { ExecutorIpcClientError } from "@hosting-panel/docker-executor";
+import { ExecutorIpcClientError, appStackContainerName, assertAppStackPayloadHardening } from "@hosting-panel/docker-executor";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import { describe, expect, it } from "vitest";
 import {
@@ -146,6 +146,33 @@ function domain(hostname: string, componentKey: string, internalPort: number, pa
 
 const BANNED = /container|image|volume|service|network|template/i;
 
+/** What the executor throws when a container body lost a hardening property: the code and no reason. */
+function hardeningRefusal(): unknown {
+  try {
+    assertAppStackPayloadHardening(
+      {
+        Labels: { "io.hostingpanel.stack_id": "stk_0123456789abcdef", "io.hostingpanel.app_component": "web" },
+        HostConfig: {},
+        Surplus: true,
+      } as never,
+      { secretsRootDir: "/run/hosting-panel/secrets" },
+    );
+  } catch (err) {
+    return err;
+  }
+  throw new Error("the hardening check did not refuse the body");
+}
+
+/** What the executor throws for a name it will not use: the code and no reason. */
+function nameRefusal(): unknown {
+  try {
+    appStackContainerName("not a stack id", "web");
+  } catch (err) {
+    return err;
+  }
+  throw new Error("the name check did not refuse the name");
+}
+
 describe("fixed texts, problems and codes", () => {
   it("tells a customer a refusal for a busy application is for later, in words, not an outage (#324)", () => {
     const { code, text } = APP_STACK_FAILURE.STACK_BUSY;
@@ -180,6 +207,18 @@ describe("fixed texts, problems and codes", () => {
     for (const text of texts) expect(BANNED.test(text), text).toBe(false);
   });
 
+  it("tells a customer that a refusal of the server's own safety checks is the administrator's to look into, and that nothing was done (#335)", () => {
+    const { code, text } = APP_STACK_FAILURE.STACK_SAFETY_REFUSED;
+    // The same code as the refusal it replaces, so the HTTP status does not change.
+    expect(code).toBe("HOST_POLICY_DENIED");
+    expect(text).toMatch(/this server refused/i);
+    expect(text).toMatch(/this action was not done/i);
+    expect(text).toMatch(/contact the server administrator/i);
+    expect(text).not.toMatch(/not allowed|does not allow|try again|retry/i);
+    expect(text).not.toMatch(BANNED);
+    expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+  });
+
   it("maps every problem to a well-formed code and an existing error code", () => {
     expect(Object.keys(APP_STACK_FAILURE)).toEqual([...APP_STACK_RUNTIME_PROBLEMS]);
     for (const problem of APP_STACK_RUNTIME_PROBLEMS) {
@@ -204,8 +243,12 @@ describe("fixed texts, problems and codes", () => {
     ["a task that runs is a problem of its own, not an outage", new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ field: "stack", message: "x", reason: "STACK_BUSY" }]), "STACK_BUSY"],
     // The simulator of the executor has no wire: its refusal carries the reason on the error itself (#324).
     ["a refusal that carries its reason and no details", Object.assign(new Error("busy"), { code: "RESOURCE_LOCKED", reason: "STACK_BUSY" }), "STACK_BUSY"],
-    ["a reason of the error that is not a problem falls back to the code", Object.assign(new Error("x"), { code: "HOST_POLICY_DENIED", reason: "TLS_VERSION_MISSING" }), "STACK_IMAGE_NOT_ALLOWED"],
-    ["an unknown reason falls back to the code", new ExecutorIpcClientError("x", "HOST_POLICY_DENIED", 403, false, [{ field: "t", message: "x", reason: "TLS_VERSION_MISSING" }]), "STACK_IMAGE_NOT_ALLOWED"],
+    ["a reason of the error that is not a problem falls back to the code", Object.assign(new Error("x"), { code: "HOST_POLICY_DENIED", reason: "TLS_VERSION_MISSING" }), "STACK_SAFETY_REFUSED"],
+    ["an unknown reason falls back to the code", new ExecutorIpcClientError("x", "HOST_POLICY_DENIED", 403, false, [{ field: "t", message: "x", reason: "TLS_VERSION_MISSING" }]), "STACK_SAFETY_REFUSED"],
+    // The executor's own safety checks refuse with the code and no reason (#335): they are not about the software's list.
+    ["a refusal of the executor's hardening check, as the executor throws it", hardeningRefusal(), "STACK_SAFETY_REFUSED"],
+    ["a refusal of the executor's name check, as the executor throws it", nameRefusal(), "STACK_SAFETY_REFUSED"],
+    ["a refusal with no reason, as it arrives over the wire", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, []), "STACK_SAFETY_REFUSED"],
     ["VALIDATION_ERROR", new ControlPlaneError("VALIDATION_ERROR", "x"), "STACK_TEMPLATE_INVALID"],
     ["NOT_SUPPORTED", new ControlPlaneError("NOT_SUPPORTED", "x"), "STACK_UNSUPPORTED_FEATURE"],
     ["a message with a secret", new ExecutorIpcClientError("password=hunter2", "DOCKER_ENGINE_UNAVAILABLE", 502, true), "DOCKER_ENGINE_UNAVAILABLE"],
@@ -217,7 +260,7 @@ describe("fixed texts, problems and codes", () => {
       new ExecutorIpcClientError("refused", "RESOURCE_LOCKED", 409, false, [{ field: "stack", message: "x", reason: "STACK_VOLUME_IN_USE" }, APP_STACK_REFUSED_BEFORE_CHANGE]),
       "STACK_VOLUME_IN_USE",
     ],
-    ["the mark alone on a policy refusal", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [APP_STACK_REFUSED_BEFORE_CHANGE]), "STACK_IMAGE_NOT_ALLOWED"],
+    ["the mark alone on a policy refusal", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [APP_STACK_REFUSED_BEFORE_CHANGE]), "STACK_SAFETY_REFUSED"],
     ["the mark alone on an engine failure", new ExecutorIpcClientError("x", "DOCKER_ENGINE_UNAVAILABLE", 502, false, [APP_STACK_REFUSED_BEFORE_CHANGE]), "DOCKER_ENGINE_UNAVAILABLE"],
   ])("appStackProblemOf: %s", (_name, err, problem) => {
     const result = appStackProblemOf(err);
