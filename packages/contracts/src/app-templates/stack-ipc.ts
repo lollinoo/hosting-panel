@@ -27,7 +27,7 @@ export const APP_STACK_LOG_TAIL_MAX = 500;
 export const APP_STACK_NETWORK_ROLES = ["app_internal", "app_edge"] as const;
 export type AppStackNetworkRole = (typeof APP_STACK_NETWORK_ROLES)[number];
 
-/** details[0].reason of every executor refusal of the stack routes. Five names are in APP_STACK_REASONS. */
+/** details[0].reason of every executor refusal of the stack routes. Six names are in APP_STACK_REASONS. */
 export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_PLAN_INVALID",
   "STACK_PLAN_HASH_MISMATCH",
@@ -57,7 +57,7 @@ export const APP_STACK_EXECUTOR_REASON_CODES: Readonly<Record<AppStackExecutorRe
   STACK_NAMESPACE_CONFLICT: "HOST_POLICY_DENIED", // a derived name or a stack_id label belongs to something not ours
   STACK_COMPONENT_NOT_READY: "RESOURCE_LOCKED", // needed resource missing, dependency or route target not running, other plan
   STACK_VOLUME_IN_USE: "RESOURCE_LOCKED", // volume delete answered 409
-  STACK_BUSY: "RESOURCE_LOCKED", // another mutating call for this stack is running in this executor
+  STACK_BUSY: "RESOURCE_LOCKED", // a task, a backup, a restore or another mutating call for this stack is running in this executor
   STACK_UNSUPPORTED_FEATURE: "VALIDATION_ERROR", // route host with source "manual" or a redirectTo
 });
 

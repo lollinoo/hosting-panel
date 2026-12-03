@@ -3029,6 +3029,7 @@ x-hp-ingress:
         STACK_UNSUPPORTED_FEATURE: "Feature not supported in this release.",
         STACK_PARAMETER_INVALID: "Invalid parameter value.",
         STACK_IMAGE_VOLUME_UNCOVERED: "The image declares a folder with no volume of the component mounted at it: publish a version that gives that folder a volume.",
+        STACK_BUSY: "The application is busy with a task, a backup or another change.",
         slug_taken: "A template with this slug already exists.",
         template_archived: "The template is archived.",
         built_in: "Built-in templates cannot be archived.",
@@ -3786,6 +3787,8 @@ x-hp-ingress:
       STACK_PARAMETER_INVALID: "Check the highlighted settings.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",
+      STACK_BUSY:
+        "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again.",
       name_taken: "You already have an application with this name.",
       status: "Not possible right now: the application is «{status}».",
       notNow: "This action is not available at the moment. Reload the page to see the actions you can use now.",

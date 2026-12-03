@@ -398,6 +398,7 @@ describe("application stack IPC wire", () => {
       "STACK_IMAGE_VOLUME_UNCOVERED",
       "STACK_SECRET_MISSING",
       "STACK_VOLUME_IN_USE",
+      "STACK_BUSY",
       "STACK_UNSUPPORTED_FEATURE",
     ]);
     expect(AppStackExecutorReasonSchema.safeParse("TLS_FOO").success).toBe(false);

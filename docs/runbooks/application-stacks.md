@@ -159,6 +159,12 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    - `STACK_IMAGE_NOT_ALLOWED`, `STACK_TEMPLATE_INVALID`: the template is at fault; the administrator publishes a fixed
      version and the customer upgrades;
    - `STACK_IMAGE_VOLUME_UNCOVERED`: the template is at fault, see the paragraph below;
+   - `STACK_BUSY`: the executor refused the action because a task, a backup, a restore or another change of the
+     application was running (the operation ends with `RESOURCE_LOCKED`, and the status stays as it was). A stop refused
+     for this reason after the web addresses were withdrawn publishes them again at once, so the application keeps
+     answering and is not marked `degraded` (issue #324); only when that publishing fails too is it `degraded`, as for
+     any failed stop. A delete refused for this reason ends `delete_failed`. Wait for the other work to finish, then
+     repeat the action;
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 

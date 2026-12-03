@@ -676,13 +676,15 @@ export class AppStackRuntime {
 
   async #stop(ctx: StackContext): Promise<void> {
     const { db } = this.#deps;
-    const st = { unpublished: false };
+    const st: { unpublished: boolean; stack: AppStackRow | null; plan: ApprovedStackPlan | null } = { unpublished: false, stack: null, plan: null };
     const body = async () => {
       const { plan, planned, order } = await this.#step(ctx, "validate", async () => {
         const stack = await this.#begin(ctx, false);
         const revisionId = stack.appliedRevisionId ?? stack.desiredRevisionId;
         if (revisionId !== null && !ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
         const plan = await this.#planOf(ctx, revisionId);
+        st.stack = stack;
+        st.plan = plan;
         return { plan, planned: revisionId !== null, order: appStackStopOrder(stack, plan) };
       });
       if (!planned) {
@@ -707,16 +709,43 @@ export class AppStackRuntime {
         ...(stopped ? { health: { observedAt: this.#now(), components: stopped } } : {}),
       });
     };
-    // stopping → failed is not a transition: with the routes possibly gone the application does not serve.
-    await this.#guard(ctx, body, (problem) =>
-      settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
+    await this.#guard(ctx, body, async (problem) => {
+      // The executor refuses to stop while a task of the application runs, and nothing was stopped: the addresses
+      // withdrawn a step before go back, so the customer keeps a working application and is told what to wait for (#324).
+      const kept = problem === "STACK_BUSY" && st.stack !== null && st.plan !== null ? await this.#keepServing(ctx, st.stack, st.plan, st.unpublished) : null;
+      // stopping → failed is not a transition: with the routes possibly gone the application does not serve.
+      return settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
         outcome: "failed",
         problem,
-        stackStatus: "degraded",
         failedStep: ctx.current,
-        ...(st.unpublished ? { appliedRoutesHash: null } : {}),
-      }),
-    );
+        ...(kept ?? { stackStatus: "degraded", ...(st.unpublished ? { appliedRoutesHash: null } : {}) }),
+      });
+    });
+  }
+
+  /**
+   * A stop that was refused after the application's addresses were withdrawn, and so changed nothing else: the addresses
+   * are published again from what the executor reports, and the status is the one that report shows. Null when that
+   * cannot be done (the report cannot be read, or the routes cannot be written, or their answer is lost): the caller
+   * then settles degraded without a routes hash, as for any stop that fails after the withdrawal.
+   */
+  async #keepServing(
+    ctx: StackContext,
+    stack: AppStackRow,
+    plan: ApprovedStackPlan,
+    withdrawn: boolean,
+  ): Promise<Pick<AppStackSettlement, "stackStatus" | "appliedRoutesHash"> | null> {
+    try {
+      const observed = await this.#poll(ctx, plan, "final");
+      if (!observed) return null;
+      const domains = await listAppStackDomains(this.#deps.db, ctx.ref);
+      // The withdrawal took the file away whatever hash the row still holds, so the entries are written when there are any.
+      const hash = await this.#publishReady(ctx, withdrawn ? { ...stack, appliedRoutesHash: null } : stack, plan, observed, domains);
+      const stackStatus = appStackAggregate({ plan, health: healthMap(ctx.lastHealth!), domainCount: domains.length, routesPublished: true });
+      return { stackStatus, appliedRoutesHash: hash };
+    } catch {
+      return null;
+    }
   }
 
   async #delete(ctx: StackContext): Promise<void> {

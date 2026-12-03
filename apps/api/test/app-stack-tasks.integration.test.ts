@@ -23,10 +23,12 @@ import {
   sql,
 } from "@hosting-panel/database";
 import type { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
+import { APP_STACK_FAILURE, APP_STACK_UNCERTAIN_TEXT } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskSchedulerService } from "../src/app-stacks/app-stack-task-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { RECOVERY_READ_GIVE_UP_MS, RecoveryReadBound } from "../src/runtime/recovery-read-bound.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
@@ -51,6 +53,14 @@ x-hp-tasks:
     service: worker
     command: ["valkey-cli", "-h", "storage", "GET", "worker:ticks"]
     timeoutSeconds: 30
+`;
+/** The built-in web site (it has a published address) with a task on its cache, so a run can be left going under it. */
+const WEB_TASKS_SOURCE = `${APP_BUILT_IN_TEMPLATES[0]!.source.trimEnd()}
+x-hp-tasks:
+  - key: save
+    label: Svuota la cache adesso
+    service: cache
+    command: ["memcached", "-V"]
 `;
 const CANARY = "PRINTED-canary-41c7";
 /** The question `hp-update` asks before it goes back to a release without tasks, as infra/linux/lib/common.sh writes it. */
@@ -709,6 +719,74 @@ describe("tasks of an application (ADR-0042)", () => {
     // The application is free again.
     expect((await run(stackId, "count")).status).toBe(202);
     await worker.processPendingOnce();
+  });
+
+  it("a stop the executor refuses because a run still goes leaves the application serving and says a task is running (#324)", async () => {
+    const web = (await h.publish(WEB_TASKS_SOURCE)).versionId;
+    // The DNS pass is not under test here: a domain write must not look anything up.
+    const dns = vi.spyOn(h.app.nestApp.get(AppStackObserverService), "reconcileStack").mockResolvedValue(undefined);
+    const stackId = await create(web, false);
+    const host = `${randomUUID().slice(0, 8)}.example.test`;
+    const domain = await h.call(h.a.token, "POST", `${base(stackId)}/domains`, { hostname: host, componentKey: "web", port: 8080 });
+    expect(domain.status, domain.raw).toBe(201);
+    expect((await h.call(h.a.token, "POST", `${base(stackId)}/deploy`, {}, idem())).status).toBe(202);
+    for (let round = 0; round < 10 && (await stackRow(stackId)).status !== "running"; round += 1) await worker.processPendingOnce();
+    const served = (): string[] =>
+      (sim.appStacks.getAppStackSnapshot(stackId)?.routes ?? []).flatMap((r) => r.hosts.map((x) => x.hostname));
+    expect((await stackRow(stackId)).status).toBe("running");
+    expect(served()).toEqual([host]);
+
+    // A run is left going and its answer is lost; the reads of the recovery then fail for the whole bound (issue #183),
+    // so the panel closes the operation and frees the lock while the executor's run still goes.
+    sim.appStackTasks.failNextAppStackTaskStep("run", "ambiguous_running");
+    const going = await ran(stackId, "save");
+    expect((await opRow(going.operationId)).status).toBe("unknown");
+    const clock = { t: Date.now() };
+    const bound = worker.recoveryReads;
+    worker.recoveryReads = new RecoveryReadBound(() => clock.t);
+    const reads = vi
+      .spyOn(sim.appStackTasks, "getAppStackTaskRun")
+      .mockRejectedValue(Object.assign(new Error("the executor answered something unreadable"), { code: "INTERNAL_ERROR" }));
+    try {
+      await worker.recoverUnknownOperations();
+      expect((await opRow(going.operationId)).status).toBe("unknown");
+      clock.t += RECOVERY_READ_GIVE_UP_MS;
+      await worker.recoverUnknownOperations();
+      expect(await opRow(going.operationId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
+    } finally {
+      reads.mockRestore();
+      worker.recoveryReads = bound;
+    }
+
+    // The run still goes, so the executor refuses to stop the containers; the routes had left first.
+    expect(sim.appStackTasks.isRunning(stackId)).toBe(true);
+    const stop = await h.call(h.a.token, "POST", `${base(stackId)}/stop`, {}, idem());
+    expect(stop.status, stop.raw).toBe(202);
+    const stopOperationId = stop.body.data.operationId as string;
+    for (let round = 0; round < 10 && ["queued", "running", "processing"].includes((await opRow(stopOperationId)).status); round += 1) {
+      await worker.processPendingOnce();
+    }
+    expect(await opRow(stopOperationId)).toMatchObject({
+      status: "failed",
+      errorCode: "RESOURCE_LOCKED",
+      errorMessage: APP_STACK_FAILURE.STACK_BUSY.text,
+    });
+    expect(APP_STACK_FAILURE.STACK_BUSY.text).toMatch(/task/);
+    const [deployment] = await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.operationId, stopOperationId));
+    expect(deployment).toMatchObject({ problem: "STACK_BUSY" });
+    // The routes left before the containers were asked to stop, and came back when the executor refused.
+    const trace = sim.appStacks.appStackCalls.filter((c) => c.stackId === stackId).map((c) => c.method);
+    expect(trace.filter((m) => /AppStackRoutes$|^stopAppStack$/.test(m)).slice(-3)).toEqual([
+      "unpublishAppStackRoutes",
+      "stopAppStack",
+      "publishAppStackRoutes",
+    ]);
+    // The application is still the one the customer had: running, reachable at its address, nothing marked as degraded.
+    expect(served()).toEqual([host]);
+    expect(await stackRow(stackId)).toMatchObject({ status: "running" });
+
+    sim.appStackTasks.settleAppStackTaskRun(going.runId);
+    dns.mockRestore();
   });
 
   it("a run whose outcome is unknown shows its member one fixed sentence, and keeps the executor's own words for the administrator", async () => {

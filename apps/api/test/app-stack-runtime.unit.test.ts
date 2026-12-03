@@ -1802,6 +1802,91 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stepsOf(stop))["stop"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
     });
 
+    describe("a stop the executor refuses because a task of the application runs (#324)", () => {
+      it("publishes the addresses again after it withdrew them: the application stays running and reachable, and the customer is told why", async () => {
+        const { stackId } = await running();
+        const before = await stackOf(stackId);
+        expect(before.appliedRoutesHash).not.toBeNull();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        const refused = await run(stop);
+
+        expectFailure(refused, "STACK_BUSY");
+        expect((refused as ControlPlaneError).message).toMatch(/task/i);
+        expect(trace().filter((c) => /AppStackRoutes$|^stopAppStack$/.test(c))).toEqual([
+          "unpublishAppStackRoutes",
+          "stopAppStack",
+          "publishAppStackRoutes",
+        ]);
+        expect(fake.stack(stackId).routes).toHaveLength(1);
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: before.appliedRoutesHash });
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+        expect(await opOf(stop.operation!.id)).toMatchObject({ status: "failed", errorCode: "RESOURCE_LOCKED" });
+        expect((await stepsOf(stop))["stop"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
+        expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      });
+
+      it("an application with no address has nothing to publish: it stays running and no route is written", async () => {
+        const { stackId } = await running([CACHE, WEB], false);
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(trace()).not.toContain("publishAppStackRoutes");
+        expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: null });
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+      });
+
+      it("a refusal that publishes the addresses again but cannot is the old one: degraded, no routes hash, still told that a task runs", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        fake.failNext("publishAppStackRoutes", "definite");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+        expect(fake.stack(stackId).routes).toEqual([]);
+        expect(await deploymentOf(stop)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+      });
+
+      it("addresses whose republication is not answered are left to the next route refresh: degraded, no routes hash", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        fake.failNext("publishAppStackRoutes", "ambiguous");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expectFailure(await run(stop), "STACK_BUSY");
+
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+      });
+
+      it("any other refusal after the withdrawal stays degraded and does not publish anything", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_COMPONENT_NOT_READY");
+        const stop = await enqueue(stackId, "stack.stop");
+
+        expect(await run(stop)).toBeInstanceOf(ControlPlaneError);
+
+        expect(trace()).not.toContain("publishAppStackRoutes");
+        expect(await stackOf(stackId)).toMatchObject({ status: "degraded", appliedRoutesHash: null });
+      });
+
+      it("a delete refused the same way is delete_failed with its own sentence, and can be asked again", async () => {
+        const { stackId } = await running();
+        fake.failNext("stopAppStack", "definite", "STACK_BUSY");
+        const del = await enqueue(stackId, "stack.delete");
+
+        expectFailure(await run(del), "STACK_BUSY");
+
+        expect((await stackOf(stackId)).status).toBe("delete_failed");
+        expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });
+        expect(trace()).not.toContain("publishAppStackRoutes");
+      });
+    });
+
     it("a stop whose unpublish answer is lost: the recovery sees no routes and drops the hash, so the restart writes them again", async () => {
       const { stackId } = await running();
       const routesHash = (await stackOf(stackId)).appliedRoutesHash;
