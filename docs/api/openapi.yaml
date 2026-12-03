@@ -8302,7 +8302,8 @@ paths:
         sentence "The job stopped before it ended, for example because the server restarted. Read
         its log on the Logs page and check Health before you try again."; one the host agent
         refused because a job was already running, or did not answer when asked to start it, is
-        `failed` with the first sentence and `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`. The finer result (`updated`, `already_current`,
+        `failed` with the first sentence and `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`.
+        The finer result (`updated`, `already_current`,
         `rolled_back`, `rollback_unhealthy`, `not_started`, ...) is in the job's end row in the audit
         log, and the last panel update's result is in `GET /v1/admin/updates`.
       parameters:
