@@ -4,6 +4,7 @@ import {
   APP_IMAGE_ALLOWLIST,
   AdminAlertDtoSchema,
   AppStackBackupScheduleDtoSchema,
+  DEFAULT_BACKUP_RETENTION_DAYS,
   MANUAL_BACKUPS_KEPT,
   isTerminalOperationStatus,
   type AppStackStatus,
@@ -581,6 +582,14 @@ describe("application backups every night (ADR-0038 K12)", () => {
       expect(await alerts()).toEqual([]);
 
       // A switch turned off, or an application deleted, raises nothing.
+      // The failed copy is made older than the retention period on the night that looks: its row has the worker's real
+      // time, which that night's clock reads as expired only when the real time is before 23:00 UTC. The row is moved,
+      // as the prune test below does, so the clean-up goes first at any hour of the day.
+      const expired = new Date(night(14).getTime() - (DEFAULT_BACKUP_RETENTION_DAYS + 1) * DAY);
+      await db()
+        .update(appStackBackups)
+        .set({ startedAt: expired, finishedAt: expired })
+        .where(and(eq(appStackBackups.stackId, stackId), eq(appStackBackups.status, "failed")));
       // The clean-up of the failed copy goes first and holds the application: the night asks again once it is done.
       await scheduler().tick(night(14));
       await settle(stackId);
