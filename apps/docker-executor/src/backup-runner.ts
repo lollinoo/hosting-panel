@@ -1594,22 +1594,25 @@ export class BackupRunner {
   }
 
   /**
-   * Drops the temporary schemas of one restore in a container that mounts no volume (#261). `ok` only on exit 0;
-   * `exitCode` is set when the container ran (124 when it ended on `timeoutMs`). A type without a database has no schema
-   * to drop. It never throws.
+   * Drops the temporary schemas of one restore in a container that mounts no volume (#261). The image check and the
+   * container share one `deadlineMs` (a time of `nowMs`): the image check ends on it, the container gets what is left.
+   * `ok` only on exit 0; `exitCode` is set when the container ran (124 when it ended on the deadline). A type without a
+   * database has no schema to drop. It never throws.
    */
   private async dropRestoreSchemas(
     note: RestoreNote,
-    timeoutMs: number = BACKUP_RESTORE_UNDO_TIMEOUT_MS,
+    deadlineMs: number,
   ): Promise<{ readonly ok: boolean; readonly exitCode?: number }> {
     const createdRefs: string[] = [];
     const secretInstanceIds: string[] = [];
     try {
       const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
       if (t.def.database === null) return { ok: true };
-      if ((await this.tryEnsureImage(SHARED_MARIADB_IMAGE)) !== "ok") return { ok: false };
+      if ((await this.tryEnsureImage(SHARED_MARIADB_IMAGE, deadlineMs - this.nowMs())) !== "ok") return { ok: false };
       const dbSecret = await this.writeDbSecrets(`job_bk_db_${note.jobId}`, secretInstanceIds);
       if (dbSecret === null) return { ok: false };
+      const leftMs = deadlineMs - this.nowMs();
+      if (leftMs <= 0) return { ok: false };
       const outcome = await this.tryRunContainer(
         buildRestoreDropContainerPayload({
           jobId: note.jobId,
@@ -1620,7 +1623,7 @@ export class BackupRunner {
           secretFileEnv: dbSecret.secretFileEnv,
         }),
         createdRefs,
-        timeoutMs,
+        leftMs,
       );
       if (outcome.kind !== "exited") return { ok: false };
       return outcome.exitCode === 0 ? { ok: true } : { ok: false, exitCode: outcome.exitCode };
@@ -2172,7 +2175,7 @@ export class BackupRunner {
         // The restore keeps the outcome its note already says; the note goes only when the drop exits 0 (#261).
         finalState = note.state === "succeeded" ? "succeeded" : "failed";
         finalFailure = note.failure ?? null;
-        const dropped = await this.dropRestoreSchemas(note);
+        const dropped = await this.dropRestoreSchemas(note, this.nowMs() + BACKUP_RESTORE_UNDO_TIMEOUT_MS);
         if (dropped.ok) {
           noteGone = await unlink(this.notePathForJob(note.jobId)).then(
             () => true,
@@ -3689,11 +3692,8 @@ export class BackupRunner {
       if (isGateOffNote(note) || isUndoIncompleteNote(note)) {
         // Its schemas are the only record of the site's data left in the shared database. When the drop fails, the delete
         // goes on and the note stays, marked, for the next start to retry (#261, #264).
-        const leftMs = dropsEndAtMs - this.nowMs();
         const dropped =
-          leftMs > 0
-            ? await this.dropRestoreSchemas(note, Math.min(BACKUP_RESTORE_UNDO_TIMEOUT_MS, leftMs))
-            : { ok: false };
+          dropsEndAtMs - this.nowMs() > 0 ? await this.dropRestoreSchemas(note, dropsEndAtMs) : { ok: false };
         if (!dropped.ok) {
           this.logRunnerError("restore_schema_drop_failed", {
             jobId: note.jobId,

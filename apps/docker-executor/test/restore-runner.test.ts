@@ -2441,6 +2441,126 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     }
   });
 
+  it("forgetSite does not wait past its budget for the database image, and keeps the note marked (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const jid = jobHex(484);
+    let releaseImage!: () => void;
+    const imageHeld = new Promise<void>((resolve) => {
+      releaseImage = resolve;
+    });
+    let asked = false;
+    let done: Promise<void> | null = null;
+    let settled = false;
+    try {
+      // After an update changes the shared database image, the pull alone can take longer than the purge call allows.
+      const ctx = await setupRestoreRunner({
+        ensureImage: async () => {
+          asked = true;
+          await imageHeld;
+        },
+      });
+      await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(jid, "site1"));
+      ctx.harness.liveVolumes.set(`hp_bk_${jid}`, { "io.hostingpanel.role": "backup_staging" });
+
+      done = ctx.runner.forgetSite("site1").finally(() => {
+        settled = true;
+      });
+      await waitUntil(() => asked);
+      await vi.advanceTimersByTimeAsync(SITE_DELETE_SCHEMA_DROP_BUDGET_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await waitUntil(() => settled).catch(() => undefined);
+      // The delete is over when the budget is, with the image still not there.
+      expect(settled).toBe(true);
+      await done;
+
+      // No container ran. The drop counts as failed: the volume goes with the site, the note stays marked.
+      expect(ctx.harness.createdSequence).toEqual([]);
+      expect(ctx.harness.liveVolumes.has(`hp_bk_${jid}`)).toBe(false);
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({
+        stage: "ended",
+        state: "failed",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      const logged = errSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes("restore_schema_drop_failed"))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toMatchObject({ jobId: jid });
+      // It was tried, so it is not logged as skipped.
+      expect(logged[0]).not.toHaveProperty("skipped");
+      expect(await ctx.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+    } finally {
+      releaseImage();
+      await done?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgetSite does not start a drop container when the image check used up the budget (#261)", async () => {
+    const jid = jobHex(486);
+    let clock = 1_700_000_000_000;
+    const ctx = await setupRestoreRunner({
+      now: () => clock,
+      // The pull ends inside its own limit and takes all the time the delete has for the drop.
+      ensureImage: async () => {
+        clock += SITE_DELETE_SCHEMA_DROP_BUDGET_MS;
+      },
+    });
+    await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(jid, "site1"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+      expect(ctx.harness.createdSequence).toEqual([]);
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({ failure: "undo_incomplete", siteDeleted: true });
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("a start that retries the drop of a deleted site's restore still gives its container 300 s (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const jid = jobHex(485);
+    const drop = `hp_bk_${jid}_rs_drop`;
+    let settling: Promise<void> | null = null;
+    let held: Awaited<ReturnType<typeof setupRestoreRunner>> | null = null;
+    try {
+      const ctx = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: "hang" } } } });
+      held = ctx;
+      await writeRestoreNote(ctx.restoresDir, {
+        v: 1,
+        jobId: jid,
+        siteId: "site1",
+        serviceInstanceId: "svc_site1",
+        stage: "switched",
+        state: "succeeded",
+        siteDeleted: true,
+      });
+
+      settling = ctx.runner.settleRestores();
+      await waitUntil(() => ctx.harness.pendingWaitResolvers.has(drop));
+      // The start waits 150 s for its workers and goes on; the drop keeps its own limit, which is longer.
+      await vi.advanceTimersByTimeAsync(BACKUP_RESTORE_UNDO_TIMEOUT_MS - 1_000);
+      expect(ctx.harness.killCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitUntil(() => ctx.harness.killCalls.length > 0);
+      expect(ctx.harness.killCalls).toEqual([drop]);
+      await settling;
+      await waitUntil(() => errSpy.mock.calls.some((c) => String(c[0]).includes("restore_cleanup_retry_failed")));
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({ stage: "switched", siteDeleted: true });
+    } finally {
+      for (const name of [...(held?.harness.pendingWaitResolvers.keys() ?? [])]) held?.harness.resolvePendingWait(name, 0);
+      await settling?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("maps RESTORE_EXIT_INVALID_OBJECT_NAME in prepare and switch and logs only allowlisted objectKind and database", async () => {
     const dbPrefix = siteDatabasePrefix("site1");
     const validDb = `${dbPrefix}_shop`;
