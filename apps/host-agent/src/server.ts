@@ -269,7 +269,10 @@ export class HostAgentIpcServer {
   public constructor(options: HostAgentIpcServerOptions) {
     this.adapter = options.adapter;
     this.keyring = options.keyring;
-    this.nonceCache = options.nonceCache ?? new IpcNonceReplayCache();
+    // The cache is empty when the daemon starts: it refuses any request signed before this moment,
+    // which it cannot tell from a replay across a restart.
+    this.nonceCache =
+      options.nonceCache ?? new IpcNonceReplayCache({ createdAtMs: (options.nowProvider ?? Date.now)() });
     this.maxClockSkewMs = options.maxClockSkewMs ?? DEFAULT_IPC_MAX_CLOCK_SKEW_MS;
     this.nowProvider = options.nowProvider ?? (() => Date.now());
     this.runtimeBackend = options.runtimeBackend ?? "linux-systemd";
