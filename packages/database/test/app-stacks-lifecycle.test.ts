@@ -49,6 +49,7 @@ import {
   newAppEntityId,
   operations,
   operationSteps,
+  outboxEvents,
   organizations,
   platformInstallations,
   recordAppStackComponentHealthTransactional,
@@ -261,7 +262,9 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
       for (const [from, target] of Object.entries(table) as [AppStackStatus, AppStackStatus][]) {
         const created = await create(orgA, { draft: from === "draft" });
         const stack = from === "draft" ? created.stack : await ready(created.stack.id, from);
-        const result = await enqueue(stack, kind);
+        // A recreation acts on what is applied, so an application with something applied is the one to try.
+        if (kind === "stack.recreate_component") await db().update(appStacks).set({ appliedRevisionId: stack.desiredRevisionId }).where(eq(appStacks.id, stack.id));
+        const result = await enqueue(stack, kind, kind === "stack.recreate_component" ? { componentKey: "web" } : {});
         expect([kind, from, result.stack.status]).toEqual([kind, from, target]);
         expect(result.idempotentReplay).toBe(false);
         expect(result.operation).toMatchObject({ kind, status: "queued", resourceId: stack.id, lockKey: `stack:${stack.id}` });
@@ -270,6 +273,27 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
         expect(steps).toHaveLength(APP_STACK_STEPS_BY_KIND[kind].length);
       }
     }
+  });
+
+  it("a recreation names its component in the outbox payload and the revision that is applied, and changes no revision", async () => {
+    const stack = await ready((await create()).stack.id);
+    const upgraded = await enqueue(stack, "stack.upgrade", { plan: {} });
+    // A version asked for but not applied: the recreation is on what runs, not on what is desired.
+    const applied = (await keysOf(stack.id)).revisions;
+    await ready(stack.id);
+    const [first] = await db().select().from(appStackRevisions).where(eq(appStackRevisions.stackId, stack.id)).orderBy(appStackRevisions.revisionNumber);
+    await db().update(appStacks).set({ appliedRevisionId: first!.id }).where(eq(appStacks.id, stack.id));
+    const result = await enqueue(await stackOf(stack.id), "stack.recreate_component", { componentKey: "cache" });
+    expect(upgraded.stack.desiredRevisionId).not.toBe(first!.id);
+    expect(result.deployment).toMatchObject({ revisionId: first!.id, replacedStatus: "running" });
+    expect(result.stack).toMatchObject({ status: "updating", desiredRevisionId: upgraded.stack.desiredRevisionId });
+    expect((await keysOf(stack.id)).revisions).toBe(applied);
+    const [event] = await db().select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${result.operation!.id}`);
+    expect(event!.payload).toMatchObject({ stackId: stack.id, deploymentId: result.deployment!.id, revisionId: first!.id, componentKey: "cache" });
+    // The other kinds carry no key.
+    const other = await enqueue(await ready(stack.id), "stack.restart");
+    const [otherEvent] = await db().select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${other.operation!.id}`);
+    expect(otherEvent!.payload).not.toHaveProperty("componentKey");
   });
 
   it("replays an enqueue by key and hash, and refuses the key with another request", async () => {
