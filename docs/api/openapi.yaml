@@ -8020,6 +8020,9 @@ paths:
         A step that is not needed is `skipped`. Audited as `admin.site.backups.restore.requested`
         and `admin.site.backups.restore.finished`. The customers' limit on heavy actions does not apply.
         A replay with the same `Idempotency-Key` and no `backupId` answers the first operation.
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -9355,6 +9358,10 @@ paths:
       tags: [Managed Sites]
       operationId: restoreSiteBackup
       summary: Restore a WordPress site in place from a succeeded backup (`site.backups.manage`, 202 Accepted)
+      description: >-
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
