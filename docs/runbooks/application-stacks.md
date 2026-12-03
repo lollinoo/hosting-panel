@@ -1102,3 +1102,29 @@ at 2 MB.
    ```
 4. **What it does not change.** Addresses written inside posts and pages (links, images) keep the old name: WordPress
    stores them in the content. The customer changes them in WordPress.
+
+## 16. Administrator: an old audit row may still hold a piece of a database password
+
+For a server that was installed before the audit repairs. When a site job failed, the audit row of that job kept the
+tail of the job's output in `details.outputTail`. MariaDB quotes the SQL it refuses, so a row written before the
+repairs can hold a piece of a site's database password. A row cannot be changed or deleted (a trigger keeps the audit
+append-only), so the panel masks such text when the row is read: the administrator's audit read
+(`GET /v1/admin/audit`, permission `audit.read`) replaces the password in `IDENTIFIED BY '…'`,
+`IDENTIFIED WITH <plugin> BY '…'`, `PASSWORD('…')`, `SET PASSWORD … = '…'`, `--password=…`, `-p…` and `MYSQL_PWD=…`
+with `[REDACTED]`, up to the closing quote or to the end of the line when the quote was cut off. It cannot find a piece
+cut out of the middle of a password with no statement around it. This check lists the rows that may hold one; it only
+reads, and it is wide on purpose (`-p` followed by any character also matches an option such as `-prod`):
+
+```bash
+cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timestamp from audit_events where details->>'outputTail' ~* '(identified +(with +\w+ +)?by|password *\(|--password|-p[^ ]|mysql_pwd)' order by timestamp"
+```
+
+1. **No row:** nothing to do.
+2. **A row:** read it the way an administrator does, from the row's `timestamp` to one second later, with its `action`
+   (`GET /v1/admin/audit?action=<action>&from=<timestamp>&to=<timestamp + 1 s>`), and look at `details.outputTail`.
+   Do not copy the text into an issue, a chat or a log.
+   - It shows `[REDACTED]` where the statement was and nothing else that looks like part of a password: the mask did its
+     job, nothing more to do for that row.
+   - A piece of a password is still visible: that is the case for the fallback of issue #304 (the read returns the exit
+     code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
+     could read the audit, and report the row's `id` (not its text) on the issue.

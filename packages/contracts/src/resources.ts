@@ -230,6 +230,57 @@ export function redactSensitiveValue<T>(value: T): T {
   return result as unknown as T;
 }
 
+/**
+ * A quoted value up to its closing quote, or to the end of the line when the quote is cut off. A backslash escapes the next
+ * character and a doubled quote is one quote, so a password that holds a quote is masked whole. Every alternative takes one
+ * character or one fixed pair and the group never backtracks into itself, so it is linear.
+ */
+const QUOTED_VALUE = String.raw`(?<q>['"])(?:(?!\k<q>)[^\\\r\n]|\\[^\r\n]|\k<q>\k<q>)*\k<q>?`;
+
+/**
+ * Where a database password sits in the text of a failed job (MariaDB quotes the SQL it refuses and a command line can be
+ * echoed): `p` is what stays, then the value. Every gap is bounded, so no pattern backtracks over a long run.
+ */
+const AUDIT_PASSWORD_RULES: readonly RegExp[] = [
+  // IDENTIFIED BY 'x', IDENTIFIED WITH <plugin> BY 'x', IDENTIFIED BY PASSWORD 'hash'.
+  new RegExp(String.raw`\b(?<p>IDENTIFIED\s{1,64}(?:WITH\s{1,64}\w{1,64}\s{1,64})?BY\s{1,64}(?:PASSWORD\s{1,64})?)${QUOTED_VALUE}`, "gi"),
+  // SET PASSWORD [FOR user] = 'x' and = PASSWORD('x').
+  new RegExp(String.raw`\b(?<p>SET\s{1,64}PASSWORD\b[^=\r\n]{0,200}=\s{0,64}(?:PASSWORD\s{0,64}\(\s{0,64})?)${QUOTED_VALUE}`, "gi"),
+  new RegExp(String.raw`\b(?<p>PASSWORD\s{0,64}\(\s{0,64})${QUOTED_VALUE}`, "gi"),
+  // A command line: --password=x, MYSQL_PWD=x and -px (only where -p starts a word and a value follows it, so `mkdir -p /x` and `--skip-password` stay).
+  new RegExp(String.raw`(?<p>--password=)(?:${QUOTED_VALUE}|\S*)`, "gi"),
+  new RegExp(String.raw`\b(?<p>MYSQL_PWD=)(?:${QUOTED_VALUE}|\S*)`, "gi"),
+  new RegExp(String.raw`(?<![^\s'"])(?<p>-p)(?:${QUOTED_VALUE}|\S+)`, "g"),
+];
+
+function redactAuditPasswords(str: string): string {
+  let out = str;
+  for (const rule of AUDIT_PASSWORD_RULES) {
+    out = out.replace(rule, (...args: unknown[]) => {
+      const { p, q } = args[args.length - 1] as { p: string; q?: string };
+      return q ? `${p}${q}[REDACTED]${q}` : `${p}[REDACTED]`;
+    });
+  }
+  return out;
+}
+
+function mapStrings(value: unknown, fn: (text: string) => string): unknown {
+  if (typeof value === "string") return fn(value);
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn));
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mapStrings(v, fn)]));
+}
+
+/**
+ * The details of an audit row as a reader may see them. A row is append-only, so a password that reached one before the
+ * writers were fixed (a cut-off piece of it in a failed job's output tail) is masked here, on read: key names, PEM blocks
+ * and bearer tokens first, then on every string the password of IDENTIFIED BY, IDENTIFIED WITH <plugin> BY, PASSWORD('...'),
+ * SET PASSWORD, --password=, -p and MYSQL_PWD=.
+ */
+export function redactAuditDetails(details: Record<string, unknown>): Record<string, unknown> {
+  return mapStrings(redactSensitiveValue(details), redactAuditPasswords) as Record<string, unknown>;
+}
+
 // Envelopes
 export const ReadMetaSchema = z.object({
   total: z.number().int().nonnegative().optional(),

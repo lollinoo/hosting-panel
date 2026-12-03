@@ -4,6 +4,7 @@ import {
   findForbiddenPublicDtoKeys,
   findPemValues,
   findPlaintextSecretKeys,
+  redactAuditDetails,
   redactSensitiveString,
   redactSensitiveValue,
 } from "../src/index.js";
@@ -133,5 +134,120 @@ describe("findPemValues", () => {
 
   it("walks cyclic-free arrays at the root", () => {
     expect(findPemValues([CERT_BLOCK, "x"])).toEqual(["[0]"]);
+  });
+});
+
+describe("redactAuditDetails (#304): passwords inside the text of an old audit row", () => {
+  const redact = (text: string): string => (redactAuditDetails({ outputTail: text }) as { outputTail: string }).outputTail;
+
+  it("masks the password of IDENTIFIED BY up to the closing quote and keeps the text around it", () => {
+    expect(redact("ALTER USER 'u'@'%' IDENTIFIED BY 'p4ss w0rd' WITH MAX_USER_CONNECTIONS 5;")).toBe(
+      "ALTER USER 'u'@'%' IDENTIFIED BY '[REDACTED]' WITH MAX_USER_CONNECTIONS 5;",
+    );
+    expect(redact('create user x identified by "p4ss"; select 1')).toBe('create user x identified by "[REDACTED]"; select 1');
+  });
+
+  it("masks IDENTIFIED WITH <plugin> BY and the hash form IDENTIFIED BY PASSWORD", () => {
+    expect(redact("CREATE USER u IDENTIFIED WITH mysql_native_password BY 'sekret' REQUIRE SSL")).toBe(
+      "CREATE USER u IDENTIFIED WITH mysql_native_password BY '[REDACTED]' REQUIRE SSL",
+    );
+    expect(redact("ALTER USER u IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';")).toBe(
+      "ALTER USER u IDENTIFIED BY PASSWORD '[REDACTED]';",
+    );
+  });
+
+  it("masks PASSWORD('...') and SET PASSWORD ... = '...'", () => {
+    expect(redact("SET PASSWORD FOR 'u'@'h' = PASSWORD('sekret'); done")).toBe("SET PASSWORD FOR 'u'@'h' = PASSWORD('[REDACTED]'); done");
+    expect(redact("SET PASSWORD FOR 'u'@'h' = 'sekret'; done")).toBe("SET PASSWORD FOR 'u'@'h' = '[REDACTED]'; done");
+    expect(redact("set password = 'sekret'")).toBe("set password = '[REDACTED]'");
+    expect(redact("UPDATE t SET pw = PASSWORD ( 'sekret' )")).toBe("UPDATE t SET pw = PASSWORD ( '[REDACTED]' )");
+  });
+
+  it("masks --password=, -p and MYSQL_PWD= in a command line", () => {
+    expect(redact("mysqldump --password=sekret --single-transaction db")).toBe("mysqldump --password=[REDACTED] --single-transaction db");
+    expect(redact("mysqldump --password='sek ret' db")).toBe("mysqldump --password='[REDACTED]' db");
+    expect(redact("mysql -uroot -psekret db < dump.sql")).toBe("mysql -uroot -p[REDACTED] db < dump.sql");
+    expect(redact("mysql -uroot -p'sek ret' db")).toBe("mysql -uroot -p'[REDACTED]' db");
+    expect(redact("MYSQL_PWD=sekret mysqldump db")).toBe("MYSQL_PWD=[REDACTED] mysqldump db");
+    expect(redact("env MYSQL_PWD='sek ret' mysqldump db")).toBe("env MYSQL_PWD='[REDACTED]' mysqldump db");
+  });
+
+  it("does not take -p for a password when it is a flag on its own or part of another option", () => {
+    expect(redact("mkdir -p /var/lib/x && ls -p")).toBe("mkdir -p /var/lib/x && ls -p");
+    expect(redact("mysqldump --skip-password db")).toBe("mysqldump --skip-password db");
+    expect(redact("a-pack and the-p-word")).toBe("a-pack and the-p-word");
+  });
+
+  it("masks to the end of the line when the quote is cut off, and keeps the next lines", () => {
+    expect(redact("error near 'IDENTIFIED BY 'p4ssw")).toBe("error near 'IDENTIFIED BY '[REDACTED]'");
+    expect(redact("ERROR 1064: IDENTIFIED BY 'p4ssw\nnext line")).toBe("ERROR 1064: IDENTIFIED BY '[REDACTED]'\nnext line");
+    expect(redact("IDENTIFIED BY 'p4ssw\nnext line IDENTIFIED BY 'x'")).toBe(
+      "IDENTIFIED BY '[REDACTED]'\nnext line IDENTIFIED BY '[REDACTED]'",
+    );
+    expect(redact("x PASSWORD('p4ssw")).toBe("x PASSWORD('[REDACTED]'");
+  });
+
+  it("does not stop at an escaped or doubled quote inside the password", () => {
+    expect(redact("IDENTIFIED BY 'pa\\'ss' REQUIRE SSL")).toBe("IDENTIFIED BY '[REDACTED]' REQUIRE SSL");
+    expect(redact("IDENTIFIED BY 'pa''ss' REQUIRE SSL")).toBe("IDENTIFIED BY '[REDACTED]' REQUIRE SSL");
+  });
+
+  it("masks every occurrence, in nested objects and arrays, and runs redactSensitiveValue first", () => {
+    const details = {
+      exitCode: 1,
+      step: "create_user",
+      ok: false,
+      nothing: null,
+      outputTail: "a IDENTIFIED BY 'one'; b IDENTIFIED BY 'two'",
+      nested: { lines: ["MYSQL_PWD=three x", { deep: "SET PASSWORD = 'four'" }] },
+      password: "plain",
+      note: "Bearer abc.def",
+    };
+    const before = JSON.stringify(details);
+
+    expect(redactAuditDetails(details)).toEqual({
+      exitCode: 1,
+      step: "create_user",
+      ok: false,
+      nothing: null,
+      outputTail: "a IDENTIFIED BY '[REDACTED]'; b IDENTIFIED BY '[REDACTED]'",
+      nested: { lines: ["MYSQL_PWD=[REDACTED] x", { deep: "SET PASSWORD = '[REDACTED]'" }] },
+      password: "[REDACTED]",
+      note: "Bearer [REDACTED]",
+    });
+    expect(JSON.stringify(details)).toBe(before);
+  });
+
+  it("leaves a row without a password unchanged, and masking twice gives the same result", () => {
+    const plain = { outputTail: "Access denied for user 'u'@'%' (using password: YES)", step: "mysqldump -u root db" };
+    expect(redactAuditDetails(plain)).toEqual(plain);
+    const once = redactAuditDetails({ t: "IDENTIFIED BY 'x' --password=y -pz MYSQL_PWD=w PASSWORD('v')" });
+    expect(redactAuditDetails(once)).toEqual(once);
+  });
+
+  it("is linear: 1 MiB of look-alike text takes a fraction of a second", () => {
+    const MiB = 1024 * 1024;
+    const inputs = [
+      "IDENTIFIED ".repeat(Math.ceil(MiB / 11)),
+      `IDENTIFIED${" ".repeat(MiB)}`,
+      `IDENTIFIED WITH ${"a".repeat(MiB)}`,
+      "IDENTIFIED BY '".repeat(Math.ceil(MiB / 15)),
+      `IDENTIFIED BY '${"\\'".repeat(Math.ceil(MiB / 2))}`,
+      `IDENTIFIED BY '${"''".repeat(Math.ceil(MiB / 2))}`,
+      "SET PASSWORD ".repeat(Math.ceil(MiB / 13)),
+      `SET PASSWORD ${"x".repeat(MiB)}`,
+      "PASSWORD(".repeat(Math.ceil(MiB / 9)),
+      `PASSWORD(${" ".repeat(MiB)}`,
+      "-p".repeat(MiB / 2),
+      ` -p${"x".repeat(MiB)}`,
+      "--password=".repeat(Math.ceil(MiB / 11)),
+      "MYSQL_PWD=".repeat(Math.ceil(MiB / 10)),
+      `IDENTIFIED BY ${"'".repeat(MiB)}`,
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      redactAuditDetails({ outputTail: input, list: [input] });
+      expect(performance.now() - started, input.slice(0, 24)).toBeLessThan(500);
+    }
   });
 });
