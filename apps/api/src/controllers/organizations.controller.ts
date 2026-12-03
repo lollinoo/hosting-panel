@@ -53,6 +53,7 @@ import {
   isPhpMyAdminAvailable,
   isSftpAvailable,
   type SiteDetailDto,
+  type SiteStatus,
   type SiteSummaryDto,
   type StackRevisionDto,
 } from "@hosting-panel/contracts";
@@ -113,7 +114,7 @@ import {
 } from "../common/control-plane.error.js";
 import { peekBody } from "../common/deferred-body-error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
-import { assertNewSiteAddressesFree, newSiteError, shownSiteStatus, stoppedSiteIds } from "../sites/managed-sites.service.js";
+import { assertNewSiteAddressesFree, newSiteError, siteDisplayStatuses } from "../sites/managed-sites.service.js";
 import { sitePhpVersions } from "../sites/site-template-runtime.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -186,14 +187,14 @@ function mapAllocationToDto(alloc: typeof hostAllocations.$inferSelect): HostAll
   };
 }
 
-function mapSiteSummaryToDto(site: typeof sites.$inferSelect, stopped: ReadonlySet<string>): SiteSummaryDto {
+function mapSiteSummaryToDto(site: typeof sites.$inferSelect, shown: ReadonlyMap<string, SiteStatus>): SiteSummaryDto {
   return {
     id: site.id,
     organizationId: site.organizationId,
     hostAllocationId: site.hostAllocationId,
     name: site.name,
     slug: site.slug,
-    status: shownSiteStatus(site.status, stopped.has(site.id)),
+    status: shown.get(site.id) ?? site.status,
     phpVersion: site.phpVersion,
     siteType: siteTypeKeyOf(site.siteType),
     createdAt: toIsoString(site.createdAt),
@@ -988,11 +989,8 @@ export class OrganizationsController {
       allSites,
     );
 
-    const stopped = await stoppedSiteIds(
-      this.dbClient.db,
-      authorizedSites.map((s) => s.id),
-    );
-    const dtoList = authorizedSites.map((s) => mapSiteSummaryToDto(s, stopped));
+    const shown = await siteDisplayStatuses(this.dbClient.db, authorizedSites, new Date());
+    const dtoList = authorizedSites.map((s) => mapSiteSummaryToDto(s, shown));
     const paginated = paginateItems(dtoList, pagination);
 
     return {
@@ -1178,8 +1176,8 @@ export class OrganizationsController {
         hostAllocationId: site.hostAllocationId,
         name: site.name,
         slug: site.slug,
-        // A managed site's setup/delete state lives on the row; the service aggregate cannot see a failed setup.
-        status: siteTypeKeyOf(site.siteType) !== null && site.status !== "ready" ? site.status : aggregateSummary.siteStatus,
+        // The status every list shows too (issue #341); the aggregate stays for the drift summary below.
+        status: (await siteDisplayStatuses(this.dbClient.db, [site], new Date())).get(site.id) ?? site.status,
         phpVersion: site.phpVersion,
         ...(phpVersions ? { phpVersions } : {}),
         siteType: siteTypeKeyOf(site.siteType),
