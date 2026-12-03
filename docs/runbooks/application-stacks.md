@@ -83,8 +83,13 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
    The range holds 4096 blocks of `/28` (a site takes 2, an application takes 3: a `/27` and a `/28`), which is room for
    about 2000 sites. A VPN, a LAN or a network of the host that uses an address inside `172.16.0.0/16` does not appear
-   in that list: the executor learns of it only when Docker refuses a block as overlapping, and then tries the next
-   one, up to 8 times.
+   in that list, and Docker itself does not refuse a block that covers it (it checks an explicit subnet only against
+   its own networks). So the executor reads the routing table of the host (`/proc/net/route`, a file read) before it
+   picks a block and skips every block that overlaps a route, except the default route and a route that Docker made
+   for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
+   before for that file or line and writes one line to its log (`host_routes_unreadable` or `host_routes_malformed`,
+   without the path or the line); the read never stops a deploy. A block that Docker refuses as overlapping (another
+   network created at the same moment) is replaced by the next one, up to 8 times.
 
 ## 2. A stack or an operation is unknown
 
@@ -226,8 +231,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      (procedure 1 step 4): a range this full means about 2000 sites, so first look for networks that nothing uses any
      more (a deleted application or site that left a network behind: procedure 1 step 3 lists what carries the label;
      remove only what is not an object of the panel's, by the rules at the top), and for a VPN, a LAN or a host network
-     that covers part of `172.16.0.0/16`: Docker refuses every block that overlaps it, so a wide one can make the range
-     look full. The way out of a range that is really full is to move the host to another one with `default-address-pools`
+     that covers part of `172.16.0.0/16`: the executor skips every block that overlaps such a route (Docker would not
+     refuse it), so a wide one can make the range look full; the log of the executor says when it could not read the
+     routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
      in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
      the range of the panel is a constant of the executor and changing it needs a release.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
