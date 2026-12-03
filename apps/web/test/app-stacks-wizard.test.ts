@@ -904,7 +904,7 @@ describe("AppWizard when the create's outcome is unknown", () => {
     ["the session ended (401)", refusal(401, "UNAUTHENTICATED"), t.createSignedOut],
     ["a 401 whose body is not JSON", notJson(401), t.createSignedOut],
     // No sentence of their own here, only the generic one: the unknown one stays, it says more.
-    ["a suspended account (403)", refusal(403, "ORGANIZATION_SUSPENDED"), t.createUnknown],
+    ["a suspended account (403)", refusal(403, "ORGANIZATION_SUSPENDED"), en.errors.ORGANIZATION_SUSPENDED],
     // «Application not found» would say the create did not happen, which nobody knows.
     ["a membership removed (404)", refusal(404, "NOT_FOUND"), t.createUnknown],
     ["too many requests (429)", refusal(429, "RATE_LIMITED"), en.apps.codes.RATE_LIMITED],
