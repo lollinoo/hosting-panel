@@ -1424,7 +1424,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Anti-BOLA not found if caller lacks access (AC-F1-02)
@@ -1454,7 +1457,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1607,8 +1613,10 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator
-            whose support visit ran out
+            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator on
+            a support visit, open or ran out. A visit's permissions do not include `allocation.read`: an open visit is
+            refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran out with
+            `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1637,7 +1645,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `quota.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1725,7 +1736,10 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
