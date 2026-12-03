@@ -1038,9 +1038,10 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
     it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
     start works again once it is the current one. That deploy is compared with the stored plan like any other deploy;
-    if it fails once the new containers are being created, the marked revision stays the applied one, the
-    containers it created for the changed components are removed and the application is `failed`, as after any
-    failed deploy; the new revision stays the one asked for and the customer presses **Reinstalla** once the cause is
+    if it fails once the new containers are being created and before the addresses are published, the marked revision
+    stays the applied one, the containers it created for the changed components are removed and the application is
+    `failed`, as after any failed deploy (a failure while publishing the addresses applies the new revision and leaves
+    it `degraded`); the new revision stays the one asked for and the customer presses **Reinstalla** once the cause is
     fixed. A private value saved before this rule that holds such
     text is replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
     expected. To give up on one, stop the application or delete it (procedure 3).
