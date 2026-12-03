@@ -406,6 +406,12 @@ export class AppStackRuntime {
     const deploy = restart === null;
     const { recreate } = ctx;
     const st: RolloutState = { stack: null, plan: null, previous: null, created: null, createAsked: false, createRefusedBeforeChange: false };
+    // A container the create made or replaced is a new one, so the size measured in the old one is not kept (#352, #357).
+    // A recreation names its component before the create answers: a create that failed halfway may have replaced it.
+    const forgotten = () => {
+      const componentKeys = recreate !== undefined ? [recreate] : (st.created ?? []);
+      return componentKeys.length === 0 ? {} : { clearedWritable: { observedAt: this.#now(), componentKeys } };
+    };
     const body = async () => {
       await this.#step(ctx, "validate", () => this.#validate(ctx, st, deploy));
       const stack = st.stack!;
@@ -539,7 +545,7 @@ export class AppStackRuntime {
         problem: status === "degraded" ? "STACK_HEALTH_TIMEOUT" : null,
         stackStatus: status,
         ...(deploy ? { appliedRevisionId: plan.revisionId } : {}),
-        ...(recreate === undefined ? {} : { clearedWritable: { observedAt: this.#now(), componentKeys: [recreate] } }),
+        ...forgotten(),
         appliedRoutesHash: routesHash,
         // What the routes were made from, read before they were written (with no address too: an address added next differs).
         appliedAddressesHash: appStackAddressesHash(domains, routesHash),
@@ -557,11 +563,9 @@ export class AppStackRuntime {
           ...s,
           ...(health ? { health: { observedAt: this.#now(), components: health } } : {}),
         });
-      // The container of a recreation is a new one from the create on, so the size measured in the old one is not kept (#352).
-      const forgotten = recreate === undefined ? {} : { clearedWritable: { observedAt: this.#now(), componentKeys: [recreate] } };
       if (step === "publish") {
         // The containers are healthy and the old route file is still in place.
-        return settle({ stackStatus: "degraded", ...(deploy ? { appliedRevisionId: st.plan!.revisionId } : {}), ...forgotten }, ctx.lastHealth);
+        return settle({ stackStatus: "degraded", ...(deploy ? { appliedRevisionId: st.plan!.revisionId } : {}), ...forgotten() }, ctx.lastHealth);
       }
       const createChangedNothing = step === "create" && (!st.createAsked || st.createRefusedBeforeChange);
       if (step === "validate" || ((deploy || recreate !== undefined) && (step === "reserve" || step === "pull" || step === "prepare" || createChangedNothing))) {
@@ -596,7 +600,7 @@ export class AppStackRuntime {
       const plan = st.plan!;
       if (!deploy || st.previous === null) {
         // A first deploy keeps every container so its logs stay readable.
-        return settle({ stackStatus: "failed", ...(deploy && st.created !== null ? { appliedRevisionId: plan.revisionId } : {}), ...forgotten }, ctx.lastHealth);
+        return settle({ stackStatus: "failed", ...(deploy && st.created !== null ? { appliedRevisionId: plan.revisionId } : {}), ...forgotten() }, ctx.lastHealth);
       }
       // A new revision failed after create: remove only the containers it created or replaced for a changed hash;
       // volumes stay. A container replaced only for its body version carries the applied hash and stays (a rollback
@@ -625,7 +629,7 @@ export class AppStackRuntime {
         removed.includes(h.componentKey) ? { ...h, health: "missing" as const, bodyCurrent: null } : h,
       );
       try {
-        await settle({ stackStatus: "failed" }, health);
+        await settle({ stackStatus: "failed", ...forgotten() }, health);
       } catch (err) {
         // The close cannot be written, so the `apply` below never runs, and the removal that worked left the links `active`
         // for a container that is gone: they go back to `pending` for the observer to read (ADR-0039, #263). The guard
