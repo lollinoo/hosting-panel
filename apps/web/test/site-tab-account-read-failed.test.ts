@@ -50,7 +50,7 @@ const ME = {
 const SITE = { id: "site_1", organizationId: ORG, name: "Shop", status: "ready", siteType: "wordpress", services: [], domains: [] };
 const SESSION = { accessToken: "tok", csrfToken: "csrf", activeConsole: "customer", user: { id: "u1", name: "Someone", mustChangePassword: false, isServerAdmin: false } };
 
-const state = { me: "ok" as "ok" | "failed" | "no-organisation", site: "ok" as "ok" | "missing" };
+const state = { me: "ok" as "ok" | "failed" | "no-organisation", site: "ok" as "ok" | "missing" | "unavailable" | "lost" };
 const answer = (data: unknown) => ({ ok: true, status: 200, data: { data } });
 const refused = (status: number, code: string) => ({ ok: false, status, error: { error: { code, message: "x" } } });
 
@@ -65,7 +65,11 @@ beforeEach(() => {
       return answer(state.me === "no-organisation" ? { ...ME, memberships: [] } : ME);
     }
     if (path === `v1/organizations/${ORG}/sites/site_1`) {
-      return state.site === "missing" ? refused(404, "NOT_FOUND") : answer(SITE);
+      if (state.site === "missing") return refused(404, "NOT_FOUND");
+      if (state.site === "unavailable") return refused(503, "UNAVAILABLE");
+      // What fetchUpstream answers when the connection is lost (upstream.ts): 502 OPERATION_AMBIGUOUS.
+      if (state.site === "lost") return refused(502, "OPERATION_AMBIGUOUS");
+      return answer(SITE);
     }
     return refused(503, "UNAVAILABLE");
   });
@@ -126,6 +130,25 @@ describe("a site tab when the account read works", () => {
       expect(await tab()).toBeNull();
       expect(notFound).not.toHaveBeenCalled();
     });
+  }
+});
+
+describe("a site tab when the account read works but the site read itself fails", () => {
+  for (const [why, site] of [
+    ["is refused with a 503", "unavailable"],
+    ["loses the connection (502)", "lost"],
+  ] as const) {
+    for (const [name, tab] of Object.entries(EMPTY_TABS)) {
+      it(`the ${name} tab shows the load error, not an empty page or the not-found page, when the site read ${why}`, async () => {
+        state.site = site;
+        const html = render(await tab());
+        expect(html).toContain(en.shell.loadErrorBody);
+        expect(html).toContain('role="alert"');
+        expect(notFound).not.toHaveBeenCalled();
+        // The site was really asked for: the failure is the site read's own, not a missing organisation.
+        expect(fetchUpstream.mock.calls.map((c) => c[0])).toContain(`v1/organizations/${ORG}/sites/site_1`);
+      });
+    }
   }
 });
 
