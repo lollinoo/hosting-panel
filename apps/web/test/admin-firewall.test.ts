@@ -327,9 +327,10 @@ describe("4. the page", () => {
     expect(u.base.current).toMatch(l === "en" ? /Apply them again after an update[\s\S]*by hand/ : /Applicale di nuovo dopo un aggiornamento[\s\S]*a mano/);
   });
 
-  it("current without a host row: its sentence, and no apply button (there is nothing to apply the rules to)", async () => {
+  it("current without a host row: the unregistered sentence, never the ask to apply again, and no apply button", async () => {
     const h = await page(dto({ hostId: null }));
-    expect(text(h)).toContain(t.base.current);
+    expect(text(h)).toContain(t.base.unregistered);
+    expect(text(h)).not.toContain(t.base.current);
     expect(buttonsNamed(h, t.base.apply)).toHaveLength(0);
   });
 
