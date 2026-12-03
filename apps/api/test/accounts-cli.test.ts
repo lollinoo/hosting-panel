@@ -377,6 +377,39 @@ describe("accounts CLI", () => {
     expect(c.totpCiphertextBase64).toBeNull();
   });
 
+  it("resetUserTotp ends the open sessions of a server administrator and of a customer, and only theirs", async () => {
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    await createServerAdmin(db(), KEY, { email: "b@x.it", name: "B", password: PW });
+    await db().insert(users).values({ id: "usr_c", email: "c@x.it", name: "C", passwordHash: "x", totpEnabledAt: new Date(), totpCiphertextBase64: "a", totpIvBase64: "b", totpAuthTagBase64: "c" });
+    const [a, b] = [await getUser("a@x.it"), await getUser("b@x.it")];
+    const expiresAt = new Date(Date.now() + 1e6);
+    const earlier = new Date(Date.now() - 5e5);
+    await db().insert(userSessions).values([
+      { id: "s_a1", userId: a.id, expiresAt },
+      { id: "s_a2", userId: a.id, expiresAt },
+      { id: "s_a_old", userId: a.id, expiresAt, revokedAt: earlier },
+      { id: "s_b", userId: b.id, expiresAt },
+      { id: "s_c1", userId: "usr_c", expiresAt },
+      { id: "s_c2", userId: "usr_c", expiresAt },
+    ]);
+    const revokedAt = async () =>
+      Object.fromEntries((await db().select().from(userSessions)).map((s) => [s.id, s.revokedAt]));
+    await resetUserTotp(db(), KEY, { email: "a@x.it" });
+    expect(await revokedAt()).toMatchObject({ s_a1: expect.any(Date), s_a2: expect.any(Date), s_b: null, s_c1: null, s_c2: null });
+    // A session revoked before the reset keeps the time it was revoked.
+    expect((await revokedAt())["s_a_old"]).toEqual(earlier);
+    await resetUserTotp(db(), KEY, { email: "c@x.it" });
+    expect(await revokedAt()).toMatchObject({ s_c1: expect.any(Date), s_c2: expect.any(Date), s_b: null });
+  });
+
+  it("resetUserTotp refuses an unknown email and leaves every session open", async () => {
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    const a = await getUser("a@x.it");
+    await db().insert(userSessions).values({ id: "s_a", userId: a.id, expiresAt: new Date(Date.now() + 1e6) });
+    await expect(resetUserTotp(db(), KEY, { email: "nobody@x.it" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await db().select().from(userSessions))[0]!.revokedAt).toBeNull();
+  });
+
   it("unlockUser clears lockout counters and 404s on unknown email", async () => {
     await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
     await db().update(users).set({ lockedUntil: new Date(Date.now() + 1e6), failedLoginCount: 5, totpFailedCount: 3 }).where(eq(users.email, "a@x.it"));
