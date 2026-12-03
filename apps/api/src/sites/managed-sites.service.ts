@@ -113,6 +113,12 @@ export interface ManagedSiteAccepted {
   readonly operationId: string;
 }
 
+/**
+ * Written in the transaction that queues a site operation, only when the request is new (never for a repeat of its
+ * key): the audit row of the action, so a row that cannot be written queues nothing (ADR 0027 2.1).
+ */
+export type SiteOperationWrite = (tx: HostingPanelDatabase, operationId: string) => Promise<unknown>;
+
 /** What a template version change moved: the audit row of the admin route carries it. */
 export interface TemplateVersionChange {
   readonly templateId: string;
@@ -242,8 +248,10 @@ export class ManagedSitesService {
     idempotencyKey: string;
     /** Who asks: an administrator may also use a disabled template and set the parameters a customer may not. */
     audience?: TemplateAudience;
+    /** Joins the transaction that queues the setup; it is told the new site. */
+    onNew?: (tx: HostingPanelDatabase, accepted: ManagedSiteAccepted) => Promise<unknown>;
   }): Promise<ManagedSiteAccepted> {
-    const { organizationId, body, actorId, idempotencyKey, audience = "customer" } = input;
+    const { organizationId, body, actorId, idempotencyKey, audience = "customer", onNew } = input;
     const db = this.dbClient.db;
 
     // Replay before the domain check, or a network retry would turn into a 409.
@@ -355,7 +363,7 @@ export class ManagedSitesService {
           });
         }
 
-        const operationId = await this.#enqueueProvision(t, type, {
+        const { operationId, idempotentReplay } = await this.#enqueueProvision(t, type, {
           organizationId,
           siteId: site.id,
           actorId,
@@ -366,7 +374,9 @@ export class ManagedSitesService {
             adminEmail: body.adminEmail,
           },
         });
-        return { siteId: site.id, operationId };
+        const accepted = { siteId: site.id, operationId };
+        if (!idempotentReplay) await onNew?.(t, accepted);
+        return accepted;
       });
     } catch (err) {
       // A concurrent create with the same key took the last slot first, or passed the address check above and
@@ -442,7 +452,7 @@ export class ManagedSitesService {
     action: SiteActionInput["action"],
     actorId: string,
     idempotencyKey?: string,
-    write?: (tx: HostingPanelDatabase, operationId: string) => Promise<void>,
+    write?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const site = await this.#loadSite(siteId, organizationId);
     if (action !== "retry") {
@@ -481,7 +491,7 @@ export class ManagedSitesService {
 
     return db.transaction(async (tx) => {
       const t = tx as unknown as HostingPanelDatabase;
-      const operationId = await this.#enqueueProvision(t, type, {
+      const { operationId, idempotentReplay } = await this.#enqueueProvision(t, type, {
         organizationId,
         siteId,
         actorId,
@@ -496,6 +506,7 @@ export class ManagedSitesService {
         .update(sites)
         .set({ status: "deploying", updatedAt: new Date() })
         .where(eq(sites.id, siteId));
+      if (!idempotentReplay) await write?.(t, operationId);
       return { siteId, operationId };
     });
   }
@@ -506,7 +517,7 @@ export class ManagedSitesService {
     action: "start" | "stop" | "restart",
     actorId: string,
     idempotencyKey?: string,
-    write?: (tx: HostingPanelDatabase, operationId: string) => Promise<void>,
+    write?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const svc = await this.#webService(site);
     return this.dbClient.db.transaction(async (tx) => {
@@ -542,7 +553,7 @@ export class ManagedSitesService {
     phpVersion: PhpVersion,
     actorId: string,
     idempotencyKey?: string,
-    onNew?: (tx: HostingPanelDatabase, operationId: string) => Promise<unknown>,
+    onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const site = await this.#loadSite(siteId, organizationId);
     const type = findApiSiteType(site.siteType);
@@ -720,6 +731,7 @@ export class ManagedSitesService {
     confirmName: string,
     actorId: string,
     idempotencyKey?: string,
+    onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const site = await this.#loadSite(siteId, organizationId);
     if (confirmName.trim() !== site.name) {
@@ -754,6 +766,7 @@ export class ManagedSitesService {
           .update(sites)
           .set({ status: "maintenance", updatedAt: new Date() })
           .where(eq(sites.id, siteId));
+        await onNew?.(t, enqueued.operation.id);
       }
       return { siteId, operationId: enqueued.operation.id };
     });
@@ -982,6 +995,7 @@ export class ManagedSitesService {
     toOrganizationId: string,
     actorId: string,
     idempotencyKey?: string,
+    onNew?: SiteOperationWrite,
   ): Promise<ManagedSiteAccepted> {
     const from = await this.ownerOf(siteId);
     let redeployOnly = false;
@@ -1019,12 +1033,13 @@ export class ManagedSitesService {
       if (!enqueued.idempotentReplay && redeployOnly) {
         await updateOperationStepTransactional(t, enqueued.operation.id, "move_ownership", "skipped", "Already done");
       }
+      if (!enqueued.idempotentReplay) await onNew?.(t, enqueued.operation.id);
       return { siteId, operationId: enqueued.operation.id };
     });
   }
 
   /** Admin "Try again": a failed owner change newer than the setup is re-issued; otherwise the setup is retried. */
-  public async adminRetry(siteId: string, actorId: string, idempotencyKey?: string): Promise<ManagedSiteAccepted> {
+  public async adminRetry(siteId: string, actorId: string, idempotencyKey?: string, write?: SiteOperationWrite): Promise<ManagedSiteAccepted> {
     const db = this.dbClient.db;
     const owner = await this.ownerOf(siteId);
     const reassign = await latestSiteOperation(db, { siteId, kind: "site.reassign" });
@@ -1039,9 +1054,9 @@ export class ManagedSitesService {
       const target = (event?.payload as Record<string, unknown> | undefined)?.["toOrganizationId"];
       if (typeof target !== "string") throw new ControlPlaneError("VALIDATION_ERROR", "There is nothing to retry.");
       const to = await this.resolveOwner(target === PLATFORM_OPS_ORG_ID ? null : target);
-      return this.reassign(siteId, to, actorId, idempotencyKey);
+      return this.reassign(siteId, to, actorId, idempotencyKey, write);
     }
-    return this.act(siteId, owner, "retry", actorId, idempotencyKey);
+    return this.act(siteId, owner, "retry", actorId, idempotencyKey, write);
   }
 
   /** The current revision of a service that is meant to run: what a redeploy builds on. */
@@ -1193,7 +1208,7 @@ export class ManagedSitesService {
       idempotencyKey?: string;
       payload: Record<string, unknown>;
     },
-  ): Promise<string> {
+  ): Promise<{ operationId: string; idempotentReplay: boolean }> {
     const enqueued = await enqueueOperationTransactional(db, {
       organizationId: input.organizationId,
       kind: "site.provision",
@@ -1206,7 +1221,7 @@ export class ManagedSitesService {
       // Not secrets: the enqueue check rejects secret keys anyway.
       outboxPayload: input.payload,
     });
-    return enqueued.operation.id;
+    return { operationId: enqueued.operation.id, idempotentReplay: enqueued.idempotentReplay };
   }
 
   async #loadSite(siteId: string, organizationId: string) {
