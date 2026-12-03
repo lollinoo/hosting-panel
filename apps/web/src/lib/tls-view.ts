@@ -2,6 +2,7 @@ import {
   certificateExpiryTier,
   traefikNameMatches,
   TLS_INVENTORY_FILTERS,
+  TLS_VALIDITY_MARGIN_MS,
   type CertificateExpiryTier,
   type SiteDomainDto,
   type TlsCertificateDto,
@@ -29,17 +30,20 @@ export function usableVersion(c: TlsCertificateDto): TlsCertificateVersionDto | 
  * The certificates that cover every one of `hostnames` (addresses not on the page yet, so there is no domain id), each
  * with the version the address would use. The match is the proxy's own (`traefikNameMatches`): a wildcard stands for
  * one label. The add accepts any version of the organisation that covers the names, so the page offers the same version
- * it offers for a switch.
+ * it offers for a switch, except one the API would refuse with CERTIFICATE_EXPIRED: a version that has less than 24 hours
+ * left (`TLS_VALIDITY_MARGIN_MS`) at `now` (milliseconds), or whose end date is not a date.
  */
 export function certificatesCoveringHosts(
   list: readonly TlsCertificateDto[],
   hostnames: readonly string[],
+  now: number,
 ): Array<{ certificate: TlsCertificateDto; version: TlsCertificateVersionDto }> {
   if (hostnames.length === 0) return [];
   const found: Array<{ certificate: TlsCertificateDto; version: TlsCertificateVersionDto }> = [];
   for (const certificate of list) {
     const version = usableVersion(certificate);
-    if (version && hostnames.every((host) => version.sanDns.some((name) => traefikNameMatches(host, name)))) {
+    if (!version || !(Date.parse(version.notAfter) - now >= TLS_VALIDITY_MARGIN_MS)) continue;
+    if (hostnames.every((host) => version.sanDns.some((name) => traefikNameMatches(host, name)))) {
       found.push({ certificate, version });
     }
   }

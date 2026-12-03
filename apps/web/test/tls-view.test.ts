@@ -196,7 +196,7 @@ describe("domainView manual branch", () => {
 });
 
 describe("certificatesCoveringHosts", () => {
-  const version = (id: string, status: "pending" | "active" | "inactive" | "failed", sanDns: string[]) => ({
+  const version = (id: string, status: "pending" | "active" | "inactive" | "failed", sanDns: string[], notAfter = at(90)) => ({
     id,
     versionNumber: 1,
     status,
@@ -205,7 +205,7 @@ describe("certificatesCoveringHosts", () => {
     sanDns,
     wildcard: sanDns.some((n) => n.startsWith("*.")),
     notBefore: at(-10),
-    notAfter: at(90),
+    notAfter,
     serialNumber: "01",
     fingerprintSha256: "a".repeat(64),
     keyType: "ec" as const,
@@ -232,17 +232,17 @@ describe("certificatesCoveringHosts", () => {
   it("lists the certificates whose usable version names every address, by the proxy's matching", () => {
     const other = cert("o", "ov", [version("ov", "active", ["*.other.org"])]);
     const exact = cert("e", "ev", [version("ev", "active", ["B.Example.com"])]);
-    expect(certificatesCoveringHosts([wildcard, other, exact], ["b.example.com"]).map((x) => [x.certificate.id, x.version.id])).toEqual([
+    expect(certificatesCoveringHosts([wildcard, other, exact], ["b.example.com"], NOW.getTime()).map((x) => [x.certificate.id, x.version.id])).toEqual([
       ["w", "wv"],
       ["e", "ev"],
     ]);
-    expect(certificatesCoveringHosts([wildcard, other], ["example.com"]).map((x) => x.certificate.id)).toEqual(["w"]);
+    expect(certificatesCoveringHosts([wildcard, other], ["example.com"], NOW.getTime()).map((x) => x.certificate.id)).toEqual(["w"]);
   });
 
   it("needs all the addresses covered: a wildcard stands for one label only", () => {
-    expect(certificatesCoveringHosts([wildcard], ["b.example.com", "www.b.example.com"])).toEqual([]);
-    expect(certificatesCoveringHosts([wildcard], ["example.com", "www.example.com"]).map((x) => x.certificate.id)).toEqual(["w"]);
-    expect(certificatesCoveringHosts([wildcard], [])).toEqual([]);
+    expect(certificatesCoveringHosts([wildcard], ["b.example.com", "www.b.example.com"], NOW.getTime())).toEqual([]);
+    expect(certificatesCoveringHosts([wildcard], ["example.com", "www.example.com"], NOW.getTime()).map((x) => x.certificate.id)).toEqual(["w"]);
+    expect(certificatesCoveringHosts([wildcard], [], NOW.getTime())).toEqual([]);
   });
 
   it("takes the active version, else a pending one, and nothing that is only inactive or failed", () => {
@@ -252,9 +252,23 @@ describe("certificatesCoveringHosts", () => {
     expect(usableVersion(both)?.id).toBe("va");
     expect(usableVersion(pendingOnly)?.id).toBe("vp2");
     expect(usableVersion(dead)).toBeNull();
-    expect(certificatesCoveringHosts([both, pendingOnly, dead], ["b.example.com"]).map((x) => [x.certificate.id, x.version.id])).toEqual([
+    expect(certificatesCoveringHosts([both, pendingOnly, dead], ["b.example.com"], NOW.getTime()).map((x) => [x.certificate.id, x.version.id])).toEqual([
       ["b", "va"],
       ["p", "vp2"],
     ]);
+  });
+
+  it("does not offer a version the API would refuse: one that expires within 24 hours or has expired (issue #280)", () => {
+    const hours = (n: number) => new Date(NOW.getTime() + n * 3_600_000).toISOString();
+    const soon = cert("s", "sv", [version("sv", "active", ["*.example.com"], hours(23))]);
+    const yesterday = cert("y", "yv", [version("yv", "active", ["*.example.com"], at(-1))]);
+    const later = cert("l", "lv", [version("lv", "active", ["*.example.com"], hours(25))]);
+    expect(certificatesCoveringHosts([soon, yesterday, later], ["b.example.com"], NOW.getTime()).map((x) => x.certificate.id)).toEqual(["l"]);
+    // The API refuses when less than 24 hours are left, so exactly 24 hours is still offered; a date that is not one is not.
+    const edge = cert("e", "ev", [version("ev", "active", ["*.example.com"], hours(24))]);
+    const broken = cert("b", "bv", [version("bv", "active", ["*.example.com"], "not a date")]);
+    expect(certificatesCoveringHosts([edge, broken], ["b.example.com"], NOW.getTime()).map((x) => x.certificate.id)).toEqual(["e"]);
+    // The time is the caller's: an hour earlier the same version has 24 hours left and is offered.
+    expect(certificatesCoveringHosts([soon], ["b.example.com"], NOW.getTime() - 3_600_000).map((x) => x.certificate.id)).toEqual(["s"]);
   });
 });

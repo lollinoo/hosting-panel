@@ -216,7 +216,7 @@ export function DomainsPanel({
   // that was asked for. Only while the form still holds the address that was refused.
   const offers =
     manualOn && captured && captured.hostname === hostname.trim().toLowerCase() && captured.includeWww === includeWww
-      ? certificatesCoveringHosts(certificates, [captured.hostname, ...(captured.includeWww ? [wwwPartner(captured.hostname)] : [])].filter((h): h is string => h !== null))
+      ? certificatesCoveringHosts(certificates, [captured.hostname, ...(captured.includeWww ? [wwwPartner(captured.hostname)] : [])].filter((h): h is string => h !== null), Date.now())
       : [];
   // The same add with the version of the chosen certificate. One Idempotency-Key per address, www choice and version.
   const addWithCertificate = async (versionId: string) => {
