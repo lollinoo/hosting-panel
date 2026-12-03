@@ -2375,6 +2375,11 @@ paths:
         A site whose delete was asked is not rebuilt, even when the delete failed halfway: any `site.delete`
         operation of the site refuses the change with `409` `RESOURCE_LOCKED` and `details[0].reason`
         `delete_requested`. A replayed key answers the first operation before that check.
+        The new version and revision are written when the request is accepted. When the deploy then fails for
+        sure and the executor still reports the container of the previous revision, the transaction that settles
+        the operation puts the previous version and revision back (the outbox payload records what the
+        request replaced). A deploy whose outcome is unknown, or that failed after the old container was
+        removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -5094,6 +5099,11 @@ paths:
         nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). A site whose delete
         was asked is refused with `RESOURCE_LOCKED` and `delete_requested`, even when the delete failed
         halfway. The audit row is written with the operation and only when the operation is new.
+        The new version and settings are written when the request is accepted. When the deploy then fails
+        for sure and the executor still reports the container of the previous revision, the transaction that
+        settles the operation puts the previous revision, version and settings back (the outbox payload
+        records what the request replaced). A deploy whose outcome is unknown, or that failed after the old
+        container was removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -9035,6 +9045,9 @@ paths:
         operation without any check and writes no second row. The row `admin.update.site_image`
         keeps `outcome`, `requestId`, `operationId`, `siteId`, `organizationId`, `fromImage` and
         `toImage` in `details`; its organisation is the site's owner.
+        When the deploy fails for sure and the container of the previous revision is still there, the site
+        goes back to the previous revision and stays on the Updates list, so the update can be asked again;
+        when the old container is gone or the outcome is unknown, the record stays as written.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"

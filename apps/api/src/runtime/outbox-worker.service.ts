@@ -65,6 +65,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import { buildApprovedServiceSpec, recordDeployedState, resolveRevisionSecrets } from "./service-spec.js";
+import { previousRevisionStillRuns, readDeployReplaces, takeBackDeploy, type DeployReplaces } from "./deploy-replaces.js";
 import { executePanelContainerRestart, recoverPanelContainerRestart } from "../health/panel-restart.js";
 import { executePanelContainerApply, recoverPanelContainerApply } from "../updates/panel-container-apply.js";
 import { FirewallService } from "../firewall/firewall.service.js";
@@ -656,7 +657,14 @@ export class OutboxWorkerService {
       // A stop that failed for sure before the runtime accepted it left the container running (R195 1.1).
       const stopNotDone =
         op.kind === "service.stop" && !explicitAmbiguous && ["queued", "processing"].includes(latestOp?.status ?? "");
-      const keepRunning = async (tx: typeof db): Promise<void> => {
+      // A change of a site's version whose deploy failed for sure, while its old container is still there, is taken
+      // back. The read of the executor cannot join the transaction below, so it is made here (#319).
+      const takeBack =
+        op.kind === "service.deploy" && !explicitAmbiguous && latestOp && !isTerminalOperationStatus(latestOp.status)
+          ? await this.#deployToTakeBack(op, payload)
+          : null;
+      const undoRequest = async (tx: typeof db): Promise<void> => {
+        if (takeBack) await takeBackDeploy(tx, op.resourceId, takeBack);
         if (!stopNotDone) return;
         await tx
           .update(serviceInstances)
@@ -668,7 +676,7 @@ export class OutboxWorkerService {
         // queued -> failed is not allowed: cancel it with the event's failure, or its site stays locked (R189 3.2).
         await db.transaction(async (tx) => {
           const t = tx as unknown as typeof db;
-          await keepRunning(t);
+          await undoRequest(t);
           await transitionOperation(t, op.id, "cancelled", { errorCode, errorMessage: stepMessage });
           await failOutboxEvent(t, event.id, sanitizedMessage);
         });
@@ -680,7 +688,7 @@ export class OutboxWorkerService {
         !isTerminalOperationStatus(latestOp.status) &&
         canTransitionOperation(latestOp.status, "failed")
       ) {
-        await settleOperation(db, op.id, { status: "failed", errorCode, errorMessage: stepMessage }, keepRunning);
+        await settleOperation(db, op.id, { status: "failed", errorCode, errorMessage: stepMessage }, undoRequest);
       }
 
       await failOutboxEvent(db, event.id, sanitizedMessage);
@@ -688,6 +696,16 @@ export class OutboxWorkerService {
     } finally {
       this.#siteOperationIds.delete(op.id);
     }
+  }
+
+  /**
+   * What a failed deploy of a change of a site's version takes back: what the request recorded, when the executor
+   * still has the container of the revision it replaced; nothing otherwise (#319).
+   */
+  async #deployToTakeBack(op: typeof operations.$inferSelect, payload: Record<string, unknown>): Promise<DeployReplaces | null> {
+    const replaces = readDeployReplaces(payload);
+    if (!replaces) return null;
+    return (await previousRevisionStillRuns(this.dbClient.db, this.dockerExecutor, op.resourceId, replaces)) ? replaces : null;
   }
 
   async #executeServiceDeploy(op: typeof operations.$inferSelect): Promise<void> {

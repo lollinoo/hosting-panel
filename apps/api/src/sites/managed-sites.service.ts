@@ -74,6 +74,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { recordDeployReplaces } from "../runtime/deploy-replaces.js";
 import {
   SERVICE_STEPS,
   SITE_DELETE_STEPS,
@@ -593,7 +594,7 @@ export class ManagedSitesService {
         steps: SERVICE_STEPS,
       });
       if (!enqueued.idempotentReplay) {
-        await appendStackRevisionTransactional(t, {
+        const written = await appendStackRevisionTransactional(t, {
           serviceInstanceId: svc.id,
           organizationId,
           declarativeConfig: {
@@ -615,6 +616,13 @@ export class ManagedSitesService {
           .update(sites)
           .set({ phpVersion, updatedAt: new Date() })
           .where(eq(sites.id, siteId));
+        // What a deploy that fails for sure puts back (#319).
+        await recordDeployReplaces(t, enqueued.outbox!, {
+          change: "runtime",
+          revisionId: current.id,
+          wroteRevisionId: written.id,
+          phpVersion: site.phpVersion,
+        });
         await onNew?.(t, enqueued.operation.id);
       }
       return { siteId, operationId: enqueued.operation.id };
@@ -709,7 +717,7 @@ export class ManagedSitesService {
         steps: SERVICE_STEPS,
       });
       if (!enqueued.idempotentReplay) {
-        await appendStackRevisionTransactional(t, {
+        const written = await appendStackRevisionTransactional(t, {
           serviceInstanceId: svc.id,
           organizationId,
           declarativeConfig: rendered.configuration,
@@ -725,6 +733,14 @@ export class ManagedSitesService {
             updatedAt: new Date(),
           })
           .where(eq(sites.id, siteId));
+        // What a deploy that fails for sure puts back (#319).
+        await recordDeployReplaces(t, enqueued.outbox!, {
+          change: "template",
+          revisionId: current.id,
+          wroteRevisionId: written.id,
+          templateVersionId: site.templateVersionId,
+          templateParameters: site.templateParameters,
+        });
         await onNew?.(t, enqueued.operation.id, change);
       }
       return { siteId, operationId: enqueued.operation.id };

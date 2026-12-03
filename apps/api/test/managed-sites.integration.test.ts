@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  appendStackRevisionTransactional,
   auditEvents,
   createDatabaseClient,
   domains,
@@ -21,7 +22,7 @@ import {
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { ExecutorCodedError, ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { Logger } from "@nestjs/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
@@ -619,6 +620,170 @@ describe("managed WordPress sites API", () => {
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
       expect(await revisionCount(siteId)).toBe(1);
+    });
+  });
+
+  // Issue #319: a PHP change writes the new version and revision before its deploy runs; a deploy that fails for sure,
+  // with the old container still there, puts them back in the transaction that settles it.
+  describe("a PHP change whose deploy fails", () => {
+    const stateOf = async (siteId: string) => {
+      const svc = await webService(siteId);
+      const [site] = await dbClient.db.select().from(sites).where(eq(sites.id, siteId));
+      const revisions = (await dbClient.db.select().from(stackRevisions).where(eq(stackRevisions.serviceInstanceId, svc.id))).sort(
+        (a, b) => a.revisionNumber - b.revisionNumber,
+      );
+      return { phpVersion: site!.phpVersion, current: svc.currentRevisionId, revisions };
+    };
+    const change = async (siteId: string, phpVersion = "8.5") => {
+      const res = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion }, key());
+      expect(res.status).toBe(202);
+      return res.body.data.operationId as string;
+    };
+    const payloadOf = async (operationId: string) =>
+      (await dbClient.db.select().from(outboxEvents)).find((e) => (e.payload as Json)["operationId"] === operationId)!;
+
+    it("records what the change replaces in the outbox, and a successful change keeps the new version and revision", async () => {
+      const { siteId } = await createAndRun();
+      const before = await stateOf(siteId);
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("succeeded");
+      const after = await stateOf(siteId);
+      expect(after.phpVersion).toBe("8.5");
+      expect(after.revisions).toHaveLength(2);
+      expect(after.current).toBe(after.revisions[1]!.id);
+      expect(after.current).not.toBe(before.current);
+      expect((await payloadOf(operationId)).payload).toMatchObject({
+        replaces: { change: "runtime", revisionId: before.current, wroteRevisionId: after.current, phpVersion: "8.4" },
+      });
+    });
+
+    it("keeps the version, the current revision and the page as they were when the deploy fails for sure, and accepts the same change again", async () => {
+      const { siteId } = await createAndRun();
+      const before = await stateOf(siteId);
+      sim.failNextDeploy();
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      const failed = await stateOf(siteId);
+      expect(failed.phpVersion).toBe("8.4");
+      expect(failed.current).toBe(before.current);
+      // The attempt stays in the history, only the pointer goes back.
+      expect(failed.revisions).toHaveLength(2);
+      expect((await call("GET", siteUrl(siteId))).body.data.phpVersion).toBe("8.4");
+      expect(siteSpecs(siteId).at(-1)!.image).toBe("wordpress:7.1.4-php8.4-apache");
+
+      const again = await change(siteId);
+      await run();
+      expect((await getOp(again)).status).toBe("succeeded");
+      const done = await stateOf(siteId);
+      expect(done.phpVersion).toBe("8.5");
+      expect(done.current).toBe(done.revisions.at(-1)!.id);
+      expect(siteSpecs(siteId).at(-1)!.image).toBe("wordpress:7.1.4-php8.5-apache");
+    });
+
+    const keptAsWritten = async (siteId: string) => {
+      const state = await stateOf(siteId);
+      expect(state.phpVersion).toBe("8.5");
+      expect(state.current).toBe(state.revisions.at(-1)!.id);
+      expect(state.revisions).toHaveLength(2);
+    };
+
+    it("keeps the record as written when the executor had already removed the old container", async () => {
+      const { siteId } = await createAndRun();
+      const svc = await webService(siteId);
+      vi.spyOn(sim, "deployService").mockImplementationOnce(async () => {
+        await sim.deleteService(svc.id);
+        throw new ExecutorCodedError("The container name is held", "RESOURCE_LOCKED");
+      });
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      await keptAsWritten(siteId);
+    });
+
+    it("keeps the record as written when the container there runs the new revision", async () => {
+      const { siteId } = await createAndRun();
+      const svc = await webService(siteId);
+      vi.spyOn(sim, "deployService").mockImplementationOnce(async () => {
+        const created = (await stateOf(siteId)).revisions.at(-1)!;
+        sim.simulateOutOfBandModification(svc.id, { specHash: created.specHash });
+        throw new ExecutorCodedError("The engine did not answer", "DOCKER_ENGINE_UNAVAILABLE");
+      });
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      await keptAsWritten(siteId);
+    });
+
+    it("keeps the record as written when the executor cannot be read after the failure", async () => {
+      const { siteId } = await createAndRun();
+      sim.failNextDeploy();
+      vi.spyOn(sim, "getObservedState").mockRejectedValue(new ExecutorCodedError("The engine did not answer", "DOCKER_ENGINE_UNAVAILABLE"));
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      await keptAsWritten(siteId);
+    });
+
+    it("keeps the record as written when a newer revision was appended after the request", async () => {
+      const { siteId } = await createAndRun();
+      const svc = await webService(siteId);
+      sim.failNextDeploy();
+      const operationId = await change(siteId);
+      const written = (await stateOf(siteId)).revisions.at(-1)!;
+      await appendStackRevisionTransactional(dbClient.db, {
+        serviceInstanceId: svc.id,
+        organizationId: orgId,
+        declarativeConfig: { ...(written.declarativeConfig as Json), WORDPRESS_DEBUG: "1" },
+        secretRefs: written.secretRefs as Record<string, string>,
+      });
+
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      const state = await stateOf(siteId);
+      expect(state.phpVersion).toBe("8.5");
+      expect(state.current).toBe(state.revisions.at(-1)!.id);
+      expect(state.revisions).toHaveLength(3);
+    });
+
+    it("changes nothing for a deploy whose request recorded nothing", async () => {
+      const { siteId } = await createAndRun();
+      sim.failNextDeploy();
+      const operationId = await change(siteId);
+      const event = await payloadOf(operationId);
+      const { replaces: _recorded, ...bare } = event.payload as Json;
+      await dbClient.db.update(outboxEvents).set({ payload: bare }).where(eq(outboxEvents.id, event.id));
+      const observed = vi.spyOn(sim, "getObservedState");
+
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("failed");
+      await keptAsWritten(siteId);
+      expect(observed).not.toHaveBeenCalled();
+    });
+
+    it("keeps today's behaviour when the answer is lost: the operation is unknown and the record is as written", async () => {
+      const { siteId } = await createAndRun();
+      const said = "Timed out waiting for docker-executor IPC response after mutating command dispatch";
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(new ExecutorIpcClientError(said, "OPERATION_AMBIGUOUS", 502, true));
+
+      const operationId = await change(siteId);
+      await run();
+
+      expect((await getOp(operationId)).status).toBe("unknown");
+      await keptAsWritten(siteId);
     });
   });
 
