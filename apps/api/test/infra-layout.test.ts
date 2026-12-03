@@ -760,6 +760,8 @@ describe("release workflow and docs", () => {
     }
     expect(read("infra/systemd/hp-api.service")).toContain(`ReadWritePaths=/run/hosting-panel ${dumpDir}\n`);
     expect(read("infra/linux/run-dev-docker.mjs")).toContain("HP_PANEL_DUMP_DIR");
+    // The unlock by hand removes the dump of the copy it closes (issue #201): its wrapper names the same directory.
+    expect(read("infra/linux/hp-break-glass")).toContain(`HP_PANEL_DUMP_DIR=${dumpDir} \\\n`);
 
     const adr = read("docs/architecture/adr/0022-site-backups.md");
     for (const s of ["APPROVATO — M3a, M3b, M3c", "0011_panel_backup.sql", "hp-restore-panel", "panel_dump_tool_missing"]) {

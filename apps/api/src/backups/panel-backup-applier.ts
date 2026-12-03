@@ -56,6 +56,12 @@ export const PANEL_BACKUP_STEPS = [
 ] as const satisfies readonly { key: string; label: string }[];
 
 const DUMP_FILE = /^(op_[0-9a-f]{32})\.dump$/;
+
+/** The dump file of a panel copy: one per operation, in the hand-over directory. */
+export function panelDumpFile(dir: string, operationId: string): string {
+  return join(dir, `${operationId}.dump`);
+}
+
 const FAILED_MSG = "Panel copy did not finish.";
 const INTERRUPTED_MSG = "This panel copy was interrupted before it finished.";
 
@@ -68,7 +74,8 @@ class PanelSettled extends Error {
 /**
  * The resource side of closing a panel backup whose copy job nobody could read (issues #183 and #201), inside the
  * caller's transaction: the copies still running and the night's line become failed with interrupted. The dump file is
- * not touched here: the worker removes it after its commit, and after an unlock by hand the sweep at the next start does.
+ * not touched here (a file is no part of a transaction): the worker removes it after its commit, and the unlock by hand
+ * does after its own (`runBreakGlassUnlock`); the sweep at the next start is the backstop for both.
  */
 export async function writePanelBackupUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
   for (const copy of await listPanelBackupCopies(tx, operationId)) {
@@ -282,7 +289,7 @@ export class PanelBackupApplier {
 
   #file(operationId: string): string | null {
     const dir = this.config.panelDump?.dir;
-    return dir ? join(dir, `${operationId}.dump`) : null;
+    return dir ? panelDumpFile(dir, operationId) : null;
   }
 
   async #withLeaseRenewal(operationId: string, fn: () => Promise<void>): Promise<void> {
