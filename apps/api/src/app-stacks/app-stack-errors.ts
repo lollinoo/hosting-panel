@@ -2,6 +2,7 @@ import {
   MAX_APP_STACK_DOMAINS,
   MAX_APP_STACK_LINKS_PER_APPLICATION,
   MAX_APP_STACK_LINKS_PER_DATABASE,
+  isIpcNonceRefusal,
   type AppTemplateIssue,
   type ErrorDetail,
 } from "@hosting-panel/contracts";
@@ -14,7 +15,7 @@ import {
   TlsCoverageError,
 } from "@hosting-panel/database";
 import { appNotFound, appRefusal } from "../app-templates/app-template-errors.js";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
 import { coverageError } from "../sites/site-domains.service.js";
 import { appStackQuotaError } from "./app-stack-limit.js";
 
@@ -221,6 +222,10 @@ export function mapAppStackError(err: unknown): unknown {
     return new ControlPlaneError("RESOURCE_LOCKED", "Another action is still running on this application. Try again when it ends.", {
       retryable: true,
     });
+  }
+  if (isIpcNonceRefusal(err)) {
+    // The executor refused the API's own call for its nonce: it did nothing, and the caller's key is not at fault.
+    return new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", IPC_NONCE_REFUSED_MESSAGE, { retryable: true });
   }
   if (code === "IDEMPOTENCY_CONFLICT") {
     return new ControlPlaneError("IDEMPOTENCY_CONFLICT", "The idempotency key was already used for a different request.");
