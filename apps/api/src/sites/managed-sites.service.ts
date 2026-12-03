@@ -553,6 +553,9 @@ export class ManagedSitesService {
       );
     }
     const svc = await this.#webService(site);
+    // Before the refusals below: a retried request answers the first operation, whatever the site is now (ADR 0009).
+    const replay = idempotencyKey ? await this.#deployReplay(svc.id, organizationId, idempotencyKey) : null;
+    if (replay) return { siteId, operationId: replay };
     const current = await this.#runningRevision(
       svc,
       new ControlPlaneError("VALIDATION_ERROR", "Start the site first, then change the PHP version."),

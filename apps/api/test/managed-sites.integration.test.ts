@@ -586,6 +586,42 @@ describe("managed WordPress sites API", () => {
     expect((await call("GET", siteUrl(siteId))).body.data.phpVersion).toBe("8.5");
   });
 
+  // Issue #321: a repeated request answers the operation its key was first used for, whatever the site is now.
+  describe("a repeated PHP change", () => {
+    const revisionCount = async (siteId: string) =>
+      (await dbClient.db.select().from(stackRevisions).where(eq(stackRevisions.serviceInstanceId, (await webService(siteId)).id))).length;
+
+    it("answers the first operation with 202 after the site was stopped, and writes no second revision", async () => {
+      const { siteId } = await createAndRun();
+      const headers = key();
+      const first = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, headers);
+      expect(first.status).toBe(202);
+      await run();
+      await dbClient.db.update(serviceInstances).set({ desiredStatus: "stopped" }).where(eq(serviceInstances.siteId, siteId));
+      const operationsBefore = await dbClient.db.select().from(operations);
+
+      const again = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, headers);
+
+      expect(again.status).toBe(202);
+      expect(again.body.data.operationId).toBe(first.body.data.operationId);
+      expect(await revisionCount(siteId)).toBe(2);
+      expect(await dbClient.db.select().from(operations)).toHaveLength(operationsBefore.length);
+    });
+
+    it("still refuses a key that was first used for another kind of operation", async () => {
+      const { siteId } = await createAndRun();
+      const headers = key();
+      expect((await call("POST", siteUrl(siteId, "/actions"), { action: "restart" }, headers)).status).toBe(202);
+      await run();
+
+      const res = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, headers);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
+      expect(await revisionCount(siteId)).toBe(1);
+    });
+  });
+
   it("a service.deploy keeps its lease past 60 s", async () => {
     const { siteId } = await createAndRun();
     let statusDuringDeploy: string | undefined;
