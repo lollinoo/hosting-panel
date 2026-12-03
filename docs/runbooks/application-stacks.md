@@ -1200,6 +1200,8 @@ slug is free.
    slug. A slug of another template, or of a built-in, is refused with «Esiste già un modello con questo slug».
 3. **Restart the API** (`sudo systemctl restart hp-api`). The seed now adds the built-in, disabled, as for any new
    installation; switch it on in **Modelli** when it should be offered. The warning is gone.
-4. **An archived template cannot be renamed.** If the one that holds the slug is archived, the page offers no edit and
-   the update route refuses it (`template_archived`): the built-in stays out and the warning stays. Report it on the
-   issue of the release; do not change the row by hand.
+4. **If the template that holds the slug is archived,** it can still be renamed: its page offers **Cambia slug** instead
+   of the edit buttons, with the slug as the only field (an archived template keeps its name, description, category and
+   versions, and stays archived and disabled). Change the slug as in step 2, then restart as in step 3; the audit row is
+   the same `admin.app_template.update`. A request that changes anything else of an archived template is still refused
+   (`template_archived`). Do not change the row by hand.
