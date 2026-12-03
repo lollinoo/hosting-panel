@@ -17,6 +17,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
+import { TotpCard } from "@/components/account/totp-card";
+import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
 import { BackupTargets, targetErrorText } from "@/components/admin/backup-targets";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
@@ -410,5 +412,64 @@ describe("the backup destinations page (#311)", () => {
     const { tree, sets } = page(m, [LOCAL]);
     (els(tree).find((e) => typeof e.props.onTest === "function")!.props.onTest as () => void)();
     await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: m.errors.RESOURCE_LOCKED }]));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// #312: the second part of the hunt.
+describe("an application's private values: the hourly limit says it (#312)", () => {
+  it("the English and the Italian sentence, word for word", () => {
+    expect(en.apps.reasons.secret_hourly_limit).toBe(
+      "This application's private values were changed 10 times in the last hour. You can change them again within the hour.",
+    );
+    expect(itMsgs.apps.reasons.secret_hourly_limit).toBe(
+      "I valori riservati di questa applicazione sono stati cambiati 10 volte nell'ultima ora. Potrai cambiarli di nuovo entro un'ora.",
+    );
+  });
+
+  it.each(locales)("%s: the refusal with the reason reads as that sentence, any other RATE_LIMITED keeps its own", (_name, m) => {
+    const own = (m.apps.reasons as Record<string, string>).secret_hourly_limit!;
+    expect(appStackRefusalText(m, "RATE_LIMITED", "secret_hourly_limit", 429)).toBe(own);
+    expect(own).not.toBe(m.errors.RATE_LIMITED);
+    // the logs' sentence, which shares the code, is not touched, and a refusal with no reason reads as before
+    expect(appStackRefusalText(m, "RATE_LIMITED", undefined, 429)).toBe(appStackRefusalText(m, "RATE_LIMITED", "other", 429));
+    expect(appStackRefusalText(m, "RATE_LIMITED", undefined, 429)).not.toBe(own);
+  });
+});
+
+describe("the two-step card says it is already on (#312)", () => {
+  const answer = (code: string, reason?: string) =>
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details: reason ? [{ reason, message: "m" }] : [] } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+  const start = async (m: Messages) => {
+    const { tree, sets } = callHooks(TotpCard, { csrfToken: "csrf", enabled: false, canDisable: false }, m);
+    await press(button(tree, m.account.totpStart));
+    return sets;
+  };
+
+  it("the English and the Italian sentence, word for word", () => {
+    expect(en.account.totpAlreadyOn).toBe("Two-step verification is already on. Reload the page.");
+    expect(itMsgs.account.totpAlreadyOn).toBe("La verifica in due passaggi è già attiva. Ricarica la pagina.");
+  });
+
+  it.each(locales)("%s: the refusal with the reason says it is already on, and to reload", async (_name, m) => {
+    answer("VALIDATION_ERROR", "totp_already_enabled");
+    const sets = await start(m);
+    expect(has(sets, m.account.totpAlreadyOn)).toBe(true);
+    expect(has(sets, m.errors.VALIDATION_ERROR)).toBe(false);
+  });
+
+  it.each(locales)("%s: another refusal keeps its sentence", async (_name, m) => {
+    answer("VALIDATION_ERROR");
+    expect(has(await start(m), m.errors.VALIDATION_ERROR)).toBe(true);
+    answer("VALIDATION_ERROR", "other");
+    expect(has(await start(m), m.errors.VALIDATION_ERROR)).toBe(true);
+    answer("INVALID_CREDENTIALS");
+    expect(has(await start(m), m.account.currentPasswordWrong)).toBe(true);
   });
 });

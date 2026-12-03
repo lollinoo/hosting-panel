@@ -64,6 +64,7 @@ export const it = {
     totpDisable: "Disattiva",
     totpDisableHint: "Per disattivarla inserisci la tua password e un codice dall'app.",
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
+    totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
     back: "Indietro",
     loadError:
@@ -3802,6 +3803,8 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "Manca un valore riservato obbligatorio: impostalo e riprova.",
       STACK_VOLUME_IN_USE: "I dati di questa applicazione sono ancora in uso: riprova tra poco.",
       STACK_UNSUPPORTED_FEATURE: "Questa funzione non è disponibile su questo server.",
+      secret_hourly_limit:
+        "I valori riservati di questa applicazione sono stati cambiati 10 volte nell'ultima ora. Potrai cambiarli di nuovo entro un'ora.",
       STACK_PARAMETER_INVALID: "Controlla le impostazioni evidenziate.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",

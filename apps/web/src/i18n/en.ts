@@ -65,6 +65,7 @@ export const en: Messages = {
     totpDisable: "Turn off",
     totpDisableHint: "To turn it off, enter your password and a code from the app.",
     totpAdminRequired: "As an administrator you must always keep it on.",
+    totpAlreadyOn: "Two-step verification is already on. Reload the page.",
     languageTitle: "Language",
     back: "Back",
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
@@ -3773,6 +3774,8 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "A required private value is missing: set it and try again.",
       STACK_VOLUME_IN_USE: "This application's data is still in use: try again shortly.",
       STACK_UNSUPPORTED_FEATURE: "This feature is not available on this server.",
+      secret_hourly_limit:
+        "This application's private values were changed 10 times in the last hour. You can change them again within the hour.",
       STACK_PARAMETER_INVALID: "Check the highlighted settings.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",
