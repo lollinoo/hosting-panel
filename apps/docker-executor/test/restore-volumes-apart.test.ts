@@ -154,6 +154,26 @@ describe("restore: the site volume and the staging volume never meet (C2)", () =
     }
   }
 
+  it("the clean-up retry of a restore whose gate is off holds the site volume only", async () => {
+    const h = await harness({ siteVolumeExists: true });
+    const id = jobId(4);
+    await writeRestoreNote(h.restoresDir, { v: 1, jobId: id, siteId: SITE, serviceInstanceId: SVC, stage: "switched", state: "succeeded" });
+    await h.runner.settleRestores();
+    expect(h.created.map((x) => x.name)).toEqual([`hp_bk_${id}_rs_finish`]);
+    expectApart(h.created);
+  });
+
+  it("the drop of a deleted site's restore schemas holds no volume at all", async () => {
+    const h = await harness({ siteVolumeExists: false });
+    const id = jobId(5);
+    await writeRestoreNote(h.restoresDir, { v: 1, jobId: id, siteId: SITE, serviceInstanceId: SVC, stage: "switched", state: "succeeded" });
+    await h.runner.forgetSite(SITE);
+    expect(h.created.map((x) => x.name)).toEqual([`hp_bk_${id}_rs_drop`]);
+    expectApart(h.created);
+    // Docker creates a named volume a container names, so the drop of a site whose volume is gone must name none.
+    expect(h.created[0]!.binds.some((b) => /^hp_(vol|bk)_/.test(b))).toBe(false);
+  });
+
   for (const stage of ["prepare", "switch", "switched"] as const) {
     it(`the settle of a note at stage ${stage}`, async () => {
       const h = await harness({ siteVolumeExists: true });

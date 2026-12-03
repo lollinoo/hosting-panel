@@ -42,7 +42,12 @@ import {
   type BackupRunnerDeps,
   type DockerRequest,
 } from "../src/index.js";
-import { RESTORE_EXIT_INVALID_OBJECT_NAME, writeRestoreNote, type RestoreNote } from "../src/restore-jobs.js";
+import {
+  RESTORE_EXIT_INVALID_OBJECT_NAME,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
+  writeRestoreNote,
+  type RestoreNote,
+} from "../src/restore-jobs.js";
 
 // R124: lets a test fail chosen note writes the way a full disk does.
 const noteWrites = vi.hoisted(() => ({ fail: null as ((note: { stage: string; state?: string }) => boolean) | null }));
@@ -113,6 +118,7 @@ type RestoreStageSuffix =
   | "rs_switch"
   | "rs_files"
   | "rs_finish"
+  | "rs_drop"
   | "rs_undo_files"
   | "rs_undo_db"
   | "zip"
@@ -149,6 +155,7 @@ function suffixForName(name: string): RestoreStageSuffix {
     "rs_switch",
     "rs_files",
     "rs_finish",
+    "rs_drop",
     "zip",
     "repo",
     "dump",
@@ -568,6 +575,45 @@ async function waitForNoteGone(restoresDir: string, jobId: string): Promise<void
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error(`The note of ${jobId} was not removed in time`);
+}
+
+// A restore that failed `undo_incomplete`: its staging volume, schemas and note are kept for the next restore (R80).
+function undoIncompleteNote(jobId: string, siteId: string): RestoreNote {
+  return {
+    v: 1,
+    jobId,
+    siteId,
+    serviceInstanceId: `svc_${siteId}`,
+    stage: "ended",
+    state: "failed",
+    failure: "undo_incomplete",
+    endedAt: "2026-11-15T01:00:00.000Z",
+  };
+}
+
+// A restore answers before it has cleaned the site's leftovers: wait for the site's lane to be free again.
+async function waitForSiteFree(runner: BackupRunner, siteId: string): Promise<void> {
+  const until = performance.now() + 2_500;
+  while (performance.now() < until) {
+    if ((await runner.run({ action: "siteIdle", siteId })).busy === null) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`The site ${siteId} was not free in time`);
+}
+
+// One `case "$HP_STEP"` arm of a restore script, from its label to the `;;` that ends it.
+function stepArm(script: string, step: string): string {
+  const arm = new RegExp(`\\n${step}\\)\\n[\\s\\S]*?;;`).exec(script);
+  if (arm === null) throw new Error(`The script has no ${step} arm`);
+  return arm[0];
+}
+
+// The script and the step a created container runs.
+function stepOf(harness: { containerPayloads: Map<string, unknown> }, name: string): { script: string; step: string } {
+  const payload = harness.containerPayloads.get(name) as { Cmd: string[]; Env: string[] } | undefined;
+  if (payload === undefined) throw new Error(`No container ${name} was created`);
+  const step = payload.Env.find((e) => e.startsWith("HP_STEP="));
+  return { script: payload.Cmd[2]!, step: step!.slice("HP_STEP=".length) };
 }
 
 function restoreReq(jobId: string, siteId = "site1", serviceInstanceId = "svc_site1"): BackupsIpcRequest {
@@ -1127,6 +1173,67 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     ctxLog.harness.assertCp01AndNoLeaks(errSpy.mock.calls.flat().map(String));
   });
 
+  it("keeps the volume and the note of a leftover whose clean-up does not exit 0, and logs only the job and the exit code (#264)", async () => {
+    let n = 450;
+    for (const exitCode of [RESTORE_EXIT_FINISH_CLEANUP_FAILED, RESTORE_EXIT_DB_UNREACHABLE, 124]) {
+      const leftover = jobHex(n++);
+      const fresh = jobHex(n++);
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const ctx = await setupRestoreRunner({
+        harnessOpts: {
+          stages: { rs_finish: (name) => (name === `hp_bk_${leftover}_rs_finish` ? { waitExitCode: exitCode } : {}) },
+        },
+      });
+      await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(leftover, "site1"));
+      ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+
+      await ctx.runner.run(restoreReq(fresh, "site1", "svc_site1"));
+      expect(await waitForSettled(ctx.runner, fresh)).toMatchObject({ state: "succeeded", failure: null });
+      const failureLogs = () =>
+        errSpy.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("undo_incomplete_cleanup_failed"));
+      await waitUntil(() => failureLogs().length > 0);
+      await waitForSiteFree(ctx.runner, "site1");
+
+      expect(ctx.harness.createdSequence).toContain(`hp_bk_${leftover}_rs_finish`);
+      expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(true);
+      expect(ctx.harness.deletedVolumes).not.toContain(`hp_bk_${leftover}`);
+      expect(await readRestoreNote(ctx.restoresDir, leftover)).toMatchObject({ stage: "ended", failure: "undo_incomplete" });
+      expect(failureLogs()).toHaveLength(1);
+      const logged = JSON.parse(failureLogs()[0]!) as Record<string, unknown>;
+      expect(Object.keys(logged).sort()).toEqual(["component", "event", "exitCode", "jobId", "timestamp"]);
+      expect(logged).toMatchObject({ jobId: leftover, exitCode });
+      errSpy.mockRestore();
+    }
+  });
+
+  it("removes the volume and the note of a leftover whose clean-up exits 0 after a failed one (#264)", async () => {
+    const leftover = jobHex(460);
+    const failed = jobHex(461);
+    const retry = jobHex(462);
+    let exitCode: number = RESTORE_EXIT_FINISH_CLEANUP_FAILED;
+    const ctx = await setupRestoreRunner({
+      harnessOpts: {
+        stages: { rs_finish: (name) => (name === `hp_bk_${leftover}_rs_finish` ? { waitExitCode: exitCode } : {}) },
+      },
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(leftover, "site1"));
+    ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+
+    await ctx.runner.run(restoreReq(failed, "site1", "svc_site1"));
+    await waitForSettled(ctx.runner, failed);
+    await waitUntil(() => errSpy.mock.calls.some((c) => String(c[0]).includes("undo_incomplete_cleanup_failed")));
+    await waitForSiteFree(ctx.runner, "site1");
+    expect(await readRestoreNote(ctx.restoresDir, leftover)).not.toBeNull();
+
+    exitCode = 0;
+    await ctx.runner.run(restoreReq(retry, "site1", "svc_site1"));
+    await waitForSettled(ctx.runner, retry);
+    await waitForNoteGone(ctx.restoresDir, leftover);
+    expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(false);
+    errSpy.mockRestore();
+  });
+
   it("answers a settle of a succeeded restore left switched by R79 from its record and starts no second finish (#237)", async () => {
     const jid = jobHex(343);
     const ctx = await setupRestoreRunner({
@@ -1319,6 +1426,75 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       state: "failed",
       failure: "undo_incomplete",
     });
+  });
+
+  it("retries the clean-up of a restore whose gate is off without the gate step and leaves a later restore's leftovers alone (#260)", async () => {
+    const gateOff = jobHex(370);
+    const leftover = jobHex(371);
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: gateOff,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    // A later restore of the site ended undo_incomplete: its schemas, folder and volume are its own to clean up.
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: leftover,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "ended",
+      state: "failed",
+      failure: "undo_incomplete",
+      endedAt: "2026-11-15T01:00:00.000Z",
+    });
+    ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+
+    await ctx.runner.settleRestores();
+    expect(await waitForSettled(ctx.runner, gateOff)).toEqual({ jobId: gateOff, state: "succeeded", failure: null, snapshot: null });
+
+    // Only the gate-off note's clean-up ran, under the name the finish has, and nothing touched the leftover.
+    expect(ctx.harness.createdSequence.filter((n) => n.includes("_rs_"))).toEqual([`hp_bk_${gateOff}_rs_finish`]);
+    expect(ctx.harness.createdSequence).not.toContain(`hp_bk_${leftover}_rs_finish`);
+    expect(await readRestoreNote(ctx.restoresDir, leftover)).toMatchObject({ stage: "ended", failure: "undo_incomplete" });
+    expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(true);
+    expect(ctx.harness.deletedVolumes).not.toContain(`hp_bk_${leftover}`);
+  });
+
+  it("never removes the maintenance page of the site when it retries the clean-up of a restore whose gate is off (#260)", async () => {
+    const jid = jobHex(372);
+    const first = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_finish: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    await first.runner.run(restoreReq(jid));
+    expect(await waitForSettled(first.runner, jid)).toMatchObject({ state: "succeeded" });
+    expect(await readRestoreNote(first.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded" });
+    // The run itself is a finish: it removes the gate first, as the restore needs.
+    const own = stepOf(first.harness, `hp_bk_${jid}_rs_finish`);
+    expect(own.step).toBe("finish");
+    expect(stepArm(own.script, "finish")).toContain("gate_off");
+
+    // The executor restarts and retries the clean-up; a later restore may have its own gate on by then.
+    const second = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+    await second.runner.settleRestores();
+    expect(await waitForSettled(second.runner, jid)).toMatchObject({ state: "succeeded", failure: null });
+    const retry = stepOf(second.harness, `hp_bk_${jid}_rs_finish`);
+    expect(retry.step).toBe("cleanup");
+    const arm = stepArm(retry.script, "cleanup");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain(".maintenance");
+    expect(arm).toContain("drop_temp_schemas");
+    expect(arm).toContain('rm -rf "$R"');
+
+    // A note without a state may have been written with the gate on: its retry is still the finish, gate step included.
+    const unknown = jobHex(373);
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, { v: 1, jobId: unknown, siteId: "site1", serviceInstanceId: "svc_site1", stage: "switched" });
+    await ctx.runner.settleRestores();
+    expect(stepOf(ctx.harness, `hp_bk_${unknown}_rs_finish`).step).toBe("finish");
   });
 
   it("answers a succeeded restore before it cleans the site's leftovers and frees the site's lane after (#236)", async () => {
@@ -2015,6 +2191,380 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     expect(await readdir(ctx.archivesDir)).toContain(`${jArch2}.zip`);
   });
 
+  it("forgetSite drops the schemas of an undo_incomplete leftover with no volume, and removes its note and volume (#264)", async () => {
+    const leftover = jobHex(470);
+    const settled = jobHex(471);
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(leftover, "site1"));
+    await writeRestoreNote(ctx.restoresDir, {
+      v: 1,
+      jobId: settled,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "ended",
+      state: "succeeded",
+      endedAt: "2026-11-15T01:00:00.000Z",
+    });
+    ctx.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+
+    await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+
+    // Only the leftover has schemas to drop, and the drop mounts no volume at all.
+    expect(ctx.harness.createdSequence).toEqual([`hp_bk_${leftover}_rs_drop`]);
+    const spec = ctx.harness.containerPayloads.get(`hp_bk_${leftover}_rs_drop`) as {
+      Env: string[];
+      HostConfig: { Binds: string[] };
+    };
+    expect(spec.Env).toContain("HP_STEP=drop");
+    expect(spec.HostConfig.Binds.every((b) => b.startsWith(ctx.secretsRootDir))).toBe(true);
+    expect(ctx.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(false);
+    expect(await readRestoreNote(ctx.restoresDir, leftover)).toBeNull();
+    expect(await readRestoreNote(ctx.restoresDir, settled)).toBeNull();
+    ctx.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite keeps the note of an undo_incomplete leftover whose schemas it could not drop, goes on, and the next start drops them (#264)", async () => {
+    const leftover = jobHex(472);
+    const first = await setupRestoreRunner({
+      harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } },
+    });
+    await writeRestoreNote(first.restoresDir, undoIncompleteNote(leftover, "site1"));
+    first.harness.liveVolumes.set(`hp_bk_${leftover}`, { "io.hostingpanel.role": "backup_staging" });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    await expect(first.runner.forgetSite("site1")).resolves.toBeUndefined();
+    expect(first.harness.createdSequence).toEqual([`hp_bk_${leftover}_rs_drop`]);
+    // The volume goes with the site; the note stays, marked, so the next start can drop the schemas.
+    expect(first.harness.liveVolumes.has(`hp_bk_${leftover}`)).toBe(false);
+    expect(await readRestoreNote(first.restoresDir, leftover)).toMatchObject({
+      stage: "ended",
+      state: "failed",
+      failure: "undo_incomplete",
+      siteDeleted: true,
+    });
+    // A leftover never makes a delete wait, and a second delete drops nothing twice by mistake.
+    expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+
+    const second = await setupRestoreRunner({
+      tmpDir: first.tmpDir,
+      keyContent: null,
+      dbRootContent: null,
+      harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_DB_UNREACHABLE } } },
+    });
+    await second.runner.settleRestores();
+    expect(second.harness.createdSequence).toEqual([`hp_bk_${leftover}_rs_drop`]);
+    expect(await readRestoreNote(second.restoresDir, leftover)).toMatchObject({ stage: "ended", siteDeleted: true });
+    const logged = errSpy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("restore_cleanup_retry_failed"));
+    expect(logged).toHaveLength(1);
+    expect(JSON.parse(logged[0]!)).toMatchObject({ jobId: leftover, exitCode: RESTORE_EXIT_DB_UNREACHABLE });
+    errSpy.mockRestore();
+
+    const third = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+    await third.runner.settleRestores();
+    expect(third.harness.createdSequence).toEqual([`hp_bk_${leftover}_rs_drop`]);
+    expect(third.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
+    expect(await readRestoreNote(third.restoresDir, leftover)).toBeNull();
+    third.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite drops the temporary schemas of a restore whose gate is off in a container with no volume, then removes its note (#261)", async () => {
+    const gateOff = jobHex(440);
+    const other = jobHex(441);
+    const ctx = await setupRestoreRunner();
+    const gateOffNote = (jobId: string, siteId: string): RestoreNote => ({
+      v: 1,
+      jobId,
+      siteId,
+      serviceInstanceId: `svc_${siteId}`,
+      stage: "switched",
+      state: "succeeded",
+    });
+    await writeRestoreNote(ctx.restoresDir, gateOffNote(gateOff, "site1"));
+    await writeRestoreNote(ctx.restoresDir, gateOffNote(other, "site2"));
+
+    await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+
+    // One drop container, mounting no volume (the site's volume is not there to name, and Docker would create it).
+    expect(ctx.harness.createdSequence).toEqual([`hp_bk_${gateOff}_rs_drop`]);
+    const spec = ctx.harness.containerPayloads.get(`hp_bk_${gateOff}_rs_drop`) as { Env: string[]; HostConfig: { Binds: string[] } };
+    expect(spec.Env).toContain("HP_STEP=drop");
+    expect(spec.HostConfig.Binds.length).toBeGreaterThan(0);
+    expect(spec.HostConfig.Binds.every((b) => b.startsWith(ctx.secretsRootDir))).toBe(true);
+    expect(ctx.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
+    const arm = stepArm(stepOf(ctx.harness, `hp_bk_${gateOff}_rs_drop`).script, "drop");
+    expect(arm).toContain("drop_temp_schemas || exit 97");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain("rm -rf");
+    expect(await readRestoreNote(ctx.restoresDir, gateOff)).toBeNull();
+    expect(await readRestoreNote(ctx.restoresDir, other)).not.toBeNull();
+    ctx.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite keeps the note of a restore whose schemas it could not drop, goes on, and the next start drops them (#261)", async () => {
+    const jid = jobHex(442);
+    const first = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_FINISH_CLEANUP_FAILED } } } });
+    await writeRestoreNote(first.restoresDir, {
+      v: 1,
+      jobId: jid,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(first.runner.forgetSite("site1")).resolves.toBeUndefined();
+    expect(first.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(await readRestoreNote(first.restoresDir, jid)).toMatchObject({ stage: "switched", state: "succeeded", siteDeleted: true });
+    // Nothing holds the site any more: the delete is not refused for the note.
+    expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+
+    // The next start with the database still away keeps it, and logs the job and the exit code only.
+    const second = await setupRestoreRunner({
+      tmpDir: first.tmpDir,
+      keyContent: null,
+      dbRootContent: null,
+      harnessOpts: { stages: { rs_drop: { waitExitCode: RESTORE_EXIT_DB_UNREACHABLE } } },
+    });
+    await second.runner.settleRestores();
+    expect(second.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(await readRestoreNote(second.restoresDir, jid)).toMatchObject({ stage: "switched", siteDeleted: true });
+    const logged = errSpy.mock.calls.flat().map(String).join("\n");
+    expect(logged).toContain("restore_cleanup_retry_failed");
+    expect(logged).toContain(jid);
+    expect(logged).toContain(`"exitCode":${RESTORE_EXIT_DB_UNREACHABLE}`);
+    expect(logged).not.toContain(GOOD_SNAPSHOT_ID);
+    errSpy.mockRestore();
+
+    // Then it runs only the drop (never the finish, which would name the site volume Docker creates when it is missing).
+    const third = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+    await third.runner.settleRestores();
+    expect(third.harness.createdSequence).toEqual([`hp_bk_${jid}_rs_drop`]);
+    expect(third.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
+    expect(await readRestoreNote(third.restoresDir, jid)).toBeNull();
+    third.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite drops the schemas of all a site's leftovers within one budget below the purge call's limit, and marks the rest without a drop (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const [dropsFine, hangs, gateOff, leftover] = [jobHex(480), jobHex(481), jobHex(482), jobHex(483)];
+    const drop = (jobId: string): string => `hp_bk_${jobId}_rs_drop`;
+    const gateOffNote = (jobId: string): RestoreNote => ({
+      v: 1,
+      jobId,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    let done: Promise<void> | null = null;
+    let held: Awaited<ReturnType<typeof setupRestoreRunner>> | null = null;
+    let settled = false;
+    try {
+      // Every drop holds until a test ends it: the first ends after 40 s, the second would run for 300 s.
+      const first = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: "hang" } } } });
+      held = first;
+      await writeRestoreNote(first.restoresDir, gateOffNote(dropsFine));
+      await writeRestoreNote(first.restoresDir, undoIncompleteNote(hangs, "site1"));
+      await writeRestoreNote(first.restoresDir, gateOffNote(gateOff));
+      await writeRestoreNote(first.restoresDir, undoIncompleteNote(leftover, "site1"));
+      for (const jobId of [dropsFine, hangs, gateOff, leftover]) {
+        first.harness.liveVolumes.set(`hp_bk_${jobId}`, { "io.hostingpanel.role": "backup_staging" });
+      }
+
+      done = first.runner.forgetSite("site1").finally(() => {
+        settled = true;
+      });
+      await waitUntil(() => first.harness.pendingWaitResolvers.has(drop(dropsFine)));
+      await vi.advanceTimersByTimeAsync(40_000);
+      first.harness.resolvePendingWait(drop(dropsFine), 0);
+      await waitUntil(() => first.harness.pendingWaitResolvers.has(drop(hangs)));
+      // The second drop gets what is left of the budget, not its own 300 s.
+      await vi.advanceTimersByTimeAsync(SITE_DELETE_SCHEMA_DROP_BUDGET_MS - 40_000);
+      // The delete is over once the budget has run out, not after the 300 s the second drop would still have.
+      await waitUntil(() => settled).catch(() => undefined);
+      expect(settled).toBe(true);
+      await done;
+      expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBeLessThan(120_000);
+      expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBeLessThanOrEqual(BACKUP_RESTORE_UNDO_TIMEOUT_MS);
+
+      // Two drops ran, once each. The one that ended on the limit was killed and counts as failed; the others were
+      // not tried, and every staging volume went with the site.
+      expect(first.harness.createdSequence).toEqual([drop(dropsFine), drop(hangs)]);
+      expect(first.harness.killCalls).toEqual([drop(hangs)]);
+      for (const jobId of [dropsFine, hangs, gateOff, leftover]) {
+        expect(first.harness.liveVolumes.has(`hp_bk_${jobId}`)).toBe(false);
+      }
+      expect(await readRestoreNote(first.restoresDir, dropsFine)).toBeNull();
+      expect(await readRestoreNote(first.restoresDir, hangs)).toMatchObject({
+        stage: "ended",
+        state: "failed",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      expect(await readRestoreNote(first.restoresDir, gateOff)).toMatchObject({
+        stage: "switched",
+        state: "succeeded",
+        siteDeleted: true,
+      });
+      expect(await readRestoreNote(first.restoresDir, leftover)).toMatchObject({
+        stage: "ended",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      const logged = errSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes("restore_schema_drop_failed"))
+        .map((l) => JSON.parse(l) as { jobId: string; exitCode?: number; skipped?: string });
+      expect(logged.map((l) => l.jobId)).toEqual([hangs, gateOff, leftover]);
+      expect(logged[0]!.exitCode).toBe(124);
+      // The drop that ran and failed says so by its exit code; the notes that were not tried say the budget was spent.
+      expect(logged.map((l) => l.skipped)).toEqual([undefined, "budget", "budget"]);
+      expect(logged[1]!.exitCode).toBeUndefined();
+      expect(logged[2]!.exitCode).toBeUndefined();
+      // Nothing holds the site: the delete goes on past the marked notes.
+      expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+
+      // The next start drops what the delete did not, each once.
+      const second = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+      await second.runner.settleRestores();
+      expect(second.harness.createdSequence).toEqual([drop(hangs), drop(gateOff), drop(leftover)]);
+      for (const jobId of [hangs, gateOff, leftover]) {
+        expect(await readRestoreNote(second.restoresDir, jobId)).toBeNull();
+      }
+    } finally {
+      // A drop that still holds is ended, so no write reaches the folder after the test removes it.
+      const until = performance.now() + 2_500;
+      while (done !== null && !settled && performance.now() < until) {
+        for (const name of [...(held?.harness.pendingWaitResolvers.keys() ?? [])]) held?.harness.resolvePendingWait(name, 0);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await done?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgetSite does not wait past its budget for the database image, and keeps the note marked (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const jid = jobHex(484);
+    let releaseImage!: () => void;
+    const imageHeld = new Promise<void>((resolve) => {
+      releaseImage = resolve;
+    });
+    let asked = false;
+    let done: Promise<void> | null = null;
+    let settled = false;
+    try {
+      // After an update changes the shared database image, the pull alone can take longer than the purge call allows.
+      const ctx = await setupRestoreRunner({
+        ensureImage: async () => {
+          asked = true;
+          await imageHeld;
+        },
+      });
+      await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(jid, "site1"));
+      ctx.harness.liveVolumes.set(`hp_bk_${jid}`, { "io.hostingpanel.role": "backup_staging" });
+
+      done = ctx.runner.forgetSite("site1").finally(() => {
+        settled = true;
+      });
+      await waitUntil(() => asked);
+      await vi.advanceTimersByTimeAsync(SITE_DELETE_SCHEMA_DROP_BUDGET_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await waitUntil(() => settled).catch(() => undefined);
+      // The delete is over when the budget is, with the image still not there.
+      expect(settled).toBe(true);
+      await done;
+
+      // No container ran. The drop counts as failed: the volume goes with the site, the note stays marked.
+      expect(ctx.harness.createdSequence).toEqual([]);
+      expect(ctx.harness.liveVolumes.has(`hp_bk_${jid}`)).toBe(false);
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({
+        stage: "ended",
+        state: "failed",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      const logged = errSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes("restore_schema_drop_failed"))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toMatchObject({ jobId: jid });
+      // It was tried, so it is not logged as skipped.
+      expect(logged[0]).not.toHaveProperty("skipped");
+      expect(await ctx.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+    } finally {
+      releaseImage();
+      await done?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgetSite does not start a drop container when the image check used up the budget (#261)", async () => {
+    const jid = jobHex(486);
+    let clock = 1_700_000_000_000;
+    const ctx = await setupRestoreRunner({
+      now: () => clock,
+      // The pull ends inside its own limit and takes all the time the delete has for the drop.
+      ensureImage: async () => {
+        clock += SITE_DELETE_SCHEMA_DROP_BUDGET_MS;
+      },
+    });
+    await writeRestoreNote(ctx.restoresDir, undoIncompleteNote(jid, "site1"));
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
+      expect(ctx.harness.createdSequence).toEqual([]);
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({ failure: "undo_incomplete", siteDeleted: true });
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("a start that retries the drop of a deleted site's restore still gives its container 300 s (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const jid = jobHex(485);
+    const drop = `hp_bk_${jid}_rs_drop`;
+    let settling: Promise<void> | null = null;
+    let held: Awaited<ReturnType<typeof setupRestoreRunner>> | null = null;
+    try {
+      const ctx = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: "hang" } } } });
+      held = ctx;
+      await writeRestoreNote(ctx.restoresDir, {
+        v: 1,
+        jobId: jid,
+        siteId: "site1",
+        serviceInstanceId: "svc_site1",
+        stage: "switched",
+        state: "succeeded",
+        siteDeleted: true,
+      });
+
+      settling = ctx.runner.settleRestores();
+      await waitUntil(() => ctx.harness.pendingWaitResolvers.has(drop));
+      // The start waits 150 s for its workers and goes on; the drop keeps its own limit, which is longer.
+      await vi.advanceTimersByTimeAsync(BACKUP_RESTORE_UNDO_TIMEOUT_MS - 1_000);
+      expect(ctx.harness.killCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitUntil(() => ctx.harness.killCalls.length > 0);
+      expect(ctx.harness.killCalls).toEqual([drop]);
+      await settling;
+      await waitUntil(() => errSpy.mock.calls.some((c) => String(c[0]).includes("restore_cleanup_retry_failed")));
+      expect(await readRestoreNote(ctx.restoresDir, jid)).toMatchObject({ stage: "switched", siteDeleted: true });
+    } finally {
+      for (const name of [...(held?.harness.pendingWaitResolvers.keys() ?? [])]) held?.harness.resolvePendingWait(name, 0);
+      await settling?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("maps RESTORE_EXIT_INVALID_OBJECT_NAME in prepare and switch and logs only allowlisted objectKind and database", async () => {
     const dbPrefix = siteDatabasePrefix("site1");
     const validDb = `${dbPrefix}_shop`;
@@ -2563,6 +3113,19 @@ describe("BackupRunner siteIdle", () => {
     await expect(ctx.runner.forgetSite("site1")).resolves.toBeUndefined();
     expect(await readRestoreNote(ctx.restoresDir, jobHex(421))).toBeNull();
     expect(await readRestoreNote(ctx.restoresDir, jobHex(420))).not.toBeNull();
+  });
+
+  it("answers null for a note whose gate is off, and still restore for the other switched notes (#261)", async () => {
+    const ctx = await setupRestoreRunner();
+    await writeRestoreNote(ctx.restoresDir, { ...note(jobHex(430), "site1", "switched"), state: "succeeded" });
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: null });
+    // A gate-off note next to an unsettled one of the same site: the unsettled one still holds the site.
+    await writeRestoreNote(ctx.restoresDir, note(jobHex(431), "site1", "switched"));
+    expect(await idle(ctx.runner, "site1")).toEqual({ busy: "restore" });
+    // Only a switched note with state succeeded says the gate is off.
+    await writeRestoreNote(ctx.restoresDir, { ...note(jobHex(432), "site2", "switch"), state: "succeeded" });
+    expect(await idle(ctx.runner, "site2")).toEqual({ busy: "restore" });
+    expect(ctx.harness.requests).toEqual([]);
   });
 
   it("refuses an unsafe site id", async () => {

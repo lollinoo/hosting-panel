@@ -47,6 +47,12 @@ export const BACKUP_RESTORE_LOCK_WAIT_S = 5 as const;
 export const BACKUP_RESTORE_SETTLE_START_MS = 150_000 as const;
 export const BACKUP_ARCHIVE_TIMEOUT_MS = 7_200_000 as const;
 export const BACKUP_ARCHIVE_TTL_MS = 3_600_000 as const;
+/**
+ * One budget for all the schema drops of a site delete (#261). The API gives up on the purge call after 120 s, and that
+ * call still stops the site's job containers and removes its networks, volumes and routes after the drops. Each drop also
+ * spends a container create, start and clean-up beyond its own limit. Half of the call is left for the rest.
+ */
+export const SITE_DELETE_SCHEMA_DROP_BUDGET_MS = 60_000 as const;
 
 export const RESTORE_JOB_ID_PATTERN = /^op_[0-9a-f]{32}$/;
 export const RESTORE_SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;
@@ -212,6 +218,13 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   if (database === null || gate === null) {
     throw new ExecutorCodedError("Site type has no database", "VALIDATION_ERROR");
   }
+  // What a finished restore leaves behind: its temporary schemas and its restore dir, with exit 97 when one stays.
+  const cleanupBody = [
+    "  wait_db",
+    `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED}`,
+    '  rm -rf "$R" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED),
+    '  sync "$W" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED) + " ;;",
+  ];
   return [
   "set -eu",
   `W=${t.def.files.mountPath}; R=$W/.hp_rs_$HP_H; S=/var/tmp/c; D=$S/databases; U=hp_ru_$HP_H`,
@@ -485,10 +498,15 @@ export function buildRestoreDbScript(t: ExecutorSiteType): string {
   "  drop_temp_schemas ;;",
   "finish)",
   "  gate_off",
+  ...cleanupBody,
+  // The clean-up alone, for a note whose gate is already off: the gate now belongs to whoever holds it, never to this job.
+  "cleanup)",
+  ...cleanupBody,
+  // The schemas alone, for a site that is being deleted: its volumes are going, and a container that named one that is
+  // gone would have Docker create it, so this step mounts none.
+  "drop)",
   "  wait_db",
-  `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED}`,
-  '  rm -rf "$R" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED),
-  '  sync "$W" || exit ' + String(RESTORE_EXIT_FINISH_CLEANUP_FAILED) + " ;;",
+  `  drop_temp_schemas || exit ${RESTORE_EXIT_FINISH_CLEANUP_FAILED} ;;`,
   "*) exit 1 ;;",
   "esac",
   ].join("\n");
@@ -588,6 +606,9 @@ export const RestoreNoteSchema = z
     endedAt: z.string().datetime().optional(),
     // Set before this job creates the site files volume; it is removed again only while this flag is on.
     createdVolume: z.literal(true).optional(),
+    // Set when the site was deleted while this note still named schemas to drop; the next start drops them and removes
+    // the note. An executor rolled back to a release without the field cannot read such a note.
+    siteDeleted: z.literal(true).optional(),
   })
   .strict()
   .superRefine((note, ctx) => {
@@ -617,6 +638,16 @@ export const RestoreNoteSchema = z
   });
 
 export type RestoreNote = z.infer<typeof RestoreNoteSchema>;
+
+/** A `switched` note with state `succeeded`: the gate is already off and only the clean-up is left (R79, #243). */
+export function isGateOffNote(note: Pick<RestoreNote, "stage" | "state">): boolean {
+  return note.stage === "switched" && note.state === "succeeded";
+}
+
+/** An ended restore that failed `undo_incomplete`: R80 keeps its staging volume, schemas and note for the next restore. */
+export function isUndoIncompleteNote(note: Pick<RestoreNote, "stage" | "state" | "failure">): boolean {
+  return note.stage === "ended" && note.state === "failed" && note.failure === "undo_incomplete";
+}
 
 /**
  * RESOURCE_LOCKED for a restore that was not started because another job's restore of the same site is left at its
@@ -689,7 +720,7 @@ function assertExecutorUser(executorUser: string): string {
 }
 
 function buildRestoreDbStepPayload(input: {
-  readonly step: "prepare" | "switch" | "undo" | "finish";
+  readonly step: "prepare" | "switch" | "undo" | "finish" | "cleanup" | "drop";
   readonly suffix: string;
   readonly jobId: string;
   readonly siteId: string;
@@ -697,24 +728,30 @@ function buildRestoreDbStepPayload(input: {
   readonly sharedDbNetworkName: string;
   readonly secretBinds: readonly string[];
   readonly secretFileEnv: readonly string[];
-} & ({ readonly stagingVolumeName: string } | { readonly serviceInstanceId: string })): BackupContainerSpec {
+} & (
+  | { readonly stagingVolumeName: string }
+  | { readonly serviceInstanceId: string }
+  | { readonly noVolume: true }
+)): BackupContainerSpec {
   const t = input.siteType;
   const script = buildRestoreDbScript(t);
   const { jobId, hexId } = assertRestoreJobId(input.jobId);
   const siteId = assertSafeIdentifier(input.siteId, "siteId");
   assertDbOnlySecrets(input.secretBinds, input.secretFileEnv);
 
-  // C2: the staging volume, or the site volume (finish), never both.
+  // C2: the staging volume, or the site volume (finish, cleanup), never both; the drop mounts neither.
   const volume =
-    "stagingVolumeName" in input
-      ? `${assertSafeIdentifier(input.stagingVolumeName, "stagingVolumeName")}:/var/tmp`
-      : `${getManagedVolumeName(assertSafeIdentifier(input.serviceInstanceId, "serviceInstanceId"), t.def.files.volumeSuffix)}:${t.def.files.mountPath}`;
-  const binds = [volume, ...input.secretBinds];
+    "noVolume" in input
+      ? null
+      : "stagingVolumeName" in input
+        ? `${assertSafeIdentifier(input.stagingVolumeName, "stagingVolumeName")}:/var/tmp`
+        : `${getManagedVolumeName(assertSafeIdentifier(input.serviceInstanceId, "serviceInstanceId"), t.def.files.volumeSuffix)}:${t.def.files.mountPath}`;
+  const binds = [...(volume === null ? [] : [volume]), ...input.secretBinds];
 
   const env = [
     `HP_STEP=${input.step}`,
     `HP_H=${hexId}`,
-    ...(input.step !== "finish" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
+    ...(input.step !== "finish" && input.step !== "cleanup" && input.step !== "drop" ? [`HP_PREFIX=${siteDatabasePrefix(siteId, t.def.database!.namePrefix)}`] : []),
     `HP_LOCK_S=${String(BACKUP_RESTORE_LOCK_WAIT_S)}`,
     ...input.secretFileEnv,
   ];
@@ -914,6 +951,52 @@ export function buildRestoreFinishContainerPayload(input: {
     step: "finish",
     suffix: "rs_finish",
     ...input,
+  });
+}
+
+/**
+ * Builds the MariaDB container that cleans up after a restore whose gate is already off: the finish without its gate
+ * step. It keeps the `_rs_finish` name (a job runs only one of the two) and mounts the site volume only.
+ */
+export function buildRestoreCleanupContainerPayload(input: {
+  readonly jobId: string;
+  readonly siteId: string;
+  readonly siteType: ExecutorSiteType;
+  readonly serviceInstanceId: string;
+  readonly sharedDbNetworkName: string;
+  readonly secretBinds: readonly string[];
+  readonly secretFileEnv: readonly string[];
+}): BackupContainerSpec {
+  return buildRestoreDbStepPayload({
+    step: "cleanup",
+    suffix: "rs_finish",
+    ...input,
+  });
+}
+
+/**
+ * Builds the MariaDB `_rs_drop` container that drops the temporary schemas of one restore and nothing else. It mounts
+ * no volume: the site it serves may be gone (a deleted site's restore note), and a missing volume it named would be
+ * created by Docker.
+ */
+export function buildRestoreDropContainerPayload(input: {
+  readonly jobId: string;
+  readonly siteId: string;
+  readonly siteType: ExecutorSiteType;
+  readonly sharedDbNetworkName: string;
+  readonly secretBinds: readonly string[];
+  readonly secretFileEnv: readonly string[];
+}): BackupContainerSpec {
+  return buildRestoreDbStepPayload({
+    step: "drop",
+    suffix: "rs_drop",
+    jobId: input.jobId,
+    siteId: input.siteId,
+    siteType: input.siteType,
+    sharedDbNetworkName: input.sharedDbNetworkName,
+    secretBinds: input.secretBinds,
+    secretFileEnv: input.secretFileEnv,
+    noVolume: true,
   });
 }
 
