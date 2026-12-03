@@ -269,6 +269,30 @@ describe("update.sh downgrade gate (features in use)", () => {
     expect(cur(f.root)).toBe("releases/0.1.0");
   });
 
+  it("refuses a downgrade while a nightly backup of an application exists (exit 8), and names every way out", () => {
+    const known = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks";
+    const f = gated("echo app-backup-schedule", `${known} app-backup-schedule`);
+    // the target knows everything but the nightly backup of the applications
+    const r = update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade"], f.env);
+    expect(r.code, r.err).toBe(8);
+    expect(r.err).toMatch(/0\.1\.0 does not know app-backup-schedule, which this panel uses/);
+    // Turning the switch off does not lift it: the copies already made stay, and the text says how they go.
+    for (const t of [
+      "turning the switch off alone does not lift this",
+      "wait until the nightly backups already made age out",
+      "those of a live application only once newer backups replace them",
+      "delete the application (its nightly backups age out once the retention period is over)",
+      "--allow-feature-loss",
+    ]) {
+      expect(r.err).toContain(t);
+    }
+    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks"]) {
+      expect(r.err).not.toContain(t);
+    }
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+  });
+
   it("refuses a downgrade while an application template declares tasks (exit 8), unless forced (ADR-0042)", () => {
     const features = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule";
     const f = gated("echo app-tasks", features);

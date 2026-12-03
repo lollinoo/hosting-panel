@@ -912,31 +912,43 @@ approval.
       run's day, and only when a usable destination exists. One application at a time: the next is queued only when no
       backup or restore of an application is waiting or running on the server. The backup is of kind «Notturno»
       (`scheduled`), has no user, so the customer's hourly limit does not count it, and its key is
-      `app-backup:<stackId>:<day>`, so a day never queues one application twice. An application whose switch was turned
-      on today is first saved the next night.
+      `app-backup:<stackId>:<day>`, so a day never queues one application twice. No request of a user can take a key that
+      starts with `app-backup:` (400 `VALIDATION_ERROR` on `Idempotency-Key`), so a customer cannot use up a night's key
+      in advance. An application whose switch was turned on today is first saved the next night.
     - **What is skipped.** The application is not stopped, and the section says the night and the reason of the last
       skip: a customer operation in progress; a status other than running or stopped (degraded, failed, unknown, or
       still being created or deleted); no data volume; or no room: before it queues an application the panel asks each
       destination the check the backup itself would run first, and a destination that would refuse the copy for lack of
       space skips the night (`no_space`) instead of stopping the application for nothing. An application held for a
-      moment by the nightly clean-up (`stack.prune`) is asked again on a later pass of the same day. One record,
+      moment by the nightly clean-up (`stack.prune`) is asked again on a later pass of the same day, and the check of the
+      destinations is not run for it. An error while queuing one application that none of these names never stops the
+      night: the application is closed for the day with the skip `queue_failed`, the log of `hp-api` gets one line
+      `app_nightly_backup_queue_failed` with the application and the code of the error, and the next application is
+      asked (a log line and the count of the record, no alert). One record,
       `backups.app_nightly_run`, says per day how many were queued and how many skipped and why; the sites' record
       `backups.nightly_run` is not changed.
-    - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian): the
-      newest nightly backup of an application whose switch is on failed, or the night was skipped for lack of space. It
-      clears when a later night queues the application, or its switch is turned off. A nightly backup left as «Da
-      verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one. Open **Backup**,
-      check the destinations with **Prova la connessione** and free space. See the nights and the last skip:
+    - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
+      link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
+      the night was skipped for lack of space. **A failed backup clears only when a later backup of the application
+      succeeds**: a night that queues the application does not clear it. A skipped night (`no_space`) clears when a later
+      night queues the application or skips it for another reason. Both clear when the switch is turned off, and a failed
+      backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
+      backup left as «Da verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one.
+      Open the application, check the destinations in **Backup** with **Prova la connessione** and free space. See the
+      nights and the last skip, and the nights that could not be queued:
       ```bash
-      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.stack_id, s.enabled, s.last_run_on, s.last_skip, s.updated_at from app_stack_backup_schedules s order by s.updated_at desc"
+      cd / && sudo journalctl -u hp-api --since "2 days ago" | grep app_nightly_backup_queue_failed
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.stack_id, s.enabled, s.enabled_at, s.last_run_on, s.last_skip, s.updated_at from app_stack_backup_schedules s order by s.updated_at desc"
       cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, details from audit_events where action = 'backups.app_nightly_run' order by timestamp desc limit 10"
       ```
     - **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
       `app-backup-schedule` and a switch is on for an application that is not deleted, or a backup of the nightly kind
       exists: an older release never saves an application at night and counts that kind as a backup before an update.
-      Turn the switches off in the application pages; the nightly backups already made go with the clean-up after the
-      retention period (as for any backup of an application, step 7), or force it with `--allow-feature-loss`. The
-      migration `0036` is additive, so the automatic rollback of a failed update stays ungated.
+      Turning the switches off is not enough: the nightly backups already made keep the gate shut, switch on or off, and
+      go only with the clean-up (as for any backup of an application, step 7). The ways out are to wait until they age
+      out (those of a live application only once newer backups replace them), to delete the application (its nightly
+      backups age out once the retention period is over), or to force it with `--allow-feature-loss`. The migration
+      `0036` is additive, so the automatic rollback of a failed update stays ungated.
     - **Limits.** There is no quota for the nightly backups: an application with the switch on is saved every night, and
       the copies of every application count on the destination. The estimate of the space in the administrator's backup
       page leaves the applications out. The list of backups shows the newest 100 of an application, so after about three
