@@ -1,5 +1,5 @@
 import { SiteTemplateParameterEntriesSchema, SUPPORTED_PHP_VERSIONS, type PhpVersion, type SiteTemplateParameterEntry } from "@hosting-panel/contracts";
-import { eq, inArray, outboxEvents, serviceInstances, sites, stackRevisions, type HostingPanelDatabase } from "@hosting-panel/database";
+import { assertOutboxPayloadSafe, eq, inArray, outboxEvents, serviceInstances, sites, stackRevisions, type HostingPanelDatabase } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 
 /**
@@ -27,16 +27,19 @@ export type DeployReplaces = {
     }
 );
 
-/** Adds what the request replaces to the payload of its outbox row, in the transaction that queued the operation. */
+/**
+ * Adds what the request replaces to the payload of its outbox row, in the transaction that queued the operation. The
+ * payload is checked as the enqueue checks it (no secret, no internal reference, no PEM block), because what a site had
+ * (its template parameters) was written long before and the enqueue never saw it.
+ */
 export async function recordDeployReplaces(
   db: HostingPanelDatabase,
   outbox: { readonly id: string; readonly payload: unknown },
   replaces: DeployReplaces,
 ): Promise<void> {
-  await db
-    .update(outboxEvents)
-    .set({ payload: { ...(outbox.payload as Record<string, unknown>), replaces } })
-    .where(eq(outboxEvents.id, outbox.id));
+  const payload = { ...(outbox.payload as Record<string, unknown>), replaces };
+  assertOutboxPayloadSafe(payload);
+  await db.update(outboxEvents).set({ payload }).where(eq(outboxEvents.id, outbox.id));
 }
 
 /** What the payload records, or null when it records nothing or something that cannot be read. */
