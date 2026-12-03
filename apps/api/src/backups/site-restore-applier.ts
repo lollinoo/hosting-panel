@@ -379,12 +379,12 @@ export class SiteRestoreApplier {
     }
     if (restoreStep?.status === "succeeded") {
       // Restore already completed before crash; only run the idempotent E7 tail and settle.
-      await this.#finishRestore(
-        op,
-        { jobId: op.id, state: "succeeded", failure: null, snapshot: null },
-        undefined,
-        { throwOnFailure: false },
-      );
+      const succeeded: BackupJobStatus = { jobId: op.id, state: "succeeded", failure: null, snapshot: null };
+      try {
+        await this.#finishRestore(op, succeeded, undefined, { throwOnFailure: false });
+      } catch (err) {
+        return this.#ambiguousAddressJob(op, err, succeeded, reads);
+      }
       return "settled";
     }
 
@@ -438,6 +438,38 @@ export class SiteRestoreApplier {
     const giveUp = reads?.failed(op.id, err) ?? null;
     if (giveUp !== null) return this.#restoreUnconfirmed(op, giveUp);
     return (await this.#pastRestoreDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";
+  }
+
+  /**
+   * The restore step succeeded and the job that sets the site's address again has an unknown outcome (issue #272). It
+   * is sent again on the next pass, with the same identifier (the job is idempotent, and the executor refuses a
+   * second send while the first runs). What ends the wait is the same as for the password job: an answer that arrived
+   * and could not be read counts towards the bound, and no answer at all waits as long as the restore itself may.
+   * Then the step fails and the restore settles as succeeded with `address_not_updated`, as it did at once before:
+   * the files and the databases are back, and the address is the one thing nobody saw. An ambiguous error from another
+   * step of the tail (the administrator's start of the site), and any other error, are left as they were.
+   */
+  async #ambiguousAddressJob(
+    op: BackupOperationRef,
+    err: unknown,
+    succeeded: BackupJobStatus,
+    reads?: RecoveryReadBound,
+  ): Promise<RecoveryOutcome> {
+    if (!isAmbiguousError(err) || (await this.#addressStepStatus(op.id)) !== "running") throw err;
+    const giveUp = reads?.failed(op.id, err) ?? null;
+    if (giveUp === null && !(await this.#pastRestoreDeadline(op.id))) return "pending";
+    await this.parent.safeUpdateStep(op.id, "update_address", "failed", ADDRESS_FAILED_MSG);
+    await this.#finishRestore(op, succeeded, undefined, { throwOnFailure: false });
+    return "settled";
+  }
+
+  async #addressStepStatus(operationId: string): Promise<string | undefined> {
+    const [step] = await this.dbClient.db
+      .select({ status: operationSteps.status })
+      .from(operationSteps)
+      .where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, "update_address")))
+      .limit(1);
+    return step?.status;
   }
 
   async #restoreStepStatus(operationId: string): Promise<string | undefined> {
@@ -762,7 +794,14 @@ export class SiteRestoreApplier {
       if (urlResult.exitCode !== 0) {
         addressFailed = true;
       }
-    } catch {
+    } catch (err) {
+      // R104: an unknown outcome is left to recovery, which sends the job again, and the step stays running (issue #272).
+      // The error goes on as it is: an answer that could not be read counts towards the bound there.
+      if (isAmbiguousError(err)) throw err;
+      // The executor refuses a second send while the first still runs: this job, sent again, is still in doubt.
+      if (extractKnownErrorCode(err) === "RESOURCE_LOCKED") {
+        throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Address job outcome is unknown; recovery will settle job state.");
+      }
       // Restore data is already on disk and DB; URL mismatch is non-fatal (E7).
       addressFailed = true;
     }
