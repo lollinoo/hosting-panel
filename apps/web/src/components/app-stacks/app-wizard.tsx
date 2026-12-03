@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
-import { useMessages } from "@/i18n/provider";
+import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { appStackRefusalText, formatCpu, formatMemory } from "./app-stack-view";
@@ -129,6 +129,7 @@ const noteClass = (error: string | undefined) => (error ? "text-xs text-destruct
 
 export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToken: string; entry: CustomerAppTemplateDto }) {
   const m = useMessages();
+  const locale = useLocale();
   const router = useRouter();
   const [step, setStep] = useState<WizardStep>("configure");
   const [name, setName] = useState("");
@@ -398,7 +399,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
         )}
       </dd>
       <dt className="font-medium">{m.apps.detail.section.resources}</dt>
-      <dd>{format(m.apps.resources.total, { cpu: formatCpu(entry.cpuMilli), memory: formatMemory(entry.memoryBytes) })}</dd>
+      <dd>{format(m.apps.resources.total, { cpu: formatCpu(entry.cpuMilli, locale), memory: formatMemory(entry.memoryBytes, locale) })}</dd>
     </dl>
   );
 

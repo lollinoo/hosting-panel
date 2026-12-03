@@ -125,17 +125,23 @@ export function appStackBackupProblemText(m: Messages, problem: string | null): 
   return m.apps.backups.problem.other;
 }
 
-export function formatCpu(cpuMilli: number): string {
-  return `${Number((cpuMilli / 1000).toFixed(2))} vCPU`;
+// The digits are rounded as they always were (two decimals for the processor, one for the memory); only the decimal
+// separator follows the console's language, and no thousands separator is added (#340).
+function formatNumber(value: number, locale: Locale): string {
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2, useGrouping: false }).format(value);
+}
+
+export function formatCpu(cpuMilli: number, locale: Locale): string {
+  return `${formatNumber(Number((cpuMilli / 1000).toFixed(2)), locale)} vCPU`;
 }
 
 const MIB = 1n << 20n;
 const GIB = 1n << 30n;
 
-export function formatMemory(memoryBytes: string): string {
+export function formatMemory(memoryBytes: string, locale: Locale): string {
   const bytes = BigInt(memoryBytes);
   const [unit, label] = bytes >= GIB ? [GIB, "GiB"] : [MIB, "MiB"];
-  return `${Number((bytes * 10n + unit / 2n) / unit) / 10} ${label}`;
+  return `${formatNumber(Number((bytes * 10n + unit / 2n) / unit) / 10, locale)} ${label}`;
 }
 
 export type AppKind = "site" | "stack";

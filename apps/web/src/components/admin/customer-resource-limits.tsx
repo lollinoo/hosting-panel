@@ -10,8 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatCpu, formatMemory } from "@/components/app-stacks/app-stack-view";
 import type { SiteLimitCustomer } from "@/components/admin/customer-site-limits";
-import { errorMessage, format, type Messages } from "@/i18n";
-import { useMessages } from "@/i18n/provider";
+import { errorMessage, format, type Locale, type Messages } from "@/i18n";
+import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
 const MIB = 1_048_576;
@@ -23,12 +23,13 @@ export function resourceUsageText(
   maxCpuMilli: number,
   usedMemoryBytes: number,
   maxMemoryBytes: number,
+  locale: Locale,
 ): string {
   return format(t.resourceUsage, {
-    cpuUsed: formatCpu(usedCpuMilli),
-    cpuMax: formatCpu(maxCpuMilli),
-    memoryUsed: formatMemory(String(usedMemoryBytes)),
-    memoryMax: formatMemory(String(maxMemoryBytes)),
+    cpuUsed: formatCpu(usedCpuMilli, locale),
+    cpuMax: formatCpu(maxCpuMilli, locale),
+    memoryUsed: formatMemory(String(usedMemoryBytes), locale),
+    memoryMax: formatMemory(String(maxMemoryBytes), locale),
   });
 }
 
@@ -64,6 +65,7 @@ export function parseResourceLimits(
 /** One customer's processor and memory against their maxima, with the editor of the maxima. */
 export function CustomerResourceLimits({ customer, csrfToken }: { customer: SiteLimitCustomer; csrfToken: string }) {
   const m = useMessages();
+  const locale = useLocale();
   const t = m.admin.sites.customers;
   const router = useRouter();
   const keys = useRef<Record<string, string>>({});
@@ -107,7 +109,7 @@ export function CustomerResourceLimits({ customer, csrfToken }: { customer: Site
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <span>{resourceUsageText(t, usedCpuMilli, maxCpuMilli, usedMemoryBytes, maxMemoryBytes)}</span>
+        <span>{resourceUsageText(t, usedCpuMilli, maxCpuMilli, usedMemoryBytes, maxMemoryBytes, locale)}</span>
         <Button size="sm" variant="outline" aria-label={format(t.resourceEditAria, { name: customer.name })} onClick={edit}>
           {t.edit}
         </Button>

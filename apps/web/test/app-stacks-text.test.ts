@@ -362,25 +362,32 @@ describe("application backup texts", () => {
 });
 
 describe("application formats and tones", () => {
-  it("formatCpu writes vCPU with at most two decimals and a dot", () => {
-    for (const [milli, text] of [
-      [0, "0 vCPU"],
-      [500, "0.5 vCPU"],
-      [1000, "1 vCPU"],
-      [1250, "1.25 vCPU"],
-      [2000, "2 vCPU"],
-    ] as const)
-      expect(formatCpu(milli)).toBe(text);
+  it("formatCpu writes vCPU with at most two decimals and the console's decimal separator", () => {
+    for (const [milli, text, textIt] of [
+      [0, "0 vCPU", "0 vCPU"],
+      [500, "0.5 vCPU", "0,5 vCPU"],
+      [1000, "1 vCPU", "1 vCPU"],
+      [1250, "1.25 vCPU", "1,25 vCPU"],
+      [2000, "2 vCPU", "2 vCPU"],
+      [12_500, "12.5 vCPU", "12,5 vCPU"],
+    ] as const) {
+      expect(formatCpu(milli, "en")).toBe(text);
+      expect(formatCpu(milli, "it")).toBe(textIt);
+    }
   });
 
-  it("formatMemory writes MiB below 1 GiB and GiB from there, one decimal at most", () => {
-    for (const [bytes, text] of [
-      ["0", "0 MiB"],
-      [String(256 * MIB), "256 MiB"],
-      [String(1536 * MIB), "1.5 GiB"],
-      [String(16 * 1024 * MIB), "16 GiB"],
-    ] as const)
-      expect(formatMemory(bytes)).toBe(text);
+  it("formatMemory writes MiB below 1 GiB and GiB from there, one decimal at most, with the console's separator", () => {
+    for (const [bytes, text, textIt] of [
+      ["0", "0 MiB", "0 MiB"],
+      [String(256 * MIB), "256 MiB", "256 MiB"],
+      [String(1536 * MIB), "1.5 GiB", "1,5 GiB"],
+      [String(16 * 1024 * MIB), "16 GiB", "16 GiB"],
+      [String(1024 * 1024 * MIB), "1024 GiB", "1024 GiB"],
+      [String(2560 * MIB), "2.5 GiB", "2,5 GiB"],
+    ] as const) {
+      expect(formatMemory(bytes, "en")).toBe(text);
+      expect(formatMemory(bytes, "it")).toBe(textIt);
+    }
   });
 
   it("the tone tables cover every status and every component health with a Badge variant", () => {
