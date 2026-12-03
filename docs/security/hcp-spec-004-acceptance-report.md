@@ -28,7 +28,7 @@ not change the verdict of what is proven.
 
 | Item | Value |
 |---|---|
-| Commit of the runs | `fa5aa5d` (HEAD of `feat/tls-backups-manual-certs-and-targets`), plus one uncommitted fix of the test helper `infra/linux/tls-test-certs.mjs` (see "The helper fix") |
+| Commit of the runs | `fa5aa5d` (HEAD of `feat/tls-backups-manual-certs-and-targets`), plus one uncommitted fix of the test helper `infra/linux/tls-test-certs.mjs` (see "The helper fix"; committed since as `623b3569`) |
 | Host | Linux 6.8.0-151-generic, 4 CPU |
 | Docker Engine | 29.10.0 |
 | Node | v26.13.1 |
@@ -63,6 +63,9 @@ The first run of `accept-tls-adapter.mjs` of the final cycle stopped at start. T
 in 512, and OpenSSL answered "illegal padding". The helper now writes a minimal INTEGER (3000
 certificates generated without error) and the script was run again, green. This is a test
 helper, not product code. The fix is not committed at the time of writing.
+
+Note (2026-12-03): the fix was committed afterwards, as `623b3569` (2026-11-21, "test(infra): minimal DER
+integers in the test certificate helper"). The "uncommitted fix" in the table above is that commit.
 
 ### Targeted run
 
@@ -118,7 +121,7 @@ production unit is proven by the `systemd-run` run in "Gate status".
 | BKP-12 | Plain ZIP export | PASS | AB step `local-export-zip`; `apps/api/test/backup-export-format.integration.test.ts` | AB on Docker 29.10.0; vitest | `fa5aa5d` | An authenticated download from a local copy: chunks, time to live, content check and cleanup. Re-run after the S4-H1 repair (AB 16/16, 2 skipped); sandbox: the `systemd-run` proof in "Gate status". |
 | BKP-13 | `.zip.age` export | BLOCKED (BLOCKED.md #4) | AB step `zip-age-blocked`; `apps/api/test/backup-export-format.integration.test.ts`; `apps/api/test/backup-panel-export.qa.test.ts` | AB; vitest | `fa5aa5d` | The `.zip.age` format is refused with 422 `NOT_SUPPORTED` before any other lookup, an invalid recipient with 400, and nothing is recorded. `isEncryptedBackupExportAvailable` is false on every backend. **Approval needed:** a pinned (by digest) `age` tool or image; the design is in ADR-0032 |
 | BKP-14 | Crash during backup or restore | PASS | `apps/api/test/backup-copies.integration.test.ts`; `apps/api/test/backup-retention-recovery.qa.test.ts`; `apps/api/test/backup-dual.qa.test.ts` | vitest | `fa5aa5d` | Recovery after a restart is read-only: a status read for backup and download, `settle` for restore, no executor call for prune or a pending restore, no second forget, job ids `op_x` and `op_x-t2`. The step "executor restart in the middle of a backup" of the design was not built on real Docker, so this row rests on the tests |
-| BKP-15 | Cross-tenant or unauthorised target | PASS | `apps/api/test/backup-targets-tenancy.qa.test.ts` (20); `apps/api/test/backup-targets.integration.test.ts`; `apps/web/test/backup-targets-web.qa.test.ts` | vitest | `fa5aa5d` | A foreign backup, copy or target answers 404, the same as a missing one. A customer sees `{id, kind}` only and can pick only an offered, enabled, live target. No endpoint, bucket, key, local root, host path or snapshot id in any response, operation, outbox or audit row. One low defect is pinned (malformed JSON on an admin backup route gets 400 before the administrator check; app-wide, nothing leaks) |
+| BKP-15 | Cross-tenant or unauthorised target | PASS | `apps/api/test/backup-targets-tenancy.qa.test.ts` (20); `apps/api/test/backup-targets.integration.test.ts`; `apps/web/test/backup-targets-web.qa.test.ts` | vitest | `fa5aa5d` | A foreign backup, copy or target answers 404, the same as a missing one. A customer sees `{id, kind}` only and can pick only an offered, enabled, live target. No endpoint, bucket, key, local root, host path or snapshot id in any response, operation, outbox or audit row. One low defect is pinned (malformed JSON on an admin backup route gets 400 before the administrator check; app-wide, nothing leaks). Note (2026-12-03): that defect (`S4-L1`) was repaired in #17 (`f4bd33b6`): a caller who is not allowed gets the route's own 401, 403 or 404, and 400 only once authorised; the pinned `it.fails` became a plain test in `apps/api/test/backup-targets-tenancy.qa.test.ts` |
 | BKP-16 | Panel backup, restore on a new host | PENDING (owner: restore the panel on a new host from a local repository on a real disk, with `backup.key` kept off the host: `hp-restore-panel --local-repo`) | `packages/database/test/restore-panel-sql.test.ts`; `infra/linux/restore-panel.test.ts`; `apps/api/test/panel-backup.integration.test.ts`; AB step `panel-local-and-dr` | vitest; AB on Docker 29.10.0 | `fa5aa5d` | Proven: the `--local-repo` rules, exits 0, 2, 7 and 8, a read-only fetch, the ledger resets in `hp-restore-panel.sql`, and a panel backup with two copies from one dump. **Not run:** the foreign-uid repository case and a new host (BLOCKED.md #2, #6); `accept-m3-panel.mjs` was not run in this cycle |
 | BKP-17 | Missing or wrong `backup.key` | PASS | `apps/api/test/backup-retention-recovery.qa.test.ts`; `apps/api/test/backups-restore-qa.integration.test.ts` | vitest | `fa5aa5d` | `wrong_key` and `key_file_missing` fail restore and download once and change nothing; the raw executor text never reaches the customer. The step "wrong key" of the design was not built on real Docker |
 | BKP-18 | Upgrade, rollback, reboot | PENDING (owner: `hp-update` between two real releases, with a dedicated disk, then a reboot) | `packages/database/test/rollback-compat.test.ts`; `infra/linux/update.test.ts`; `infra/linux/features-gate.test.ts`; `apps/api/test/infra-layout.test.ts` | vitest | `fa5aa5d` | Proven: migrations 0021 and 0022 are additive for the previous release, the downgrade gate refuses with exit 8 (`--allow-feature-loss` overrides it, it fails closed). **Not run:** an update between two real releases and a reboot (BLOCKED.md #2) |
@@ -148,4 +151,6 @@ These are written in ADR-0031, ADR-0032 or the audit report, and do not change a
 - The downgrade gate ignores an archived non-legacy destination that still holds copies. It
   refuses when a live non-legacy destination or a manual-certificate domain exists.
 - Malformed JSON on an admin route gets 400 before the administrator check (app-wide, pre-existing).
+  Note (2026-12-03): this limit is gone. It was repaired in #17 (`f4bd33b6`, audit finding `S4-L1`): the parser keeps
+  the error, and the route raises it only after it has authorised the caller (`apps/api/src/common/deferred-body-error.ts`).
 - The findings and their state are in the HCP-SPEC-004 section of `docs/security/audit-report.md`.
