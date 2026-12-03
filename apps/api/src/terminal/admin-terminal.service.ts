@@ -358,13 +358,14 @@ export class AdminTerminalService {
     if (user.totpEnabledAt === null) {
       throw await deny("totp_not_enrolled", new ControlPlaneError("ACCOUNT_SETUP_INCOMPLETE", "Set up two-factor authentication before you open a terminal."));
     }
-    if (!(await reserveTotpAttempt(db, user.id))) {
+    const reserved = await reserveTotpAttempt(db, user.id);
+    if (reserved === null) {
       throw await deny("locked", new ControlPlaneError("ACCOUNT_LOCKED", "Too many wrong codes. Wait 15 minutes and try again."));
     }
     const checked = checkUserTotp(user, parsed.data.code, Date.now(), this.config.secretsMasterKey);
     if (!checked.ok) throw await deny("code_wrong", invalidCode());
-    // A right code gives back its own try and the lock the 5th try set; a lock from wrong passwords stays.
-    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields))) throw await deny("code_used", invalidCode());
+    // A right code gives back its own try; if that was the 5th, the lock it set goes too, and the lock the account had before stays.
+    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields(reserved, user.lockedUntil)))) throw await deny("code_used", invalidCode());
     return user.id;
   }
 

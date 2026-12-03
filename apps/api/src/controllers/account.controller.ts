@@ -124,11 +124,12 @@ export class AccountController {
     if (user.totpEnabledAt !== null) {
       throw totpAlreadyEnabled();
     }
-    await this.reserveTotp(auth, req, "account.totp.enable", user.id);
+    const reserved = await this.reserveTotp(auth, req, "account.totp.enable", user.id);
     const result = checkUserTotp(user, body.code, Date.now(), this.config.secretsMasterKey);
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
-    const extra = { totpEnabledAt: new Date(), ...rightCodeFields };
+    const rightCode = rightCodeFields(reserved, user.lockedUntil);
+    const extra = { totpEnabledAt: new Date(), ...rightCode };
     if (!result.ok) {
       return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
@@ -137,7 +138,7 @@ export class AccountController {
       // wrong code: the try reserved for it is given back, with the lock if it was the 5th.
       const [now] = await this.dbClient.db.select({ enabledAt: users.totpEnabledAt }).from(users).where(eq(users.id, user.id)).limit(1);
       if (now?.enabledAt) {
-        await this.dbClient.db.update(users).set(rightCodeFields).where(eq(users.id, user.id));
+        await this.dbClient.db.update(users).set(rightCode).where(eq(users.id, user.id));
         throw totpAlreadyEnabled();
       }
       await this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
@@ -204,8 +205,8 @@ export class AccountController {
     if (!(await reservePasswordAttempt(this.dbClient.db, userId))) await this.locked(auth, req, action);
   }
 
-  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string) {
-    if (!(await reserveTotpAttempt(this.dbClient.db, userId))) await this.locked(auth, req, action);
+  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string): Promise<number> {
+    return (await reserveTotpAttempt(this.dbClient.db, userId)) ?? (await this.locked(auth, req, action));
   }
 
   private locked(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string): Promise<never> {
