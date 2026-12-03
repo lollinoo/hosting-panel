@@ -630,8 +630,8 @@ names only the key of a task, and the command is read from the template version 
    `infra/linux/accept-app-stack-http-cache.mjs` and `infra/linux/accept-app-stack-worker-storage.mjs` (the two built-in
    templates of the first format), `infra/linux/accept-app-stack-wordpress.mjs` (the built-in WordPress and MariaDB
    template of the extended format: it installs a real WordPress with two throw-away passwords, about 40 seconds when
-   the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application,
-   `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
+   the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
+   administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
    links, and the move of an application from version 1 of a database template to the newest) and
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
@@ -854,12 +854,12 @@ administrator's console has no such action, and nobody writes proxy configuratio
 
 ## 11. Backup and restore of an application
 
-Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K12) wait for the owner's
+Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K13) wait for the owner's
 approval.
 
 1. **Who and where.** A customer owner or a hosting administrator of the organisation, on the application page
    (`/apps/<stackId>`), section **Backup**: the list needs `app.read`, **Crea backup** and **Ripristina** need
-   `app.control`. The server administrator's console has no command for it. Nothing runs on a schedule unless the
+   `app.control`. The server administrator's console has no command for it, only the download of step 11. Nothing runs on a schedule unless the
    application's nightly switch is on (step 10). A customer starts at most six backups or restores of one application per
    hour (`QUOTA_EXCEEDED`); the requests of a server administrator are not counted, and neither are the nightly
    backups.
@@ -954,7 +954,7 @@ approval.
    application stay for that period, then every copy and row goes. The
    clean-up runs with the nightly backup run (`stack.prune`, «Pulizia dei backup»), so the list can show more than
    three for some hours. It is an operation of the platform, not of the customer: the customer cannot open it, and
-   while it runs the application page says that its expired backups are being removed and every action on it answers
+   while it runs the application page says that the panel is working on its backups and every action on it answers
    `409 RESOURCE_LOCKED`. A destination that fails keeps the rows, and the next night finishes the work.
    On a server with no usable destination the sites' nightly run does nothing, but the applications' clean-up still runs
    once a night, from the schedule hour: it closes the rows an interrupted action left open, and it still tries the
@@ -1046,9 +1046,49 @@ approval.
       the copies of every application count on the destination. The estimate of the space in the administrator's backup
       page leaves the applications out. The list of backups shows the newest 100 of an application, so after about three
       months of nightly copies the oldest are not listed (they are still kept until their retention period is over).
-11. **Limits.** No restore into another application, no download of a backup, no backup without stopping, no destination
+11. **Download one backup as a tar archive** (server administrator only, `ADR-0038` K13). A customer has no route and no
+    button for it: an application may have written a copy of a generated secret into its own files, and the panel
+    cannot tell which.
+    - **How.** Open `/admin/apps/<stackId>`, section **Backup**. It lists the application's good backups (when, kind and
+      the names of the destinations that hold a copy), newest first, and never starts a backup or a restore. **Scarica**
+      asks the panel to prepare the archive (the page follows it; a large application can take several minutes); when
+      it is ready **Salva l'archivio** downloads `<application>-backup-YYYY-MM-DD-HHmm.tar`. The archive stays ready
+      for **60 minutes** («Conservato fino al …»), then the executor removes it; ask again after that. There is one
+      archive per application: preparing the archive of another backup of the same application drops the previous
+      one.
+    - **What is in the file.** The **raw files of each data folder** of the application, one top-level folder per data
+      volume, named by the template's volume key, with owners, modes and symbolic links as saved: for a database application the database's own data files, usable with
+      the same image, **not an SQL dump**. It may hold passwords the application wrote into its own files: keep it as
+      safely as the server itself. The page says the same, in English and Italian. It is not encrypted.
+    - **What it does to the application.** Nothing: the job reads the copy in the repository, never the application's
+      volumes, so the application is not stopped and keeps its status. While the archive is prepared the application's
+      lock is held (operation `stack.download`): another action asked in that
+      moment answers `409 RESOURCE_LOCKED`, and the nightly backup of the application waits and is asked again on a
+      later pass of the day. It is queued in the customer's organization but is not the customer's operation: their
+      application page shows no operation to follow and no progress, only the line that the panel is working on the
+      application's backups (as during the clean-up of step 7); their list of operations does not hold it, and its read
+      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, a deleted application, and a backup that keeps a copy on another destination after the clean-up forgot the copy its archive was made from, release their archive.
+    - **Why it can fail.** The page says «Il server non ha abbastanza spazio libero per questo archivio»: the executor's
+      folder for archives (`/var/lib/hosting-panel/backups/archives` unless the executor is set otherwise) needs the size of
+      a restore plus 1 GiB free; free space there and ask again. A refusal as busy: another action holds the
+      application, or the executor already runs two backup jobs (`BACKUP_MAX_RUNNING_JOBS`); try again in a moment.
+      «Quell'archivio non è più disponibile»: the archive is gone; prepare it again. There is no hourly limit for the administrator: the
+      one archive per application, the lock and the two running jobs bound it.
+    - **See it.**
+      ```bash
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, kind, status, archive_status, archive_problem, archive_ready_until from app_stack_backups where stack_id = '<stackId>' order by started_at desc"
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, details from audit_events where action like 'admin.app_stack.backup.download%' order by timestamp desc limit 10"
+      ```
+      The audit rows `admin.app_stack.backup.download` (the request) and `admin.app_stack.backup.download.fetched` (the
+      first range read) hold ids only. An archive in the executor's folder is
+      `/var/lib/hosting-panel/backups/archives/<operationId>.tar`; never copy or delete it by hand (the executor removes it when it
+      expires), and the job container of the preparation is `hp_bk_<operationId>_tar` (procedure 9 lists leftovers).
+    - **Downgrade.** The migration `0039` adds five empty columns to `app_stack_backups`; an older release ignores
+      them and no gate is added: an archive is transient.
+12. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping, no destination
     per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
-    device files, an S3 destination, two destinations at once, the nightly phase. A copy is taken with the application
+    device files, an S3 destination, two destinations at once, the nightly phase, the download of step 11 (its three
+    steps in `infra/linux/accept-app-stack-backups.mjs` are written and wait for a run). A copy is taken with the application
     stopped, so a database inside it is saved as its files on disk.
 
 ## 12. Databases and private links

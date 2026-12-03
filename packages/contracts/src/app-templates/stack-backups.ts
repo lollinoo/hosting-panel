@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BACKUP_TARGET_ID_PATTERN } from "../ipc-schemas.js";
 import type { OperationKind } from "../operations.js";
 import { APP_TEMPLATE_LIMITS, AppStackKeySchema } from "./limits.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
@@ -13,10 +14,12 @@ export const APP_STACK_BACKUP_OPERATION_KINDS = [
   "stack.backup",
   "stack.restore",
   "stack.prune",
+  // A server administrator downloads one backup (#61): the file is prepared from a copy, the application is not touched.
+  "stack.download",
 ] as const satisfies readonly OperationKind[];
 export type AppStackBackupOperationKind = (typeof APP_STACK_BACKUP_OPERATION_KINDS)[number];
 
-export const APP_STACK_BACKUP_STEP_KEYS = ["validate", "unpublish", "stop", "copy", "restore", "expire", "settle"] as const;
+export const APP_STACK_BACKUP_STEP_KEYS = ["validate", "unpublish", "stop", "copy", "restore", "expire", "prepare", "settle"] as const;
 export type AppStackBackupStepKey = (typeof APP_STACK_BACKUP_STEP_KEYS)[number];
 
 /** Shown to the customer: no technical object is named. */
@@ -27,6 +30,7 @@ export const APP_STACK_BACKUP_STEP_LABELS: Readonly<Record<AppStackBackupStepKey
   copy: "Save a copy of the data",
   restore: "Put the saved data back",
   expire: "Remove old backups",
+  prepare: "Prepare the download",
   settle: "Finish",
 });
 
@@ -36,6 +40,8 @@ export const APP_STACK_BACKUP_STEPS_BY_KIND: Readonly<Record<AppStackBackupOpera
     // `copy` is the safety backup of the data as they are now.
     "stack.restore": ["validate", "unpublish", "stop", "copy", "restore", "settle"],
     "stack.prune": ["validate", "expire", "settle"],
+    // Nothing is stopped and nothing is copied: the archive is read from a good copy, in its own job.
+    "stack.download": ["validate", "prepare", "settle"],
   });
 
 export function appStackBackupOperationSteps(kind: AppStackBackupOperationKind): { key: AppStackBackupStepKey; label: string }[] {
@@ -230,3 +236,53 @@ export const AppStackBackupScheduleDtoSchema = z
 export type AppStackBackupScheduleDto = z.infer<typeof AppStackBackupScheduleDtoSchema>;
 export const UpdateAppStackBackupScheduleInputSchema = z.object({ enabled: z.boolean() }).strict();
 export type UpdateAppStackBackupScheduleInput = z.infer<typeof UpdateAppStackBackupScheduleInputSchema>;
+
+// --- the server administrator's download (#61) ------------------------------------------------------------------------
+
+/** What the archive of a backup is doing; absent while none was asked for. */
+export const APP_STACK_ARCHIVE_STATUSES = ["preparing", "ready", "failed"] as const;
+export type AppStackArchiveStatus = (typeof APP_STACK_ARCHIVE_STATUSES)[number];
+
+const BackupTargetIdSchema = z.string().regex(BACKUP_TARGET_ID_PATTERN);
+
+/** Body of the prepare route. `{}` takes the first good copy; `targetId` names the copy to read (a destination of this backup). */
+export const PrepareAppStackDownloadInputSchema = z.object({ targetId: BackupTargetIdSchema.optional() }).strict();
+export type PrepareAppStackDownloadInput = z.infer<typeof PrepareAppStackDownloadInputSchema>;
+
+/**
+ * One good backup as the server administrator sees it. The destinations are named as the administrator named them
+ * (the name of the destination, never its address, bucket or path); no snapshot id or job id ever leaves the server.
+ */
+export const AdminAppStackBackupDtoSchema = z
+  .object({
+    id: AppEntityIdSchema,
+    kind: z.enum(APP_STACK_BACKUP_KINDS),
+    startedAt: IsoDateTimeSchema,
+    sizeBytes: z.number().int().nonnegative().nullable(),
+    /** The good copies, by priority: the first one is read unless the request names another. */
+    destinations: z
+      .array(z.object({ targetId: BackupTargetIdSchema, name: z.string().min(1).max(120), kind: z.enum(["s3", "local"]) }).strict())
+      .min(1)
+      .max(2),
+    archive: z
+      .object({ status: z.enum(APP_STACK_ARCHIVE_STATUSES), readyUntil: IsoDateTimeSchema.nullable(), problem: ProblemSchema })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type AdminAppStackBackupDto = z.infer<typeof AdminAppStackBackupDtoSchema>;
+
+export const AdminAppStackBackupsDtoSchema = z
+  .object({
+    /** False where this server runs no application backups: nothing can be downloaded. */
+    available: z.boolean(),
+    backups: z.array(AdminAppStackBackupDtoSchema), // newest first
+  })
+  .strict();
+export type AdminAppStackBackupsDto = z.infer<typeof AdminAppStackBackupsDtoSchema>;
+
+/** What the prepare route answers: the operation that prepares the archive, to follow. */
+export const AdminAppStackDownloadAcceptedDtoSchema = z
+  .object({ stackId: AppEntityIdSchema, backupId: AppEntityIdSchema, operationId: z.string().min(1).max(128) })
+  .strict();
+export type AdminAppStackDownloadAcceptedDto = z.infer<typeof AdminAppStackDownloadAcceptedDtoSchema>;

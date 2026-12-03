@@ -95,6 +95,7 @@ import {
 import {
   APP_STACK_REST_STATES,
   appStackBackupJobAwake,
+  buildAppStackArchiveContainerPayload,
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
   buildAppStackJobSnapshotsContainerPayload,
@@ -197,6 +198,7 @@ type SiteStateRequest = Extract<BackupsIpcRequest, { action: "siteState" }>;
 type AppStackBackupRequest = Extract<BackupsIpcRequest, { action: "stackStart" }>;
 type AppStackRestoreRequest = Extract<BackupsIpcRequest, { action: "stackRestore" }>;
 type AppStackForgetRequest = Extract<BackupsIpcRequest, { action: "stackForget" }>;
+type AppStackArchiveRequest = Extract<BackupsIpcRequest, { action: "stackArchive" }>;
 
 /** The job lane of an application. A site id never holds a colon, so the lane of a site is never this one. */
 export const appStackBackupLane = (stackId: string): string => `stack:${stackId}`;
@@ -207,6 +209,8 @@ interface AppStackJobOutcome {
   readonly snapshot: BackupJobStatus["snapshot"];
   /** A write-back that failed with no volume touched (ADR-0038 K5). */
   readonly wroteNothing?: true;
+  /** The archive a tar job made, answered with the end of the job (#61). */
+  readonly archive?: NonNullable<BackupJobStatus["archive"]>;
 }
 const appStackJobFailed = (failure: BackupFailureClass): AppStackJobOutcome => ({ state: "failed", failure, snapshot: null });
 const appStackRestoreUntouched = (failure: BackupFailureClass): AppStackJobOutcome => ({ ...appStackJobFailed(failure), wroteNothing: true });
@@ -260,7 +264,10 @@ interface JobRecord {
 
 interface ReadyArchiveRecord {
   readonly jobId: string;
-  readonly siteId: string;
+  /** What the archive belongs to, one archive each: a site id, or the lane of an application (#61). */
+  readonly owner: string;
+  /** A site's backup is a zip, an application's a tar. */
+  readonly ext: "zip" | "tar";
   readonly sizeBytes: number;
   readonly readyAtMs: number;
   readonly expiresAtMs: number;
@@ -361,7 +368,7 @@ export class BackupRunner {
   private readonly activeSiteIds = new Set<string>();
   private readonly activeArchiveJobIds = new Set<string>();
   private readonly readyArchives = new Map<string, ReadyArchiveRecord>();
-  private readonly archiveBySite = new Map<string, string>();
+  private readonly archiveByOwner = new Map<string, string>();
   private readonly pendingArchiveDeletes = new Map<string, Promise<void>>();
   private readonly settlingJobIds = new Set<string>();
   private readonly siteSettlePendingCount = new Map<string, number>();
@@ -2417,17 +2424,19 @@ export class BackupRunner {
     return cloneJobStatus(entry.status);
   }
 
-  private archivePaths(jobId: string): { readonly zipPath: string; readonly partPath: string } {
+  private archivePaths(jobId: string): { readonly zipPath: string; readonly tarPath: string; readonly partPath: string } {
     return {
       zipPath: assertContainedPath(this.archivesDir, path.join(this.archivesDir, `${jobId}.zip`)),
+      tarPath: assertContainedPath(this.archivesDir, path.join(this.archivesDir, `${jobId}.tar`)),
       partPath: assertContainedPath(this.archivesDir, path.join(this.archivesDir, `${jobId}.part`)),
     };
   }
 
-  private detachSiteArchiveRecord(siteId: string): string | null {
-    const oldJobId = this.archiveBySite.get(siteId);
+  /** Takes the archive of an owner out of the registry, when it has one, and returns its job id for the caller to delete. */
+  private detachArchiveRecord(owner: string): string | null {
+    const oldJobId = this.archiveByOwner.get(owner);
     if (!oldJobId) return null;
-    this.archiveBySite.delete(siteId);
+    this.archiveByOwner.delete(owner);
     const oldRecord = this.readyArchives.get(oldJobId);
     if (oldRecord) {
       if (oldRecord.timer !== null) clearTimeout(oldRecord.timer);
@@ -2437,9 +2446,10 @@ export class BackupRunner {
   }
 
   private async removeArchiveFiles(jobId: string): Promise<void> {
-    const { zipPath, partPath } = this.archivePaths(jobId);
+    const { zipPath, tarPath, partPath } = this.archivePaths(jobId);
     await unlink(partPath).catch(() => undefined);
     await unlink(zipPath).catch(() => undefined);
+    await unlink(tarPath).catch(() => undefined);
   }
 
   private async expireReadyArchive(jobId: string): Promise<void> {
@@ -2450,8 +2460,8 @@ export class BackupRunner {
     }
     if (rec.timer !== null) clearTimeout(rec.timer);
     this.readyArchives.delete(jobId);
-    if (this.archiveBySite.get(rec.siteId) === jobId) {
-      this.archiveBySite.delete(rec.siteId);
+    if (this.archiveByOwner.get(rec.owner) === jobId) {
+      this.archiveByOwner.delete(rec.owner);
     }
     const delPromise = this.removeArchiveFiles(jobId).finally(() => {
       if (this.pendingArchiveDeletes.get(jobId) === delPromise) {
@@ -2475,7 +2485,7 @@ export class BackupRunner {
       );
     }
 
-    const evictedJobId = this.detachSiteArchiveRecord(req.siteId);
+    const evictedJobId = this.detachArchiveRecord(req.siteId);
     this.activeSiteIds.add(req.siteId);
     this.activeArchiveJobIds.add(req.jobId);
     this.activeJobCount += 1;
@@ -2575,20 +2585,21 @@ export class BackupRunner {
       }, BACKUP_ARCHIVE_TTL_MS);
       timer.unref?.();
 
-      const prevForSite = this.detachSiteArchiveRecord(req.siteId);
+      const prevForSite = this.detachArchiveRecord(req.siteId);
       if (prevForSite !== null) {
         await this.removeArchiveFiles(prevForSite);
       }
 
       this.readyArchives.set(req.jobId, {
         jobId: req.jobId,
-        siteId: req.siteId,
+        owner: req.siteId,
+        ext: "zip",
         sizeBytes: st.size,
         readyAtMs,
         expiresAtMs,
         timer,
       });
-      this.archiveBySite.set(req.siteId, req.jobId);
+      this.archiveByOwner.set(req.siteId, req.jobId);
       finalState = "succeeded";
       finalFailure = null;
       finalArchive = {
@@ -2630,8 +2641,8 @@ export class BackupRunner {
       throw new ExecutorCodedError("archive_gone", "NOT_FOUND");
     }
 
-    const { zipPath } = this.archivePaths(jobId);
-    const st = await lstat(zipPath).catch(() => null);
+    const archivePath = rec.ext === "tar" ? this.archivePaths(jobId).tarPath : this.archivePaths(jobId).zipPath;
+    const st = await lstat(archivePath).catch(() => null);
     if (!st || st.isSymbolicLink() || !st.isFile()) {
       await this.expireReadyArchive(jobId);
       throw new ExecutorCodedError("archive_gone", "NOT_FOUND");
@@ -2639,7 +2650,7 @@ export class BackupRunner {
 
     let fh;
     try {
-      fh = await open(zipPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      fh = await open(archivePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     } catch {
       await this.expireReadyArchive(jobId);
       throw new ExecutorCodedError("archive_gone", "NOT_FOUND");
@@ -2768,7 +2779,7 @@ export class BackupRunner {
   /** The repository of an application, ready for a job: key, destination, tool, network and the secret files. */
   private async openAppStackRepository(
     req: { readonly jobId: string; readonly stackId: string; readonly target: BackupRepositoryTarget },
-    intent: "backup" | "forget" | "restore",
+    intent: "backup" | "forget" | "restore" | "archive",
     ctx: AppStackJobContext,
   ): Promise<
     | { readonly ok: true; readonly repo: ResolvedBackupRepository; readonly secrets: SecretMounts }
@@ -2778,8 +2789,8 @@ export class BackupRunner {
     if (backupKey === null) return { ok: false, failure: "key_file_missing" };
     const scope: BackupResticRepoKind = { kind: "stack", stackId: req.stackId };
     let prepared: PreparedRepository;
-    if (intent === "restore" && isLocalBackupTarget(req.target)) {
-      // A restore only reads the repository: the local directory is mounted read-only.
+    if ((intent === "restore" || intent === "archive") && isLocalBackupTarget(req.target)) {
+      // A restore or an archive only reads the repository: the local directory is mounted read-only.
       const guarded = await guardLocalTarget(this.localGuardDeps(), {
         targetId: req.target.targetId,
         scope,
@@ -2831,7 +2842,7 @@ export class BackupRunner {
       this.activeSiteIds.delete(appStackBackupLane(stackId));
       this.activeJobCount = Math.max(0, this.activeJobCount - 1);
       // Settle only after cleanup and locks are released so status polls never observe pre-release state.
-      this.settleEntry(entry, outcome.state, outcome.failure, outcome.snapshot);
+      this.settleEntry(entry, outcome.state, outcome.failure, outcome.snapshot, outcome.archive);
       if (outcome.wroteNothing) entry.status.wroteNothing = true;
     }
   }
@@ -3014,6 +3025,84 @@ export class BackupRunner {
   }
 
   /**
+   * Streams the data folders of one snapshot into a tar on the archives folder (#61). The job reads the snapshot in the
+   * repository and no volume of the application, so the application is neither looked at nor stopped; it holds the
+   * lane of the application, and so no copy, restore or removal of it runs, until the tar is whole or the job failed.
+   * One archive an application: the one before it goes when this one is accepted.
+   */
+  private runAppStackArchiveJob(req: AppStackArchiveRequest, entry: JobRecord, evictedArchiveJobId: string | null): Promise<void> {
+    const lane = appStackBackupLane(req.stackId);
+    return this.runAppStackJob(
+      req.stackId,
+      entry,
+      async (ctx) => {
+        await this.ensureBackupWorkDirs();
+        if (evictedArchiveJobId !== null) await this.removeArchiveFiles(evictedArchiveJobId);
+        await this.removeArchiveFiles(req.jobId);
+        const opened = await this.openAppStackRepository(req, "archive", ctx);
+        if (!opened.ok) return appStackJobFailed(opened.failure);
+        const { repo } = opened;
+        const outcome = await this.runContainer(
+          buildAppStackArchiveContainerPayload({
+            jobId: req.jobId,
+            stackId: req.stackId,
+            repo,
+            ...opened.secrets,
+            snapshotId: req.snapshotId,
+            executorUser: this.deps.executorUser,
+            archivesHostDir: this.archivesDir,
+          }),
+          ctx.createdRefs,
+          BACKUP_ARCHIVE_TIMEOUT_MS,
+          { captureStderr: true },
+        );
+        if (outcome.kind === "not_found") return appStackJobFailed("tool_unavailable");
+        if (outcome.exitCode !== 0) {
+          return appStackJobFailed(
+            (repo.kind === "local" && outcome.exitCode === 1
+              ? classifyResticExitCode(1, outcome.stderr, "local")
+              : classifyArchiveExitCode(outcome.exitCode, outcome.stderr)) ?? "other",
+          );
+        }
+        const { tarPath, partPath } = this.archivePaths(req.jobId);
+        await unlink(partPath).catch(() => undefined);
+        const st = await lstat(tarPath).catch(() => null);
+        if (!st || st.isSymbolicLink() || !st.isFile()) return appStackJobFailed("other");
+
+        const readyAtMs = this.nowMs();
+        const expiresAtMs = readyAtMs + BACKUP_ARCHIVE_TTL_MS;
+        const timer = setTimeout(() => {
+          void this.expireReadyArchive(req.jobId);
+        }, BACKUP_ARCHIVE_TTL_MS);
+        timer.unref?.();
+        this.readyArchives.set(req.jobId, {
+          jobId: req.jobId,
+          owner: lane,
+          ext: "tar",
+          sizeBytes: st.size,
+          readyAtMs,
+          expiresAtMs,
+          timer,
+        });
+        this.archiveByOwner.set(lane, req.jobId);
+        return {
+          ...APP_STACK_JOB_DONE,
+          archive: {
+            sizeBytes: st.size,
+            readyAt: new Date(readyAtMs).toISOString(),
+            expiresAt: new Date(expiresAtMs).toISOString(),
+          },
+        };
+      },
+      async (outcome) => {
+        // Before the status settles: a poll that sees the end finds the archive, or no file of a failed one.
+        this.activeArchiveJobIds.delete(req.jobId);
+        if (outcome.state === "failed") await this.removeArchiveFiles(req.jobId).catch(() => undefined);
+      },
+    );
+  }
+
+  /**
    * The lane of an application, taken by the stack engine for a call that can make the application run or change it
    * (ADR-0038 K4): null while a copy, restore or removal job of the application holds the lane, from its acceptance to
    * the end of its clean-up. While the engine holds it, no job of the application is accepted. The release is idempotent.
@@ -3086,6 +3175,19 @@ export class BackupRunner {
         return this.startBackgroundJob(appStackBackupLane(request.stackId), request.jobId, (entry) =>
           this.runAppStackForgetJob(request, entry),
         ) as BackupsResultByAction[R["action"]];
+      case "stackArchive": {
+        this.evictJobs();
+        const known = this.jobs.get(request.jobId);
+        if (known) return cloneJobStatus(known.status) as BackupsResultByAction[R["action"]];
+        const lane = appStackBackupLane(request.stackId);
+        this.takeJobLane(lane);
+        // One archive an application: the one before it is taken out of the registry now, and its files go with the job.
+        const evictedJobId = this.detachArchiveRecord(lane);
+        this.activeArchiveJobIds.add(request.jobId);
+        return this.launchJob(request.jobId, (entry) =>
+          this.runAppStackArchiveJob(request, entry, evictedJobId),
+        ) as BackupsResultByAction[R["action"]];
+      }
       case "panelStart":
         return this.startBackgroundJob(PANEL_LANE, request.jobId, (entry) =>
           this.runPanelJob(request, entry),
@@ -3630,7 +3732,7 @@ export class BackupRunner {
       if (rec.timer !== null) clearTimeout(rec.timer);
       this.readyArchives.delete(jobId);
     }
-    this.archiveBySite.clear();
+    this.archiveByOwner.clear();
 
     let entries;
     try {
@@ -3682,7 +3784,7 @@ export class BackupRunner {
       );
     }
 
-    const archiveJobId = this.detachSiteArchiveRecord(siteId);
+    const archiveJobId = this.detachArchiveRecord(siteId);
     if (archiveJobId !== null) {
       await this.removeArchiveFiles(archiveJobId);
     }

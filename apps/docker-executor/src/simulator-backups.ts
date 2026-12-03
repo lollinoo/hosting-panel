@@ -30,7 +30,7 @@ type SimJobSnapshot = NonNullable<BackupJobStatus["snapshot"]>;
 type SimJobArchive = NonNullable<BackupJobStatus["archive"]>;
 
 interface SimBackupJob {
-  readonly action: "start" | "forget" | "restore" | "archive" | "panelStart" | "stackRestore";
+  readonly action: "start" | "forget" | "restore" | "archive" | "panelStart" | "stackRestore" | "stackArchive";
   readonly jobId: string;
   readonly siteId: string;
   /** Repository the job is pinned to (see repoKey): snapshots live per (target, site) like the real repositories. */
@@ -166,9 +166,17 @@ export interface SimulatedAppStackBackupJob {
   readonly usedFallback?: true;
 }
 
+/** A tar archive of an application's backup the simulator accepted (#61): the snapshot it was asked to dump. */
+export interface SimulatedAppStackArchiveJob {
+  readonly jobId: string;
+  readonly stackId: string;
+  readonly snapshotId: string;
+}
+
 /** In-memory simulator for backup jobs and per-site snapshot repositories. */
 export class SimulatedBackups {
   private readonly appStackJobLog: SimulatedAppStackBackupJob[] = [];
+  private readonly appStackArchiveLog: SimulatedAppStackArchiveJob[] = [];
 
   public constructor(private readonly options: SimulatedBackupsOptions = {}) {}
 
@@ -273,6 +281,20 @@ export class SimulatedBackups {
           jobIdsToForget: req.jobIds ?? [],
           target: req.target,
         }) as BackupsResultByAction[R["action"]];
+
+      // The tar of one snapshot (#61): like the real job it never looks at the application's volumes, so it asks for no
+      // readiness; it holds the lane of the application until it ends and replaces the archive the application had.
+      case "stackArchive": {
+        const known = this.jobs.has(req.jobId);
+        const status = this.enqueueJob("stackArchive", req.jobId, stackLane(req.stackId), {
+          requiredSnapshotId: req.snapshotId,
+          target: req.target,
+        });
+        if (!known) {
+          this.appStackArchiveLog.push({ jobId: req.jobId, stackId: req.stackId, snapshotId: req.snapshotId });
+        }
+        return status as BackupsResultByAction[R["action"]];
+      }
 
       case "panelStart": {
         // The master key is dropped here: only the job id reaches the simulator's state.
@@ -402,6 +424,11 @@ export class SimulatedBackups {
   }
 
   /** Lists every accepted copy or restore of an application, in order. */
+  public appStackArchives(): readonly SimulatedAppStackArchiveJob[] {
+    return this.appStackArchiveLog.map((job) => ({ ...job }));
+  }
+
+  /** The copies and restores of applications the simulator accepted, in order. */
   public appStackJobs(): readonly SimulatedAppStackBackupJob[] {
     return this.appStackJobLog.map((job) => ({ ...job, volumeKeys: [...job.volumeKeys] }));
   }
@@ -507,7 +534,7 @@ export class SimulatedBackups {
       return cloneJobStatus(existing);
     }
     this.assertCanStartJob(siteId);
-    if (action === "archive") {
+    if (action === "archive" || action === "stackArchive") {
       this.removeSiteArchive(siteId);
     }
     // A forced failure leaves failNext queued for the next job.
@@ -577,7 +604,7 @@ export class SimulatedBackups {
     length: number,
   ): BackupsResultByAction["readArchive"] {
     const job = this.jobs.get(jobId);
-    if (job?.action === "archive" && job.state === "running") {
+    if ((job?.action === "archive" || job?.action === "stackArchive") && job.state === "running") {
       throw new ExecutorCodedError("archive_preparing", "RESOURCE_LOCKED");
     }
     if (!this.readyArchives.has(jobId)) {
@@ -680,7 +707,7 @@ export class SimulatedBackups {
       job.archive = null;
       return;
     }
-    if (job.action === "archive") {
+    if (job.action === "archive" || job.action === "stackArchive") {
       const readyAtMs = Date.now();
       job.state = "succeeded";
       job.failure = null;

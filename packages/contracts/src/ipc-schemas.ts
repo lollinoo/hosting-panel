@@ -1102,6 +1102,18 @@ export const BackupsIpcRequestSchema = z.discriminatedUnion("action", [
       fallback: AppStackRestoreSourceSchema.optional(),
     })
     .strict(),
+  // The tar archive of one application's backup, for the server administrator's download (#61). The job reads the
+  // snapshot in the repository and writes one file in the executor's archives folder (read with `readArchive`, dropped
+  // with `discardArchive`, both by this job id); it never reads or mounts a volume of the application.
+  z
+    .object({
+      action: z.literal("stackArchive"),
+      jobId: BackupOpJobIdSchema,
+      stackId: BackupStackIdSchema,
+      target: BackupDispatchTargetSchema,
+      snapshotId: BackupSnapshotIdSchema,
+    })
+    .strict(),
   z
     .object({
       action: z.literal("stackForget"),
@@ -1209,6 +1221,7 @@ export const BACKUPS_RESULT_SCHEMAS = {
   siteIdle: BackupSiteIdleSchema,
   stackStart: BackupJobStatusSchema,
   stackRestore: BackupJobStatusSchema,
+  stackArchive: BackupJobStatusSchema,
   stackForget: BackupJobStatusSchema,
 } as const satisfies { [K in BackupsAction]: z.ZodType };
 

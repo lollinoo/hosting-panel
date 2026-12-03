@@ -27,8 +27,10 @@ import {
   createAppTemplate,
   createDatabaseClient,
   enqueueAppStackBackupTransactional,
+  enqueueAppStackDownloadTransactional,
   enqueueAppStackOperationTransactional,
   eq,
+  getAppStackLockHolder,
   getPolicy,
   hostAllocations,
   hosts,
@@ -2147,6 +2149,276 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
       expect(await stepsOf(op.id)).toEqual({ validate: SKIPPED, expire: SKIPPED, settle: SKIPPED });
       expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+  });
+
+  describe("stack.download (#61)", () => {
+    /** The download request of a good backup, as the administrator's service queues it. */
+    function ask(stackId: string, backupId: string, targetId = LOCAL) {
+      n += 1;
+      return enqueueAppStackDownloadTransactional(db(), {
+        stackId,
+        backupId,
+        targetId,
+        requestedByUserId: null,
+        idempotencyKey: `bk-${String(n)}`,
+        requestHash: hex(`download ${String(n)}`),
+      });
+    }
+
+    /** A running application with one good backup and a download queued for it. */
+    async function queued() {
+      const { stackId, source } = await withBackup();
+      const [copy] = await copiesOf(source.id);
+      const { operation } = await ask(stackId, source.id);
+      return { stackId, source, snapshotId: copy!.snapshotId!, op: operation };
+    }
+
+    /** A download parked while its job runs (held): unknown, the lock still held. */
+    async function parked() {
+      const made = await queued();
+      before = (req) => {
+        if (req.action !== "stackArchive") return;
+        sim.holdJobs();
+        lease.failures = 1;
+      };
+      expectParked(await apply(made.op));
+      before = null;
+      await transitionOperation(db(), made.op.id, "unknown");
+      return made;
+    }
+
+    it("reads the snapshot in the repository and leaves the application as it is: nothing stops, nothing starts, no volume is read", async () => {
+      const { stackId, source, snapshotId, op } = await queued();
+
+      expect(await apply(op)).toBeUndefined();
+
+      expect(trace()).toEqual([]);
+      expect(sim.appStackArchives()).toEqual([{ jobId: op.id, stackId, snapshotId }]);
+      expect(sim.appStackJobs().filter((j) => j.jobId === op.id)).toEqual([]);
+      const row = await backupOf(source.id);
+      expect(row).toMatchObject({ archiveOperationId: op.id, archiveStatus: "ready", archiveProblem: null, archiveTargetId: LOCAL });
+      expect(row.archiveReadyUntil!.getTime()).toBeGreaterThan(Date.now());
+      expect(await opOf(op.id)).toMatchObject({ status: "succeeded" });
+      expect(await stepsOf(op.id)).toEqual(done("stack.download"));
+      expect((await stackOf(stackId)).status).toBe("running");
+      // The lock is free again, and no operation was queued to start the application.
+      expect(await resumeOf(op.id)).toBeNull();
+      expect((await db().select().from(operations).where(eq(operations.resourceId, stackId))).filter((o) => o.status === "queued")).toEqual([]);
+    });
+
+    describe("the clean-up that forgets only some copies of an expired backup (#61 review)", () => {
+      /** An expired backup with a good copy on each destination, an archive made from the copy at `from`, and the forgets of `refused`. */
+      async function archived(from: string, refused: "local" | "remote") {
+        await setPolicyTargets(db(), policyId, [LOCAL, remote]);
+        const { stackId } = await stopped();
+        const [oldest] = await backups(stackId, 4);
+        expect((await copiesOf(oldest!)).map((c) => c.targetId)).toEqual([LOCAL, remote]);
+        const { operation } = await ask(stackId, oldest!, from);
+        expect(await apply(operation)).toBeUndefined();
+        expect(await backupOf(oldest!)).toMatchObject({ archiveOperationId: operation.id, archiveStatus: "ready", archiveTargetId: from });
+        const discards: string[] = [];
+        before = (req) => {
+          if (req.action === "discardArchive") discards.push(req.jobId);
+          // The destination that refuses keeps its copy, so the backup and its row stay for the next night.
+          if (req.action === "stackForget" && ("kind" in req.target && req.target.kind === "local") === (refused === "local")) {
+            sim.failNext("unreachable");
+          }
+        };
+        expectFailed(await apply(await prune(stackId)), "INTERNAL_ERROR", "stack.prune");
+        return { stackId, oldest: oldest!, operation, discards };
+      }
+
+      it("the copy the archive was made from is forgotten while the other stays: the archive is released and the row stops offering it", async () => {
+        const { oldest, operation, discards } = await archived(LOCAL, "remote");
+
+        expect((await copiesOf(oldest)).map((c) => c.targetId)).toEqual([remote]);
+        expect(discards).toEqual([operation.id]);
+        expect(await backupOf(oldest)).toMatchObject({
+          archiveOperationId: null,
+          archiveStatus: null,
+          archiveProblem: null,
+          archiveReadyUntil: null,
+          archiveTargetId: null,
+        });
+      });
+
+      it("the copy the archive was made from stays: so does the archive", async () => {
+        const { oldest, operation, discards } = await archived(LOCAL, "local");
+
+        expect((await copiesOf(oldest)).map((c) => c.targetId)).toEqual([LOCAL]);
+        expect(discards).toEqual([]);
+        expect(await backupOf(oldest)).toMatchObject({ archiveOperationId: operation.id, archiveStatus: "ready", archiveTargetId: LOCAL });
+      });
+    });
+
+    it("a stopped application is downloaded as it is", async () => {
+      const { stackId } = await stopped();
+      const { operation, backup } = await request(stackId);
+      expect(await apply(operation)).toBeUndefined();
+      const [copy] = await copiesOf(backup.id);
+      fake.calls.length = 0;
+      const { operation: op } = await ask(stackId, backup.id);
+
+      expect(await apply(op)).toBeUndefined();
+
+      expect(trace()).toEqual([]);
+      expect(sim.appStackArchives().map((a) => a.snapshotId)).toEqual([copy!.snapshotId]);
+      expect((await stackOf(stackId)).status).toBe("stopped");
+    });
+
+    it("an archive that cannot be made fails with the executor's problem, and the application is untouched", async () => {
+      const { stackId, source, op } = await queued();
+      before = (req) => {
+        if (req.action === "stackArchive") sim.failNext("no_space");
+      };
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.download");
+
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "no_space", archiveReadyUntil: null });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "INTERNAL_ERROR", errorMessage: APP_STACK_BACKUP_FAILED_TEXT["stack.download"] });
+      expect(await stepsOf(op.id)).toEqual({ validate: ["succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.validate], prepare: FAILED, settle: SKIPPED });
+      expect(trace()).toEqual([]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await resumeOf(op.id)).toBeNull();
+    });
+
+    it("a request the executor refuses because the application's lane is busy fails as busy", async () => {
+      const { stackId, source, op } = await queued();
+      const release = sim.holdAppStackLane(stackId)!;
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.download");
+      release();
+
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "site_busy" });
+      expect(await stepsOf(op.id)).toEqual({ validate: ["succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.validate], prepare: FAILED, settle: SKIPPED });
+    });
+
+    it("where application backups cannot run, it fails before any request leaves", async () => {
+      const { source, op } = await queued();
+
+      expectFailed(await apply(op, runtime(fake, { ...config, runtimeBackend: "local-simulator" })), "NOT_SUPPORTED", "stack.download");
+
+      expect(sim.appStackArchives()).toEqual([]);
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "tool_unavailable" });
+      expect(await stepsOf(op.id)).toEqual({ validate: FAILED, prepare: SKIPPED, settle: SKIPPED });
+    });
+
+    it("an archive another request took the place of is not made", async () => {
+      const { source, op } = await queued();
+      // Another request replaced the mark (the application keeps one archive).
+      await db().update(appStackBackups).set({ archiveOperationId: "op_other" }).where(eq(appStackBackups.id, source.id));
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.download");
+
+      expect(sim.appStackArchives()).toEqual([]);
+      expect(await backupOf(source.id)).toMatchObject({ archiveOperationId: "op_other", archiveStatus: "preparing" });
+      expect(await stepsOf(op.id)).toEqual({ validate: FAILED, prepare: SKIPPED, settle: SKIPPED });
+    });
+
+    it("a copy that is no longer good fails the archive without a request", async () => {
+      const { source, op } = await queued();
+      await db().update(appStackBackupCopies).set({ status: "failed", problem: "other" }).where(eq(appStackBackupCopies.backupId, source.id));
+
+      expectFailed(await apply(op), "INTERNAL_ERROR", "stack.download");
+
+      expect(sim.appStackArchives()).toEqual([]);
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "backup_copy_missing" });
+    });
+
+    it("a lost answer parks the operation; recovery reads the job by its id, never sends it again, and settles the archive", async () => {
+      const { stackId, source, op } = await queued();
+      after = (req) => {
+        if (req.action === "stackArchive") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "answer lost");
+      };
+
+      expectParked(await apply(op));
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "preparing" });
+      await expectLocked(stackId);
+      // In doubt about the download, not about the application: it was never touched.
+      expect((await stackOf(stackId)).status).toBe("running");
+
+      after = null;
+      await transitionOperation(db(), op.id, "unknown");
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(sim.appStackArchives()).toHaveLength(1);
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "ready", archiveProblem: null });
+      expect(await opOf(op.id)).toMatchObject({ status: "succeeded" });
+      expect(await stepsOf(op.id)).toEqual(done("stack.download"));
+      expect(trace()).toEqual([]);
+    });
+
+    it("recovery waits for a job that still runs, and writes nothing meanwhile", async () => {
+      const { source, op } = await parked();
+      const waiting = await opOf(op.id);
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("pending");
+
+      expect(await opOf(op.id)).toEqual(waiting);
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "preparing" });
+      sim.finishHeld();
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "ready" });
+    });
+
+    it("a job the executor no longer knows (it restarted) fails the archive as interrupted", async () => {
+      const { stackId, source, op } = await queued();
+      before = (req) => {
+        if (req.action === "stackArchive") throw new ControlPlaneError("OPERATION_AMBIGUOUS", "request lost");
+      };
+      expectParked(await apply(op));
+      before = null;
+      await transitionOperation(db(), op.id, "unknown");
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(sim.appStackArchives()).toEqual([]);
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "interrupted", archiveReadyUntil: null });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await stepsOf(op.id)).toEqual({ validate: ["succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.validate], prepare: FAILED, settle: SKIPPED });
+      expect(await getAppStackLockHolder(db(), stackId)).toBeNull();
+    });
+
+    it("a job that still runs past the time allowed fails the archive as a timeout", async () => {
+      const { source, op } = await parked();
+      await db()
+        .update(operations)
+        .set({ startedAt: new Date(clock.now() - APP_STACK_BACKUP_POLL_DEADLINE_MS - 1) })
+        .where(eq(operations.id, op.id));
+
+      expect(await runtime().recover(await opOf(op.id))).toBe("settled");
+
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "timeout" });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed" });
+    });
+
+    it("a job whose status cannot be read for the whole bound is closed as not confirmed, and the archive fails as interrupted", async () => {
+      const { stackId, source, op } = await parked();
+      const reads = new RecoveryReadBound(() => clock.now());
+      before = (req) => {
+        if (req.action === "status") throw Object.assign(new Error("down"), { code: "INTERNAL_ERROR" });
+      };
+
+      expect(await runtime().recover(await opOf(op.id), reads)).toBe("pending");
+      clock.advance(RECOVERY_READ_GIVE_UP_MS);
+      expect(await runtime().recover(await opOf(op.id), reads)).toBe("unconfirmed");
+
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: RECOVERY_UNCONFIRMED_TEXT });
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "interrupted", archiveReadyUntil: null });
+      expect(await stepsOf(op.id)).toEqual({ validate: ["succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.validate], prepare: FAILED, settle: SKIPPED });
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await resumeOf(op.id)).toBeNull();
+    });
+
+    it("the break-glass unlock closes it the same way: the archive fails as interrupted", async () => {
+      const { stackId, source, op } = await parked();
+
+      await unlockOperationBreakGlass(db(), { operationId: op.id, reason: "checked by hand" });
+
+      expect(await opOf(op.id)).toMatchObject({ status: "failed" });
+      expect(await backupOf(source.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "interrupted" });
+      expect(await getAppStackLockHolder(db(), stackId)).toBeNull();
     });
   });
 

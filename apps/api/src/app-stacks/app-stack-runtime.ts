@@ -41,6 +41,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
+import { discardAppStackArchives } from "./app-stack-archive-discard.js";
 import { AppStackBackupRuntime, isAppStackBackupKind } from "./app-stack-backup-runtime.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import { recoverAppStackOperation } from "./app-stack-recovery.js";
@@ -775,6 +776,8 @@ export class AppStackRuntime {
       }
       ctx.current = "settle";
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "succeeded", problem: null, stackStatus: "deleted" });
+      // The archive of a backup (#61) is no use to anyone now: release it. It never fails the delete.
+      await discardAppStackArchives(db, this.#deps.executor, ctx.ref.stackId);
     };
     await this.#guard(ctx, body, (problem) =>
       settleAppStackOperation(db, ctx.op, ctx.deploymentId, { outcome: "failed", problem, stackStatus: "delete_failed", failedStep: ctx.current }),

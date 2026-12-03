@@ -352,6 +352,7 @@ describe("ADR-0038 docs and the application backups check", () => {
       "refused-while-running", "stop-application", "refused-for-another-customer-or-a-missing-volume", "backup-copies-every-volume",
       "job-hardening", "repository-is-ciphertext-under-own-folder", "snapshot-holds-both-volumes", "same-job-id-answers-the-same-job",
       "damage-data", "restore-brings-data-back", "restore-job-hardening", "application-starts-and-reads-restored-data",
+      "archive-prepares-while-the-application-runs", "archive-is-read-in-chunks-and-holds-every-file", "one-archive-an-application-and-a-discard-leaves-nothing",
       "forget-by-job-id-finds-nothing-where-no-snapshot-has-the-tag", "forget-removes-the-snapshot", "forget-on-missing-repository-is-done", "no-secret-anywhere", "foreign-untouched", "gate-clean"
     ];
     for (const step of steps) expect(script, step).toContain(`step("${step}"`);

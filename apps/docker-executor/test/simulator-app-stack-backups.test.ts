@@ -597,3 +597,92 @@ describe("the simulated executor: backups of a simulated application", () => {
     expect(sim.backupState.appStackJobs()).toEqual([]);
   });
 });
+
+type ArchiveRequest = Extract<BackupsIpcRequest, { action: "stackArchive" }>;
+const archiveReq = (jobId: string, snapshotId: string, extra: Partial<ArchiveRequest> = {}): ArchiveRequest => ({
+  action: "stackArchive",
+  jobId,
+  stackId: STACK,
+  target: S3,
+  snapshotId,
+  ...extra,
+});
+
+describe("the simulated tar archive of an application backup (#61)", () => {
+  it("prepares an archive of a snapshot of the application, reads it in chunks and drops it", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(1));
+    const started = await sim.handle(archiveReq(OP(2), snapshotId));
+    expect(started).toEqual({ jobId: OP(2), state: "running", failure: null, snapshot: null });
+    expect(() => BACKUPS_RESULT_SCHEMAS.stackArchive.parse(started)).not.toThrow();
+    // The application is never looked at: no readiness question, no volume, only the snapshot id in the archive log.
+    expect(sim.appStackArchives()).toEqual([{ jobId: OP(2), stackId: STACK, snapshotId }]);
+    expect(sim.appStackJobs().map((job) => job.jobId)).toEqual([OP(1)]);
+
+    await expect(sim.handle({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "RESOURCE_LOCKED",
+      message: "archive_preparing",
+    });
+    const done = await status(sim, OP(2));
+    expect(done).toMatchObject({ jobId: OP(2), state: "succeeded", failure: null, snapshot: null });
+    expect(done.archive?.sizeBytes).toBeGreaterThan(0);
+    const chunk = await sim.handle({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 });
+    expect(Buffer.from(chunk.dataBase64, "base64")).toHaveLength(16);
+
+    expect(await sim.handle({ action: "discardArchive", jobId: OP(2) })).toEqual({ discarded: true });
+    await expect(sim.handle({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: "archive_gone",
+    });
+    expect(await sim.handle({ action: "discardArchive", jobId: OP(2) })).toEqual({ discarded: false });
+  });
+
+  it("answers a request sent twice with the same job and keeps one archive an application", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(1));
+    await sim.handle(archiveReq(OP(2), snapshotId));
+    expect(await sim.handle(archiveReq(OP(2), snapshotId))).toMatchObject({ jobId: OP(2), state: "running" });
+    expect(sim.appStackArchives()).toHaveLength(1);
+    await status(sim, OP(2));
+
+    await sim.handle(archiveReq(OP(3), snapshotId));
+    await status(sim, OP(3));
+    await expect(sim.handle({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(sim.handle({ action: "readArchive", jobId: OP(3), offset: 0, length: 16 })).resolves.toMatchObject({ eof: false });
+  });
+
+  it("holds the lane of the application while it prepares, and fails on a snapshot the repository does not hold", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(1));
+    await sim.handle(archiveReq(OP(2), snapshotId));
+    await expect(sim.handle(copyReq(OP(3)))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    await expect(sim.handle(archiveReq(OP(4), snapshotId))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    // Another application is not held by it.
+    await expect(sim.handle(archiveReq(OP(5), snapshotId, { stackId: OTHER_STACK }))).resolves.toMatchObject({ state: "running" });
+    await status(sim, OP(2));
+    await status(sim, OP(5));
+
+    await sim.handle(archiveReq(OP(6), "f".repeat(64)));
+    expect(await status(sim, OP(6))).toMatchObject({ state: "failed", failure: "other" });
+    await expect(sim.handle({ action: "readArchive", jobId: OP(6), offset: 0, length: 16 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("loses its archive when the executor restarts, and refuses a malformed request", async () => {
+    const sim = new SimulatedBackups();
+    const snapshotId = await copied(sim, OP(1));
+    await sim.handle(archiveReq(OP(2), snapshotId));
+    await status(sim, OP(2));
+    sim.simulateRestart();
+    await expect(sim.handle({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const bad: unknown[] = [
+      archiveReq(OP(3), "latest"),
+      archiveReq(OP(3, "-apply"), snapshotId),
+      { ...archiveReq(OP(3), snapshotId), volumeKeys: ["data"] },
+      { ...archiveReq(OP(3), snapshotId), hostPath: "/etc" },
+    ];
+    for (const req of bad) {
+      await expect(sim.handle(req as BackupsIpcRequest)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+  });
+});

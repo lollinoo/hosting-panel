@@ -681,7 +681,10 @@ describe("detail page", () => {
     const h = await page();
     expect(h.split(m.apps.detail.platformWork.backups_cleanup)).toHaveLength(2);
     expect(h).not.toContain(m.apps.progress.title.prune);
-    expect(h).not.toMatch(/op_|stack\.prune|org_platform/);
+    // Whatever the work is (the clean-up, or an administrator reading a backup, issue #61), it is no operation of the
+    // customer's: no progress panel, not even the one a kind the page does not know falls back to ("Installation").
+    expect(h).not.toContain(m.apps.progress.title.deploy);
+    expect(h).not.toMatch(/op_|stack\.prune|stack\.download|org_platform/);
   });
 });
 

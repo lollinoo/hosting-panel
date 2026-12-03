@@ -70,6 +70,7 @@ export const OPERATION_KINDS = [
   "stack.backup",
   "stack.restore",
   "stack.prune",
+  "stack.download",
   "stack.task",
 ] as const;
 

@@ -1459,6 +1459,12 @@ export const appStackBackups = pgTable(
     incompleteData: boolean("incomplete_data").notNull().default(false),
     /** A safety backup whose own restore left the data half written: it failed so, or wrote back a copy of such data. */
     leftIncomplete: boolean("left_incomplete").notNull().default(false),
+    // 0039: the tar archive of this backup for the server administrator's download (ADR-0038 K13), like a site's own.
+    archiveOperationId: text("archive_operation_id"),
+    archiveStatus: text("archive_status").$type<"preparing" | "ready" | "failed">(),
+    archiveProblem: text("archive_problem").$type<BackupProblem>(),
+    archiveReadyUntil: timestamp("archive_ready_until", { withTimezone: true }),
+    archiveTargetId: text("archive_target_id").references(() => backupTargets.id, { onDelete: "set null" }),
   },
   (t) => [
     unique("uq_app_stack_backups_operation").on(t.operationId),

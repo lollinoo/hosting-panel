@@ -261,6 +261,7 @@ export function scriptBackupExecutor(sim: InMemoryDockerSimulatorAdapter): Backu
       case "localInit":
       case "stackStart":
       case "stackRestore":
+      case "stackArchive":
       case "stackForget":
         throw new Error(`Unexpected backup action in test stub: ${req.action}`);
     }

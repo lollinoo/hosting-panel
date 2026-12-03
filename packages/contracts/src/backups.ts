@@ -269,6 +269,23 @@ export function backupArchiveFileName(siteName: string, startedAt: Date): string
   return `${safe}-backup-${t.slice(0, 10)}-${t.slice(11, 13)}${t.slice(14, 16)}.zip`;
 }
 
+/** One range of the archive of an application's backup, with the name the file is saved under (#61). */
+export const AppStackArchiveChunkDtoSchema = SiteFileChunkDtoSchema.extend({
+  fileName: z.string().regex(/^[A-Za-z0-9._-]{1,120}\.tar$/),
+}).strict();
+export type AppStackArchiveChunkDto = z.infer<typeof AppStackArchiveChunkDtoSchema>;
+
+/** Builds a safe UTC download file name (<application>-backup-YYYY-MM-DD-HHmm.tar). */
+export function appStackArchiveFileName(stackName: string, startedAt: Date): string {
+  const safe =
+    stackName
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^[.-]+/, "")
+      .slice(0, 80) || "app";
+  const t = startedAt.toISOString();
+  return `${safe}-backup-${t.slice(0, 10)}-${t.slice(11, 13)}${t.slice(14, 16)}.tar`;
+}
+
 export const AdminSiteBackupStatusDtoSchema = z.object({
   siteId: z.string(),
   siteName: z.string(),
