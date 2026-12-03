@@ -26,7 +26,7 @@ import {
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
 import type { DnsLookup } from "./dns-check.js";
-import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, routesPending } from "./domain-policy.js";
+import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap, routesPending } from "./domain-policy.js";
 import { enqueueSiteDomainsOperation } from "./site-domains-applier.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
@@ -218,10 +218,13 @@ export class DomainReconcilerService {
       // Manual certificates are owned by the TLS applier: no order, no status rewrite.
       if (row.certMode === "manual") continue;
       // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
-      // 15-minute gap ends 15 minutes later instead of waiting for the clock (#298).
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock. A failed row's retry time moves to the end
+      // of that gap when it is earlier, so the page does not promise a time that has passed (#298).
       if (row.certRequestedAt && row.certRequestedAt > now) {
-        await this.#transition(row, { certRequestedAt: now }, now);
+        const retryAt = row.certStatus === "failed" ? retryAfterOrderGap(row.certRetryAt, now) : row.certRetryAt;
+        await this.#transition(row, { certRequestedAt: now, ...(retryAt === row.certRetryAt ? {} : { certRetryAt: retryAt }) }, now);
         row.certRequestedAt = now;
+        row.certRetryAt = retryAt;
       }
       const cert = stored.get(row.hostname);
       // A busy site's failing name must lose its resolver, or every proxy reload re-orders it.

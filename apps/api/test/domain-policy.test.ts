@@ -17,6 +17,7 @@ import {
   notLaterThan,
   orderGapPassed,
   recentlyChecked,
+  retryAfterOrderGap,
   routePlanHash,
 } from "../src/sites/domain-policy.js";
 import { createNodeDnsLookup, type ResolverLike } from "../src/sites/dns-check.js";
@@ -61,6 +62,15 @@ describe("domain policy", () => {
     expect(manualCertRetryAt(click, { ...row, certStatus: "requested" })).toBeNull();
     // Fail closed: without a request time the 15-min gap cannot be enforced.
     expect(manualCertRetryAt(click, { ...row, certRequestedAt: null })).toBeNull();
+  });
+  it("retryAfterOrderGap moves an earlier or missing retry time to the end of the gap and keeps a later one (#298)", () => {
+    const gapEnd = new Date(now.getTime() + 15 * 60_000);
+    expect(retryAfterOrderGap(new Date(now.getTime() - 60_000), now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(new Date(now.getTime() + 14 * 60_000), now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(null, now)).toEqual(gapEnd);
+    expect(retryAfterOrderGap(gapEnd, now)).toEqual(gapEnd);
+    const later = new Date(now.getTime() + 3 * 60 * 60_000);
+    expect(retryAfterOrderGap(later, now)).toBe(later);
   });
   it("manualCertRetryAt holds the 15-minute gap from now after an order stamped later than now (#298)", () => {
     const click = new Date("2026-01-01T10:00:00Z");

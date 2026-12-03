@@ -47,7 +47,7 @@ import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort 
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import type { DnsLookup } from "../sites/dns-check.js";
-import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed } from "../sites/domain-policy.js";
+import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap } from "../sites/domain-policy.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -370,10 +370,13 @@ export class AppStackObserverService {
 
     for (const row of await listAppStackDomains(this.dbClient.db, stack)) {
       // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
-      // 15-minute gap ends 15 minutes later instead of waiting for the clock (#298).
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock. A failed row's retry time moves to the end
+      // of that gap when it is earlier, so the page does not promise a time that has passed (#298).
       if (row.certRequestedAt && row.certRequestedAt > now) {
-        await this.#transition(row, { certRequestedAt: now });
+        const retryAt = row.certStatus === "failed" ? retryAfterOrderGap(row.certRetryAt, now) : row.certRetryAt;
+        await this.#transition(row, { certRequestedAt: now, ...(retryAt === row.certRetryAt ? {} : { certRetryAt: retryAt }) });
         row.certRequestedAt = now;
+        row.certRetryAt = retryAt;
       }
       const cert = stored.get(row.hostname);
       // A busy stack's failing name must lose its resolver, or every proxy reload re-orders it.

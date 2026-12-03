@@ -896,6 +896,43 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(await domainRow("fail.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: at(15) });
     });
 
+    it("a failed name stamped ahead whose retry time is due gets its retry time 15 minutes from now", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [
+          { hostname: "due.example.com", status: "active", dnsStatus: "ok", certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(-1), certRequestedAt: at(60) },
+        ],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("due.example.com")).toMatchObject({ certStatus: "failed", certRequestedAt: NOW, certRetryAt: at(15), certAttempts: 1 });
+    });
+
+    it("a failed name stamped ahead keeps a retry time later than 15 minutes from now", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [
+          { hostname: "late.example.com", status: "active", dnsStatus: "ok", certStatus: "failed", certProblem: "other", certAttempts: 2, certRetryAt: at(3 * 60), certRequestedAt: at(60) },
+        ],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("late.example.com")).toMatchObject({ certStatus: "failed", certRequestedAt: NOW, certRetryAt: at(3 * 60) });
+    });
+
+    it("a name in another state stamped ahead keeps its retry time", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [{ hostname: "none.example.com", status: "active", dnsStatus: "ok", certStatus: "none", certRetryAt: at(-1), certRequestedAt: at(60) }],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("none.example.com")).toMatchObject({ certStatus: "none", certRequestedAt: NOW, certRetryAt: at(-1) });
+    });
+
     it("a name whose last order is at a normal time keeps the 15 minutes between two orders", async () => {
       await seedStack({
         status: "stopped",

@@ -695,6 +695,30 @@ describe("site.domains operation", () => {
         expect(await audits("site.certificate.requested")).toHaveLength(1);
       });
 
+      it("a failed name stamped ahead whose retry time is due gets its retry time 15 minutes from now", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(-1), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0), certRetryAt: at(15), certAttempts: 1 });
+      });
+
+      it("a failed name stamped ahead keeps a retry time later than 15 minutes from now", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "failed", certProblem: "other", certAttempts: 2, certRetryAt: at(3 * 60), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "failed", certRequestedAt: at(0), certRetryAt: at(3 * 60) });
+      });
+
+      it("a name in another state stamped ahead keeps its retry time", async () => {
+        await createAndRun();
+        pointHere("hotel.it");
+        await setCert("hotel.it", { certStatus: "none", certRetryAt: at(-1), certRequestedAt: ahead() });
+        await reconcile(0);
+        expect(await dom("hotel.it")).toMatchObject({ certStatus: "none", certRequestedAt: at(0), certRetryAt: at(-1) });
+      });
+
       it("a rate-limited name stamped ahead has now stored as its order time and keeps its retry time", async () => {
         await createAndRun();
         pointHere("hotel.it");

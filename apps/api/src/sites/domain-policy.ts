@@ -169,6 +169,16 @@ export function orderGapPassed(requestedAt: Date | null, now: Date): boolean {
   return requestedAt === null || now.getTime() - notLaterThan(requestedAt, now).getTime() >= MANUAL_CERT_RETRY_GAP_MS;
 }
 
+/**
+ * The retry time of a failed row whose order time was read as now: the stored time when it is at or after the end of the
+ * 15-minute gap that now starts, otherwise that end, so the page never says "We'll try again" at a time that has passed
+ * while the gap holds the order back (#298).
+ */
+export function retryAfterOrderGap(stored: Date | null, now: Date): Date {
+  const gapEnd = new Date(now.getTime() + MANUAL_CERT_RETRY_GAP_MS);
+  return stored !== null && stored.getTime() >= gapEnd.getTime() ? stored : gapEnd;
+}
+
 /** The earlier retry time "Check now" may set, or null for no change. */
 export function manualCertRetryAt(
   now: Date,
