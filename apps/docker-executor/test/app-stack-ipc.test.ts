@@ -609,6 +609,7 @@ describe("application stack IPC routes", () => {
       ["backups stackStart", (c) => c.backups({ action: "stackStart", ...stackJob, volumeKeys: ["data"] } as never)],
       ["backups stackRestore", (c) => c.backups({ action: "stackRestore", ...stackJob, volumeKeys: ["data"] } as never)],
       ["backups stackForget", (c) => c.backups({ action: "stackForget", ...stackJob } as never)],
+      ["backups stackArchive", (c) => c.backups({ action: "stackArchive", ...stackJob } as never)],
     ];
     // An empty 200, one that fails the schema (its keys must not reach a message), a body that is not JSON, a 5xx
     // without the executor's error envelope.
@@ -623,7 +624,7 @@ describe("application stack IPC routes", () => {
     ];
 
     it("is a lost answer for every call on the closed list: sent once, never quoted", async () => {
-      expect(CHANGES).toHaveLength(14);
+      expect(CHANGES).toHaveLength(15);
       const seen = await (await answering())(CHANGES, UNREADABLE);
       expect(seen.filter(([, , , v, n]) => v !== "OPERATION_AMBIGUOUS/true/502" || n !== 1)).toEqual([]);
     });

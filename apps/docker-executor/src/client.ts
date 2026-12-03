@@ -304,6 +304,8 @@ const BACKUPS_ANSWER_CLASS: Readonly<Record<BackupsRequest["action"], Unreadable
   stackStart: "change",
   stackRestore: "change",
   stackForget: "change",
+  // A lost answer parks the download of an application; its recovery only reads (`status`), bounded by the deadline (#61).
+  stackArchive: "change",
 };
 
 /**

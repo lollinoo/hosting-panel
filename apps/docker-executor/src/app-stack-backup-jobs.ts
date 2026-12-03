@@ -7,6 +7,7 @@ import {
 } from "@hosting-panel/contracts";
 import { appStackVolumeName } from "./app-stacks/names.js";
 import {
+  BACKUP_DISK_FREE_FLOOR_BYTES,
   BACKUP_HOSTNAME,
   BACKUP_REPO_JOB_SCRIPT,
   BACKUP_REPO_LOCAL_JOB_SCRIPT,
@@ -14,8 +15,11 @@ import {
   type BackupContainerSpec,
   type ResolvedBackupRepository,
   assertAppStackRepoId,
+  assertSafeBindPath,
   buildResticBasePayload,
+  localizeResticScript,
 } from "./backup-jobs.js";
+import { RESTORE_EXIT_NO_SPACE } from "./restore-jobs.js";
 import { ExecutorCodedError, SITE_JOB_ROLE } from "./traefik-config.js";
 
 /**
@@ -310,6 +314,76 @@ export function buildAppStackJobSnapshotsContainerPayload(
       labels: buildAppStackJobLabels(stackId, jobId),
       user: APP_STACK_JOB_USER,
       cmd: [...input.repo.resticOptions, "snapshots", "-q", "--tag", copyJobId, "--json"],
+    }),
+  };
+}
+
+/**
+ * Streams the data folders of one snapshot into a tar on the archives folder (#61). The folders are the template's
+ * volume keys under `/data` in the snapshot, so the tar holds `<volumeKey>/...` with the owner, mode and time of each
+ * file. The size is checked first (restore size plus the free-space floor, exit 75 when it does not fit), the dump goes
+ * to a `.part` file and is renamed only when whole. `--no-lock` on every restic call: a local repository is mounted
+ * read-only, and a read must not take a lock in a repository a backup of the application may be writing to.
+ */
+export const APP_STACK_ARCHIVE_SCRIPT = [
+  "set -eu",
+  'RO="-o s3.bucket-lookup=path"',
+  'stats=$(restic $RO -o "s3.region=$HP_REGION" --no-lock stats --json --mode restore-size "$HP_SNAP")',
+  "need=$(printf '%s\\n' \"$stats\" | sed -n 's/.*\"total_size\":\\([0-9]*\\).*/\\1/p')",
+  '[ -n "$need" ]',
+  'free=$(df -Pk /a | awk \'NR==2{print $4}\')',
+  `[ $((free * 1024)) -ge $((need + HP_FLOOR)) ] || exit ${String(RESTORE_EXIT_NO_SPACE)}`,
+  'rm -f "/a/$HP_JOB.part"',
+  `restic $RO -o "s3.region=$HP_REGION" --no-lock dump --archive tar "$HP_SNAP:${APP_STACK_BACKUP_DATA_ROOT}" / > "/a/$HP_JOB.part"`,
+  'sync "/a/$HP_JOB.part"',
+  'mv -Tf "/a/$HP_JOB.part" "/a/$HP_JOB.tar"',
+  "sync /a",
+].join("\n");
+
+function assertExecutorUser(executorUser: string): string {
+  if (typeof executorUser !== "string" || !/^\d+:\d+$/.test(executorUser)) {
+    throw new ExecutorCodedError("Invalid executor user uid:gid", "VALIDATION_ERROR");
+  }
+  return executorUser;
+}
+
+/**
+ * The tar archive job of one snapshot (#61). It reads the snapshot in the repository and no volume of the
+ * application: as the executor's user, no capability, a read-only root, the archives folder at `/a` as its only
+ * writable place; a local repository is mounted read-only and has no network. The snapshot id reaches it only in its
+ * environment.
+ */
+export function buildAppStackArchiveContainerPayload(
+  input: JobIds & {
+    readonly snapshotId: string;
+    readonly executorUser: string;
+    readonly archivesHostDir: string;
+  },
+): BackupContainerSpec {
+  const { jobId, stackId } = ids(input);
+  const snapshotId = assertSnapshotId(input.snapshotId);
+  const executorUser = assertExecutorUser(input.executorUser);
+  const archivesDir = assertSafeBindPath(input.archivesHostDir, "archivesHostDir");
+  return {
+    containerName: `hp_bk_${jobId}_tar`,
+    payload: buildResticBasePayload({
+      repo: input.repo,
+      secretBinds: input.secretBinds,
+      secretFileEnv: input.secretFileEnv,
+      labels: buildAppStackJobLabels(stackId, jobId),
+      user: executorUser,
+      binds: [`${archivesDir}:/a`],
+      extraEnv: [
+        ...input.repo.env,
+        `HP_SNAP=${snapshotId}`,
+        `HP_JOB=${jobId}`,
+        `HP_FLOOR=${String(BACKUP_DISK_FREE_FLOOR_BYTES)}`,
+      ],
+      entrypoint: [
+        "/bin/sh",
+        "-c",
+        input.repo.kind === "local" ? localizeResticScript(APP_STACK_ARCHIVE_SCRIPT) : APP_STACK_ARCHIVE_SCRIPT,
+      ],
     }),
   };
 }

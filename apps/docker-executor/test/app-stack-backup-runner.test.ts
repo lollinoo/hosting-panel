@@ -1844,3 +1844,296 @@ describe("the stack engine and a job of the same application (ADR-0038 K4)", () 
     await expect(adapter.startAppStackComponent(web)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
   });
 });
+
+describe("the tar archive of an application backup (#61)", () => {
+  type ArchiveRequest = Extract<BackupsIpcRequest, { action: "stackArchive" }>;
+  const archiveReq = (jobId: string, extra: Partial<ArchiveRequest> = {}): ArchiveRequest => ({
+    action: "stackArchive",
+    jobId,
+    stackId: STACK,
+    target: LOCAL_TARGET,
+    snapshotId: SNAPSHOT_ID,
+    ...extra,
+  });
+  const THIRD_STACK = "stk_aaaaaaaaaaaaaaaaaaaaaaaa";
+  const TAR = Buffer.from("tar-bytes-".repeat(40_000));
+  const archivesOf = (env: Env): string => path.join(env.deps.backupWorkDir ?? "", "archives");
+  const jobOf = (name: string): string => name.slice("hp_bk_".length, -"_tar".length);
+  /** The tar container writes the archive where /a is bound, as restic would. */
+  const tarStep =
+    (env: () => Env, over: StepBehavior = {}) =>
+    (name: string): StepBehavior =>
+      name.endsWith("_tar")
+        ? {
+            ...over,
+            onStart: async () => {
+              await over.onStart?.();
+              await writeFile(path.join(archivesOf(env()), `${jobOf(name)}.tar`), TAR);
+            },
+          }
+        : upStep(name);
+  async function ready(over: StepBehavior = {}) {
+    let current!: Env;
+    const env = await setup({ steps: tarStep(() => current, over) });
+    current = env;
+    // The repository of the application exists on the destination once a copy was made.
+    await copied(env);
+    return env;
+  }
+  /** Nothing of the job is left behind: no secret file, no container, no secret on the wire, no container of the application touched. */
+  async function expectArchiveClean(env: Env): Promise<void> {
+    expect(await readdir(env.secretsRootDir)).toEqual([]);
+    const wire = JSON.stringify(env.requests);
+    expect(wire).not.toContain(BACKUP_KEY);
+    expect(wire).not.toContain(S3_TARGET.secretAccessKey);
+    for (const { method, path: reqPath } of env.requests) {
+      expect(reqPath).not.toMatch(/\/(stop|pause|unpause|restart|exec|rename|update)(\?|$)/);
+      expect(reqPath).not.toMatch(/^\/volumes\//);
+      if (method !== "GET") expect(reqPath).toMatch(/^\/containers\/(create\?name=hp_bk_|id_hp_bk_)/);
+    }
+    for (const c of env.created) {
+      expect(env.requests).toContainEqual(expect.objectContaining({ method: "DELETE", path: expect.stringContaining(`id_${c.name}`) }));
+    }
+  }
+
+  it("dumps the snapshot into one tar of the archives folder, without looking at the application or its volumes", async () => {
+    const env = await ready();
+    env.docker.containers = [containerView("running")];
+    await expect(env.runner.run(archiveReq(OP(1)))).resolves.toEqual({
+      jobId: OP(1),
+      state: "running",
+      failure: null,
+      snapshot: null,
+    });
+    const done = await settled(env.runner, OP(1));
+    expect(done).toMatchObject({
+      jobId: OP(1),
+      state: "succeeded",
+      failure: null,
+      snapshot: null,
+      archive: { sizeBytes: TAR.length },
+    });
+    expect(Date.parse(done.archive?.expiresAt ?? "") - Date.parse(done.archive?.readyAt ?? "")).toBe(3_600_000);
+
+    expect(env.createdNames()).toEqual([`hp_bk_${OP(1)}_tar`]);
+    const c = env.created[0];
+    expect(c?.payload.User).toBe(`${UID}:${GID}`);
+    expect(c?.payload.HostConfig.CapDrop).toEqual(["ALL"]);
+    expect(c?.payload.HostConfig.CapAdd).toBeUndefined();
+    expect(c?.payload.HostConfig.NetworkMode).toBe("none");
+    expect(c?.payload.HostConfig.Binds).toEqual([
+      `${archivesOf(env)}:/a`,
+      expect.stringMatching(/RESTIC_PASSWORD:\/run\/secrets\/RESTIC_PASSWORD:ro$/),
+    ]);
+    expect(c?.payload.HostConfig.Mounts).toEqual([
+      { Type: "bind", Source: repoDir(env), Target: `/backup/repository/stacks/${STACK}`, ReadOnly: true },
+    ]);
+    expect(c?.payload.Env).toContain(`HP_SNAP=${SNAPSHOT_ID}`);
+    expect(c?.payload.Env).toContain(`HP_JOB=${OP(1)}`);
+    expect(JSON.stringify(c?.payload)).not.toContain("hp_appvol_");
+    expect(c?.payload.Labels).toMatchObject({ "io.hostingpanel.app_backup_of": STACK, "io.hostingpanel.role": "site_job" });
+    // The application is not looked at: no list of its containers, no volume read, nothing stopped.
+    expect(env.lists()).toBe(0);
+    expect(await readdir(archivesOf(env))).toEqual([`${OP(1)}.tar`]);
+    expect(((await stat(archivesOf(env))).mode & 0o7777).toString(8)).toBe("700");
+    await expectArchiveClean(env);
+  });
+
+  it("reads the tar in chunks and ends at the last byte", async () => {
+    const env = await ready();
+    await env.runner.run(archiveReq(OP(1)));
+    await settled(env.runner, OP(1));
+    const parts: Buffer[] = [];
+    let offset = 0;
+    for (;;) {
+      const chunk = await env.runner.run({ action: "readArchive", jobId: OP(1), offset, length: 524_288 });
+      expect(chunk.size).toBe(TAR.length);
+      const data = Buffer.from(chunk.dataBase64, "base64");
+      expect(data.length).toBeLessThanOrEqual(524_288);
+      parts.push(data);
+      offset += data.length;
+      if (chunk.eof) break;
+    }
+    expect(Buffer.concat(parts).equals(TAR)).toBe(true);
+  });
+
+  it("answers a request sent twice with the job it started, never with a second container", async () => {
+    const env = await ready();
+    await env.runner.run(archiveReq(OP(1)));
+    const done = await settled(env.runner, OP(1));
+    await expect(env.runner.run(archiveReq(OP(1)))).resolves.toEqual(done);
+    expect(env.createdNames()).toEqual([`hp_bk_${OP(1)}_tar`]);
+  });
+
+  it("keeps one archive an application: a second prepare removes the first", async () => {
+    const env = await ready();
+    await env.runner.run(archiveReq(OP(1)));
+    await settled(env.runner, OP(1));
+    await env.runner.run(archiveReq(OP(2)));
+    await expect(settled(env.runner, OP(2))).resolves.toMatchObject({ state: "succeeded" });
+    await expect(env.runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(await readdir(archivesOf(env))).toEqual([`${OP(2)}.tar`]);
+    await expect(env.runner.run({ action: "readArchive", jobId: OP(2), offset: 0, length: 16 })).resolves.toMatchObject({
+      size: TAR.length,
+    });
+  });
+
+  it("holds the lane of the application while it prepares, and answers a read of it with archive_preparing", async () => {
+    let release!: () => void;
+    const gateOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const env = await ready({ onStart: () => gateOpen });
+    await expect(env.runner.run(archiveReq(OP(1)))).resolves.toMatchObject({ state: "running" });
+    await expect(env.runner.run(copyReq(OP(2)))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    await expect(env.runner.run(forgetReq(OP(2, "-forget")))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    await expect(env.runner.run(archiveReq(OP(3)))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(env.runner.holdAppStackLane(STACK)).toBeNull();
+    await expect(env.runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "RESOURCE_LOCKED",
+      message: "archive_preparing",
+    });
+    release();
+    await expect(settled(env.runner, OP(1))).resolves.toMatchObject({ state: "succeeded" });
+    // The lane and the slot are free again.
+    expect(env.runner.holdAppStackLane(STACK)).toBeTypeOf("function");
+  });
+
+  it("refuses an application whose lane a copy holds, and counts against the executor's running jobs", async () => {
+    let release!: () => void;
+    const gateOpen = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let current!: Env;
+    const env = await setup({
+      steps: (name) => (name === `hp_bk_${OP(1)}_up` || name === `hp_bk_${OP(2)}_up` ? { stdout: summaryLine(), onStart: () => gateOpen } : tarStep(() => current)(name)),
+    });
+    current = env;
+    await expect(env.runner.run(copyReq(OP(1)))).resolves.toMatchObject({ state: "running" });
+    await expect(env.runner.run(archiveReq(OP(5)))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    await expect(env.runner.run(copyReq(OP(2), { stackId: OTHER_STACK, volumeKeys: ["data"] }))).resolves.toMatchObject({
+      state: "running",
+    });
+    // Two jobs run: a third, on a lane of its own, waits.
+    await expect(env.runner.run(archiveReq(OP(6), { stackId: THIRD_STACK }))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    release();
+    await settled(env.runner, OP(1));
+    await settled(env.runner, OP(2));
+    expect(env.created.filter((c) => c.name.endsWith("_tar"))).toEqual([]);
+  });
+
+  it("runs on an S3 destination on the backup network, with the keys as files and no mount", async () => {
+    const env = await ready();
+    await copied(env, 91, { target: S3_TARGET });
+    env.networkSpy.mockClear();
+    await env.runner.run(archiveReq(OP(1), { target: S3_TARGET }));
+    await expect(settled(env.runner, OP(1))).resolves.toMatchObject({ state: "succeeded" });
+    expect(env.createdNames()).toEqual([`hp_bk_${OP(1)}_tar`]);
+    const c = env.created[0];
+    expect(c?.payload.HostConfig.NetworkMode).toBe("hp_backup_net");
+    expect(c?.payload.HostConfig.Mounts).toBeUndefined();
+    expect(c?.payload.Env).toContain("HP_REGION=eu-central-1");
+    expect(Object.keys(c?.secrets ?? {}).sort()).toEqual(["AWS_SHARED_CREDENTIALS", "RESTIC_PASSWORD"]);
+    expect(env.networkSpy).toHaveBeenCalledTimes(1);
+    await expectArchiveClean(env);
+  });
+
+  it("fails with no_space when the folder cannot hold the tar, and leaves nothing in it", async () => {
+    let current!: Env;
+    const env = await setup({
+      steps: (name) =>
+        name.endsWith("_tar")
+          ? {
+              exitCode: 75,
+              onStart: async () => {
+                await writeFile(path.join(archivesOf(current), `${jobOf(name)}.part`), "partial");
+              },
+            }
+          : upStep(name),
+    });
+    current = env;
+    await copied(env);
+    await env.runner.run(archiveReq(OP(1)));
+    await expect(settled(env.runner, OP(1))).resolves.toEqual({ jobId: OP(1), state: "failed", failure: "no_space", snapshot: null });
+    expect(await readdir(archivesOf(env))).toEqual([]);
+    await expect(env.runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expectArchiveClean(env);
+  });
+
+  it("fails with the class of restic's exit code, and when no tar was written", async () => {
+    const wrongKey = await setup({ steps: (name) => (name.endsWith("_tar") ? { exitCode: 12 } : upStep(name)) });
+    await copied(wrongKey);
+    await wrongKey.runner.run(archiveReq(OP(1)));
+    await expect(settled(wrongKey.runner, OP(1))).resolves.toMatchObject({ state: "failed", failure: "wrong_key" });
+
+    const nothing = await setup({ steps: upStep });
+    await copied(nothing);
+    await nothing.runner.run(archiveReq(OP(1)));
+    await expect(settled(nothing.runner, OP(1))).resolves.toMatchObject({ state: "failed", failure: "other" });
+    expect(await readdir(archivesOf(nothing))).toEqual([]);
+  });
+
+  it("never creates the repository folder: an application with no copy on this destination fails before any container", async () => {
+    const env = await setup({ steps: upStep });
+    await env.runner.run(archiveReq(OP(1)));
+    await expect(settled(env.runner, OP(1))).resolves.toMatchObject({ state: "failed", failure: "other" });
+    expect(env.created).toEqual([]);
+    await expect(stat(repoDir(env))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("is discarded by the API, and a second discard finds nothing", async () => {
+    const env = await ready();
+    await env.runner.run(archiveReq(OP(1)));
+    await settled(env.runner, OP(1));
+    await expect(env.runner.run({ action: "discardArchive", jobId: OP(1) })).resolves.toEqual({ discarded: true });
+    expect(await readdir(archivesOf(env))).toEqual([]);
+    await expect(env.runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(env.runner.run({ action: "discardArchive", jobId: OP(1) })).resolves.toEqual({ discarded: false });
+  });
+
+  it("expires after an hour: a read then finds nothing and the file goes", async () => {
+    let clock = Date.parse("2026-12-01T10:00:00Z");
+    let current!: Env;
+    const env = await setup({ steps: tarStep(() => current) });
+    current = env;
+    await copied(env);
+    const runner = new BackupRunner({ ...env.deps, now: () => clock });
+    await runner.run(archiveReq(OP(1)));
+    await expect(settled(runner, OP(1))).resolves.toMatchObject({ state: "succeeded" });
+    clock += 3_600_000 - 1;
+    await expect(runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).resolves.toMatchObject({ size: TAR.length });
+    clock += 1;
+    await expect(runner.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(await readdir(archivesOf(env))).toEqual([]);
+  });
+
+  it("is gone after a restart: the folder is emptied, tar and part files included", async () => {
+    const env = await ready();
+    await env.runner.run(archiveReq(OP(1)));
+    await settled(env.runner, OP(1));
+    await writeFile(path.join(archivesOf(env), `${OP(9)}.part`), "left by a crash");
+    const restarted = env.newRunner();
+    await restarted.emptyArchives();
+    expect(await readdir(archivesOf(env))).toEqual([]);
+    await expect(restarted.run({ action: "readArchive", jobId: OP(1), offset: 0, length: 16 })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("refuses a request that names no snapshot or a malformed one before it does anything", async () => {
+    const env = await ready();
+    for (const snapshotId of ["", "latest", SNAPSHOT_ID.slice(1), `${SNAPSHOT_ID}:/etc`]) {
+      await expect(env.runner.run(archiveReq(OP(1), { snapshotId }))).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(env.created).toEqual([]);
+    expect(env.requests).toEqual([]);
+  });
+});

@@ -134,6 +134,7 @@ const BACKUP_ACTIONS: Readonly<Record<BackupsAction, "lost" | "failed">> = {
   stackStart: "lost",
   stackRestore: "lost",
   stackForget: "lost",
+  stackArchive: "lost",
 };
 const backupCall = (action: BackupsAction): Call => [
   `backups ${action}`,

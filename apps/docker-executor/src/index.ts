@@ -385,6 +385,7 @@ export { SimulatedSiteDatabases } from "./simulator-databases.js";
 
 export {
   SimulatedBackups,
+  type SimulatedAppStackArchiveJob,
   type SimulatedAppStackBackupJob,
   type SimulatedAppStackReadiness,
   type SimulatedBackupsOptions,
