@@ -1923,6 +1923,49 @@ describe("address options (ADR-0037)", () => {
     expect(keyedSend).not.toHaveBeenCalled();
   });
 
+  it("an answer the web tier made up refreshes the page and says the change may still be being applied, for an add, a change and a removal (#235)", async () => {
+    const body = { redirectToDomainId: null, compression: true, protection: null, pathRoutes: [] };
+    for (const [refusal, name] of [
+      [{ code: "INTERNAL_ERROR" }, "a timeout"],
+      [{ code: "OPERATION_AMBIGUOUS" }, "a lost connection"],
+    ] as const) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+
+      router.refresh.mockClear();
+      const adding = callHooks(AppStackDomains, props(), en, { 1: "later.example.test" });
+      await submit(adding.out);
+      expect(router.refresh, `add after ${name}`).toHaveBeenCalledOnce();
+      expect(adding.sets, `add after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+      expect(adding.sets.filter(([slot]) => slot === 0 || slot === 1), `add after ${name}`).toEqual([]);
+
+      router.refresh.mockClear();
+      const changing = callHooks(AppStackDomains, props(), en, { 6: "sdom_1" });
+      await save(changing.out, body);
+      expect(router.refresh, `change after ${name}`).toHaveBeenCalledOnce();
+      expect(changing.sets, `change after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+      expect(changing.sets.filter(([slot]) => slot === 6), `change after ${name}`).toEqual([]);
+
+      router.refresh.mockClear();
+      const removing = callHooks(AppStackDomains, props(), en, { 5: "sdom_1" });
+      await (buttons(removing.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+      expect(router.refresh, `removal after ${name}`).toHaveBeenCalledOnce();
+      expect(removing.sets, `removal after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+    }
+    // The words of the databases fit a list of addresses too: what is saved is shown, and the change may still follow.
+    expect(en.apps.links.stillApplying).not.toMatch(/database|link/i);
+    expect(itMsgs.apps.links.stillApplying).not.toMatch(/database|collegament/i);
+  });
+
+  it("the other refusals of an address do not refresh the page and keep their own sentence (#235)", async () => {
+    for (const refusal of [{ code: "DOMAIN_CONFLICT" }, { code: "VALIDATION_ERROR", reason: "unknown_ingress" }, { code: "NOT_FOUND" }]) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+      const { out, sets } = callHooks(AppStackDomains, props(), en, { 1: "later.example.test" });
+      await submit(out);
+      expect(sets, refusal.code).not.toContainEqual([4, en.apps.links.stillApplying]);
+    }
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
   it("Italian has its own words for every option, none of them the proxy's", () => {
     const words = JSON.stringify([itMsgs.apps.domains.options, en.apps.domains.options, itMsgs.apps.reasons, en.apps.reasons]);
     for (const jargon of [/middleware/i, /router/i, /traefik/i, /proxy/i, /basic ?auth/i, /gzip/i, /htpasswd/i, /apr1/i]) expect(words).not.toMatch(jargon);

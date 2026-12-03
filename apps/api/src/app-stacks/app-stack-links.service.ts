@@ -43,6 +43,7 @@ import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { validatedSpec } from "./app-stack-compile.js";
 import { mapAppStackError } from "./app-stack-errors.js";
 import { AppStackLinksApplier, isDatabaseCategory } from "./app-stack-links-applier.js";
+import { APP_STACK_ANSWER_WAIT_MS } from "./app-stack-runtime-policy.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
@@ -52,12 +53,6 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 const CANDIDATES_MAX = 50;
 /** Databases of a customer the search for them looks at, by name; the ones after that are not offered. */
 export const LINK_CANDIDATES_LIMIT = 500;
-/**
- * How long a connect or a disconnect waits for its pass before it answers with the links as stored. It must stay below the
- * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
- */
-export const LINK_ANSWER_WAIT_MS = 5_000;
-
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
 
@@ -232,14 +227,14 @@ export class AppStackLinksService {
   }
 
   /**
-   * Starts the pass of the database and waits for it at most LINK_ANSWER_WAIT_MS. The pass goes on after that and settles
+   * Starts the pass of the database and waits for it at most APP_STACK_ANSWER_WAIT_MS. The pass goes on after that and settles
    * the rows by itself; it never rejects, and whatever it does, nothing here is left waiting: the timer is cleared as soon
    * as the pass ends and never keeps the process alive.
    */
   #applied(providerStackId: string): Promise<void> {
     const pass = this.applier.apply(providerStackId);
     return new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, LINK_ANSWER_WAIT_MS);
+      const timer = setTimeout(resolve, APP_STACK_ANSWER_WAIT_MS);
       timer.unref();
       const done = () => {
         clearTimeout(timer);
