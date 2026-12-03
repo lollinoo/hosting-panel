@@ -21,12 +21,14 @@ import {
   userSessions,
   users,
   type DatabaseClient,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import { removeCustomerTransactional } from "../src/controllers/customer-removal.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 
@@ -196,7 +198,7 @@ describe("an administrator removes a customer (issue #14)", () => {
     });
   }
 
-  async function application(deleted: boolean): Promise<void> {
+  async function application(deleted: boolean): Promise<string> {
     const id = randomUUID().slice(0, 8);
     const hash = `'${"a".repeat(64)}'`;
     const run = (text: string) => dbClient.db.execute(sql.raw(text));
@@ -210,6 +212,43 @@ describe("an administrator removes a customer (issue #14)", () => {
         SELECT 'stk_${id}', '${orgId}', id, 'atpl_${id}', 'atv_${id}', 'App ${id}', '${deleted ? "deleted" : "running"}', ${deleted ? "NOW()" : "NULL"}
         FROM host_allocations WHERE organization_id = '${orgId}'`,
     );
+    return `stk_${id}`;
+  }
+
+  /**
+   * What an application deleted without its data leaves: the volume still on the server (status retained), the secret
+   * versions that volume needs, and the revision and deployment history they belong to.
+   */
+  async function dataLeftBehind(stackId: string, volumeKey = "data"): Promise<void> {
+    const run = (text: string) => dbClient.db.execute(sql.raw(text));
+    const hash = `'${"b".repeat(64)}'`;
+    await run(
+      `INSERT INTO app_stack_volumes (stack_id, organization_id, volume_key, retention_policy, status)
+        VALUES ('${stackId}', '${orgId}', '${volumeKey}', 'retain', 'retained')`,
+    );
+    for (const version of [1, 2]) {
+      await run(
+        `INSERT INTO app_stack_secrets (id, stack_id, organization_id, parameter_key, version, ciphertext_base64, iv_base64, auth_tag_base64)
+          VALUES ('ass_${stackId}_${version}', '${stackId}', '${orgId}', 'db_password', ${version}, 'c', 'i', 't')`,
+      );
+    }
+    await run(
+      `INSERT INTO app_stack_revisions (id, stack_id, organization_id, revision_number, template_version_id, plan, plan_hash, component_count, cpu_milli, memory_bytes)
+        SELECT 'asr_${stackId}', id, organization_id, 1, template_version_id, '{}'::jsonb, ${hash}, 1, 0, 0 FROM app_stacks WHERE id = '${stackId}'`,
+    );
+    await run(
+      `INSERT INTO app_stack_deployments (id, stack_id, organization_id, operation_id, revision_id, status)
+        VALUES ('asd_${stackId}', '${stackId}', '${orgId}', 'op_${stackId}', 'asr_${stackId}', 'succeeded')`,
+    );
+  }
+  /** The rows of one application's data and history, by table. */
+  async function stackRows(stackId: string): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const table of ["app_stacks", "app_stack_volumes", "app_stack_secrets", "app_stack_revisions", "app_stack_deployments"]) {
+      const column = table === "app_stacks" ? "id" : "stack_id";
+      out[table] = ((await dbClient.db.execute(sql.raw(`SELECT count(*)::int AS n FROM ${table} WHERE ${column} = '${stackId}'`))).rows[0] as { n: number }).n;
+    }
+    return out;
   }
 
   /** The reasons of a refusal, in the order the answer lists them. */
@@ -233,6 +272,7 @@ describe("an administrator removes a customer (issue #14)", () => {
       outboxPollIntervalMs: null,
       driftReconcileIntervalMs: null,
       recoverUnknownOnStart: false,
+      appFeatures: { applicationTemplatesAvailable: true, applicationStacksAvailable: true },
     });
     adminToken = await login("admin@x.it", PW, admin.totpSecretBase32);
     const created = await call("POST", "/v1/admin/customer-account", adminToken, {
@@ -419,6 +459,105 @@ describe("an administrator removes a customer (issue #14)", () => {
     // The nightly clean-up still finds the application's backups and treats them as those of a deleted application.
     const scopes = await listAppStackBackupRetentionScopes(dbClient.db);
     expect(scopes).toEqual([{ stackId: stack!.id, organizationId: orgId, live: false }]);
+  });
+
+  it("keeps the record of the data a deleted application still has on the server: its row, volume, secrets and history", async () => {
+    await seedStaleRows();
+    const run = (text: string) => dbClient.db.execute(sql.raw(text));
+    const kept = await application(true);
+    await dataLeftBehind(kept);
+    // Deleted with its data: its volume is gone, and so are its secrets and history with the customer.
+    const gone = await application(true);
+    await run(
+      `INSERT INTO app_stack_volumes (stack_id, organization_id, volume_key, retention_policy, status) VALUES ('${gone}', '${orgId}', 'data', 'destroy', 'removed')`,
+    );
+    const before = await stackRows(kept);
+    expect(before).toEqual({ app_stacks: 1, app_stack_volumes: 1, app_stack_secrets: 2, app_stack_revisions: 1, app_stack_deployments: 1 });
+
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+
+    expect(await stackRows(kept)).toEqual(before);
+    expect(await stackRows(gone)).toEqual({ app_stacks: 0, app_stack_volumes: 0, app_stack_secrets: 0, app_stack_revisions: 0, app_stack_deployments: 0 });
+    // The application stays deleted: nobody gets it back, and the runbook's query still finds its volume.
+    const [row] = (await run(`SELECT status, deleted_at IS NOT NULL AS deleted FROM app_stacks WHERE id = '${kept}'`)).rows as { status: string; deleted: boolean }[];
+    expect(row).toEqual({ status: "deleted", deleted: true });
+    const found = (
+      await run(
+        "select v.stack_id, v.volume_key, s.status from app_stack_volumes v join app_stacks s on s.id = v.stack_id where v.status = 'retained'",
+      )
+    ).rows;
+    expect(found).toEqual([{ stack_id: kept, volume_key: "data", status: "deleted" }]);
+    // The secrets of an application live in their own table: the customer's other secrets go, these stay.
+    expect(await count("encrypted_secrets")).toBe(0);
+    // Everything else that lets a person in or holds the customer's private values is gone, as for any customer.
+    const after = await removedCounts();
+    expect(after).toEqual({ ...Object.fromEntries(REMOVED.map((t) => [t, 0])), host_allocations: 1 });
+    // The slot the stack's record points at stays, released: the server is free for a new customer.
+    const [slot] = (await run(`SELECT status FROM host_allocations WHERE organization_id = '${orgId}'`)).rows as { status: string }[];
+    expect(slot!.status).toBe("released");
+    const created = await call("POST", "/v1/admin/customer-account", adminToken, {
+      organizationName: "Hotel Luigi",
+      ownerEmail: "luigi@hotel.it",
+      ownerName: "Luigi",
+    });
+    expect(created.status).toBe(201);
+  });
+
+  it("shows nobody the kept application: not the customer's routes, not the administrator's lists or pages", async () => {
+    const kept = await application(true);
+    await dataLeftBehind(kept);
+    const [template] = (await dbClient.db.execute(sql.raw(`SELECT template_id FROM app_stacks WHERE id = '${kept}'`))).rows as { template_id: string }[];
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+
+    for (const path of ["/v1/admin/app-stacks", `/v1/admin/app-templates/${template!.template_id}/usage`]) {
+      const res = await call("GET", path, adminToken);
+      expect([path, res.status]).toEqual([path, 200]);
+      expect(JSON.stringify(res.body), path).not.toContain(kept);
+    }
+    // The released slot the stack points at is not listed either: the customer is not on the server any more.
+    const allocations = await call("GET", "/v1/allocations", adminToken);
+    expect((allocations.body.data as Json[]).map((a) => a.organizationId)).not.toContain(orgId);
+    expect((await call("GET", `/v1/admin/app-stacks/${kept}`, adminToken)).status).toBe(404);
+    const both = await login("both@hotel.it", PW);
+    for (const token of [adminToken, both]) {
+      expect((await call("GET", `/v1/organizations/${orgId}/app-stacks`, token)).status).toBe(404);
+      expect((await call("GET", `/v1/organizations/${orgId}/app-stacks/${kept}`, token)).status).toBe(404);
+    }
+  });
+
+  it("adds no member to a customer that is removed: an invitation finds it gone, whenever the removal commits", async () => {
+    // A server administrator who also holds a membership passes the checks of the route with that membership.
+    await join(adminId, orgId, "role_customer_owner");
+    const invite = (email: string) => call("POST", `/v1/organizations/${orgId}/invitations`, adminToken, { email, role: "customer_collaborator" });
+    const people = async () => ({
+      memberships: await count("memberships"),
+      users: ((await dbClient.db.execute(sql`SELECT count(*)::int AS n FROM users`)).rows[0] as { n: number }).n,
+    });
+
+    // The removal commits after the route checked the caller and before it wrote anything.
+    const original = app.authz.requirePlatformPermission.bind(app.authz);
+    vi.spyOn(app.authz, "requirePlatformPermission").mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      await dbClient.db.transaction((tx) =>
+        removeCustomerTransactional(tx as unknown as HostingPanelDatabase, { organizationId: orgId, confirmName: NAME }),
+      );
+      return result;
+    });
+    const before = await people();
+    const raced = await invite("late@hotel.it");
+    expect(raced.status).toBe(404);
+    expect(raced.body.error.code).toBe("NOT_FOUND");
+    expect(await count("memberships")).toBe(0);
+    expect((await people()).users).toBe(before.users);
+
+    // The same for a customer already removed whose stale membership still lets the administrator through the checks.
+    await dbClient.db.execute(sql.raw("UPDATE organizations SET deleted_at = NULL WHERE id = '" + orgId + "'"));
+    await join(adminId, orgId, "role_customer_owner");
+    await dbClient.db.execute(sql.raw("UPDATE organizations SET deleted_at = NOW() WHERE id = '" + orgId + "'"));
+    const afterJoin = await people();
+    const stale = await invite("later@hotel.it");
+    expect(stale.status).toBe(404);
+    expect(await people()).toEqual(afterJoin);
   });
 
   it("ends every session of every member, disables a member who belongs to no other customer, and keeps the others", async () => {

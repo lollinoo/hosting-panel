@@ -6,6 +6,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   and,
+  appStackVolumes,
   appStacks,
   encryptedSecrets,
   eq,
@@ -53,7 +54,7 @@ export interface CustomerRemoval {
 /**
  * Removes a customer inside the caller's transaction and writes nothing outside it (the audit row is the caller's, in the
  * same transaction). The organization row stays, marked, so the audit rows that name it keep it; users stay too, as their
- * audit rows and authorship columns name them. The row is locked first, so a site, an application or a certificate being
+ * audit rows and authorship columns name them; so does what the panel still keeps on disk for a deleted application. The row is locked first, so a site, an application or a certificate being
  * created for the customer either lands before the check below or finds the customer gone.
  */
 export async function removeCustomerTransactional(
@@ -105,11 +106,32 @@ export async function removeCustomerTransactional(
   await tx.delete(encryptedSecrets).where(eq(encryptedSecrets.organizationId, orgId));
   await tx.delete(notificationChannels).where(eq(notificationChannels.organizationId, orgId));
   await tx.delete(hostingAdminScopes).where(eq(hostingAdminScopes.organizationId, orgId));
-  await tx.delete(appStacks).where(eq(appStacks.organizationId, orgId));
+  // Every application left here is deleted (a live one is a blocker above). One deleted without its data still has the
+  // volume on the server: its row, volume, secrets and history stay, so the runbook's query still finds the data and the
+  // secret versions that data needs stay with it. The stack stays deleted and its organization is removed: no reader
+  // lists it. Its slot of the server (the foreign key of the stack) stays too, released, so the server is free again.
+  const keptStackIds = (
+    await tx
+      .selectDistinct({ id: appStackVolumes.stackId })
+      .from(appStackVolumes)
+      .where(and(eq(appStackVolumes.organizationId, orgId), eq(appStackVolumes.status, "retained")))
+  ).map((v) => v.id);
+  const keptSlotIds =
+    keptStackIds.length === 0
+      ? []
+      : [...new Set((await tx.select({ id: appStacks.hostAllocationId }).from(appStacks).where(inArray(appStacks.id, keptStackIds))).map((s) => s.id))];
+  await tx
+    .delete(appStacks)
+    .where(and(eq(appStacks.organizationId, orgId), keptStackIds.length === 0 ? undefined : not(inArray(appStacks.id, keptStackIds))));
   // The roles of a membership go with it (foreign key).
   await tx.delete(memberships).where(eq(memberships.organizationId, orgId));
-  // The one-customer slot of the server: a new customer can be allocated again.
-  await tx.delete(hostAllocations).where(eq(hostAllocations.organizationId, orgId));
+  // The one-customer slot of the server: a new customer can be allocated again (a released slot does not hold it).
+  await tx
+    .delete(hostAllocations)
+    .where(and(eq(hostAllocations.organizationId, orgId), keptSlotIds.length === 0 ? undefined : not(inArray(hostAllocations.id, keptSlotIds))));
+  if (keptSlotIds.length > 0) {
+    await tx.update(hostAllocations).set({ status: "released", updatedAt: new Date() }).where(inArray(hostAllocations.id, keptSlotIds));
+  }
 
   // A server administrator who also holds a membership keeps the account: their rights are not this customer's.
   const people =
