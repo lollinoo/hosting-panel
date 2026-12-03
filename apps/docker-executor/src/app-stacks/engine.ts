@@ -37,6 +37,7 @@ import {
   type AppStackStatusIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
+  type AppStackWritableSizesIpcResult,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
@@ -668,6 +669,30 @@ export class AppStackEngine implements StackExecutorPort {
       // What is read may be half done: the recovery of an operation waits instead of judging it. Taking no lock.
       changing: heldBefore || this.busy.has(req.stackId) || this.linking.has(req.stackId),
     };
+  }
+
+  /**
+   * The size of the writable layer of each own container (issue #47): one list with sizes, nothing started, stopped
+   * or recreated, no lock. A container that carries the application's label and is not own is left out, not a
+   * refusal: this is a measure, not a mutation. Docker leaves SizeRw out for an empty layer and sends -1 when it
+   * could not compute it, so only a whole number of 0 or more is a size; the rest is unknown (null). No container id.
+   */
+  public async getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    const summaries = await this.list<{ Names?: string[]; Labels?: Labels | null; SizeRw?: unknown }[]>(
+      `/containers/json?all=true&size=true&filters=${labelFilter(req.stackId)}`,
+      "list application containers",
+    );
+    const components: { componentKey: string; writableBytes: number | null }[] = [];
+    for (const summary of summaries) {
+      const componentKey = ownComponentKey(summary.Labels, summary.Names?.[0], req);
+      if (componentKey === null) continue;
+      const size = summary.SizeRw;
+      components.push({
+        componentKey,
+        writableBytes: typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : null,
+      });
+    }
+    return { components: components.sort((a, b) => byKey({ key: a.componentKey }, { key: b.componentKey })) };
   }
 
   public async getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {

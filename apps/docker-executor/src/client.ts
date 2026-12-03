@@ -12,6 +12,7 @@ import {
   AppStackRemoveIpcResultSchema,
   AppStackRoutesIpcResultSchema,
   AppStackStatusIpcResultSchema,
+  AppStackWritableSizesIpcResultSchema,
   AppStackStopIpcResultSchema,
   AppStackTaskReadIpcResultSchema,
   AppStackTaskRunIpcResultSchema,
@@ -37,6 +38,7 @@ import {
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type AppStackTaskReadIpcRequest,
@@ -220,6 +222,7 @@ export const APP_STACK_ROUTES_TIMEOUT_MS = 300_000; // may run ensureIngressProx
 export const APP_STACK_REMOVE_TIMEOUT_MS = 180_000;
 export const APP_STACK_LINKS_TIMEOUT_MS = 60_000; // <= 8 applications: one inspect, one attach or detach each
 export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // GET; probes run in parallel, each <= 30 s
+export const APP_STACK_SIZES_TIMEOUT_MS = 60_000; // GET; one list with sizes (the Engine measures each layer)
 export const APP_STACK_LOGS_TIMEOUT_MS = 35_000; // GET
 export const APP_STACK_RESOLVE_TIMEOUT_MS = 40_000; // GET; engine registry lookup budget 30 s
 
@@ -841,6 +844,13 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     const pathWithQuery = `/v1/app-stacks/${encodeURIComponent(req.stackId)}/status?${query}`;
     const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_STATUS_TIMEOUT_MS);
     return z.object({ data: AppStackStatusIpcResultSchema }).parse(json).data;
+  }
+
+  public async getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    const query = new URLSearchParams({ organizationId: req.organizationId });
+    const pathWithQuery = `/v1/app-stacks/${encodeURIComponent(req.stackId)}/writable-sizes?${query}`;
+    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_SIZES_TIMEOUT_MS);
+    return z.object({ data: AppStackWritableSizesIpcResultSchema }).parse(json).data;
   }
 
   public async getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {

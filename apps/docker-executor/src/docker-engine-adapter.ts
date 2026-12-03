@@ -73,6 +73,7 @@ import {
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type AppStackTaskReadIpcRequest,
@@ -1653,6 +1654,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   public getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
     return this.appStackEngine.getAppStackStatus(req);
+  }
+
+  public getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    return this.appStackEngine.getAppStackWritableSizes(req);
   }
 
   public getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {

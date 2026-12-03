@@ -56,6 +56,8 @@ export interface FakeContainer {
   mounts: string[];
   /** Raw frame payloads of GET /logs, newest last ("<timestamp> <text>\n"; no "\n" = a frame Docker split). */
   logs: Array<{ stream: "stdout" | "stderr"; payload: string }>;
+  /** SizeRw of the container list when the request asks for sizes; undefined = an Engine that reports none (it leaves out a zero). */
+  sizeRw?: unknown;
 }
 
 export interface AppStackFakeEngine {
@@ -248,7 +250,10 @@ export function createAppStackFakeEngine(): AppStackFakeEngine {
           [...containers.values()]
             .filter((c) => matches(c.Labels))
             .filter((c) => onNetworks === undefined || onNetworks.some((n) => c.networks.has(findNetwork(n)?.Name ?? n)))
-            .map((c) => ({ Id: c.Id, Names: [`/${c.Name}`], Image: c.Image, Labels: c.Labels, State: c.State.Status })),
+            .map((c) => ({
+              Id: c.Id, Names: [`/${c.Name}`], Image: c.Image, Labels: c.Labels, State: c.State.Status,
+              ...(url.searchParams.get("size") === "true" && c.sizeRw !== undefined ? { SizeRw: c.sizeRw } : {}),
+            })),
         );
       }
       if (method === "POST" && ref === "create") {

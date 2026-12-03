@@ -27,6 +27,7 @@ import {
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type ApprovedStackPlan,
@@ -72,7 +73,7 @@ import {
 
 export type AppStackSimStep =
   | "pull" | "prepare" | "create" | "start" | "restart" | "stop" | "routes" | "unpublish" | "remove" | "remove_components" | "links"
-  | "status" | "logs" | "resolve";
+  | "status" | "sizes" | "logs" | "resolve";
 /**
  * What the next call of a step meets. The three policy faults are the engine's refusals as a policy denial (#325): the
  * call is refused before it changes anything, with the reason of the same name. `network_in_use` is for the remove step
@@ -122,6 +123,8 @@ interface SimContainer {
   exitCode: number | null;
   /** The applications whose private network this container is attached to (ADR-0039); gone with the container. */
   links: Set<string>;
+  /** The size of its writable layer as the Engine would report it (issue #47); absent = none reported. Gone with the container. */
+  writableBytes?: number | null;
 }
 
 interface SimStack {
@@ -209,6 +212,12 @@ export class SimulatedAppStacks implements StackExecutorPort {
 
   public setAppStackComponentProbe(stackId: string, componentKey: string, outcome: "passed" | "failed"): void {
     this.probes.set(appStackContainerName(stackId, componentKey), outcome);
+  }
+
+  /** What the Engine reports as the size of this component's writable layer (null: it reports none). */
+  public setAppStackComponentWritableBytes(stackId: string, componentKey: string, bytes: number | null): void {
+    const container = this.stacks.get(stackId)?.containers.get(componentKey);
+    if (container !== undefined) container.writableBytes = bytes;
   }
 
   public crashAppStackComponent(stackId: string, componentKey: string, exitCode = 1): void {
@@ -610,6 +619,19 @@ export class SimulatedAppStacks implements StackExecutorPort {
         routes: { published: routes.length > 0, hostnames: routes.flatMap((r) => r.hosts.map((h) => h.hostname)).sort() },
         // A link pass here has no gap in which to be seen half done, so only a change holds the stack.
         changing: this.busy.has(req.stackId),
+      };
+    });
+  }
+
+  public getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    return this.run("sizes", { method: "getAppStackWritableSizes", stackId: req.stackId }, false, async () => {
+      // Like the engine's read: what is not this customer's own is left out, not a refusal.
+      const stack = this.stacks.get(req.stackId);
+      const own = stack !== undefined && stack.organizationId === req.organizationId;
+      return {
+        components: [...(own ? stack.containers : [])]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([componentKey, c]) => ({ componentKey, writableBytes: c.writableBytes ?? null })),
       };
     });
   }
