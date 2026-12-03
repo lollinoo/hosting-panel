@@ -1184,7 +1184,8 @@ async function main() {
       }
       const refused = await viaProxy(HOST1, "/wp-admin/install.php?step=2", { form: setupForm, timeoutMs: 60_000 });
       assert(refused.status === 401, "the setup form posted without the password is refused", String(refused.status));
-      const page = await viaProxy(HOST1, "/wp-admin/install.php", { auth: SETUP_AUTH });
+      // Step 1 is the form itself: without it, a WordPress that reaches its translations first shows the language choice.
+      const page = await viaProxy(HOST1, "/wp-admin/install.php?step=1", { auth: SETUP_AUTH });
       assert(
         page.status === 200 && page.body.includes("admin_password2"),
         "with the password the setup page is the form, and the refused post installed nothing",
