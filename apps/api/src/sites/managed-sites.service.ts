@@ -92,6 +92,7 @@ import {
   assertTemplateUsable,
   loadTemplateForCreate,
   resolveCreateParameters,
+  sitePhpVersions,
   storedEntries,
   withoutOldAdminDefaults,
   type TemplateAudience,
@@ -371,9 +372,14 @@ export class ManagedSitesService {
     }
   }
 
+  /**
+   * One site. `withPhpVersions` adds the versions its PHP change accepts (issue #274), which costs one read of its
+   * template version: the answer to the site page asks for it, the callers that only authorize an action do not.
+   */
   public async get(
     siteId: string,
     organizationId: string,
+    options: { readonly withPhpVersions?: boolean } = {},
   ): Promise<ManagedSiteDto> {
     const site = await this.#loadSite(siteId, organizationId);
     const [primary] = await this.dbClient.db
@@ -381,6 +387,7 @@ export class ManagedSitesService {
       .from(domains)
       .where(and(eq(domains.siteId, site.id), eq(domains.isPrimary, true)))
       .limit(1);
+    const phpVersions = options.withPhpVersions ? await sitePhpVersions(this.dbClient.db, site) : undefined;
     return {
       id: site.id,
       organizationId: site.organizationId,
@@ -391,6 +398,7 @@ export class ManagedSitesService {
       phpVersion: site.phpVersion,
       siteType: siteTypeKeyOf(site.siteType),
       primaryDomain: primary?.hostname ?? null,
+      ...(phpVersions ? { phpVersions } : {}),
       createdAt: site.createdAt.toISOString(),
       updatedAt: site.updatedAt.toISOString(),
     };

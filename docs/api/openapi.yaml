@@ -11339,6 +11339,19 @@ components:
             operation:
               type: string
 
+    SitePhpVersions:
+      type: array
+      description: >-
+        The PHP versions a change of this one site accepts: the options of the `php_version` parameter of the
+        template version the site runs, or every supported version for a site without a template version. Only
+        the answer for one site carries it (`GET .../managed-sites/{siteId}` and `GET .../sites/{siteId}`); the lists
+        leave it out, because it costs one read of the template version per site. A client that does not find it offers
+        the supported versions. A change to a version outside it is refused with `VALIDATION_ERROR` on field
+        `phpVersion`, reason `not_in_options`.
+      items:
+        type: string
+        enum: ["8.3", "8.4", "8.5"]
+
     ManagedSiteDto:
       allOf:
         - $ref: "#/components/schemas/SiteSummaryDto"
@@ -11348,6 +11361,8 @@ components:
             primaryDomain:
               type: string
               nullable: true
+            phpVersions:
+              $ref: "#/components/schemas/SitePhpVersions"
 
     AdminSiteDto:
       allOf:
@@ -16342,6 +16357,8 @@ components:
         - type: object
           required: [services, domains, driftSummary]
           properties:
+            phpVersions:
+              $ref: "#/components/schemas/SitePhpVersions"
             services:
               type: array
               items:

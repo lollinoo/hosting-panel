@@ -810,8 +810,14 @@ export const SiteSummaryDtoSchema = z.object({
 });
 export type SiteSummaryDto = z.infer<typeof SiteSummaryDtoSchema>;
 
+// The PHP versions a change of this one site accepts: the options of the site's own template version, or every supported
+// version for a site without one. Optional: only an answer for one site carries it (a list would read one template
+// version per row), and an older API leaves it out, so a client falls back to SUPPORTED_PHP_VERSIONS.
+const SitePhpVersionsSchema = z.array(z.enum(SUPPORTED_PHP_VERSIONS)).optional();
+
 export const ManagedSiteDtoSchema = SiteSummaryDtoSchema.extend({
   primaryDomain: z.string().nullable(),
+  phpVersions: SitePhpVersionsSchema,
 });
 export type ManagedSiteDto = z.infer<typeof ManagedSiteDtoSchema>;
 
@@ -848,6 +854,7 @@ export const AdminSitesListDtoSchema = z.object({
 export type AdminSitesListDto = z.infer<typeof AdminSitesListDtoSchema>;
 
 export const SiteDetailDtoSchema = SiteSummaryDtoSchema.extend({
+  phpVersions: SitePhpVersionsSchema,
   services: z.array(ServiceInstanceDtoSchema),
   domains: z.array(DomainDtoSchema),
   driftSummary: DriftSummarySchema,

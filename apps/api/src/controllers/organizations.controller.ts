@@ -114,6 +114,7 @@ import {
 import { peekBody } from "../common/deferred-body-error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { assertNewSiteAddressesFree, newSiteError, shownSiteStatus, stoppedSiteIds } from "../sites/managed-sites.service.js";
+import { sitePhpVersions } from "../sites/site-template-runtime.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -1122,6 +1123,9 @@ export class OrganizationsController {
       .where(and(eq(domains.siteId, siteId), eq(domains.organizationId, orgId)))
       .orderBy(asc(domains.hostname));
 
+    // The versions the site's own template accepts for a PHP change (one read; none for a site without a template).
+    const phpVersions = await sitePhpVersions(this.dbClient.db, site);
+
     // Compute drift for each service
     const serviceAggregateInputs = [];
     for (const s of svcs) {
@@ -1172,6 +1176,7 @@ export class OrganizationsController {
         // A managed site's setup/delete state lives on the row; the service aggregate cannot see a failed setup.
         status: siteTypeKeyOf(site.siteType) !== null && site.status !== "ready" ? site.status : aggregateSummary.siteStatus,
         phpVersion: site.phpVersion,
+        ...(phpVersions ? { phpVersions } : {}),
         siteType: siteTypeKeyOf(site.siteType),
         services: svcs.map(mapServiceInstanceToDto),
         domains: doms.map(mapDomainToDto),
