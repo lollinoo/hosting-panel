@@ -71,7 +71,7 @@ Il lavoro che richiede root lo fa systemd, non l'agente host. Questo documento d
 
 - **Stato** legge dal vivo i quattro servizi: una chiamata all'agente, al massimo 3 secondi. Se fallisce, `hostServices` è `null` e la pagina risponde lo stesso. È l'unica chiamata dal vivo di Stato; gli avvisi non ne fanno.
 - **Riavvia un servizio** chiede un motivo, come in M5c, e diventa il lavoro `restart_<servizio>` (§2.1). Lo schema del motivo è lo stesso di M5c: tolti gli spazi ai lati, da 1 a 500 caratteri; un motivo che contiene il carattere U+0000 è rifiutato con `400 VALIDATION_ERROR`, qui e nei riavvii di M5c (R201 1.3).
-- **Log** ha dodici origini: le cinque di prima e sette giornali (`hp-api`, `hp-web`, `hp-docker-executor`, `hp-host-agent`, `hp-panel-update`, `hp-os-refresh`, `hp-os-upgrade`), da 1 a 500 righe. Ogni riga ha l'ora e al massimo 2000 caratteri. La lettura di un giornale non è registrata nell'audit, come quella dei log dei container.
+- **Log** ha dodici origini: le cinque di prima e sette giornali (`hp-api`, `hp-web`, `hp-docker-executor`, `hp-host-agent`, `hp-panel-update`, `hp-os-refresh`, `hp-os-upgrade`), da 1 a 500 righe. Ogni riga ha l'ora e al massimo 2000 caratteri, senza caratteri di controllo (restano il tab e i ritorni a capo di un messaggio) e senza i caratteri che impostano la direzione del testo: l'agente sostituisce solo i primi, quindi il pannello toglie anche gli altri, dopo il taglio; e il pannello toglie gli stessi caratteri dalle righe dei log dei siti e dei container del pannello (ADR-0026, issue #283). La lettura di un giornale non è registrata nell'audit, come quella dei log dei container.
 
 ## 3. Alternative scartate
 

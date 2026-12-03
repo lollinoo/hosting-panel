@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
+  appStackDisplayText,
   BackupSiteIdleSchema,
   BUILT_IN_VERSION_BY_MODULE,
   PHP_VERSION_PARAMETER_KEY,
@@ -770,7 +771,8 @@ export class ManagedSitesService {
     const read = async (): Promise<SiteLogLineDto[]> => {
       try {
         const lines = await this.executor.getServiceLogs(svc.id, tail);
-        return lines.map((l) => ({ at: l.at, stream: l.stream, text: l.text }));
+        // The site's own code writes these lines: no control or direction character reaches either reader (ADR 0026).
+        return lines.map((l) => ({ at: l.at, stream: l.stream, text: appStackDisplayText(l.text) }));
       } catch (err) {
         const code = (err as { code?: string } | null)?.code;
         // NOT_FOUND here is the site's container gone, not the site: never "does not exist".
