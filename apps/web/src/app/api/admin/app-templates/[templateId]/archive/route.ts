@@ -8,6 +8,6 @@ export async function POST(req: Request, context: { params: Promise<{ templateId
   const segmentError = validatePathSegments({ templateId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/app-templates/${templateId}/archive`, "POST", undefined, {
-    body: (b) => b === undefined || ArchiveAppTemplateInputSchema.safeParse(b).success,
+    body: (b) => b === undefined || ArchiveAppTemplateInputSchema.safeParse(b),
   });
 }

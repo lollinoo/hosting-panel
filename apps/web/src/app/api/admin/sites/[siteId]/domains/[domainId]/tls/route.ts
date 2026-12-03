@@ -5,6 +5,6 @@ export async function POST(req: Request, context: { params: Promise<{ siteId: st
   const { siteId, domainId } = await context.params;
   return forwardIdempotent(req, { siteId, domainId }, `v1/admin/sites/${siteId}/domains/${domainId}/tls`, "POST", {
     timeoutMs: 20_000,
-    body: (b) => AdminSetDomainTlsRequestSchema.safeParse(b).success,
+    body: (b) => AdminSetDomainTlsRequestSchema.safeParse(b),
   });
 }

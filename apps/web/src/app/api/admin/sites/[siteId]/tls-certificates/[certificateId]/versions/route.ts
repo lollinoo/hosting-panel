@@ -11,6 +11,6 @@ export async function POST(
     { siteId, certificateId },
     `v1/admin/sites/${siteId}/tls-certificates/${certificateId}/versions`,
     "POST",
-    { timeoutMs: 30_000, body: (b) => CreateTlsCertificateVersionRequestSchema.safeParse(b).success },
+    { timeoutMs: 30_000, body: (b) => CreateTlsCertificateVersionRequestSchema.safeParse(b) },
   );
 }

@@ -8,6 +8,6 @@ export async function PUT(req: Request, context: SiteCtx): Promise<Response> {
   if (!slot.success) return bffErrorResponse("VALIDATION_ERROR", "Invalid file slot.", 400);
   return forwardSiteCall(req, context, `wordpress/import/files/${slot.data}`, "PUT", {
     timeoutMs: 30_000,
-    body: (b) => SiteWordpressImportChunkRequestSchema.safeParse(b).success,
+    body: (b) => SiteWordpressImportChunkRequestSchema.safeParse(b),
   });
 }

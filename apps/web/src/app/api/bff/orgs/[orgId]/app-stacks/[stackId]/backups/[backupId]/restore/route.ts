@@ -9,6 +9,6 @@ export async function POST(req: Request, context: { params: Promise<{ orgId: str
     { orgId, stackId, backupId },
     `v1/organizations/${orgId}/app-stacks/${stackId}/backups/${backupId}/restore`,
     "POST",
-    { timeoutMs: 8_000, body: (b) => RestoreAppStackBackupInputSchema.safeParse(b).success },
+    { timeoutMs: 8_000, body: (b) => RestoreAppStackBackupInputSchema.safeParse(b) },
   );
 }

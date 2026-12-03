@@ -8,6 +8,6 @@ export async function GET(req: Request, context: SiteCtx) {
 export async function POST(req: Request, context: SiteCtx) {
   return forwardSiteCall(req, context, "databases", "POST", {
     timeoutMs: 85_000,
-    body: (parsed) => CreateSiteDatabaseRequestSchema.safeParse(parsed).success,
+    body: (parsed) => CreateSiteDatabaseRequestSchema.safeParse(parsed),
   });
 }
