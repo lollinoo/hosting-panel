@@ -949,7 +949,11 @@ needed, and a support visit gives none of this.
       does not show. It was set
       before this rule (a new one is refused, and a generated one has at least 8); the application still starts with
       it. The customer replaces it in **Valori riservati** with one of at least 6 characters, then presses
-      **Reinstalla**. The panel does not say which value is the short one.
+      **Reinstalla**. The panel does not say which value is the short one. A short *line* of a multi-line value is
+      not a short value: a read masks it where the value puts it, in consecutive lines of one stream whose lines
+      together hold at least 6 characters (line breaks counted). It stays visible when it is shown alone, when other
+      output comes between the value's lines, when the read starts inside the value, or when the application prints
+      only part of it.
    3. Still refused, and the executor's secret folder (`HP_SECRETS_ROOT_DIR`) was changed after the component's
       container was created: that container still has its secret files from the old folder, so its lines cannot be
       masked. **Riavvia** keeps the same container and its binds (it writes the files in the new folder, which that
