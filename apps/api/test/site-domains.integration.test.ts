@@ -355,7 +355,9 @@ describe("site.domains operation", () => {
     expect(op.errorMessage).toBe("The web address change did not finish. We'll try again shortly.");
     const s = await site(siteId);
     expect(s.status).toBe("ready");
-    expect(s.appliedRoutesHash).toBe(before.appliedRoutesHash);
+    // The transition file went out and was never settled: no hash vouches for the file, so the reconciler sends the plan again.
+    expect(before.appliedRoutesHash).not.toBeNull();
+    expect(s.appliedRoutesHash).toBeNull();
     expect(s.siteUrl).toBe(before.siteUrl);
     expect(routesOf(sim.routeHistory.at(-1)!)).toEqual([
       { hostname: "hotel.it", tls: true, httpsRedirect: false, redirectTo: null },
@@ -437,7 +439,8 @@ describe("site.domains operation", () => {
     const s = await site(siteId);
     expect(s.siteUrl).toBe("https://hotel.it");
     expect(s.appliedRoutes).toEqual(transition);
-    expect(s.appliedRoutesHash).toBe(routePlanHash(transition, "https://hotel.it"));
+    // The final file was about to go out and never settled: no hash vouches for the file, so the reconciler sends the plan again.
+    expect(s.appliedRoutesHash).toBeNull();
 
     const res = await call("PATCH", org(`/managed-sites/${siteId}/runtime`), { phpVersion: "8.5" });
     await run();
@@ -453,6 +456,7 @@ describe("site.domains operation", () => {
       { hostname: "hotel.it", tls: true, httpsRedirect: true, redirectTo: null },
       { hostname: "www.hotel.it", tls: false, httpsRedirect: false, redirectTo: "https://hotel.it" },
     ]);
+    expect((await site(siteId)).appliedRoutesHash).not.toBeNull();
   });
 
   it("a restart drops a redirect to a name that is no longer routed", async () => {
@@ -1144,7 +1148,6 @@ describe("site.domains operation", () => {
       const removeBella = async (siteId: string) => call("DELETE", `${base(siteId)}/${(await dom(BELLA)).id}`);
       const addBella = (siteId: string) => call("POST", base(siteId), { hostname: BELLA });
       const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
-
       /** A site whose published route file names hotel.it and bellavista.it, and another site with its own file. */
       async function setup(): Promise<{ siteId: string; other: string }> {
         const siteId = await createAndRun();
@@ -1225,6 +1228,68 @@ describe("site.domains operation", () => {
         await run();
         expect(await published(siteId)).toEqual(["hotel.it"]);
         expect((await addBella(other)).status).toBe(201);
+      });
+
+      // A publish that wrote the file but whose answer was lost leaves the file naming the address, and the operation failed.
+      it("is held when the publish that added it lost its answer, and freed by a later publish without it", async () => {
+        const siteId = await createAndRun();
+        const other = await createAndRun({ ...SITE, name: "Other", domain: "albergo.it" });
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = async (req) => {
+          await original(req);
+          throw new Error("answer lost");
+        };
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        const ops = await dbClient.db
+          .select()
+          .from(operations)
+          .where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")));
+        expect(ops.map((o) => o.status)).toContain("failed");
+        expect(sim.appliedRoutes.get(siteId)!.hosts.map((h) => h.hostname)).toContain(BELLA);
+
+        expect((await removeBella(siteId)).status).toBe(200);
+        // The file serves the name, whichever way the reconciler goes on: another site cannot take it.
+        expect((await addBella(other)).status).toBe(409);
+        await run();
+        expect((await addBella(other)).status).toBe(409);
+
+        // No hash vouches for the file: the reconciler sends the plan again, but not before the failed-run backoff
+        // ends, and then once (not on every pass).
+        const runs = async () =>
+          (await dbClient.db.select().from(operations).where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")))).length;
+        const before = await runs();
+        await app.domainReconciler.reconcileOnce(inMinutes(1));
+        expect(await runs()).toBe(before);
+
+        sim.applySiteRoutes = original;
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        expect(await runs()).toBe(before + 1);
+        await run();
+        expect(sim.appliedRoutes.get(siteId)!.hosts.map((h) => h.hostname)).toEqual(["hotel.it"]);
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("a publish about to be sent first records the names it may serve, and no hash for the file", async () => {
+        const siteId = await createAndRun();
+        const hashBefore = (await site(siteId)).appliedRoutesHash;
+        expect(hashBefore).not.toBeNull();
+        const seen: { names: string[]; hash: string | null }[] = [];
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = async (req) => {
+          const row = await site(siteId);
+          seen.push({ names: (row.appliedRoutes ?? []).map((r) => r.hostname).sort(), hash: row.appliedRoutesHash });
+          return original(req);
+        };
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        // Every send found the new name already recorded and the old hash gone; the settle wrote both back.
+        expect(seen.length).toBeGreaterThan(0);
+        for (const s of seen) expect(s).toEqual({ names: [BELLA, "hotel.it"], hash: null });
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await site(siteId)).appliedRoutesHash).not.toBeNull();
       });
 
       it("is free at once when the site has no route file published", async () => {

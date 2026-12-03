@@ -15,6 +15,7 @@ import {
   domains,
   encryptedSecrets,
   eq,
+  holdRoutesBeforePublish,
   hostAllocations,
   latestSiteOperation,
   listSiteDatabases,
@@ -185,6 +186,8 @@ export class SiteProvisioner {
           organizationId,
           serviceInstanceId: svc.id,
         });
+        // The names are recorded first: a file the executor wrote whose answer is lost is still known to the panel.
+        await holdRoutesBeforePublish(db, siteId, spec.hostRoutes ?? []);
         await recordDeployedState(db, this.executor, spec, await this.executor.deployService(spec));
         return spec;
       };
