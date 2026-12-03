@@ -212,14 +212,18 @@ export class AppStackObserverService {
    * Once per start (#357): a delete that the recovery or an unlock settled released no download archive (the runtime's own
    * delete does), so the executor may still hold one for an application that is gone. It asks for each of them again, outside
    * any transaction. Best effort: a refusal leaves the mark for the next start and the archive expires by itself (ADR-0038 K13);
-   * it never stops the pass. Only deleted applications are looked at.
+   * it never stops the pass. Only deleted applications are looked at. It runs at the end of a full pass, within what is
+   * left of the pass budget: what the budget leaves is asked by the next pass.
    */
-  async #releaseDeletedArchives(): Promise<void> {
+  async #releaseDeletedArchives(passStart: number): Promise<void> {
     if (this.#archivesReleased) return;
     try {
       const stackIds = await listDeletedAppStacksWithArchive(this.dbClient.db, ARCHIVE_RELEASE_BATCH);
+      for (const stackId of stackIds) {
+        if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) return;
+        await discardAppStackArchives(this.dbClient.db, this.executor, stackId);
+      }
       this.#archivesReleased = true;
-      for (const stackId of stackIds) await discardAppStackArchives(this.dbClient.db, this.executor, stackId);
     } catch {
       // The archives expire by themselves; the next pass tries to list them again.
     }
@@ -240,7 +244,6 @@ export class AppStackObserverService {
     if (this.config.runtimeBackend === "disabled") return;
     const passStart = Date.now();
     if (only === null) {
-      await this.#releaseDeletedArchives();
       await this.#observeHealth(now, passStart);
       // Links between a database and an application that are still to attach or to detach (ADR-0039).
       await this.links?.retry();
@@ -309,7 +312,11 @@ export class AppStackObserverService {
     if (enqueued) this.outboxWorker.triggerAsync();
     // Last, within what is left of the pass budget: a size read can take up to the IPC timeout on the very layers it
     // looks for, and the links, the DNS, the certificates and the routes must not wait behind it.
-    if (only === null) await this.#measureWritable(now, passStart);
+    if (only === null) {
+      await this.#measureWritable(now, passStart);
+      // Last of all: up to ARCHIVE_RELEASE_BATCH calls to an executor that may be slow must delay no observation.
+      await this.#releaseDeletedArchives(passStart);
+    }
   }
 
   /**

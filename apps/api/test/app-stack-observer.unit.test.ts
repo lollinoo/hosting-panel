@@ -1055,6 +1055,43 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(discarded).toHaveLength(1);
     });
 
+    it("comes last in the pass: an executor slow to discard delays no observation", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_last", status: "ready" });
+      const live = await seedStack({ status: "running" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(statusReads()).toContain(live.id);
+      const order = calls.map((c) => c.method);
+      const first = order.indexOf("backups");
+      expect(first).toBeGreaterThan(order.lastIndexOf("getAppStackStatus"));
+      expect(order.slice(first).every((method) => method === "backups")).toBe(true);
+      expect(discarded).toEqual(["arc_last"]);
+    });
+
+    it("starts no release once the pass's 45 seconds are used; the next pass asks", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_late", status: "ready" });
+      await seedStack({ status: "running" });
+      const once = observer();
+      let clock = Date.now();
+      const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+      onStatusRead = () => {
+        clock += 50_000;
+      };
+      try {
+        await once.reconcileOnce(NOW);
+      } finally {
+        spy.mockRestore();
+        onStatusRead = () => undefined;
+      }
+      expect(discarded).toEqual([]);
+
+      await once.reconcileOnce(at(1));
+      expect(discarded).toEqual(["arc_late"]);
+    });
+
     it("nothing is asked when the runtime is disabled", async () => {
       const gone = await seedStack({ status: "deleted" });
       await backup(gone.id, { job: "arc_off", status: "ready" });
