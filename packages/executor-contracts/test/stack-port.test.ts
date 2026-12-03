@@ -11,12 +11,13 @@ const stub = (): Record<string, unknown> =>
   Object.fromEntries(APP_STACK_EXECUTOR_METHODS.map((m) => [m, () => Promise.resolve()]));
 
 describe("@hosting-panel/executor-contracts — StackExecutorPort (ADR-0035)", () => {
-  it("lists 14 unique methods", () => {
-    expect(APP_STACK_EXECUTOR_METHODS).toHaveLength(14);
-    expect(new Set(APP_STACK_EXECUTOR_METHODS).size).toBe(14);
+  it("lists 15 unique methods", () => {
+    expect(APP_STACK_EXECUTOR_METHODS).toHaveLength(15);
+    expect(new Set(APP_STACK_EXECUTOR_METHODS).size).toBe(15);
+    expect(APP_STACK_EXECUTOR_METHODS).toContain("getAppStackWritableSizes");
   });
 
-  it("detects an object with all 14 functions", () => {
+  it("detects an object with all 15 functions", () => {
     expect(isStackExecutor(stub())).toBe(true);
   });
 
