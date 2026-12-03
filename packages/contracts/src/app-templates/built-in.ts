@@ -478,3 +478,7 @@ export const APP_BUILT_IN_TEMPLATES: readonly AppBuiltInTemplate[] = Object.free
   postgresql,
   valkey,
 ]);
+
+/** The slug of a built-in template is reserved: a template an administrator writes cannot take it, even before the seed
+ *  adds that built-in, because the seed would then find its slug taken and leave the built-in out. */
+export const isBuiltInAppTemplateSlug = (slug: string): boolean => APP_BUILT_IN_TEMPLATES.some((t) => t.slug === slug);

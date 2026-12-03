@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import * as contracts from "../src/index.js";
-import { APP_BUILT_IN_TEMPLATES } from "../src/app-templates/built-in.js";
+import { APP_BUILT_IN_TEMPLATES, isBuiltInAppTemplateSlug } from "../src/app-templates/built-in.js";
 import { APP_IMAGE_ALLOWLIST } from "../src/app-templates/images.js";
 import { APP_STACK_ID_PATTERN, APP_TEMPLATE_CATEGORY_PATTERN, APP_TEMPLATE_LIMITS } from "../src/app-templates/limits.js";
 import { APP_DATABASE_TEMPLATE_CATEGORY } from "../src/app-templates/stack-links.js";
@@ -21,6 +21,13 @@ const EXTENDED = APP_BUILT_IN_TEMPLATES.filter(isExtended);
 /** WORDPRESS_CONFIG_EXTRA as written in the source: a "$$" is one "$" for PHP. */
 const CONFIG_EXTRA_YAML =
   "\"$$hcp_host = isset($$_SERVER['HTTP_HOST']) ? strtolower($$_SERVER['HTTP_HOST']) : ''; if (preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$$/D', $$hcp_host)) { define('WP_HOME', ((isset($$_SERVER['HTTPS']) && $$_SERVER['HTTPS'] === 'on') ? 'https' : 'http') . '://' . $$hcp_host); define('WP_SITEURL', WP_HOME); } unset($$hcp_host);\"";
+
+describe("isBuiltInAppTemplateSlug", () => {
+  it("is true for the slug of every built-in template and false for any other, so the list of seeds is the list of reserved slugs", () => {
+    for (const t of APP_BUILT_IN_TEMPLATES) expect(isBuiltInAppTemplateSlug(t.slug), t.slug).toBe(true);
+    for (const slug of ["valkey-2", "my-valkey", "Valkey", "", "notes-demo"]) expect(isBuiltInAppTemplateSlug(slug), slug).toBe(false);
+  });
+});
 
 describe("APP_BUILT_IN_TEMPLATES", () => {
   it("holds the six seeds with their fixed ids, frozen", () => {

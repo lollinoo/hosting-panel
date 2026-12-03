@@ -35,6 +35,7 @@ export const AddAppTemplateVersionInputSchema = z
 export type AddAppTemplateVersionInput = z.infer<typeof AddAppTemplateVersionInputSchema>;
 export const UpdateAppTemplateInputSchema = z
   .object({
+    slug: z.string().regex(APP_TEMPLATE_SLUG_PATTERN).optional(), // not for a built-in template; a clash is slug_taken
     name: TemplateNameSchema.optional(),
     description: TemplateDescriptionSchema.nullable().optional(), // "" and null both store NULL
     category: TemplateCategorySchema.optional(),

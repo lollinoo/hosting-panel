@@ -349,6 +349,14 @@ describe("app API input schemas", () => {
     expect(UpdateAppTemplateInputSchema.safeParse({ description: null }).success).toBe(true);
   });
 
+  it("a template update may carry a slug, with the pattern of the create route", () => {
+    expect(UpdateAppTemplateInputSchema.safeParse({ slug: "notes-demo" }).success).toBe(true);
+    for (const slug of ["", "a", "Notes", "1notes", "notes_demo", `a${"b".repeat(48)}`, null, 7]) {
+      expect(UpdateAppTemplateInputSchema.safeParse({ slug }).success, String(slug)).toBe(false);
+      if (typeof slug === "string") expect(CreateAppTemplateInputSchema.safeParse({ slug, source: "x" }).success, slug).toBe(false);
+    }
+  });
+
   it("an upgrade carries each private value once, under the rule of the private values route", () => {
     const base = { templateVersionId: "atv_demo_2", planHash: HASH };
     const parse = (secrets: unknown): boolean => UpgradeAppStackInputSchema.safeParse({ ...base, secrets }).success;
