@@ -210,8 +210,10 @@ export class FakeStackExecutor implements StackExecutorPort {
     const dependsOn = req.plan.components.find((c) => c.key === req.componentKey)?.dependsOn ?? [];
     if (dependsOn.some((d) => s.components.get(d)?.state !== "running")) throw definite("STACK_COMPONENT_NOT_READY");
     if (!restart && component.state === "running") return { componentKey: req.componentKey, outcome: "already_running" };
+    // The executor restarts a component that loops (#349) rather than starting it: Docker reads it as running.
+    const repaired = !restart && component.state === "restarting";
     component.state = "running";
-    return { componentKey: req.componentKey, outcome: restart ? "restarted" : "started" };
+    return { componentKey: req.componentKey, outcome: restart || repaired ? "restarted" : "started" };
   }
 
   public startAppStackComponent(req: AppStackComponentIpcRequest): Promise<AppStackComponentActionIpcResult> {

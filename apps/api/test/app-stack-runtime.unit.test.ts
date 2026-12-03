@@ -1671,6 +1671,23 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stackOf(stackId)).status).toBe("failed");
     });
 
+    it("a start of a failed application whose component loops after a reboot ends running (#349)", async () => {
+      const { stackId } = await running();
+      // Docker restarted the container before the executor ran and it loops for lack of its secret files.
+      fake.stack(stackId).components.get("web")!.state = "restarting";
+      await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+      fake.calls.length = 0;
+
+      const start = await enqueue(stackId, "stack.start");
+      expect(await run(start)).toBeUndefined();
+
+      expect(trace().filter((c) => /^(start|restart)AppStackComponent/.test(c))).toEqual(["startAppStackComponent:cache", "startAppStackComponent:web"]);
+      expect(fake.stack(stackId).components.get("web")!.state).toBe("running");
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      expect(await deploymentOf(start)).toMatchObject({ status: "succeeded", problem: null });
+    });
+
     it("a restart or a start refused at validate touches nothing and shows what runs; the operation fails with its reason", async () => {
       const web = component("web", { secretFiles: [{ envName: "APP_SECRET_FILE", parameterKey: "app_secret", version: 1 }] });
       const { stackId, write } = await create([CACHE, web]);
