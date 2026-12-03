@@ -6,6 +6,9 @@
  * privileges, the repository is ciphertext under the application's own folder, a restore brings back content, owners,
  * modes and links, the owner and mode of each volume's own folder too, and deletes what the backup does not hold, the
  * application reads its data again, a forget removes the snapshot. The files are seeded and read back by throwaway containers of this script, never by the adapter.
+ * The download of a backup (#61, ADR-0038 K13) is checked too, on the running application: one tar job as the executor's own user
+ * with no capability and no volume of the application, the archive read in chunks and parsed by this script (names, owners, modes,
+ * links, content), one archive an application, a discard that leaves nothing in the archives folder.
  *
  * Machine safety (this machine may run a live panel):
  *  - Every object is named after this run: the stack id stk_swarmtest_<hex>_a, so every container, network and volume
@@ -82,7 +85,7 @@ const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
 const TARGET = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
 const TEST_NAME = /^hp_bk_test_[0-9a-f]{16}$/;
-const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs|ls)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
+const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs|ls|tar)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
 const newJobId = () => `op_${hex}${randomBytes(12).toString("hex")}`;
 
 // ---- plan: one component, two data volumes, no address (so no edge network) ----
@@ -217,6 +220,8 @@ const ownIds = new Set(); // container ids the gate saw created, and the name of
 const isOwn = (ref) => ref.includes(marker) || ref.includes(jobMarker) || ownIds.has(ref);
 const targetDir = () => path.join(localRoot, TARGET.targetId);
 const repoDirOf = (stackId) => path.join(targetDir(), "stacks", stackId);
+/** The executor's folder of finished archives: the adapter option backupWorkDir, then archives. */
+const archivesDir = () => path.join(tmpDir, "backup", "archives");
 
 function run(cmd, args, timeout) {
   return new Promise((resolve, reject) => {
@@ -273,6 +278,127 @@ async function treeDigest(dir) {
   }
   return out.sort();
 }
+// ---- the tar archive of a download, read by this script and not by a tool of the image under test ----
+const tarText = (b, from, len) => {
+  const raw = b.subarray(from, from + len);
+  const end = raw.indexOf(0);
+  return raw.subarray(0, end < 0 ? len : end).toString("utf8");
+};
+const tarOctal = (b, from, len) => {
+  const t = tarText(b, from, len).trim();
+  return t === "" ? 0 : Number.parseInt(t, 8);
+};
+/** The records of a pax header: "<length> <key>=<value>\n", the length counting the whole record. */
+function paxRecords(body) {
+  const out = {};
+  let pos = 0;
+  while (pos < body.length) {
+    const space = body.indexOf(0x20, pos);
+    const len = Number.parseInt(body.subarray(pos, space).toString("latin1"), 10);
+    if (space < 0 || !(len > 0)) break;
+    const record = body.subarray(space + 1, pos + len).toString("utf8").replace(/\n$/, "");
+    const eq = record.indexOf("=");
+    if (eq > 0) out[record.slice(0, eq)] = record.slice(eq + 1);
+    pos += len;
+  }
+  return out;
+}
+/**
+ * The entries of a tar (ustar, pax and gnu long names) with owner, permission bits, time, link target and the hash of
+ * the content of each file, and whether the two empty blocks that end a tar are there.
+ */
+function readTar(buf) {
+  const entries = [];
+  let pos = 0;
+  let pax = {};
+  let longName = null;
+  let longLink = null;
+  let empty = 0;
+  while (pos + 512 <= buf.length && empty < 2) {
+    const h = buf.subarray(pos, pos + 512);
+    if (h.every((x) => x === 0)) {
+      empty += 1;
+      pos += 512;
+      continue;
+    }
+    empty = 0;
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : h[i];
+    if (sum !== tarOctal(h, 148, 8)) throw new StepAssertionError(`a tar header with a good checksum at ${String(pos)} / got: another sum`);
+    const type = String.fromCharCode(h[156] === 0 ? 0x30 : h[156]);
+    const meta = ["x", "g", "L", "K"].includes(type);
+    const size = meta ? tarOctal(h, 124, 12) : Number(pax.size ?? tarOctal(h, 124, 12));
+    const body = buf.subarray(pos + 512, pos + 512 + size);
+    pos += 512 + Math.ceil(size / 512) * 512;
+    if (type === "x") pax = paxRecords(body);
+    else if (type === "L") longName = tarText(body, 0, body.length);
+    else if (type === "K") longLink = tarText(body, 0, body.length);
+    else if (type !== "g") {
+      const prefix = tarText(h, 345, 155);
+      const rawName = longName ?? pax.path ?? (prefix === "" ? tarText(h, 0, 100) : `${prefix}/${tarText(h, 0, 100)}`);
+      entries.push({
+        name: rawName.replace(/^(?:\.?\/)+/, "").replace(/\/+$/, ""),
+        type,
+        mode: tarOctal(h, 100, 8),
+        uid: Number(pax.uid ?? tarOctal(h, 108, 8)),
+        gid: Number(pax.gid ?? tarOctal(h, 116, 8)),
+        size,
+        mtime: Math.floor(Number(pax.mtime ?? tarOctal(h, 136, 12))),
+        linkname: longLink ?? pax.linkpath ?? tarText(h, 157, 100),
+        sha: type === "0" ? createHash("sha256").update(body).digest("hex") : null,
+      });
+      pax = {};
+      longName = null;
+      longLink = null;
+    }
+  }
+  return { entries, ended: empty >= 2 };
+}
+/**
+ * What the archive says about one volume's folder, against the fingerprint taken of that volume when it was seeded:
+ * every path, owner, permission bits, size, content hash and link target, the volume's own folder, and nothing more.
+ * The special bits (setuid, setgid, sticky) are reported and not required: they depend on what the tool that writes
+ * the tar keeps of them.
+ */
+function archiveProblems(entries, volumeKey, fingerprintOfVolume) {
+  const problems = [];
+  const lost = [];
+  const own = entries.filter((e) => e.name === volumeKey || e.name.startsWith(`${volumeKey}/`));
+  const root = own.find((e) => e.name === volumeKey);
+  const rootLine = root === undefined ? "none" : `R ${String(root.uid)}:${String(root.gid)} ${(root.mode & 0o777).toString(8)}`;
+  const wantRoot = fingerprintOfVolume.root.replace(/ ([0-7]+)$/, (_, m) => ` ${(Number.parseInt(m, 8) & 0o777).toString(8)}`);
+  if (root?.type !== "5" || rootLine !== wantRoot) problems.push(`the folder of ${volumeKey}: ${rootLine}, wanted ${wantRoot}`);
+  const got = new Map(own.filter((e) => e.name !== volumeKey).map((e) => [`./${e.name.slice(volumeKey.length + 1)}`, e]));
+  const wanted = new Set();
+  for (const line of fingerprintOfVolume.entries) {
+    const [kind, p, owner, a, b, c, d] = line.split(" ");
+    wanted.add(p);
+    const e = got.get(p);
+    if (e === undefined) {
+      problems.push(`${p} is missing`);
+      continue;
+    }
+    const gotOwner = `${String(e.uid)}:${String(e.gid)}`;
+    if (gotOwner !== owner) problems.push(`${p}: owner ${gotOwner}, wanted ${owner}`);
+    if (kind === "L") {
+      if (e.type !== "2" || e.linkname !== a) problems.push(`${p}: a link to ${a}, got type ${e.type} ${e.linkname}`);
+      continue;
+    }
+    const wantMode = Number.parseInt(a, 8);
+    if ((e.mode & 0o777) !== (wantMode & 0o777)) problems.push(`${p}: mode ${(e.mode & 0o777).toString(8)}, wanted ${(wantMode & 0o777).toString(8)}`);
+    if ((e.mode & 0o7000) !== (wantMode & 0o7000)) lost.push(`${p} ${(e.mode & 0o7000).toString(8)} (was ${(wantMode & 0o7000).toString(8)})`);
+    if (kind === "D") {
+      if (e.type !== "5") problems.push(`${p}: a directory, got type ${e.type}`);
+    } else if (kind === "F") {
+      if (e.type !== "0" || String(e.size) !== b || e.sha !== d) problems.push(`${p}: a file of ${b} bytes with hash ${String(d).slice(0, 12)}, got type ${e.type} ${String(e.size)} ${String(e.sha).slice(0, 12)}`);
+      if (Math.abs(e.mtime - Number(c)) > 1) problems.push(`${p}: time ${String(e.mtime)}, wanted ${c}`);
+    } else {
+      problems.push(`${p}: an entry of a kind the archive cannot hold`);
+    }
+  }
+  for (const p of got.keys()) if (!wanted.has(p)) problems.push(`${p} is in the archive and was never in the volume`);
+  return { problems, lost };
+}
 const snapshot = async () => ({
   containers: await lines(["ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}}"]),
   networks: await lines(["network", "ls", "--no-trunc", "--format", "{{.ID}} {{.Name}}"]),
@@ -325,7 +451,8 @@ function jobBodyProblem(name, body) {
     return "job name";
   }
   if (body.Image !== RESTIC_IMAGE) return "image";
-  if (body.User !== "0:0") return "user";
+  // The tar job of a download reads the repository as the executor's own user; every other job of an application is root.
+  if (body.User !== (kind === "tar" ? `${String(UID)}:${String(GID)}` : "0:0")) return "user";
   if (hardeningProblem(h) !== null) return hardeningProblem(h);
   if (h.Privileged !== false || h.NetworkMode !== "none") return "network mode";
   if (!STACKS.includes(stackId) || labels["io.hostingpanel.role"] !== "site_job" || labels[STACK_ID_LABEL] !== undefined) return "labels";
@@ -338,7 +465,9 @@ function jobBodyProblem(name, body) {
       ? volumeBinds.length > 0 && volumeBinds.every((b) => VOLUME_KEYS.some((k) => b === copyBind(k)))
       : kind === "rs"
         ? VOLUME_KEYS.includes(key) && same(volumeBinds, [`${appStackVolumeName(stackId, key)}:/data/${key}`])
-        : volumeBinds.length === 0;
+        : kind === "tar"
+          ? same(volumeBinds, [`${archivesDir()}:/a`])
+          : volumeBinds.length === 0;
   if (!bindsOk) return "bind";
   const [mount, ...more] = h.Mounts ?? [];
   const mountOk =
@@ -346,7 +475,7 @@ function jobBodyProblem(name, body) {
     mount?.Type === "bind" &&
     mount.Source === repoDirOf(stackId) &&
     mount.Target === `/backup/repository/stacks/${stackId}` &&
-    mount.ReadOnly === (kind === "rs");
+    mount.ReadOnly === (kind === "rs" || kind === "tar");
   if (!mountOk) return "mount";
   return same(h.GroupAdd, [String(GID)]) ? null : "groups";
 }
@@ -614,6 +743,7 @@ async function main() {
   const bk = (req) => call("backups", req);
   const startReq = (jobId) => ({ action: "stackStart", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET });
   const restoreReq = (jobId, snapshotId) => ({ action: "stackRestore", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET, snapshotId });
+  const archiveReq = (jobId, snapshotId) => ({ action: "stackArchive", jobId, stackId: A, target: TARGET, snapshotId });
   const forgetReq = (jobId, stackId, snapshotIds, jobIds) => ({
     action: "stackForget",
     jobId,
@@ -634,6 +764,8 @@ async function main() {
   let backup = null; // { jobId, snapshotId }
   let restoreJobId = null;
   let safetySnapshotId = null;
+  let archive = null; // { jobId, sizeBytes } of the archive a download made
+  let archiveBytes = null;
 
   try {
     const ready = await step("preflight", async () => {
@@ -1060,6 +1192,120 @@ async function main() {
       assert(same(listing, ["empty", "link", "other", "private", "public.txt", "run.sh", "shared"]), "what was added after the backup is gone", listing.join(","));
       const closed = await rejection(docker(["exec", APP, "cat", "/data/other/closed.bin"]));
       assert(closed !== null, "a file of another owner is still closed to the application", "readable");
+    });
+
+    await step("archive-prepares-while-the-application-runs", async () => {
+      assert(backup !== null, "a backup exists", "none");
+      const before = (await inspectOf(APP)).State;
+      assert(before.Running === true, "the application runs: a download never needs it at rest", String(before.Status));
+      const mark = gateLog.length;
+      const jobId = newJobId();
+      const accepted = await bk(archiveReq(jobId, backup.snapshotId));
+      assert(accepted.jobId === jobId && ["running", "succeeded"].includes(accepted.state), "the job is accepted", JSON.stringify(accepted));
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.failure === null, "the archive was made", JSON.stringify(done));
+      const a = done.archive;
+      assert(
+        a != null && a.sizeBytes > 262_144 && Date.parse(a.expiresAt) - Date.parse(a.readyAt) === 3_600_000,
+        "the job answers the size of the archive and keeps it 60 minutes",
+        JSON.stringify(a),
+      );
+      archive = { jobId, sizeBytes: a.sizeBytes };
+      const after = (await inspectOf(APP)).State;
+      assert(
+        after.Running === true && after.StartedAt === before.StartedAt && after.FinishedAt === before.FinishedAt,
+        "the application was neither stopped nor restarted",
+        `${String(after.Status)} ${String(after.StartedAt)}`,
+      );
+      const asked = gateLog.slice(mark).filter((l) => l.includes(APP) || VOLUME_KEYS.some((k) => l.includes(appStackVolumeName(A, k))));
+      assert(asked.length === 0, "the adapter asked Docker nothing about the application's container or volumes", asked.join(" | "));
+      const jobs = createdOf(jobId);
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_tar`]), "one job container: the tar, with no step before it", jobs.map((c) => c.name).join(","));
+      const body = jobs[0].body;
+      const h = body.HostConfig;
+      const script = String(body.Entrypoint?.[2] ?? "");
+      const checks = {
+        User: body.User === `${String(UID)}:${String(GID)}`,
+        CapDrop: same(h.CapDrop, ["ALL"]),
+        NoCapAdd: h.CapAdd === undefined,
+        SecurityOpt: same(h.SecurityOpt, ["no-new-privileges:true"]),
+        ReadonlyRootfs: h.ReadonlyRootfs === true,
+        Privileged: h.Privileged === false,
+        NetworkMode: h.NetworkMode === "none",
+        Role: body.Labels["io.hostingpanel.role"] === "site_job" && body.Labels["io.hostingpanel.job_id"] === jobId,
+        BackupOf: body.Labels[BACKUP_OF_LABEL] === A,
+        NotAStackResource: body.Labels[STACK_ID_LABEL] === undefined,
+        KeyAsFile: body.Env.includes("RESTIC_PASSWORD_FILE=/run/secrets/RESTIC_PASSWORD") && !body.Env.some((e) => /^RESTIC_PASSWORD=/.test(e)),
+        OwnRepository: body.Env.includes(`RESTIC_REPOSITORY=/backup/repository/stacks/${A}`),
+        RepositoryReadOnly: h.Mounts.length === 1 && h.Mounts[0].ReadOnly === true,
+        SnapshotAndJob: body.Env.includes(`HP_SNAP=${backup.snapshotId}`) && body.Env.includes(`HP_JOB=${jobId}`),
+        Script: script.includes("dump --archive tar") && script.includes("--no-lock") && script.includes("df -Pk /a"),
+      };
+      const bad = Object.keys(checks).filter((k) => !checks[k]);
+      assert(bad.length === 0, "the tar job reads the repository only, as the executor's user, with no capability", bad.join(","));
+      const writable = h.Binds.filter((b) => !isSecretBind(b));
+      assert(same(writable, [`${archivesDir()}:/a`]), "its only writable place is the folder of archives: no volume of the application", writable.join(","));
+      const files = (await readdir(archivesDir())).sort();
+      assert(same(files, [`${jobId}.tar`]), "the folder of archives holds the tar and no .part file", files.join(","));
+      const mark2 = gateLog.length;
+      const again = await bk(archiveReq(jobId, backup.snapshotId));
+      assert(again.state === "succeeded" && again.archive?.sizeBytes === a.sizeBytes, "the same job id answers the job it already ran", JSON.stringify(again));
+      assert(gateLog.length === mark2, "and asks Docker nothing: no second archive", gateLog.slice(mark2).join(" | "));
+    });
+
+    await step("archive-is-read-in-chunks-and-holds-every-file", async () => {
+      assert(archive !== null, "an archive was made", "none");
+      const parts = [];
+      let offset = 0;
+      for (let i = 0; ; i++) {
+        assert(i < 64, "the archive ends within 64 chunks", "no end");
+        const c = await bk({ action: "readArchive", jobId: archive.jobId, offset, length: 65_536 });
+        const part = Buffer.from(c.dataBase64, "base64");
+        assert(c.size === archive.sizeBytes, "every chunk answers the size of the file", String(c.size));
+        parts.push(part);
+        offset += part.length;
+        if (c.eof) break;
+        assert(part.length === 65_536, "a chunk that is not the last is full", String(part.length));
+      }
+      archiveBytes = Buffer.concat(parts);
+      assert(archiveBytes.length === archive.sizeBytes && parts.length >= 4, "the chunks add up to the size the job answered, in several reads", `${String(archiveBytes.length)} in ${String(parts.length)}`);
+      const past = await bk({ action: "readArchive", jobId: archive.jobId, offset: archive.sizeBytes, length: 4096 });
+      assert(past.eof === true && past.dataBase64 === "", "a read at the end answers the end", JSON.stringify(past).slice(0, 120));
+      const { entries, ended } = readTar(archiveBytes);
+      assert(ended, "the tar ends with its two empty blocks: it is whole", "no end");
+      const top = [...new Set(entries.map((e) => e.name.split("/")[0]))].sort();
+      assert(same(top, [...VOLUME_KEYS].sort()), "one folder for each data volume at the top, and nothing else", top.join(","));
+      for (const key of VOLUME_KEYS) {
+        const { problems, lost } = archiveProblems(entries, key, FP0[key]);
+        assert(problems.length === 0, `volume ${key}: every path, owner, permission bits, content and link as backed up, and nothing else`, problems.slice(0, 6).join(" | "));
+        if (lost.length > 0) info(`volume ${key}: special bits the tar does not carry: ${lost.join(", ")}`);
+      }
+      assert(!archiveBytes.includes(Buffer.from(BACKUP_KEY)), "the archive holds no window of the backup key", "found");
+      info(`archive: ${String(entries.length)} entries, ${String(archiveBytes.length)} bytes in ${String(parts.length)} reads`);
+    });
+
+    await step("one-archive-an-application-and-a-discard-leaves-nothing", async () => {
+      assert(backup !== null && archive !== null, "a backup and an archive exist", "none");
+      const second = newJobId();
+      await bk(archiveReq(second, backup.snapshotId));
+      const done = await settled(second);
+      assert(done.state === "succeeded" && done.archive != null, "the second archive was made", JSON.stringify(done));
+      const gone = await rejection(bk({ action: "readArchive", jobId: archive.jobId, offset: 0, length: 4096 }));
+      assert(gone?.code === "NOT_FOUND", "the first archive of the application is gone once the second is accepted", gone ? reasonOf(gone) : "still readable");
+      const files = (await readdir(archivesDir())).sort();
+      assert(same(files, [`${second}.tar`]), "the folder of archives holds the second one only", files.join(","));
+      const first = await bk({ action: "readArchive", jobId: second, offset: 0, length: 4096 });
+      assert(first.size === done.archive.sizeBytes && first.eof === false && first.dataBase64.length > 0, "the second one reads", JSON.stringify(first).slice(0, 120));
+      const dropped = await bk({ action: "discardArchive", jobId: second });
+      assert(dropped.discarded === true, "the discard answers that it dropped the archive", JSON.stringify(dropped));
+      const after = await rejection(bk({ action: "readArchive", jobId: second, offset: 0, length: 4096 }));
+      assert(after?.code === "NOT_FOUND", "a discarded archive answers not found", after ? reasonOf(after) : "still readable");
+      const left = await readdir(archivesDir());
+      assert(left.length === 0, "nothing is left in the folder of archives", left.join(","));
+      const none = await bk({ action: "discardArchive", jobId: second });
+      assert(none.discarded === false, "a second discard finds nothing and says so", JSON.stringify(none));
+      archive = null;
+      archiveBytes = null;
     });
 
     await step("forget-by-job-id-finds-nothing-where-no-snapshot-has-the-tag", async () => {
