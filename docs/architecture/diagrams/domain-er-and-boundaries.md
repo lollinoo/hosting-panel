@@ -925,6 +925,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0039 (`0039_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
   - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
   - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.
-- **Versione 0040 (`0040_registry_logins.sql`, `ADR-0036` §8.12, issue #48, additiva)**:
+- **Versione 0041 (`0041_registry_logins.sql`, `ADR-0036` §8.12, issue #48, additiva)**:
   - Tabella `registry_logins`, una riga per registro: `registry_host` (unico, minuscolo, con la porta se c'è; `docker.io` per Docker Hub), `username` in chiaro e il token cifrato con la chiave dei segreti (`token_ciphertext_base64`, `token_iv_base64`, `token_auth_tag_base64`, `token_key_version`; AAD legata all'id della riga). Nessuna tabella la nomina con una chiave esterna: un modello, un piano, una revisione o un cliente non nominano mai un login, lo sceglie l'host del nome dell'immagine.
   - Nessun backfill e nessun cancello del downgrade: la release precedente, dopo un rollback automatico, non nomina la tabella e scarica le immagini senza login, come prima.

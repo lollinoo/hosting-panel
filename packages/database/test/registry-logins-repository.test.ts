@@ -40,7 +40,7 @@ async function errorOf(promise: Promise<unknown>): Promise<{ code: string; reaso
   }
 }
 
-describe("@hosting-panel/database - registry logins (migration 0040)", () => {
+describe("@hosting-panel/database - registry logins (migration 0041)", () => {
   let client: DatabaseClient;
   let actorId: string;
   const db = () => client.db;
@@ -76,8 +76,8 @@ describe("@hosting-panel/database - registry logins (migration 0040)", () => {
 
   it("the migration only adds the table and runs again without error", async () => {
     const dir = resolveMigrationsDirectory();
-    const file = readdirSync(dir).find((name) => name.startsWith("0040_"));
-    expect(file).toBe("0040_registry_logins.sql");
+    const file = readdirSync(dir).find((name) => name.startsWith("0041_"));
+    expect(file).toBe("0041_registry_logins.sql");
     const text = readFileSync(path.join(dir, file!), "utf8");
     const statements = text.replace(/--[^\n]*/g, "");
     expect(statements).toMatch(/CREATE TABLE IF NOT EXISTS registry_logins/);
