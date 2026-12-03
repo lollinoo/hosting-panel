@@ -79,6 +79,7 @@ import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
+import { networkRangeFullFailure } from "./network-range.js";
 import { RECOVERY_UNCONFIRMED_TEXT, RecoveryReadBound, closeUnconfirmedOperation } from "./recovery-read-bound.js";
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
@@ -651,7 +652,8 @@ export class OutboxWorkerService {
         return "failed";
       }
 
-      const stepMessage = siteOp ? SITE_ACTION_FAILED : sanitizedMessage;
+      // A full range of network addresses is not for the customer to retry: it says whom to ask (#99).
+      const stepMessage = networkRangeFullFailure(err)?.text ?? (siteOp ? SITE_ACTION_FAILED : sanitizedMessage);
       await this.#failRemainingSteps(op.id, stepMessage);
 
       // A stop that failed for sure before the runtime accepted it left the container running (R195 1.1).

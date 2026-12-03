@@ -365,6 +365,39 @@ describe("managed WordPress sites API", () => {
     expect(JSON.stringify(failed!.details)).toContain("ERROR 1045 (28000)");
   });
 
+  // Issue #99: a full range of network addresses is the administrator's to fix; the page says so and never asks to retry.
+  const RANGE_FULL = "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.";
+  const rangeFull = () =>
+    new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "network", message: "x", reason: "STACK_NETWORK_RANGE_FULL" }]);
+
+  it("a setup that finds the range of network addresses full says so, with its own code", async () => {
+    vi.spyOn(sim, "deployService").mockRejectedValueOnce(rangeFull());
+    const { siteId, operationId } = await createAndRun();
+    const op = await getOp(operationId);
+    expect(op).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: RANGE_FULL });
+    const [site] = await dbClient.db.select().from(sites).where(eq(sites.id, siteId));
+    expect(site!.status).toBe("degraded");
+  });
+
+  it("a change that finds the range full says so on the operation and on its step, and a failed one still says to try again", async () => {
+    const { siteId } = await createAndRun();
+    vi.spyOn(sim, "deployService").mockRejectedValueOnce(rangeFull());
+    const res = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, key());
+    expect(res.status).toBe(202);
+    await run();
+    const full = res.body.data.operationId as string;
+    expect(await getOp(full)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: RANGE_FULL });
+    const fullSteps = await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, full));
+    expect(fullSteps.filter((st) => st.status === "failed").map((st) => st.message)).toEqual([RANGE_FULL]);
+
+    sim.failNextDeploy();
+    const other = await call("PATCH", siteUrl(siteId, "/runtime"), { phpVersion: "8.5" }, key());
+    await run();
+    const op = await getOp(other.body.data.operationId as string);
+    expect(op.status).toBe("failed");
+    expect(op.errorMessage).not.toBe(RANGE_FULL);
+  });
+
   it("rejects a domain used by another site or by the panel", async () => {
     expect((await create()).status).toBe(202);
     for (const domain of ["hotel.it", "panel.test", "Hotel.IT."]) {

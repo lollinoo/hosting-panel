@@ -45,6 +45,7 @@ import { routePlanHash } from "../sites/domain-policy.js";
 import { generateDatabasePassword } from "../sites/site-databases.service.js";
 import { siteLimitError } from "../sites/site-limit.js";
 import { SiteSftpService } from "../sites/site-sftp.service.js";
+import { networkRangeFullFailure } from "./network-range.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "./service-spec.js";
 
 /** The claim sets a 60 s lease; one site job may take up to 510 s, so each step renews it first. */
@@ -603,9 +604,11 @@ export class SiteProvisioner {
 
     const [latest] = await db.select().from(operations).where(eq(operations.id, op.id)).limit(1);
     if (latest && !isTerminalOperationStatus(latest.status) && canTransitionOperation(latest.status, "failed")) {
+      // A full range of network addresses is the administrator's to fix, and the page says so (#99).
+      const rangeFull = networkRangeFullFailure(err);
       await transitionOperation(db, op.id, "failed", {
-        errorCode: err instanceof ControlPlaneError ? err.code : "INTERNAL_ERROR",
-        errorMessage: publicMessage,
+        errorCode: rangeFull?.code ?? (err instanceof ControlPlaneError ? err.code : "INTERNAL_ERROR"),
+        errorMessage: rangeFull?.text ?? publicMessage,
       });
     }
     await db.update(sites).set({ status: "degraded", updatedAt: new Date() }).where(eq(sites.id, op.resourceId));
