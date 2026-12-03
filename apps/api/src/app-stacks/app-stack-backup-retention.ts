@@ -4,6 +4,8 @@ import {
   PLATFORM_OPS_ORG_ID,
   appStackBackupOperationSteps,
   appStackLockKey,
+  type AppStackBackupKind,
+  type BackupKind,
 } from "@hosting-panel/contracts";
 import {
   enqueueOperationTransactional,
@@ -22,6 +24,17 @@ import { APP_STACK_STEP_LEASE_MS } from "./app-stack-runtime-policy.js";
 
 // Which backups of an application go, and the nightly request that removes them (ADR-0038 K7). The rule is the one
 // sites have: nothing here decides a number of its own.
+
+/**
+ * The slots each kind of backup of an application takes in the sites' rule. Exhaustive: a new kind does not compile until
+ * someone says which slots it takes. The manual ones keep their own; the safety backups take the slots of the backups
+ * sites make before an update; the nightly ones take none and age out with the retention period (ADR-0038 K12).
+ */
+const RETENTION_KIND: Readonly<Record<AppStackBackupKind, BackupKind>> = {
+  manual: "manual",
+  pre_restore: "pre_update",
+  scheduled: "nightly",
+};
 
 const newestFirst = (a: AppStackBackupRow, b: AppStackBackupRow): number =>
   b.startedAt.getTime() - a.startedAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -51,8 +64,8 @@ export function expiredAppStackBackups(
 ): string[] {
   const rows: RetentionRow[] = backups.map((b) => ({
     id: b.id,
-    // Safety backups take the slots of the backups sites make before an update; a partial backup counts as good.
-    kind: b.kind === "manual" ? "manual" : "pre_update",
+    // A partial backup counts as good.
+    kind: RETENTION_KIND[b.kind],
     status: b.status === "partial" ? "succeeded" : b.status,
     snapshotId: (copies.get(b.id) ?? []).find((c) => c.snapshotId !== null)?.snapshotId ?? null,
     startedAt: b.startedAt,
