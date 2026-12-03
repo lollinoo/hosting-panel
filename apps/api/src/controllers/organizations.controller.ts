@@ -980,7 +980,7 @@ export class OrganizationsController {
       .select()
       .from(sites)
       .where(eq(sites.organizationId, orgId))
-      .orderBy(asc(sites.name));
+      .orderBy(asc(sites.name), asc(sites.id));
 
     const authorizedSites = filterAuthorizedResources(
       auth.principal,

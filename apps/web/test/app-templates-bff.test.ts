@@ -346,7 +346,7 @@ describe("application template and stack server reads", () => {
     [() => serverApi.fetchServerAdminAppTemplateUsage(T), `v1/admin/app-templates/${T}/usage`, undefined],
     [() => serverApi.fetchServerOrgAppTemplates(ORG), `v1/organizations/${ORG}/app-templates`, undefined],
     [() => serverApi.fetchServerOrgAppTemplate(ORG, T), `v1/organizations/${ORG}/app-templates/${T}`, undefined],
-    [() => serverApi.fetchServerOrgAppStacks(ORG), `v1/organizations/${ORG}/app-stacks`, undefined],
+    [() => serverApi.fetchServerOrgAppStacks(ORG), `v1/organizations/${ORG}/app-stacks?limit=100`, undefined],
     [() => serverApi.fetchServerOrgAppStack(ORG, "stk_a1"), `v1/organizations/${ORG}/app-stacks/stk_a1`, undefined],
     [() => serverApi.fetchServerOrgAppStackDeployments(ORG, "stk_a1"), `v1/organizations/${ORG}/app-stacks/stk_a1/deployments?limit=20`, undefined],
     [() => serverApi.fetchServerOrgAppStackDomains(ORG, "stk_a1"), `v1/organizations/${ORG}/app-stacks/stk_a1/domains`, undefined],

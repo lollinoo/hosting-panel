@@ -61,10 +61,10 @@ import AppStackPage from "@/app/apps/[stackId]/page";
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG_A = "org_a1";
 const ORG_B = "org_b2";
-const SITES = `v1/organizations/${ORG_A}/sites`;
-const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites`;
+const SITES = `v1/organizations/${ORG_A}/sites?limit=100`;
+const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites?limit=100`;
 const TYPES = `v1/organizations/${ORG_A}/site-types`;
-const STACKS = `v1/organizations/${ORG_A}/app-stacks`;
+const STACKS = `v1/organizations/${ORG_A}/app-stacks?limit=100`;
 const CATALOG = `v1/organizations/${ORG_A}/app-templates`;
 const BAIT_STACK = "Leaked Notes Stack";
 const BAIT_TEMPLATE = "Leaked Notes Template";
@@ -106,7 +106,7 @@ const upstream = (me: MeDto, extra: Record<string, unknown> = {}) => {
     [STACKS]: ok([stackBait]),
     [CATALOG]: ok({ templates: [templateBait], categories: ["content"] }),
     [`${CATALOG}/atpl_notes`]: ok({ ...templateBait, versions: [] }),
-    [`${STACKS}/k1`]: ok(stackBait),
+    [`${STACKS.replace("?limit=100", "")}/k1`]: ok(stackBait),
     ...extra,
   };
   fetchUpstream.mockImplementation(async (path: string) => (path === "v1/me" ? ok(me) : (byPath[path] ?? fail(404, "NOT_FOUND"))));

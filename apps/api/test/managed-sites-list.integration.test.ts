@@ -222,6 +222,105 @@ describe("GET /v1/organizations/:orgId/managed-sites", () => {
     expect((await getOne(site, collab)).status).toBe(200);
   });
 
+  /** `count` sites named `Site 000`, `Site 001`, … in one write, each with a main address; the ids come back in name order. */
+  async function addManySites(count: number): Promise<string[]> {
+    const [allocation] = await dbClient.db.select().from(hostAllocations).where(eq(hostAllocations.organizationId, orgId)).limit(1);
+    const ids = Array.from({ length: count }, (_, i) => `site_many_${String(i).padStart(3, "0")}`);
+    await dbClient.db.insert(sites).values(
+      ids.map((id, i) => ({
+        id,
+        organizationId: orgId,
+        hostAllocationId: allocation!.id,
+        name: `Site ${String(i).padStart(3, "0")}`,
+        slug: `many-${i}`,
+        phpVersion: "8.4" as const,
+        siteType: "wordpress",
+      })),
+    );
+    await dbClient.db
+      .insert(domains)
+      .values(ids.map((id, i) => ({ id: `dom_many_${i}`, siteId: id, organizationId: orgId, hostname: `site-${i}.it`, isPrimary: true })));
+    return ids;
+  }
+
+  it("a member who may read only the last of 201 sites by name gets it: the rights apply before any cut (issue #338)", async () => {
+    const ids = await addManySites(201);
+    const [owner] = await dbClient.db.select().from(users).where(eq(users.email, "mario@hotel.it"));
+    await dbClient.db.insert(resourceGrants).values(
+      ids.slice(0, 200).map((id) => ({
+        id: `rg_${randomUUID()}`,
+        organizationId: orgId,
+        principalUserId: owner!.id,
+        resourceId: id,
+        permission: "site.read" as const,
+        effect: "deny" as const,
+      })),
+    );
+
+    const res = await list();
+    expect(res.status).toBe(200);
+    expect((res.body.data as Json[]).map((r) => [r.id, r.primaryDomain])).toEqual([[ids[200], "site-200.it"]]);
+    expect(res.body.page).toEqual({ nextCursor: null, hasMore: false });
+    expect((await getSites()).body.data.map((r: Json) => r.id)).toEqual([ids[200]]);
+  });
+
+  it("pages like the other lists: 50 by default, up to 100, following page.nextCursor reaches all 201 sites in name order", async () => {
+    const ids = await addManySites(201);
+
+    const first = await list();
+    expect(first.body.data).toHaveLength(50);
+    expect(first.body.page).toEqual({ nextCursor: ids[49], hasMore: true });
+
+    const seen: string[] = [];
+    const sizes: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const res: { status: number; body: Json } = await call(
+        "GET",
+        `/v1/organizations/${orgId}/managed-sites?limit=100${cursor ? `&cursor=${cursor}` : ""}`,
+      );
+      expect(res.status).toBe(200);
+      sizes.push(res.body.data.length);
+      seen.push(...res.body.data.map((r: Json) => r.id as string));
+      cursor = res.body.page.nextCursor as string | null;
+      expect(res.body.page.hasMore).toBe(cursor !== null);
+    } while (cursor);
+    expect(sizes).toEqual([100, 100, 1]);
+    expect(seen).toEqual(ids);
+
+    for (const bad of ["limit=0", "limit=101", "limit=abc", "limit=-1"]) {
+      const refused = await call("GET", `/v1/organizations/${orgId}/managed-sites?${bad}`);
+      expect(refused.status, bad).toBe(400);
+      expect(refused.body.error.code, bad).toBe("VALIDATION_ERROR");
+    }
+    const unknown = await call("GET", `/v1/organizations/${orgId}/managed-sites?cursor=site_unknown`);
+    expect(unknown.body).toEqual(expect.objectContaining({ data: [], page: { nextCursor: null, hasMore: false } }));
+  });
+
+  it("GET …/sites puts same-named sites in id order, so a walk by cursor returns each site once", async () => {
+    // Written in the opposite order of their ids: without a tie-break the rows come back in the order they were written.
+    const second = await addSite(orgId, "Same", ["same-b.it"], { id: "site_b" });
+    const first = await addSite(orgId, "Same", ["same-a.it"], { id: "site_a" });
+    const third = await addSite(orgId, "Same", ["same-c.it"], { id: "site_c" });
+    const last = await addSite(orgId, "Zed", ["zed.it"]);
+
+    expect((await getSites()).body.data.map((r: Json) => r.id)).toEqual([first, second, third, last]);
+    for (const limit of [1, 2, 3]) {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const res: { status: number; body: Json } = await call(
+          "GET",
+          `/v1/organizations/${orgId}/sites?limit=${limit}${cursor ? `&cursor=${cursor}` : ""}`,
+        );
+        expect(res.status).toBe(200);
+        seen.push(...res.body.data.map((r: Json) => r.id as string));
+        cursor = res.body.page.nextCursor as string | null;
+      } while (cursor);
+      expect(seen, `limit=${limit}`).toEqual([first, second, third, last]);
+    }
+  });
+
   it("a member denied site.read on one site does not see it, as on GET …/sites", async () => {
     const hidden = await addSite(orgId, "Hidden", ["hidden.it"]);
     const shown = await addSite(orgId, "Shown", ["shown.it"]);

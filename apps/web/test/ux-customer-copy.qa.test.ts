@@ -52,8 +52,8 @@ const LOCALES = ["it", "en"] as const;
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";
-const STACKS = `v1/organizations/${ORG}/app-stacks`;
-const ADDRESSES = `v1/organizations/${ORG}/managed-sites`;
+const STACKS = `v1/organizations/${ORG}/app-stacks?limit=100`;
+const ADDRESSES = `v1/organizations/${ORG}/managed-sites?limit=100`;
 const TYPES = `v1/organizations/${ORG}/site-types`;
 const CATALOG = `v1/organizations/${ORG}/app-templates`;
 const ORG_PATH = `v1/organizations/${ORG}`;

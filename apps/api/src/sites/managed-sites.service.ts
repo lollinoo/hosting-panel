@@ -423,6 +423,7 @@ export class ManagedSitesService {
     };
   }
 
+  /** Every site of the organisation, by name then id: the route applies the caller's rights, then the page. */
   public async list(organizationId: string): Promise<ManagedSiteDto[]> {
     const db = this.dbClient.db;
     const rows = await db
@@ -430,8 +431,7 @@ export class ManagedSitesService {
       .from(sites)
       .leftJoin(domains, and(eq(domains.siteId, sites.id), eq(domains.isPrimary, true)))
       .where(and(eq(sites.organizationId, organizationId), inArray(sites.siteType, [...SITE_TYPE_KEYS])))
-      .orderBy(asc(sites.name), asc(sites.id))
-      .limit(200);
+      .orderBy(asc(sites.name), asc(sites.id));
     const stopped = await stoppedSiteIds(db, rows.map(({ site }) => site.id));
     return rows.map(({ site, primaryDomain }) => ({
       id: site.id,

@@ -52,7 +52,7 @@ import { getSiteAddresses, optional, siteLimitOf } from "@/lib/customer-reads";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";
-const STACKS = `v1/organizations/${ORG}/app-stacks`;
+const STACKS = `v1/organizations/${ORG}/app-stacks?limit=100`;
 const context = (over: Record<string, unknown> = {}) => ({
   session: { csrfToken: "csrf", user: { name: "Someone" } },
   orgId: ORG,
@@ -140,16 +140,16 @@ describe("app-stack-view helpers", () => {
 describe("customer reads", () => {
   it("getSiteAddresses maps a site to its main address, leaves out a site without one, and gives {} when the read fails", async () => {
     answer({
-      [`v1/organizations/${ORG}/managed-sites`]: ok([
+      [`v1/organizations/${ORG}/managed-sites?limit=100`]: ok([
         { ...site("s1", "Blog"), primaryDomain: "blog.example.test" },
         { ...site("s2", "Shop"), primaryDomain: null },
         { ...site("s3", "Docs"), primaryDomain: "docs.example.test" },
       ]),
     });
     expect(await getSiteAddresses(ORG)).toEqual({ s1: "blog.example.test", s3: "docs.example.test" });
-    expect(reads()).toEqual([`v1/organizations/${ORG}/managed-sites`]);
+    expect(reads()).toEqual([`v1/organizations/${ORG}/managed-sites?limit=100`]);
 
-    answer({ [`v1/organizations/${ORG}/managed-sites`]: fail(500, "INTERNAL") });
+    answer({ [`v1/organizations/${ORG}/managed-sites?limit=100`]: fail(500, "INTERNAL") });
     expect(await getSiteAddresses(ORG)).toEqual({});
     answer({});
     expect(await getSiteAddresses(ORG)).toEqual({});

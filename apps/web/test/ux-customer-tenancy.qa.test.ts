@@ -76,11 +76,11 @@ const NOW = "2026-11-22T10:00:00.000Z";
 const ORG_A = "org_a1";
 const ORG_B = "org_b2";
 const ME = "v1/me";
-const SITES = `v1/organizations/${ORG_A}/sites`;
-const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites`;
+const SITES = `v1/organizations/${ORG_A}/sites?limit=100`;
+const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites?limit=100`;
 const TYPES = `v1/organizations/${ORG_A}/site-types`;
 const ORG = `v1/organizations/${ORG_A}`;
-const STACKS = `v1/organizations/${ORG_A}/app-stacks`;
+const STACKS = `v1/organizations/${ORG_A}/app-stacks?limit=100`;
 const CATALOG = `v1/organizations/${ORG_A}/app-templates`;
 const ON = { applicationStacksAvailable: true, applicationTemplatesAvailable: true };
 
@@ -505,7 +505,7 @@ describe("getSiteAddresses and the address column", () => {
     session.current = sessionOf();
     upstream(meOf());
     await getSiteAddresses("org_given");
-    expect(paths()).toEqual(["v1/organizations/org_given/managed-sites"]);
+    expect(paths()).toEqual(["v1/organizations/org_given/managed-sites?limit=100"]);
   });
 
   it("maps site id → primary domain, leaves a site without a domain out, and answers {} when the read fails", async () => {
