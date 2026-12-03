@@ -75,10 +75,11 @@ describe("application terminal contract", () => {
       id: STACK, name: "Shop cache", organizationId: ORG, organizationName: "Rossi", templateId: "atpl_0123456789abcdef01234567",
       templateName: "HTTP cache", versionNumber: 2, status: "running", primaryHostname: null, olderSettings: false,
       components: [{ key: "web", health: "healthy" }, { key: "cache", health: "unknown" }],
+      volumes: [{ key: "data" }],
     };
     expect(AdminAppStackDtoSchema.parse(dto)).toEqual(dto);
     expect(Object.keys(AdminAppStackDtoSchema.shape).sort()).toEqual(
-      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
+      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
     );
     expect(Object.keys(AdminAppStackDtoSchema.shape.components.element.shape)).toEqual(["key", "health"]);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "running" }] }).success).toBe(false);

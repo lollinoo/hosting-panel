@@ -11,5 +11,6 @@ export * from "./plan.js";
 export * from "./route-password.js";
 export * from "./stack-routing.js";
 export * from "./stack-ipc.js";
+export * from "./stack-files-ipc.js";
 export * from "./built-in.js";
 export * from "./single-image.js";
