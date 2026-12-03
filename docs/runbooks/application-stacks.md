@@ -1110,7 +1110,7 @@ tail of the job's output in `details.outputTail`. MariaDB quotes the SQL it refu
 repairs can hold a piece of a site's database password. A row cannot be changed or deleted (a trigger keeps the audit
 append-only), so the panel masks such text when the row is read: the administrator's audit read
 (`GET /v1/admin/audit`, permission `audit.read`) replaces the password in `IDENTIFIED BY '…'`,
-`IDENTIFIED WITH <plugin> BY '…'`, `PASSWORD('…')` and `SET PASSWORD … = '…'` in every text of the row, and `--password=…`,
+`IDENTIFIED WITH <plugin> BY '…'`, `PASSWORD('…')` and `SET PASSWORD … = '…'` in every text of `details`, and `--password=…`,
 `-p…` and `MYSQL_PWD=…` in `details.outputTail` only (in another text a word like `-print` is not a password), with
 `[REDACTED]`, up to the closing quote or to the end of the line when the quote was cut off. It cannot find a piece
 cut out of the middle of a password with no statement around it. This check lists the rows that may hold one; it only
