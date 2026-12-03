@@ -535,6 +535,26 @@ describe("issue #108: the detail says whether the application is a database", ()
   });
 });
 
+describe("issue #46: the detail says whether the template reads the application's own address", () => {
+  // notes-demo as a v2 source whose app reads the address in one environment value.
+  const READER = SOURCE.replace("schemaVersion: 1", "schemaVersion: 2").replace(
+    "      - name: CACHE_HOST\n        value: cache\n",
+    '      - name: CACHE_HOST\n        value: cache\n      - name: SITE_URL\n        value: "${HP_APP_URL}"\n',
+  );
+  const specOf = (source: string): AppTemplateSpec => {
+    const result = validateAppTemplateSource(source, options);
+    if (!result.ok) throw new Error(JSON.stringify(result.errors));
+    return result.spec;
+  };
+
+  it("is true for a template that reads it and false for one that does not, as the contract requires", () => {
+    const reads = appStackDetailDto(detailInput({ spec: specOf(READER) }));
+    const plain = appStackDetailDto(detailInput());
+    expect([reads.readsAddress, plain.readsAddress]).toEqual([true, false]);
+    for (const dto of [reads, plain]) expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+  });
+});
+
 describe("issue #172: the detail says when an application runs with settings of an earlier release", () => {
   const rows = (...bodies: (boolean | null)[]) => PLAN.components.map((c, i) => component(c.key, "healthy", FRESH, bodies[i] ?? null));
   const older = (input: Parameters<typeof appStackDetailDto>[0]) => {

@@ -116,6 +116,7 @@ const DETAIL: AppStackDetailDto = {
   outcomeUnknown: false,
   olderSettings: false,
   isDatabase: false,
+  readsAddress: false,
   can: { update: true, control: true },
   revisionNumber: 3,
   installed: null,
@@ -554,6 +555,20 @@ describe("detail page", () => {
         expect(other, `${l}: ${templateId}`).not.toContain(m.apps.domains.firstRun.why);
         expect(other, `${l}: ${templateId}`).not.toContain("app-domain-add-protect");
       }
+    }
+  });
+
+  it("the page tells the list of addresses whether the template reads the address, from its detail (#46)", async () => {
+    loc.value = "en";
+    for (const readsAddress of [true, false]) {
+      answer({
+        [UP]: ok({ ...DETAIL, readsAddress }),
+        [`${UP}/deployments?limit=20`]: ok([]),
+        [`${UP}/domains`]: ok([DOMAIN, { ...DOMAIN, id: "sdom_9", hostname: "other.example.test", isPrimary: false }]),
+      });
+      const h = await page();
+      expect(h.includes(en.apps.domains.primary.hint), String(readsAddress)).toBe(readsAddress);
+      expect(h.includes(en.apps.domains.primary.badge), String(readsAddress)).toBe(readsAddress);
     }
   });
 
@@ -1493,6 +1508,128 @@ describe("web addresses", () => {
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "remove:sdom_1", "DELETE", `${BASE}/domains/sdom_1`, {});
     expect(sets).toContainEqual([0, []]);
     expect(sets).toContainEqual([5, null]);
+  });
+
+  describe("an application that reads its own address shows its main address, lets the customer choose it and warns about the restart (#46)", () => {
+    const P = en.apps.domains.primary;
+    const withReads = (over: Record<string, unknown> = {}) => props({ readsAddress: true, initial: [DOMAIN, SECOND], ...over });
+    const WORDS = [P.badge, P.hint, P.addFirst, P.makeTitle, P.removeWarning];
+
+    it("a template that does not read it shows none of it, whatever the addresses are", () => {
+      for (const initial of [[DOMAIN, SECOND], []]) {
+        // The dialogs are open in the state given.
+        const out = callHooks(AppStackDomains, props({ initial }), en, { 5: "sdom_1", 12: "sdom_2" }).out;
+        const h = html(out);
+        for (const t of WORDS) expect(h).not.toContain(t);
+        expect(buttons(out, P.make)).toHaveLength(0);
+        expect(els(out).find((e) => e.props["aria-label"] === format(P.makeNamed, { hostname: "notes2.example.test" }))).toBeUndefined();
+        expect(String(byId(out, "app-domain-hostname")?.props["aria-describedby"] ?? "app-domain-hint")).toBe("app-domain-hint");
+      }
+    });
+
+    it("the main address is marked, and the other addresses can be chosen, but not one that redirects or is being removed", () => {
+      const third: AppStackDomainDto = { ...SECOND, id: "sdom_3", hostname: "notes3.example.test", redirectToDomainId: "sdom_1" };
+      const going: AppStackDomainDto = { ...SECOND, id: "sdom_4", hostname: "old.example.test", removing: true };
+      const out = callHooks(AppStackDomains, withReads({ initial: [DOMAIN, SECOND, third, going] })).out;
+      const h = html(out);
+      expect(h.split(P.badge).length - 1).toBe(1);
+      expect(h).toContain(P.hint);
+      // One button in the list, for the second address: the main one, the redirecting one and the one on its way out have none
+      // (the other button of the same words is the confirmation inside the dialog).
+      expect(buttons(out, P.make).filter((b) => b.props.variant === "outline")).toHaveLength(1);
+      expect(els(out).filter((e) => typeof e.props["aria-label"] === "string" && String(e.props["aria-label"]).startsWith("Make "))).toHaveLength(1);
+      expect(h).toContain(`aria-label="${format(P.makeNamed, { hostname: "notes2.example.test" })}"`);
+      // A caller who may not update the application chooses nothing, with the dialog open in the state given.
+      const read = callHooks(AppStackDomains, withReads({ canUpdate: false }), en, { 12: "sdom_2" }).out;
+      expect(buttons(read, P.make)).toHaveLength(0);
+      expect(html(read)).not.toContain(P.makeTitle);
+    });
+
+    it("choosing asks first and says that the application restarts; it then sends the options as they are with primary on", async () => {
+      const closed = callHooks(AppStackDomains, withReads()).out;
+      expect(html(closed)).not.toContain(P.makeTitle);
+      const { out, sets } = callHooks(AppStackDomains, withReads(), en, { 12: "sdom_2" });
+      const h = html(out);
+      expect(h).toContain(P.makeTitle);
+      expect(h).toContain(format(P.makeBody, { hostname: "notes2.example.test" }));
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [{ ...DOMAIN, isPrimary: false }, { ...SECOND, isPrimary: true }] } });
+      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "primary:sdom_2", "PATCH", `${BASE}/domains/sdom_2`, {
+        redirectToDomainId: null,
+        compression: false,
+        protection: null,
+        pathRoutes: [],
+        primary: true,
+      });
+      expect(sets).toContainEqual([12, null]);
+      expect(sets).toContainEqual([7, format(P.saved, { hostname: "notes2.example.test" })]);
+    });
+
+    it("the options of the address are kept as they are: its user name (never a password), compression and paths", async () => {
+      const kept: AppStackDomainDto = {
+        ...SECOND,
+        compression: true,
+        protection: { username: "owner" },
+        pathRoutes: [{ pathPrefix: "/api", componentKey: "admin", port: 9000, stripPrefix: true }],
+      };
+      const { out } = callHooks(AppStackDomains, withReads({ initial: [DOMAIN, kept] }), en, { 12: "sdom_2" });
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [DOMAIN, kept] } });
+      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      expect(keyedSend.mock.calls.at(-1)?.[5]).toEqual({
+        redirectToDomainId: null,
+        compression: true,
+        protection: { username: "owner" },
+        pathRoutes: kept.pathRoutes,
+        primary: true,
+      });
+    });
+
+    it("a refusal closes the question and shows its words, with no notice", async () => {
+      const { out, sets } = callHooks(AppStackDomains, withReads(), en, { 12: "sdom_2" });
+      keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "task_running" });
+      await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+      expect(sets).toContainEqual([12, null]);
+      expect(sets.filter(([i, v]) => i === 7 && typeof v === "string" && v.includes("notes2.example.test"))).toEqual([]);
+      expect(sets.some(([i, v]) => i === 4 && typeof v === "string" && v.length > 0)).toBe(true);
+    });
+
+    it("removing the main address warns about the restart; removing another one does not", () => {
+      const main = html(callHooks(AppStackDomains, withReads(), en, { 5: "sdom_1" }).out);
+      expect(main).toContain(en.apps.domains.removeTitle);
+      expect(main).toContain(P.removeWarning);
+      const other = html(callHooks(AppStackDomains, withReads(), en, { 5: "sdom_2" }).out);
+      expect(other).toContain(en.apps.domains.removeTitle);
+      expect(other).not.toContain(P.removeWarning);
+      expect(html(callHooks(AppStackDomains, props(), en, { 5: "sdom_1" }).out)).not.toContain(P.removeWarning);
+    });
+
+    it("the add form says that the first address restarts the application, and says nothing once there is a main one", () => {
+      const first = callHooks(AppStackDomains, withReads({ initial: [] })).out;
+      expect(html(first)).toContain(P.addFirst);
+      expect(byId(first, "app-domain-hostname")!.props["aria-describedby"]).toBe("app-domain-hint app-domain-first-main");
+      expect(byId(first, "app-domain-first-main")).toBeDefined();
+      const later = callHooks(AppStackDomains, withReads()).out;
+      expect(html(later)).not.toContain(P.addFirst);
+      expect(byId(later, "app-domain-hostname")!.props["aria-describedby"]).toBe("app-domain-hint");
+      // The main address is on its way out: the next one added takes its place.
+      const leaving: AppStackDomainDto = { ...DOMAIN, removing: true };
+      expect(html(callHooks(AppStackDomains, withReads({ initial: [leaving] })).out)).toContain(P.addFirst);
+      // Who may not update has no form, so no sentence about it.
+      expect(html(callHooks(AppStackDomains, withReads({ initial: [], canUpdate: false })).out)).not.toContain(P.addFirst);
+    });
+
+    it("both languages have the words, each said in its own", () => {
+      const words = itMsgs.apps.domains.primary;
+      expect(Object.keys(words)).toEqual(Object.keys(P));
+      for (const key of Object.keys(P) as Array<keyof typeof P>) {
+        expect(words[key], key).not.toBe("");
+        expect(words[key], key).not.toBe(P[key]);
+      }
+      for (const key of ["makeNamed", "makeBody", "saved"] as const) expect(words[key]).toContain("{hostname}");
+      const h = html(callHooks(AppStackDomains, withReads(), itMsgs, { 12: "sdom_2" }).out, itMsgs);
+      expect(h).toContain(itMsgs.apps.domains.primary.badge);
+      expect(h).toContain(format(itMsgs.apps.domains.primary.makeBody, { hostname: "notes2.example.test" }));
+    });
   });
 
   describe("an application that opens its setup in the browser takes its first address behind a password (#51)", () => {

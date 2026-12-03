@@ -15857,7 +15857,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, readsAddress, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -15919,6 +15919,14 @@ components:
                 The application is a database (its template is of the database category). It is the role the links of
                 the application report (`database`, otherwise `application`), answered with the application itself so
                 that the page names its sections after it even when the links could not be read
+            readsAddress:
+              type: boolean
+              description: >-
+                The template of the application reads its own address in an environment value (`HP_APP_HOST`,
+                `HP_APP_URL`; ADR-0036 section 8.12). A change of the primary address (adding the first address,
+                choosing another one, removing the primary) then redeploys the application with the new address, which
+                restarts the components that use it, and the page warns about it where the address is changed. `false`
+                for a template that does not read it
             can:
               type: object
               required: [update, control]

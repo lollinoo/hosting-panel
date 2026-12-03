@@ -224,6 +224,7 @@ const DETAIL: AppStackDetailDto = {
   outcomeUnknown: false,
   olderSettings: false,
   isDatabase: false,
+  readsAddress: false,
   can: { update: true, control: true },
   revisionNumber: 3,
   components: [

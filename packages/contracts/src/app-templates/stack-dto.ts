@@ -207,6 +207,9 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   // a Reinstall replaces it. False when no reading said so, and for a draft (#172)
   olderSettings: z.boolean(),
   isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
+  // the template reads the application's own address (HP_APP_HOST, HP_APP_URL; ADR-0036 section 8.12): changing the primary
+  // address restarts it with the new one, and the page says so where the address is changed
+  readsAddress: z.boolean(),
   // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
   // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
   // (`app.control`). The page offers no button its caller is refused; the routes stay the authority.

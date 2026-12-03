@@ -14,6 +14,7 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { appStackPrimaryDomain } from "@hosting-panel/database";
+import { appTemplateUsesPlatformValues } from "@hosting-panel/policy-engine";
 import type {
   AppStackBackupCopyRow,
   AppStackBackupRow,
@@ -135,6 +136,8 @@ export function appStackDetailDto(input: {
     // unknown, which is not older, and an application with no revision has no container.
     olderSettings: desired !== null && components.some((c) => rows.get(c.key)?.bodyCurrent === false),
     isDatabase: input.isDatabase,
+    // From the spec the page shows: the stack's version, whose plan the change of an address would redeploy.
+    readsAddress: appTemplateUsesPlatformValues(spec),
     can: input.can,
     revisionNumber: desired?.revision.revisionNumber ?? null,
     components: components.map((c) => ({

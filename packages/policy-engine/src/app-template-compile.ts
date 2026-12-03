@@ -144,6 +144,21 @@ export function appTemplateEnvironmentSecretKeys(spec: AppTemplateSpec): Set<str
   return keys;
 }
 
+/**
+ * Whether an environment value of the template names the application's own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036
+ * §8.12), read from the spec alone: the panel tells the customer that changing the primary address restarts the
+ * application only for such a template. The compile result lists the same values for a plan (`platformEnvironment`).
+ */
+export function appTemplateUsesPlatformValues(spec: AppTemplateSpec): boolean {
+  return spec.services.some((service) =>
+    service.environment.some((entry) => {
+      if ("secretParameter" in entry) return false;
+      const scan = scanInterpolation(entry.value);
+      return scan.ok && scan.pieces.some((piece) => isVariable(piece) && isAppPlatformValueName(piece.variable));
+    }),
+  );
+}
+
 /** Steps 4–7: secrets, components in start order, volumes, ingress. */
 function compileBody(
   spec: AppTemplateSpec,

@@ -12,7 +12,8 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash, verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { compileAppStackPlan, previewAppTemplateSource, type AppStackCompileInput } from "../src/app-template-compile.js";
+import { appTemplateUsesPlatformValues, compileAppStackPlan, previewAppTemplateSource, type AppStackCompileInput } from "../src/app-template-compile.js";
+import { validateAppTemplateSource } from "../src/app-template-validation.js";
 
 const fixture = (name: string): string =>
   readFileSync(new URL(`../../contracts/test/fixtures/app-stack-notes-demo/${name}`, import.meta.url), "utf8");
@@ -731,6 +732,23 @@ describe("the application's own address in a plan (ADR-0036 §8.12)", () => {
     expect(preview.ok ? [] : summary(preview.errors)).toEqual(tooLarge);
     const longest = compileAppStackPlan(input({ source, platform: { applicationHost: HOSTS[2] ?? null } }));
     expect(longest.ok ? [] : summary(longest.issues)).toEqual(tooLarge);
+  });
+
+  it("tells a template that reads the address from one that does not, from its spec alone", () => {
+    const specOf = (source: string, allowlist: AppImageAllowlistEntry[] = []) => {
+      const checked = validateAppTemplateSource(source, { allowlist });
+      if (!checked.ok) throw new Error(JSON.stringify(checked.errors));
+      return checked.spec;
+    };
+    expect(appTemplateUsesPlatformValues(specOf(ADDRESS_SOURCE))).toBe(true);
+    expect(appTemplateUsesPlatformValues(specOf(NO_ADDRESS_SOURCE))).toBe(false);
+    expect(appTemplateUsesPlatformValues(specOf(SOURCE, ALLOWLIST))).toBe(false);
+    // One value of one component is enough, and a value that holds a secret as well counts as the plain one does.
+    const onlyHook = ADDRESS_SOURCE.replace('value: "${HP_APP_HOST}"', 'value: "fixed"').replace('value: "${HP_APP_URL}"', 'value: "fixed"').replace(
+      'value: "${HP_APP_URL}/callback?hello=${greeting}"',
+      'value: "fixed"',
+    );
+    expect(appTemplateUsesPlatformValues(specOf(onlyHook))).toBe(true);
   });
 
   it("previews a template that holds the address, with a host of any length", () => {
