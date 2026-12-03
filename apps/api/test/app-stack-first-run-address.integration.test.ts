@@ -133,6 +133,39 @@ describe("the first web address of an application that opens its setup in the br
     expectRefusal(await add(stackId, wordpress(host("again"))), "VALIDATION_ERROR", { reason: "protection_required" });
   });
 
+  it("keeps the password on the addresses that redirected to a removed address: none is ever open to all", async () => {
+    const stackId = await draft(WORDPRESS.versionId);
+    const one = await add(stackId, wordpress(host("main"), { protection: GUARD }));
+    const two = await add(stackId, wordpress(host("www"), { protection: GUARD }));
+    expect(one.status, one.raw).toBe(201);
+    expect(two.status, two.raw).toBe(201);
+    const mainId = one.body.data[0].id as string;
+    const wwwId = (two.body.data as Json[]).find((d) => d.hostname !== one.body.data[0].hostname)!.id as string;
+    // The routing form takes the password of an address that redirects away: the first-run rule is not asked there.
+    const redirected = await h.call(h.a.token, "PATCH", stacksPath(`/${stackId}/domains/${wwwId}`), { ...OFF, redirectToDomainId: mainId });
+    expect(redirected.status, redirected.raw).toBe(200);
+    const [main] = (await rows(stackId)).filter((row) => row.id === mainId);
+    expect((await rows(stackId)).find((row) => row.id === wwwId)).toMatchObject({ redirectToDomainId: mainId, accessUsername: null, accessPasswordHash: null });
+
+    const removed = await h.call(h.a.token, "DELETE", stacksPath(`/${stackId}/domains/${mainId}`));
+    expect(removed.status, removed.raw).toBe(200);
+    // What is left is one address, behind the user name and the verifier of the one removed, and the reply says so.
+    expect(removed.body.data).toEqual([expect.objectContaining({ id: wwwId, redirectToDomainId: null, protection: { username: "setup" } })]);
+    const left = await rows(stackId);
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ id: wwwId, redirectToDomainId: null, accessUsername: "setup", accessPasswordHash: main!.accessPasswordHash });
+    expect(left.filter((row) => row.redirectToDomainId === null && row.accessPasswordHash === null)).toEqual([]);
+    // The rule still sees the application as one that has no address open to all.
+    expectRefusal(await add(stackId, wordpress(host("again"))), "VALIDATION_ERROR", { reason: "protection_required" });
+    // No audit row, answer or reply of the removal holds the password or a verifier.
+    const [audit] = await audits(stackId, "app.stack.domain.remove");
+    expect(audit!.details).toMatchObject({ domainId: mainId });
+    for (const word of [PASSWORD, main!.accessPasswordHash!, "apr1"]) {
+      expect(removed.raw).not.toContain(word);
+      expect(JSON.stringify(audit)).not.toContain(word);
+    }
+  });
+
   it("keeps the password rules of the routing form: 12 to 128 printable characters", async () => {
     const stackId = await draft(WORDPRESS.versionId);
     const res = await add(stackId, wordpress(host("short"), { protection: { username: "setup", password: "short" } }));

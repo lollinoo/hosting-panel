@@ -28,6 +28,7 @@ import {
   TlsCoverageError,
   updateAppStackDomainState,
   type AppStackDomainRouting,
+  type AppStackDomainRow,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "../src/index.js";
@@ -535,5 +536,88 @@ describe("@hosting-panel/database — app stack domains repository", () => {
     await expect(remove(id, row!.id)).resolves.toBe(true);
     expect(await everyRow(id)).toEqual([]);
     await expect(add(await stack(orgB), ["free.removing.example"], orgB)).resolves.toHaveLength(1);
+  });
+
+  describe("a redirect whose target is removed takes on the protection of the target (#51)", () => {
+    const GUARD = { username: "guard", passwordHash: VERIFIER };
+
+    /** a is the target (behind `protection`, or open), b and c redirect to it, d is an open address of its own and e another protected one. */
+    async function redirectedTo(stackId: string, protection: { username: string; passwordHash: string } | null) {
+      const tag = stackId.replace(/\D/g, "");
+      const [a, b, c, d, e] = await add(stackId, ["a", "b", "c", "d", "e"].map((label) => `${label}.s${tag}.heir.example`));
+      await route(stackId, a!.id, { protection });
+      await route(stackId, b!.id, { redirectToDomainId: a!.id, compression: true });
+      await route(stackId, c!.id, { redirectToDomainId: a!.id });
+      await route(stackId, e!.id, { protection: { username: "other", passwordHash: OTHER_VERIFIER } });
+      return { a: a!, b: b!, c: c!, d: d!, e: e! };
+    }
+    const byName = async (stackId: string): Promise<Record<string, AppStackDomainRow>> =>
+      Object.fromEntries((await listAppStackDomains(db(), { organizationId: orgA, stackId })).map((r) => [r.hostname.split(".")[0]!, r]));
+
+    for (const [label, make] of [
+      ["with no route file published, where the row goes at once", () => stack()],
+      ["with a route file published, where the row is marked and goes with the next file", () => published()],
+    ] as const) {
+      it(`${label}: the addresses that redirected to it are behind its user name and verifier`, async () => {
+        const id = await make();
+        const { a, b, c, d } = await redirectedTo(id, GUARD);
+        await expect(remove(id, a.id)).resolves.toBe(true);
+        const left = await byName(id);
+        expect(left.a).toBeUndefined();
+        for (const heir of [left.b!, left.c!]) {
+          expect(options(heir)).toMatchObject({ redirectToDomainId: null, accessUsername: "guard", accessPasswordHash: VERIFIER, pathRoutes: [] });
+        }
+        // Only the protection is taken: the compression of an address is its own.
+        expect([left.b!.compression, left.c!.compression]).toEqual([true, false]);
+        expect(left.b!.id).toBe(b.id);
+        expect(left.c!.id).toBe(c.id);
+        // No address is live, serves the application and is open to all, except the one that never was behind a password.
+        const open = Object.values(left).filter((r) => r.redirectToDomainId === null && r.accessUsername === null);
+        expect(open.map((r) => r.id)).toEqual([d.id]);
+      });
+
+      it(`${label}: an open target gives open addresses, as before`, async () => {
+        const id = await make();
+        const { a } = await redirectedTo(id, null);
+        await expect(remove(id, a.id)).resolves.toBe(true);
+        const left = await byName(id);
+        for (const heir of [left.b!, left.c!]) {
+          expect(options(heir)).toMatchObject({ redirectToDomainId: null, accessUsername: null, accessPasswordHash: null, pathRoutes: [] });
+        }
+      });
+
+      it(`${label}: the redirects to another address, and the addresses that never redirected, are left as they are`, async () => {
+        const id = await make();
+        const { a, d } = await redirectedTo(id, GUARD);
+        const [other, toOther] = await add(id, [`other.s${id.replace(/\D/g, "")}.heir.example`, `to-other.s${id.replace(/\D/g, "")}.heir.example`]);
+        await route(id, other!.id, { protection: { username: "kept", passwordHash: OTHER_VERIFIER } });
+        await route(id, toOther!.id, { redirectToDomainId: other!.id });
+        await remove(id, a.id);
+        const left = await byName(id);
+        expect(options(left["to-other"]!)).toMatchObject({ redirectToDomainId: other!.id, accessUsername: null, accessPasswordHash: null });
+        expect(options(left.other!)).toMatchObject({ accessUsername: "kept", accessPasswordHash: OTHER_VERIFIER });
+        expect(options(left.d!)).toEqual(options(d));
+        expect(options(left.e!)).toMatchObject({ redirectToDomainId: null, accessUsername: "other", accessPasswordHash: OTHER_VERIFIER });
+      });
+    }
+
+    it("with a route file published, the target stays marked as removed and the heirs are live behind the protection at once", async () => {
+      const id = await published();
+      const { a, d } = await redirectedTo(id, GUARD);
+      await remove(id, a.id);
+      const every = await everyRow(id);
+      expect(every.find((r) => r.id === a.id)?.removalRequestedAt).toBeInstanceOf(Date);
+      expect(every.filter((r) => r.removalRequestedAt === null && r.redirectToDomainId === null && r.accessUsername === null).map((r) => r.id)).toEqual([d.id]);
+    });
+
+    it("an address that is removed while it redirects to a protected one has nothing to hand on, and the target is left as it is", async () => {
+      const id = await stack();
+      const { a, b } = await redirectedTo(id, GUARD);
+      await expect(remove(id, b.id)).resolves.toBe(true);
+      const left = await byName(id);
+      expect(left.b).toBeUndefined();
+      expect(options(left.a!)).toMatchObject({ accessUsername: "guard", accessPasswordHash: VERIFIER, redirectToDomainId: null });
+      expect(options(left.c!)).toMatchObject({ redirectToDomainId: a.id, accessUsername: null });
+    });
   });
 });

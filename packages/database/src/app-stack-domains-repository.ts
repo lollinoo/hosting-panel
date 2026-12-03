@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { MAX_APP_STACK_DOMAINS, type AppStackDomainPathRoute, type CertStatus, type DomainStatus } from "@hosting-panel/contracts";
 import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { listPublishedHostnames } from "./domains-repository.js";
 import { appStackDomains, appStacks, domains, hosts } from "./schema.js";
@@ -188,7 +189,8 @@ export async function addAppStackDomainsTransactional(
 /**
  * Stack row FOR UPDATE; false when the stack or the row does not exist. With no route file published the row is deleted.
  * Otherwise that file may still hold the name: the row is marked as being removed and keeps claiming it (0025 triggers)
- * until a route file without it is published (deleteRemovedAppStackDomains). Redirects to it end at once.
+ * until a route file without it is published (deleteRemovedAppStackDomains). Redirects to it end at once, and the
+ * addresses that redirected take on its protection (endRedirectsTo): none of them becomes an address open to all.
  */
 export function removeAppStackDomainTransactional(
   db: HostingPanelDatabase,
@@ -209,18 +211,44 @@ export function removeAppStackDomainTransactional(
     const [row] = await tx.select({ removalRequestedAt: appStackDomains.removalRequestedAt }).from(appStackDomains).where(address);
     if (!row) return false;
     if (row.removalRequestedAt !== null) throw new AppStackDomainError("REMOVING", "This web address is already being removed.");
+    const now = new Date();
+    // Before the row goes: the foreign key clears a redirect to a deleted row, with the protection left behind.
+    await endRedirectsTo(tx, input.stackId, input.domainId, now);
     if (stack.appliedRoutesHash === null) {
       await tx.delete(appStackDomains).where(address);
       return true;
     }
-    const now = new Date();
-    await tx
-      .update(appStackDomains)
-      .set({ redirectToDomainId: null, updatedAt: now })
-      .where(and(eq(appStackDomains.stackId, input.stackId), eq(appStackDomains.redirectToDomainId, input.domainId)));
     await tx.update(appStackDomains).set({ removalRequestedAt: now, updatedAt: now }).where(address);
     return true;
   });
+}
+
+/**
+ * The addresses that redirect to a removed one stop redirecting and serve the application: each takes on the user name
+ * and the verifier of the removed address (none, when it had none), in the same statement. A redirect holds no
+ * protection of its own (0026), so without the copy the address that was a redirect to a protected one would become one
+ * open to all, and an application whose first-time setup runs in the browser (#51) would be reachable without the
+ * password. The caller holds the stack row FOR UPDATE, so the protection read is the one of the commit it removes.
+ */
+async function endRedirectsTo(tx: DatabaseExecutor, stackId: string, removedId: string, now: Date): Promise<void> {
+  const removed = alias(appStackDomains, "removed");
+  await tx
+    .update(appStackDomains)
+    .set({
+      redirectToDomainId: null,
+      accessUsername: removed.accessUsername,
+      accessPasswordHash: removed.accessPasswordHash,
+      updatedAt: now,
+    })
+    .from(removed)
+    .where(
+      and(
+        eq(removed.stackId, stackId),
+        eq(removed.id, removedId),
+        eq(appStackDomains.stackId, stackId),
+        eq(appStackDomains.redirectToDomainId, removedId),
+      ),
+    );
 }
 
 /**
