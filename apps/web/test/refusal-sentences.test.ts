@@ -18,6 +18,8 @@ vi.mock("next/navigation", () => ({
 
 import { Button } from "@/components/ui/button";
 import { TotpCard } from "@/components/account/totp-card";
+import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
+import { AppStackTasks } from "@/components/app-stacks/app-stack-tasks";
 import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
 import { SiteTemplateEditor } from "@/components/admin/site-template-editor";
@@ -430,12 +432,13 @@ describe("an application's private values: the hourly limit says it (#312)", () 
   });
 
   it.each(locales)("%s: the refusal with the reason reads as that sentence, any other RATE_LIMITED keeps its own", (_name, m) => {
-    const own = (m.apps.reasons as Record<string, string>).secret_hourly_limit!;
-    expect(appStackRefusalText(m, "RATE_LIMITED", "secret_hourly_limit", 429)).toBe(own);
+    const own = m.apps.reasons.secret_hourly_limit;
+    expect(appStackRefusalText(m, "RATE_LIMITED", "secret_hourly_limit")).toBe(own);
     expect(own).not.toBe(m.errors.RATE_LIMITED);
     // the logs' sentence, which shares the code, is not touched, and a refusal with no reason reads as before
-    expect(appStackRefusalText(m, "RATE_LIMITED", undefined, 429)).toBe(appStackRefusalText(m, "RATE_LIMITED", "other", 429));
-    expect(appStackRefusalText(m, "RATE_LIMITED", undefined, 429)).not.toBe(own);
+    expect(appStackRefusalText(m, "RATE_LIMITED")).toBe(appStackRefusalText(m, "RATE_LIMITED", "other"));
+    expect(appStackRefusalText(m, "RATE_LIMITED")).toBe(m.apps.codes.RATE_LIMITED);
+    expect(appStackRefusalText(m, "RATE_LIMITED")).not.toBe(own);
   });
 });
 
@@ -554,5 +557,85 @@ describe("the site template editor says a template was archived meanwhile (#312)
     expect(has(await save(m), m.errors.RESOURCE_LOCKED)).toBe(true);
     reply(403, { code: "PERMISSION_DENIED" });
     expect(has(await save(m), m.errors.PERMISSION_DENIED)).toBe(true);
+  });
+});
+
+describe("an application read after the session ended says to sign in (#312)", () => {
+  const answer = (status: number, code?: string) =>
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify(code ? { error: { code, message: "m", requestId: "r", retryable: false, details: [] } } : { nothing: true }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+  const TASK = {
+    key: "cache-clear",
+    label: "Clear the cache",
+    description: "",
+    schedule: { frequency: "never" },
+    nextRunAt: null,
+    skipped: null,
+    lastRun: null,
+  };
+  const logs = async (m: Messages) => {
+    const { tree, sets } = callHooks(AppStackLogs, { orgId: "o1", stackId: "s1", componentKeys: ["web"] }, m);
+    await press(button(tree, m.apps.logs.load));
+    return sets;
+  };
+  const runs = async (m: Messages) => {
+    const { tree, sets } = callHooks(
+      AppStackTasks,
+      { orgId: "o1", stackId: "s1", csrfToken: "csrf", initial: [TASK], run: { allowed: true, reason: null }, canControl: false } as never,
+      m,
+    );
+    await press(button(tree, m.apps.tasks.runs.show));
+    return sets;
+  };
+  const readers = [
+    ["the logs", logs, (m: Messages) => m.apps.logs.error],
+    ["the task runs", runs, (m: Messages) => m.apps.tasks.runs.error],
+  ] as const;
+
+  describe.each(readers)("%s", (_what, read, own) => {
+    it.each(locales)("%s: a 401 says the session ended, and a 403 says what the server said", async (_name, m) => {
+      answer(401, "UNAUTHENTICATED");
+      let sets = await read(m);
+      expect(has(sets, m.errors.UNAUTHENTICATED)).toBe(true);
+      expect(has(sets, own(m))).toBe(false);
+      answer(403, "ORGANIZATION_SUSPENDED");
+      sets = await read(m);
+      expect(has(sets, m.errors.ORGANIZATION_SUSPENDED)).toBe(true);
+      expect(has(sets, own(m))).toBe(false);
+    });
+
+    it.each(locales)("%s: a 401 or a 403 with no readable code still says why", async (_name, m) => {
+      answer(401);
+      expect(has(await read(m), m.errors.UNAUTHENTICATED)).toBe(true);
+      answer(403);
+      expect(has(await read(m), m.errors.PERMISSION_DENIED)).toBe(true);
+    });
+
+    it.each(locales)("%s: every other answer keeps its own sentence", async (_name, m) => {
+      for (const status of [500, 502, 400]) {
+        answer(status, "INTERNAL_ERROR");
+        const sets = await read(m);
+        expect(has(sets, own(m))).toBe(true);
+        expect(has(sets, m.errors.UNAUTHENTICATED)).toBe(false);
+      }
+      fetchMock.mockRejectedValue(new Error("network"));
+      expect(has(await read(m), own(m))).toBe(true);
+    });
+  });
+
+  it.each(locales)("%s: the logs keep the sentences of a 503, a 404 and a 429", async (_name, m) => {
+    for (const [status, text] of [
+      [503, m.apps.logs.unavailable],
+      [404, m.apps.logs.notFound],
+      [429, m.apps.logs.busy],
+    ] as const) {
+      answer(status, "RATE_LIMITED");
+      expect(has(await logs(m), text)).toBe(true);
+    }
   });
 });
