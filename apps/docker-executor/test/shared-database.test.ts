@@ -11,6 +11,7 @@ import {
   SHARED_DB_ALIAS,
   SHARED_DB_CONFIG_SHA256_LABEL,
   SHARED_DB_CONTAINER_NAME,
+  PHPMYADMIN_NETWORK_NAME,
   SHARED_DB_NETWORK_NAME,
   buildSharedDatabaseContainerPayload,
 } from "../src/index.js";
@@ -212,6 +213,63 @@ describe("DockerEngineSocketAdapter shared database", () => {
         aliases: [SHARED_DB_ALIAS],
       },
     ]);
+  });
+
+  describe("a recreated database rejoins the phpMyAdmin network (#305)", () => {
+    const pmaNetwork = { Name: PHPMYADMIN_NETWORK_NAME, Labels: { "io.hostingpanel.network_role": "phpmyadmin" } };
+
+    /** The database exists, then its config label goes stale, so the next ensure removes it and creates a new one. */
+    async function recreate(network: "present" | "absent" | "vanished") {
+      const ctx = await setup();
+      await ctx.adapter.ensureSharedDatabase();
+      const old = ctx.mariadb();
+      if (network !== "absent") ctx.mockDaemon.createdNetworks.push(pmaNetwork);
+      if (network === "vanished") ctx.mockDaemon.vanishedNetworks.add(PHPMYADMIN_NETWORK_NAME);
+      if (old) old.labels[SHARED_DB_CONFIG_SHA256_LABEL] = "stale";
+      const mark = ctx.mockDaemon.requestedPaths.length;
+      const connectsBefore = ctx.mockDaemon.networkConnectCalls.length;
+      await ctx.adapter.ensureSharedDatabase();
+      return {
+        ...ctx,
+        old,
+        mark,
+        connects: ctx.mockDaemon.networkConnectCalls.slice(connectsBefore).filter((c) => c.container === SHARED_DB_CONTAINER_NAME),
+      };
+    }
+
+    it("connects the new container to the phpMyAdmin network under the alias hp-mariadb", async () => {
+      const { old, mariadb, connects } = await recreate("present");
+
+      expect(mariadb()?.id).not.toBe(old?.id);
+      expect(connects).toEqual([{ network: PHPMYADMIN_NETWORK_NAME, container: SHARED_DB_CONTAINER_NAME, aliases: [SHARED_DB_ALIAS] }]);
+    });
+
+    it("does nothing, and does not fail, when the server has no phpMyAdmin network", async () => {
+      const { old, mariadb, connects } = await recreate("absent");
+
+      expect(mariadb()?.id).not.toBe(old?.id);
+      expect(mariadb()?.running).toBe(true);
+      expect(connects).toEqual([]);
+    });
+
+    it("skips a phpMyAdmin network that is removed between the list and the connect", async () => {
+      const { mariadb } = await recreate("vanished");
+
+      expect(mariadb()?.running).toBe(true);
+    });
+
+    it("never restarts or recreates the database to join the network", async () => {
+      const { adapter, mockDaemon, mariadb } = await setup();
+      mockDaemon.createdNetworks.push(pmaNetwork);
+      await adapter.ensureSharedDatabase();
+      const first = mariadb();
+      const mark = mockDaemon.requestedPaths.length;
+
+      await adapter.ensureSharedDatabase();
+
+      expect(mariadb()?.id).toBe(first?.id);
+      expect(mockDaemon.requestedPaths.slice(mark).filter((p) => /\/containers\/[^/]+\/(restart|stop|kill)/.test(p) || p.includes("/containers/create"))).toEqual([]);
+    });
   });
 
   it("deployService attaches hp_mariadb to the site network with alias hp-mariadb", async () => {

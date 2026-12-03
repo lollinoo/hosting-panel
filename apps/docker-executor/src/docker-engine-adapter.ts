@@ -2302,8 +2302,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       }
     }
 
-    // A new container starts on hp_mariadb_net only: reattach every site network (idempotent).
+    // A new container starts on hp_mariadb_net only: reattach every site network and the phpMyAdmin network (idempotent).
+    // The second one is where phpMyAdmin finds the database under this alias; a server without it has none to join.
     await this.reconnectToRoleNetworks("site_internal", SHARED_DB_CONTAINER_NAME, [SHARED_DB_ALIAS]);
+    await this.reconnectToRoleNetworks("phpmyadmin", SHARED_DB_CONTAINER_NAME, [SHARED_DB_ALIAS]);
 
     return { component: "shared_database", status: "running" };
   }
@@ -3917,7 +3919,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   }
 
   private async reconnectToRoleNetworks(
-    role: "site_edge" | "site_internal" | "app_edge",
+    role: "site_edge" | "site_internal" | "app_edge" | "phpmyadmin",
     containerRef: string,
     aliases?: readonly string[],
   ): Promise<void> {

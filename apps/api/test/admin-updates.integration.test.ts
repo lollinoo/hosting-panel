@@ -250,6 +250,18 @@ describe("admin updates and system packages", () => {
     expect(JSON.stringify(rows)).not.toContain("9.9.9");
   });
 
+  it("panel apply: a key reused with the same body gives back the first update; with another body it is refused 409 IDEMPOTENCY_CONFLICT", async () => {
+    await start();
+    agent.holdHostJob("panel_update");
+    const key = randomUUID();
+    const first = await call("POST", "/v1/admin/updates/panel/apply", adminToken, key, {});
+    const again = await call("POST", "/v1/admin/updates/panel/apply", adminToken, key, {});
+    expect([first.status, again.status, again.body.data.operationId]).toEqual([202, 202, first.body.data.operationId]);
+    const other = await call("POST", "/v1/admin/updates/panel/apply", adminToken, key, { version: "9.9.9" });
+    expect([other.status, other.body.error?.code]).toEqual([409, "IDEMPOTENCY_CONFLICT"]);
+    expect(await rowsOf("admin.update.panel")).toHaveLength(1);
+  });
+
   it("panel apply during site work is 409 site_work_running", async () => {
     await start();
     await ensurePlatformOpsOrg(dbClient.db);

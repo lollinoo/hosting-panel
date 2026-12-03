@@ -163,6 +163,38 @@ describe("admin audit paging and the heavy-action limit per organisation", () =>
     expect(res.body.page).toEqual({ nextCursor: null, hasMore: false });
   });
 
+  it("masks a database password left in an old row's details when it is read (#304)", async () => {
+    // An old row: the tail of a failed job holds the SQL MariaDB refused, cut off in the middle of the password.
+    await dbClient.db.insert(auditEvents).values({
+      id: "evt_old_tail",
+      timestamp: new Date(),
+      actorType: "system",
+      action: ACTION,
+      targetType: "test",
+      details: {
+        exitCode: 1,
+        step: "create_user",
+        outputTail: "ERROR 1064 near 'IDENTIFIED BY 'sup3r-s3cret-p4ss\nrun again with MYSQL_PWD=sup3r-s3cret-p4ss mysqldump; mysql -uroot -psup3r-s3cret-p4ss",
+        // Outside the raw output a word that starts with -p is not a password.
+        nested: { cmd: ["mysql", "-print", "-port", "-prod"] },
+      },
+    });
+
+    const res = await audit(`action=${ACTION}`);
+
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(res.body)).not.toContain("sup3r-s3cret-p4ss");
+    expect(res.body.data[0].details).toEqual({
+      exitCode: 1,
+      step: "create_user",
+      outputTail: "ERROR 1064 near 'IDENTIFIED BY '[REDACTED]'\nrun again with MYSQL_PWD=[REDACTED] mysqldump; mysql -uroot -p[REDACTED]",
+      nested: { cmd: ["mysql", "-print", "-port", "-prod"] },
+    });
+    // The row itself is untouched: the mask is applied on read.
+    const [stored] = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.id, "evt_old_tail"));
+    expect(JSON.stringify(stored!.details)).toContain("sup3r-s3cret-p4ss");
+  });
+
   it("lets the database cut a page of 50 out of 5000 rows", async () => {
     const base = Date.parse("2026-11-15T10:00:00.000Z");
     await insertEvents(Array.from({ length: 5000 }, (_, i) => ({ id: `evt_${String(i).padStart(4, "0")}`, timestamp: new Date(base + i) })));

@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Query, Req } from "@nestjs/common";
-import type { AuditEventDto, ReadMeta } from "@hosting-panel/contracts";
+import { redactAuditDetails, type AuditEventDto, type ReadMeta } from "@hosting-panel/contracts";
 import {
   and,
   auditEvents,
@@ -38,7 +38,8 @@ function mapAuditEventToDto(event: typeof auditEvents.$inferSelect): AuditEventD
     targetId: event.targetId ?? null,
     ipAddress: event.ipAddress ?? null,
     userAgent: event.userAgent ?? null,
-    details: (event.details ?? {}) as Record<string, unknown>,
+    // A row is append-only: a password that reached one before the writers were fixed is masked on read (#304).
+    details: redactAuditDetails((event.details ?? {}) as Record<string, unknown>),
     timestamp: event.timestamp instanceof Date ? event.timestamp.toISOString() : String(event.timestamp),
   };
 }

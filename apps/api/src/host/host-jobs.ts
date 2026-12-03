@@ -70,6 +70,8 @@ export interface EnqueueHostJobInput {
   readonly job: HostJob;
   readonly actorId: string;
   readonly idempotencyKey: string;
+  /** Hash of the validated request: the same key with another request is refused (IDEMPOTENCY_CONFLICT), never replayed. */
+  readonly requestHash: string;
   readonly audit: {
     readonly action: string;
     readonly targetType: string;
@@ -106,6 +108,7 @@ export async function enqueueHostJob(db: HostingPanelDatabase, input: EnqueueHos
         resourceId: input.job,
         requestedByUserId: input.actorId,
         idempotencyKey: input.idempotencyKey,
+        requestHash: input.requestHash,
         lockKey: HOST_JOB_LOCK_KEY,
         leaseDurationMs: HOST_JOB_LEASE_MS,
         steps: HOST_JOB_STEPS,

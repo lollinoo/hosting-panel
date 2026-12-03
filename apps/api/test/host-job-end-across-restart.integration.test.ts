@@ -130,7 +130,7 @@ describe("a host job's end is recorded once, also across an API restart", () => 
   /** Queues one job directly and leaves it as a stopped worker would: processing, started at the given time. */
   async function orphan(job: "os_refresh" | "os_upgrade", startedAt: Date): Promise<string> {
     const { operationId } = await enqueueHostJob(dbClient.db, {
-      job, actorId: adminId, idempotencyKey: randomUUID(),
+      job, actorId: adminId, idempotencyKey: randomUUID(), requestHash: "a".repeat(64),
       audit: { action: `admin.os_packages.${job === "os_refresh" ? "refresh" : "upgrade"}`, targetType: "host", targetId: job, details: { outcome: "succeeded" }, ipAddress: null, userAgent: null },
     });
     await dbClient.db.update(operations).set({ status: "processing", submittedAt: startedAt, startedAt, leaseExpiresAt: new Date(Date.now() - 1_000) }).where(eq(operations.id, operationId));
