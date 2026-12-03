@@ -546,6 +546,12 @@ export interface AppStackRouteEntry {
 const APP_STACK_FILE_PATTERN = /^app_([a-z][a-z0-9_]{0,63})\.yml$/;
 /** What a browser may show when it asks for the password of a protected address: never the name of the proxy. */
 const APP_PROTECTION_REALM = "Restricted";
+/**
+ * The request limit of a protected address (ADR-0037 R13), one source address at a time: 100 requests a minute, with a
+ * burst of 200 for a page of many files. The proxy cannot count only the wrong passwords, so every request counts; a
+ * visitor over the limit gets 429 until the minute is out. Fixed by the platform: the customer chooses no number.
+ */
+const APP_PROTECTION_LIMIT = { average: 100, period: "1m", burst: 200 } as const;
 
 function invalidAppRoute(): never {
   throw new ExecutorCodedError("Invalid application route", "VALIDATION_ERROR");
@@ -703,9 +709,16 @@ export function buildAppStackDynamicTraefikYaml(
       // What every router serving the content of this host goes through, in this order.
       const content: string[] = [];
       if (host.protection !== undefined) {
+        // Before the password is read, so a wrong one costs the guesser a request of the limit.
+        const limit = `${key}_${i}_limit`;
         const auth = `${key}_${i}_auth`;
-        content.push(auth);
+        content.push(limit, auth);
         middlewares.push(
+          `    ${named(limit)}:`,
+          "      rateLimit:",
+          `        average: ${String(APP_PROTECTION_LIMIT.average)}`,
+          `        period: ${APP_PROTECTION_LIMIT.period}`,
+          `        burst: ${String(APP_PROTECTION_LIMIT.burst)}`,
           `    ${named(auth)}:`,
           "      basicAuth:",
           "        users:",
@@ -760,9 +773,14 @@ export function buildAppStackDynamicTraefikYaml(
   return lines.join("\n");
 }
 
-/** Lines "# @hp-app-route {json}" only; malformed lines are skipped. The builder re-checks every value it reads here. */
-export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppStackRouteEntry[] {
+/**
+ * Lines "# @hp-app-route {json}" only. A line that does not parse is not in `routes` and is counted in `malformed`: a
+ * reader that only wants the routes skips it, a writer that would rebuild the file from them must not (see
+ * rewriteAppStackFiles). The builder re-checks every value it reads here.
+ */
+export function scanPersistedAppStackRoutes(yamlContent: string): { routes: AppStackRouteEntry[]; malformed: number } {
   const routes: AppStackRouteEntry[] = [];
+  let malformed = 0;
   for (const line of yamlContent.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("# @hp-app-route ")) {
@@ -777,12 +795,19 @@ export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppSt
         parsed.hosts.every(isAppHostRouteShape)
       ) {
         routes.push({ componentKey: parsed.componentKey, internalPort: parsed.internalPort, hosts: parsed.hosts });
+        continue;
       }
     } catch {
-      // Ignore malformed comment lines
+      // Counted below
     }
+    malformed += 1;
   }
-  return routes;
+  return { routes, malformed };
+}
+
+/** The routes of the file; a line that does not parse is skipped. */
+export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppStackRouteEntry[] {
+  return scanPersistedAppStackRoutes(yamlContent).routes;
 }
 
 function isAppHostRouteShape(value: unknown): value is AppStackHostRoute {
@@ -1098,13 +1123,50 @@ export class TraefikIngressFileManager {
       // One bad file must not stop the others: the state is already saved, so no retry would reach them.
       await this.flushSiteDynamicFile(siteId, siteMap).catch(() => undefined);
     }
+    await this.rewriteAppStackFiles(names);
+  }
+
+  /**
+   * A file without @hp-app-route lines is not ours to rewrite; one that would not change is not renamed. The file is
+   * rebuilt from its route lines, so it is rewritten only when every one of them parses and the rebuilt text is not
+   * empty: otherwise the rewrite would drop an address or delete the file, and a hand-edited file stays as it is. That
+   * is logged with the stack id alone (never the path or the content).
+   */
+  private async rewriteAppStackFiles(names: readonly string[]): Promise<void> {
     for (const name of names) {
       const stackId = APP_STACK_FILE_PATTERN.exec(name)?.[1];
       if (!stackId) continue;
-      const routes = await this.readAppStackRoutesNow(stackId);
-      if (routes.length === 0) continue;
-      await this.writeAppStackRoutesNow(stackId, routes).catch(() => undefined);
+      const { routes, malformed } = scanPersistedAppStackRoutes(
+        await readFile(this.getAppStackDynamicFilePath(stackId), "utf8").catch(() => ""),
+      );
+      if (routes.length === 0 && malformed === 0) continue;
+      if (malformed > 0 || routes.every((route) => route.hosts.length === 0)) {
+        this.logAppStackFileLeftAsIs(stackId);
+        continue;
+      }
+      await this.writeAppStackRoutesNow(stackId, routes).catch(() => this.logAppStackFileLeftAsIs(stackId));
     }
+  }
+
+  private logAppStackFileLeftAsIs(stackId: string): void {
+    console.warn(
+      JSON.stringify({
+        component: "hp-docker-executor",
+        event: "app_stack_routes_left_as_is",
+        stackId,
+        timestamp: new Date().toISOString(),
+      }),
+    );
+  }
+
+  /**
+   * At the executor's start: the address files written by an earlier release get a rule the builder has since added
+   * (the request limit of a protected address, ADR-0037 R13). Without it they would wait for the customer's next change.
+   */
+  public rerenderAppStackRoutes(): Promise<void> {
+    return this.inSiteFileLine(async () => {
+      await this.rewriteAppStackFiles(await readdir(this.dynamicDirPath).catch(() => [] as string[]));
+    });
   }
 
   /**

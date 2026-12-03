@@ -3058,6 +3058,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return this.backupRunner.emptyArchives();
   }
 
+  /** See TraefikIngressFileManager.rerenderAppStackRoutes. */
+  public rerenderAppStackRoutes(): Promise<void> {
+    return this.ingressManager.rerenderAppStackRoutes();
+  }
+
   public ensurePhpMyAdmin(opts?: { ifPresent?: boolean }): Promise<void> {
     const ifPresent = opts?.ifPresent === true;
     const inFlight = this.phpMyAdminEnsureInFlight;
