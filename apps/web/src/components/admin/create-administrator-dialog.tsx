@@ -73,10 +73,14 @@ export function CreateAdministratorDialog({ csrfToken }: { csrfToken: string }) 
       const body = await res.json().catch(() => null);
       const data = body?.data;
       const code: string = refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason);
-      // A used address is refused with the way out: an administrator's lost password is repaired only from the command line.
+      // A used address is refused with no field details, and with the way out: an administrator's lost password or
+      // second factor is repaired only from the command line. A refusal of a field (a name of only spaces) keeps the check sentence alone.
+      const details: unknown = body?.error?.details;
+      const ofField = Array.isArray(details) && details.length > 0;
       if (res.ok && [data?.temporaryPassword, data?.totpSecretBase32, data?.otpauthUri].every((v) => typeof v === "string")) {
         setResult(data);
-      } else setError(code === "VALIDATION_ERROR" ? `${a.invalid} ${a.sshRepair}` : errorMessage(m, code));
+      } else if (code === "VALIDATION_ERROR") setError(ofField ? a.invalid : `${a.invalid} ${a.sshRepair}`);
+      else setError(errorMessage(m, code));
     } catch {
       setError(m.errors.generic);
     } finally {

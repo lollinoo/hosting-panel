@@ -684,9 +684,9 @@ describe("an application read after the session ended says to sign in (#312)", (
 });
 
 describe("create administrator says where a lost password is reset (#339)", () => {
-  const create = async (m: Messages, status: number, code: string) => {
+  const create = async (m: Messages, status: number, code: string, details: unknown[] = []) => {
     fetchMock.mockImplementation(
-      async () => new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details: [] } }), { status, headers: { "Content-Type": "application/json" } }),
+      async () => new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details } }), { status, headers: { "Content-Type": "application/json" } }),
     );
     const { tree, sets } = callHooks(CreateAdministratorDialog, { csrfToken: "csrf" }, m);
     await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
@@ -697,6 +697,15 @@ describe("create administrator says where a lost password is reset (#339)", () =
     const sets = await create(m, 400, "VALIDATION_ERROR");
     expect(has(sets, `${m.admin.users.administrators.invalid} ${m.admin.users.administrators.sshRepair}`)).toBe(true);
     expect(m.admin.users.administrators.sshRepair).toContain("hp-accounts reset-password");
+    expect(m.admin.users.administrators.sshRepair).toContain("hp-accounts reset-totp");
+  });
+
+  it.each(locales)("%s: a refusal of a field, such as a name of only spaces, shows the check sentence without the command line", async (_name, m) => {
+    const a = m.admin.users.administrators;
+    const sets = await create(m, 400, "VALIDATION_ERROR", [{ field: "name", message: "Too small", reason: "too_small" }]);
+    expect(has(sets, a.invalid)).toBe(true);
+    expect(has(sets, `${a.invalid} ${a.sshRepair}`)).toBe(false);
+    expect(sets.some(([, v]) => typeof v === "string" && v.includes(a.sshRepair))).toBe(false);
   });
 
   it.each(locales)("%s: another refusal keeps its sentence, and the customer dialog does not name the command line", async (_name, m) => {
