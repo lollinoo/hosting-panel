@@ -63,6 +63,10 @@ const ALERTS: AdminAlertDto[] = [
   { kind: "restore_stuck", severity: "warning", subject: "op_1", since: AT, details: { operationId: "op_1", siteId: null, siteName: null, startedAt: AT } },
   { kind: "operation_unknown", severity: "warning", subject: "op_2", since: AT, details: { operationId: "op_2", kind: "site.deploy", ...SITE } },
   { kind: "operation_stuck", severity: "warning", subject: "op_3", since: AT, details: { operationId: "op_3", kind: "site.backups.create", siteId: null, siteName: null } },
+  {
+    kind: "app_writable_layer_large", severity: "critical", subject: "stk_1:web", since: null,
+    details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: AT },
+  },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>
@@ -92,9 +96,16 @@ describe("notification groups and audiences", () => {
     for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
       expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer, kind).toContain(NOTIFICATION_GROUP_OF[kind]);
     }
-    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck"] as const) {
+    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_writable_layer_large"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
     }
+  });
+
+  it("tell the administrator of a large writable layer in the server group, and never a customer (issue #47)", () => {
+    expect(NOTIFICATION_GROUP_OF.app_writable_layer_large).toBe("server");
+    expect((CUSTOMER_NOTIFICATION_KINDS as readonly string[]).includes("app_writable_layer_large")).toBe(false);
+    expect(audienceHearsKind("server", "app_writable_layer_large")).toBe(true);
+    expect(audienceHearsKind("customer", "app_writable_layer_large")).toBe(false);
   });
 });
 
@@ -132,12 +143,28 @@ describe("notification events", () => {
     expect(eventOf("manual_certificate_expiring")).toMatchObject({ site: "Shop", name: "Wildcard 2026", date: EXPIRY });
     expect(eventOf("component_down")).toMatchObject({ component: "executor", site: null });
     expect(eventOf("operation_unknown")).toMatchObject({ site: "Shop", operation: "site.deploy" });
+    // The application and its component are one bounded name; the size and the ids stay out of the event.
+    expect(eventOf("app_writable_layer_large")).toEqual({
+      id: ID, kind: "app_writable_layer_large", state: "opened", severity: "critical",
+      site: null, host: null, name: "Shop / web", component: null, disks: null, percent: null, date: null, operation: null,
+    });
     // Nothing of a backup destination or of an operation's id reaches an event.
     expect(JSON.stringify(ALERTS.map((a) => notificationEventFromAlert(a, ID, "opened")))).not.toMatch(/bkt_|bkp_|op_\d|crt_1|site_1/);
   });
 
   it("name an alert by its kind and subject", () => {
     expect(notificationAlertKey({ kind: "site_container_down", subject: "site_1" })).toBe("site_container_down:site_1");
+  });
+
+  it("keep the component of a large writable layer in the name, however long or hostile the application's name is", () => {
+    const base = ALERTS.find((a) => a.kind === "app_writable_layer_large")!;
+    const hostile = { ...base, details: { ...(base.details as Record<string, unknown>), stackName: `Shop\r\nBcc: x@example.test\u0000 ‮${"y".repeat(300)}`, componentKey: "a".repeat(32) } } as AdminAlertDto;
+    const event = notificationEventFromAlert(hostile, ID, "opened");
+    expect(NotificationEventSchema.safeParse(event).success).toBe(true);
+    expect(UNSAFE.test(event.name!)).toBe(false);
+    expect(Array.from(event.name!).length).toBeLessThanOrEqual(NOTIFICATION_NAME_MAX);
+    expect(event.name!.endsWith(` / ${"a".repeat(32)}`)).toBe(true);
+    expect(event.name!.startsWith("Shop Bcc: x@example.test")).toBe(true);
   });
 
   it("clean the names a user typed", () => {
@@ -214,6 +241,8 @@ describe("notification texts", () => {
     expect(notificationLine("it", "server", eventOf("component_down"))).toBe("[critico] Componente del pannello non in funzione: Esecutore (hp-docker-executor)");
     expect(notificationLine("it", "server", eventOf("operation_unknown"))).toBe("Operazione in uno stato indeterminato: site.deploy su Shop");
     expect(notificationLine("en", "server", eventOf("operation_stuck"))).toBe("Operation stuck: site.backups.create");
+    expect(notificationLine("en", "server", eventOf("app_writable_layer_large"))).toBe("[critical] Writable layer of an application container too large: Shop / web");
+    expect(notificationLine("it", "server", eventOf("app_writable_layer_large", "closed"))).toBe("Livello scrivibile di un container di un'applicazione troppo grande: Shop / web");
     expect(notificationLine("it", "server", eventOf("panel_backup_failed"))).toBe("Backup del pannello non riuscito");
     expect(notificationLine("it", "server", eventOf("panel_backup_without_target"))).toBe("Copia del pannello senza una destinazione di backup utilizzabile");
     expect(notificationLine("en", "server", eventOf("panel_backup_without_target"))).toBe("Panel copy without a usable backup destination");

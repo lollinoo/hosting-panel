@@ -307,6 +307,19 @@ export const AppStackStatusIpcResultSchema = z
   })
   .strict();
 export type AppStackStatusIpcResult = z.infer<typeof AppStackStatusIpcResultSchema>;
+/**
+ * The size of the writable layer of each container of a stack (issue #47), by component key. `writableBytes` is
+ * what the Engine reports as `SizeRw`, or null when it did not report one. A container id never crosses the wire.
+ */
+export const AppStackWritableSizesIpcResultSchema = z
+  .object({
+    /** Own containers only, by componentKey ascending. */
+    components: z
+      .array(z.object({ componentKey: AppStackKeySchema, writableBytes: z.number().int().min(0).nullable() }).strict())
+      .max(64),
+  })
+  .strict();
+export type AppStackWritableSizesIpcResult = z.infer<typeof AppStackWritableSizesIpcResultSchema>;
 export const AppStackLogLineWireSchema = z
   .object({
     at: z.string().nullable(),

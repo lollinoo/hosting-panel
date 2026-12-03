@@ -32,6 +32,10 @@ export const SITE_CONTAINER_DOWN_GRACE_MS = 5 * 60_000;
 // A rise of the restart count counts as restarting this long: above Docker's longest restart wait (1 min) plus one look.
 export const SITE_RESTART_QUIET_MS = 2 * 60_000;
 export const DISK_HIGH_PERCENT = 90;
+// The writable layer of a container of an application (issue #47): the Engine cannot bound it, so it is measured and alerted.
+// Whole bytes: a measure above the first is a warning, above the second critical.
+export const APP_WRITABLE_WARN_BYTES = 2 * 1024 ** 3;
+export const APP_WRITABLE_CRITICAL_BYTES = 8 * 1024 ** 3;
 export const RESTART_REASON_MAX_LENGTH = 500;
 // R201 1.3: PostgreSQL refuses U+0000 in the audit row, and trim() keeps it.
 export const RestartInputSchema = z
@@ -87,6 +91,7 @@ export const ALERT_KINDS = [
   "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
   "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
   "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck",
+  "app_writable_layer_large",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ["warning", "critical"] as const;
@@ -99,6 +104,8 @@ export const ALERT_SEVERITY: Readonly<Record<AlertKind, AlertSeverity>> = {
   backup_failed: "warning", panel_backup_failed: "warning", backup_storage_test_failed: "warning",
   backup_target_space_low: "warning", backup_site_without_target: "warning", panel_backup_without_target: "warning", backup_partial: "warning",
   restore_stuck: "warning", operation_unknown: "warning", operation_stuck: "warning",
+  // Default only: the emitter overrides it per tier (critical above APP_WRITABLE_CRITICAL_BYTES).
+  app_writable_layer_large: "warning",
 };
 
 const base = { severity: z.enum(ALERT_SEVERITIES), subject: z.string().min(1), since: IsoDateTimeSchema.nullable() };
@@ -144,5 +151,12 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   alert("restore_stuck", { operationId: z.string(), siteId: z.string().nullable(), siteName: z.string().nullable(), startedAt: IsoDateTimeSchema }),
   alert("operation_unknown", op),
   alert("operation_stuck", op),
+  alert("app_writable_layer_large", {
+    stackId: z.string(),
+    stackName: z.string(),
+    componentKey: z.string(),
+    writableBytes: z.number().int().nonnegative(),
+    observedAt: IsoDateTimeSchema,
+  }),
 ]);
 export type AdminAlertDto = z.infer<typeof AdminAlertDtoSchema>;

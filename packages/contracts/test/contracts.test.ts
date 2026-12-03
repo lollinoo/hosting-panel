@@ -90,6 +90,8 @@ import {
   redactSensitiveValue,
   ALERT_KINDS,
   ALERT_SEVERITY,
+  APP_WRITABLE_CRITICAL_BYTES,
+  APP_WRITABLE_WARN_BYTES,
   AdminAlertDtoSchema,
   HOST_DISK_PATHS,
   HostDiskWireSchema,
@@ -1182,6 +1184,7 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
       "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
       "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
       "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck",
+      "app_writable_layer_large",
     ]);
     expect(PANEL_COMPONENTS).toEqual([
       "api", "web", "database", "executor", "host_agent", "docker_engine",
@@ -1215,6 +1218,28 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
     }
     expect(AdminAlertDtoSchema.safeParse({ ...manual, details: { ...manual.details, tier: "notice" } }).success).toBe(false);
     expect(AdminAlertDtoSchema.safeParse({ ...manual, details: { ...manual.details, leafPem: "x" } }).success).toBe(false);
+  });
+
+  it("accepts the alert of a large writable layer per tier, with its fixed details and nothing else", () => {
+    const large = {
+      kind: "app_writable_layer_large",
+      severity: "warning",
+      subject: "stk_1:web",
+      since: null,
+      details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: APP_WRITABLE_WARN_BYTES + 1, observedAt: SAMPLE_TIMESTAMP },
+    };
+    // The thresholds are code constants, in whole bytes: 2 GiB warns, 8 GiB is critical.
+    expect(APP_WRITABLE_WARN_BYTES).toBe(2 * 1024 ** 3);
+    expect(APP_WRITABLE_CRITICAL_BYTES).toBe(8 * 1024 ** 3);
+    expect(ALERT_SEVERITY.app_writable_layer_large).toBe("warning");
+    for (const severity of ["warning", "critical"]) {
+      expect(AdminAlertDtoSchema.safeParse({ ...large, severity }).success, severity).toBe(true);
+    }
+    for (const writableBytes of [-1, 1.5, "10", null]) {
+      expect(AdminAlertDtoSchema.safeParse({ ...large, details: { ...large.details, writableBytes } }).success, String(writableBytes)).toBe(false);
+    }
+    expect(AdminAlertDtoSchema.safeParse({ ...large, details: { ...large.details, containerId: "abc" } }).success).toBe(false);
+    expect(AdminAlertDtoSchema.safeParse({ ...large, details: { stackId: "stk_1" } }).success).toBe(false);
   });
 
   const diskAlert = {
