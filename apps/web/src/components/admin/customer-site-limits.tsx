@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CustomerAppLimit } from "@/components/admin/customer-app-limit";
 import { CustomerResourceLimits } from "@/components/admin/customer-resource-limits";
+import { RemoveCustomerButton } from "@/components/admin/remove-customer-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -120,9 +121,12 @@ export function CustomerSiteLimits({
                   </TableCell>
                 )}
                 <TableCell className="text-right">
-                  <Button size="sm" variant="outline" aria-label={format(t.editAria, { name: c.name })} onClick={() => edit(c)}>
-                    {t.edit}
-                  </Button>
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="outline" aria-label={format(t.editAria, { name: c.name })} onClick={() => edit(c)}>
+                      {t.edit}
+                    </Button>
+                    <RemoveCustomerButton customer={c} csrfToken={csrfToken} />
+                  </div>
                 </TableCell>
               </TableRow>
             ))}
