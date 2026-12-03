@@ -1381,6 +1381,8 @@ describe("purge site", () => {
       secretsRootDir: path.join(tmp, "secrets"),
       ingressRootDir,
       backupWorkDir,
+      // A key file that does not exist, whatever the host holds: the drop of a leftover's schemas fails, as the test expects.
+      sharedDbRootKeyFile: path.join(tmp, "no-shared-db-root.key"),
     });
     const dynamic = path.join(ingressRootDir, "dynamic");
     await mkdir(dynamic, { recursive: true });
@@ -1449,7 +1451,7 @@ describe("purge site", () => {
     expect(mockDaemon.deletedVolumes).not.toContain("hp_vol_B");
     expect(await readRestoreNote(restoresDir, jobAPending)).toBeNull();
     // An undo_incomplete leftover keeps the site's schemas in the shared database: its note goes only once they are dropped
-    // (#261, #264). This daemon has no database image, so the drop fails and the note stays, marked for the next start.
+    // (#261, #264). The shared database's root key file does not exist here, so the drop fails and the note stays, marked for the next start.
     // restore-runner.test.ts covers a drop that succeeds.
     expect(await readRestoreNote(restoresDir, jobAUndo)).toMatchObject({ jobId: jobAUndo, siteDeleted: true });
     expect(await readRestoreNote(restoresDir, jobBUndo)).not.toBeNull();
