@@ -200,6 +200,12 @@ export class DriftReconcilerService {
           continue;
         }
 
+        // A deploy, restart or stop still runs in the executor: what it shows is half done, and for a service with no
+        // container yet it is "missing", which is no drift. The row stays as it is until the call ends (#331).
+        if (obs?.changing) {
+          continue;
+        }
+
         if (obs !== null) {
           const rawRestartCount = (obs as unknown as { restartCount?: unknown }).restartCount;
           const restartCount = typeof rawRestartCount === "number" ? rawRestartCount : 0;

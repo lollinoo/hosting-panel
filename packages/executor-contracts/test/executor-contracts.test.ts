@@ -265,6 +265,20 @@ describe("@hosting-panel/executor-contracts — observed state `changing` (#331)
   it("refuses a value that is not a boolean", () => {
     expect(ObservedServiceStateWireSchema.safeParse({ ...answer, changing: "yes" }).success).toBe(false);
   });
+
+  it("carries the answer for a service with no container whose deploy still runs: missing, no revision hash, changing", () => {
+    const parsed = ObservedServiceStateWireSchema.safeParse({
+      serviceInstanceId: "svc_01",
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      outOfBandModified: false,
+      observedAt: "2026-11-07T12:00:00.000Z",
+      restartCount: 0,
+      changing: true,
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toMatchObject({ observedStatus: "missing", observedRevisionHash: null, changing: true });
+  });
 });
 
 describe("@hosting-panel/executor-contracts — Phase1DisabledDockerExecutor", () => {

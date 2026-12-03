@@ -1048,6 +1048,28 @@ export function mapContainerStateToObservedStatus(
   return state.Status ?? "unknown";
 }
 
+/**
+ * What the executor answers for a service with no container while a deploy, restart or stop of it runs. A deploy takes
+ * the old container away before it makes the new one, and for a service that had none it pulls, makes the network and
+ * routes first: for that time "no container" is not "nothing is happening", and an answer without the mark (null) would
+ * let recovery fail the deploy under a call that still runs (#331). A service nobody is changing keeps the null answer.
+ */
+export function observedStateOfMissingContainer(
+  serviceInstanceId: string,
+  changing: boolean,
+): ExecutorObservedServiceState | null {
+  if (!changing) return null;
+  return {
+    serviceInstanceId,
+    observedStatus: "missing",
+    observedRevisionHash: null,
+    outOfBandModified: false,
+    observedAt: new Date().toISOString(),
+    restartCount: 0,
+    changing: true,
+  };
+}
+
 interface DockerHttpResponse {
   readonly statusCode: number;
   readonly body: Buffer;
@@ -3795,14 +3817,16 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     serviceInstanceId: string,
   ): Promise<ExecutorObservedServiceState | null> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    // Read before the lookups too: a call that ends while they run is one this read may have seen half done.
+    const changingAtStart = this.changingServices.has(serviceInstanceId);
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, changingAtStart || this.changingServices.has(serviceInstanceId));
     }
 
     const inspect = await this.inspectContainerByNameOrId(summary.Id);
     if (!inspect) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, changingAtStart || this.changingServices.has(serviceInstanceId));
     }
 
     const labels = inspect.Config?.Labels ?? {};
@@ -3831,7 +3855,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       observedAt: new Date().toISOString(),
       restartCount,
       internalDockerRef: inspect.Id,
-      changing: this.changingServices.has(serviceInstanceId),
+      changing: changingAtStart || this.changingServices.has(serviceInstanceId),
     };
 
     return {
