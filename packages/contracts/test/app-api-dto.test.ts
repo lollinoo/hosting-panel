@@ -186,7 +186,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackPlanDiffDtoSchema,
     {
       planHash: HASH, fromRevisionId: "astr_1", fromVersionNumber: 1, toTemplateVersionId: "atv_demo_2", toVersionNumber: 2, newRevision: true,
-      components: [{ key: "app", change: "updated", restart: true }],
+      components: [{ key: "app", change: "updated", restart: true, newImageOnData: false }],
       volumes: [{ key: "data", change: "unchanged" }],
       parameters: [{ key: "app_secret", label: "Application secret", change: "updated" }],
       newSecrets: [{ key: "app_secret", label: "Application secret" }],
@@ -207,7 +207,7 @@ destroyData parameterKey value limit cursor tail stackId operationId deploymentI
 templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown isDatabase revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
-change restart downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
+change restart newImageOnData downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
 
 describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () => {
   it.each(SAMPLES)("%s: a full sample parses and has no forbidden key", (_name, schema, sample) => {
@@ -221,6 +221,19 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     expect(AppStackPlanDiffDtoSchema.safeParse(diff).success).toBe(true);
     const bare = { ...diff, parameters: diff.parameters.map(({ label: _label, ...row }) => row) };
     expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+  });
+
+  it("a component row of a plan diff says whether it keeps data and gets another image, a boolean: a row that does not say, or says it otherwise, does not parse (#214)", () => {
+    const diff = SAMPLES.find(([name]) => name === "plan diff")![2] as { components: Record<string, unknown>[] };
+    expect(AppStackPlanDiffDtoSchema.parse(diff).components[0]).toMatchObject({ newImageOnData: false });
+    const marked = { ...diff, components: diff.components.map((row) => ({ ...row, newImageOnData: true })) };
+    expect(AppStackPlanDiffDtoSchema.parse(marked).components[0]).toMatchObject({ newImageOnData: true });
+    const bare = { ...diff, components: diff.components.map(({ newImageOnData: _gone, ...row }) => row) };
+    expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+    for (const wrong of ["yes", 1, null]) {
+      const row = { ...diff, components: diff.components.map((c) => ({ ...c, newImageOnData: wrong })) };
+      expect(AppStackPlanDiffDtoSchema.safeParse(row).success, String(wrong)).toBe(false);
+    }
   });
 
   it("a detail says whether the application is a database, a boolean: one that does not say, or says it otherwise, does not parse (#108)", () => {

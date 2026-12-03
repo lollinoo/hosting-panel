@@ -275,7 +275,9 @@ export const AppStackPlanDiffDtoSchema = z.object({
   toTemplateVersionId: AppEntityIdSchema,
   toVersionNumber: z.number().int().positive(),
   newRevision: z.boolean(), // false: deploy would redeploy the desired revision as is
-  components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean() })),
+  // `newImageOnData`: the component keeps data (it mounts a volume in either version) and runs another image. A yes or no:
+  // never the image, its tag or its digest. False for an added or removed component and for a first deploy (issue #214).
+  components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean(), newImageOnData: z.boolean() })),
   volumes: z.array(z.object({ key: AppStackKeySchema, change: Change })), // "removed" = no longer mounted, data kept
   // names only, secrets included (not the ones the customer never sees). `label` is the parameter's own label from the
   // version being moved to (from the version the application has, for a removed one), the key when none names it.
