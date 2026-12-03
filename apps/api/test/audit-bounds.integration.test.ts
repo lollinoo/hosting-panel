@@ -58,6 +58,24 @@ describe("the rows of refused requests are bounded per actor", () => {
     expect(await deniedRows("usr_elena")).toBe(121);
   }, 60_000);
 
+  it("with the clock set back an hour the cap still holds for the rest of its minute, and the next minute opens (issue #317)", async () => {
+    (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const before = await deniedRows("usr_marco");
+    for (let i = 0; i < 130; i += 1) await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 120);
+
+    // The window was opened by a clock that is now an hour ahead of the real one.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 120);
+    // A minute of real time later the cap is open again, not an hour later.
+    vi.setSystemTime(Date.now() + 61_000);
+    await refuse("usr_marco");
+    expect(await deniedRows("usr_marco")).toBe(before + 121);
+    vi.useRealTimers();
+  }, 60_000);
+
   it("the first refusal the cap drops in a window writes one log line with the actor's id and nothing of the request", async () => {
     (app.nestApp.get(AuthzContextService) as unknown as { deniedWindows: Map<string, unknown> }).deniedWindows.clear();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

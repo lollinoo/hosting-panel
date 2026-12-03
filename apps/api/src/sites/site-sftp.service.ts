@@ -547,9 +547,10 @@ export class SiteSftpService {
    */
   async #limitRestart<T>(organizationId: string, restartsServer: boolean, change: () => Promise<T>, always = false): Promise<T> {
     const now = Date.now();
-    // Drop what is older than an hour, so the map only holds organisations of the last hour.
+    // Drop what is older than an hour, so the map only holds organisations of the last hour. A time later than now
+    // (the clock ran ahead and was set right) is read as now, so a change is never held for more than an hour from now.
     for (const [org, times] of this.restarts) {
-      const recent = times.filter((t) => now - t < HOUR_MS);
+      const recent = times.map((t) => Math.min(t, now)).filter((t) => now - t < HOUR_MS);
       if (recent.length === 0) this.restarts.delete(org);
       else this.restarts.set(org, recent);
     }

@@ -1286,6 +1286,24 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     await service.ensureApplied(true);
   });
 
+  it("twelve changes made while the clock ran ahead do not refuse for more than an hour once the clock is set right (issue #317)", async () => {
+    const t0 = Date.parse("2026-11-17T10:00:00Z");
+    // The clock runs three hours ahead for the twelve changes, then it is set right.
+    vi.useFakeTimers({ toFake: ["Date"], now: t0 + 3 * 3_600_000 });
+    const alice = await service.createUser(siteA, "alice"); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+
+    // A time later than now is read as now: the twelve were just made, so they still hold, but for an hour from now.
+    vi.setSystemTime(t0);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    vi.setSystemTime(t0 + 59 * 60_000);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    vi.setSystemTime(t0 + 61 * 60_000);
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+  });
+
   it("with the twelve changes of the hour spent, a removal still reaches the executor and is counted, a new account and a new password answer 429", async () => {
     const alice = await service.createUser(siteA, "alice"); // 1: the site's first account
     await service.createUser(siteA, "bob"); // not counted

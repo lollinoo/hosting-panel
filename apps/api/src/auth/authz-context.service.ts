@@ -450,6 +450,8 @@ export class AuthzContextService {
   #deniedRowAllowed(actorId: string): boolean {
     const now = Date.now();
     let window = this.deniedWindows.get(actorId);
+    // A minute opened later than now (the clock ran ahead and was set right) is read as opened now: it never lasts longer.
+    if (window && window.start > now) window.start = now;
     if (!window || now - window.start >= 60_000) {
       this.deniedWindows.delete(actorId);
       // The map is bounded: the oldest window goes first.
