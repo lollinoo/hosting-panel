@@ -34,7 +34,13 @@ export const getCustomerContext = cache(async () => {
 /** null = the list could not be loaded. */
 export const getSites = cache(async (orgId: string | null) => (orgId ? fetchServerOrgSites(orgId) : []));
 
-export const getSite = cache(
-  async (orgId: string | null, siteId: string): Promise<ServerResult<SiteDetailDto>> =>
-    orgId ? fetchServerOrgSite(orgId, siteId) : { ok: false, outcome: "notFound" },
-);
+/**
+ * With no organization there is no request to make. Whether that is "not found" depends on why: a person who has no
+ * organization has no site, but when /v1/me itself failed (`loadError`) the read failed, and a tab must say so, not
+ * show the not-found page. The context is cached per request, so asking it again costs nothing.
+ */
+export const getSite = cache(async (orgId: string | null, siteId: string): Promise<ServerResult<SiteDetailDto>> => {
+  if (orgId) return fetchServerOrgSite(orgId, siteId);
+  const { loadError } = await getCustomerContext();
+  return { ok: false, outcome: loadError ? "error" : "notFound" };
+});

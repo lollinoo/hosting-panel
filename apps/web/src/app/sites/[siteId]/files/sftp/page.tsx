@@ -15,9 +15,9 @@ export default async function SiteSftpPage({
   const { siteId } = await params;
   const { orgId, session } = await getCustomerContext();
   const result = await getSite(orgId, siteId);
-  if (!result.ok || !session || !orgId) return null;
-
   const m = getMessages(await getRequestLocale());
+  if (!result.ok) return result.outcome === "error" ? <LoadError m={m} /> : null; // a 404 is the layout's page
+  if (!session || !orgId) return null;
   const sftpRes = await serverGet<SiteSftpDto>(
     `v1/organizations/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(result.data.id)}/sftp`,
     { timeoutMs: 20_000 },

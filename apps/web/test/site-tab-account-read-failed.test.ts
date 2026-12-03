@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { en } from "@/i18n/en";
+import { I18nProvider } from "@/i18n/provider";
+
+// Issue #344: when the account read (/v1/me) fails, a customer's site tab says the read failed, not "page not found".
+// Everything here is real (data.ts, server-api.ts, the pages): only the HTTP call, the session and the router are faked.
+const fetchUpstream = vi.fn();
+const getServerSession = vi.fn();
+const notFound = vi.fn();
+
+vi.mock("@/lib/upstream", async () => ({
+  ...(await vi.importActual<object>("@/lib/upstream")),
+  fetchUpstream: (...args: unknown[]) => fetchUpstream(...args),
+}));
+vi.mock("@/lib/server-session", () => ({ getServerSession: (...args: unknown[]) => getServerSession(...args) }));
+vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(`REDIRECT:${url}`);
+  },
+  notFound: () => {
+    notFound();
+    throw new Error("NOT_FOUND");
+  },
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/sites/site_1",
+}));
+
+import SiteBackupsPage from "@/app/sites/[siteId]/backups/page";
+import SiteDatabasePage from "@/app/sites/[siteId]/database/page";
+import SiteDomainsPage from "@/app/sites/[siteId]/domains/page";
+import SiteFilesPage from "@/app/sites/[siteId]/files/page";
+import SiteSftpPage from "@/app/sites/[siteId]/files/sftp/page";
+import SiteLogsPage from "@/app/sites/[siteId]/logs/page";
+import SiteOverviewPage from "@/app/sites/[siteId]/page";
+import SiteWordpressPage from "@/app/sites/[siteId]/wordpress/page";
+import SiteWordpressImportPage from "@/app/sites/[siteId]/wordpress/import/page";
+import { getCustomerContext, getSite } from "@/app/sites/data";
+
+const ORG = "org_1";
+const ME = {
+  user: { id: "u1", email: "user@example.test", name: "Someone", locale: "en", totpEnabled: false, mustChangePassword: false, isServerAdmin: false },
+  globalRoles: [],
+  hostingAdminOrgIds: [],
+  memberships: [{ organizationId: ORG }],
+  platformCapabilities: { wordpressToolsAvailable: true },
+};
+const SITE = { id: "site_1", organizationId: ORG, name: "Shop", status: "ready", siteType: "wordpress", services: [], domains: [] };
+const SESSION = { accessToken: "tok", csrfToken: "csrf", activeConsole: "customer", user: { id: "u1", name: "Someone", mustChangePassword: false, isServerAdmin: false } };
+
+const state = { me: "ok" as "ok" | "failed" | "no-organisation", site: "ok" as "ok" | "missing" };
+const answer = (data: unknown) => ({ ok: true, status: 200, data: { data } });
+const refused = (status: number, code: string) => ({ ok: false, status, error: { error: { code, message: "x" } } });
+
+beforeEach(() => {
+  for (const f of [fetchUpstream, getServerSession, notFound]) f.mockReset();
+  state.me = "ok";
+  state.site = "ok";
+  getServerSession.mockResolvedValue(SESSION);
+  fetchUpstream.mockImplementation(async (path: string) => {
+    if (path === "v1/me") {
+      if (state.me === "failed") return refused(504, "UPSTREAM_TIMEOUT");
+      return answer(state.me === "no-organisation" ? { ...ME, memberships: [] } : ME);
+    }
+    if (path === `v1/organizations/${ORG}/sites/site_1`) {
+      return state.site === "missing" ? refused(404, "NOT_FOUND") : answer(SITE);
+    }
+    return refused(503, "UNAVAILABLE");
+  });
+});
+
+const params = Promise.resolve({ siteId: "site_1" });
+const render = (el: unknown) =>
+  renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: el as ReactElement }));
+
+// The four tabs that called notFound() on the synthetic "no organisation" answer.
+const NOT_FOUND_TABS: Record<string, () => Promise<unknown>> = {
+  backups: () => SiteBackupsPage({ params, searchParams: Promise.resolve({}) }),
+  database: () => SiteDatabasePage({ params }),
+  wordpress: () => SiteWordpressPage({ params }),
+  "wordpress import": () => SiteWordpressImportPage({ params }),
+};
+// The tabs that answered nothing (an empty panel on a client-side tab change) for any failed site read.
+const EMPTY_TABS: Record<string, () => Promise<unknown>> = {
+  overview: () => SiteOverviewPage({ params }),
+  domains: () => SiteDomainsPage({ params }),
+  logs: () => SiteLogsPage({ params }),
+  files: () => SiteFilesPage({ params }),
+  sftp: () => SiteSftpPage({ params }),
+};
+
+describe("a site tab when the account read fails", () => {
+  for (const [name, tab] of [...Object.entries(NOT_FOUND_TABS), ...Object.entries(EMPTY_TABS)]) {
+    it(`the ${name} tab shows the load error, not the not-found page`, async () => {
+      state.me = "failed";
+      const html = render(await tab());
+      expect(html).toContain(en.shell.loadErrorBody);
+      expect(html).toContain('role="alert"');
+      expect(notFound).not.toHaveBeenCalled();
+      // The site itself is never asked for: there is no organisation to ask in.
+      expect(fetchUpstream.mock.calls.map((c) => c[0])).not.toContain(`v1/organizations/${ORG}/sites/site_1`);
+    });
+  }
+});
+
+describe("a site tab when the account read works", () => {
+  for (const [name, tab] of Object.entries(NOT_FOUND_TABS)) {
+    it(`the ${name} tab is still the not-found page for a site the API does not have`, async () => {
+      state.site = "missing";
+      await expect(tab()).rejects.toThrow("NOT_FOUND");
+      expect(notFound).toHaveBeenCalledTimes(1);
+    });
+
+    it(`the ${name} tab is still the not-found page for a person with no organisation`, async () => {
+      state.me = "no-organisation";
+      await expect(tab()).rejects.toThrow("NOT_FOUND");
+      expect(notFound).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  for (const [name, tab] of Object.entries(EMPTY_TABS)) {
+    it(`the ${name} tab for a missing site is still left to the layout's not-found page`, async () => {
+      state.site = "missing";
+      expect(await tab()).toBeNull();
+      expect(notFound).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe("getSite", () => {
+  it("answers a failure, not 'not found', when the account read failed", async () => {
+    state.me = "failed";
+    const ctx = await getCustomerContext();
+    expect(ctx.loadError).toBe(true);
+    expect(await getSite(ctx.orgId, "site_1")).toMatchObject({ ok: false, outcome: "error" });
+  });
+
+  it("answers 'not found' for a person with no organisation", async () => {
+    state.me = "no-organisation";
+    const ctx = await getCustomerContext();
+    expect(ctx.loadError).toBe(false);
+    expect(await getSite(ctx.orgId, "site_1")).toEqual({ ok: false, outcome: "notFound" });
+  });
+
+  it("answers 'not found' for a site the API does not have", async () => {
+    state.site = "missing";
+    const ctx = await getCustomerContext();
+    expect(await getSite(ctx.orgId, "site_1")).toMatchObject({ ok: false, outcome: "notFound" });
+  });
+});
