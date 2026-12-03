@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   APP_STACK_BACKUP_STEPS_BY_KIND,
+  APP_TEMPLATE_LIMITS,
   ApprovedStackPlanSchema,
   PLATFORM_OPS_ORG_ID,
   appStackEnqueueTarget,
@@ -1101,7 +1102,8 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
         expect(appStackRestorePollDeadlineMs(3, false)).toBe(8 * HOUR);
         expect(appStackRestorePollDeadlineMs(2, true)).toBe(8 * HOUR);
         expect(appStackRestorePollDeadlineMs(3, true)).toBe(10 * HOUR);
-        expect(appStackRestorePollDeadlineMs(8, true)).toBe(20 * HOUR);
+        // The most volumes an application may have: a larger limit must come back here and to the formula.
+        expect(appStackRestorePollDeadlineMs(APP_TEMPLATE_LIMITS.volumes, true)).toBe(20 * HOUR);
         expect(appStackRestorePollDeadlineMs(1, true)).toBe(APP_STACK_BACKUP_POLL_DEADLINE_MS);
         expect(APP_STACK_BACKUP_POLL_DEADLINE_MS).toBe(6 * HOUR);
       });
