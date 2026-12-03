@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AppStackHostRoute } from "@hosting-panel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TraefikIngressFileManager,
   buildAppStackDynamicTraefikYaml,
@@ -418,5 +418,83 @@ describe("TraefikIngressFileManager with route options", () => {
     const settled = (await stat(protectedFile)).ino;
     await manager.rerenderAppStackRoutes();
     expect((await stat(protectedFile)).ino).toBe(settled);
+  });
+
+  describe("the start re-render never shrinks a file", () => {
+    /** A real file for st1 with a protected address, and the manager that wrote it. */
+    async function written(): Promise<{ manager: TraefikIngressFileManager; file: string; text: string }> {
+      const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-route-keep-"));
+      dirs.push(root);
+      const manager = new TraefikIngressFileManager(root);
+      await manager.writeAppStackRoutes("st1", [
+        route([secure(SHOP, { protection: PROTECTION, compress: true })]),
+        route([host(WWW, { compress: true })], "blog", 2368),
+      ]);
+      const file = manager.getAppStackDynamicFilePath("st1");
+      return { manager, file, text: await readFile(file, "utf8") };
+    }
+
+    function leftAsIsLines(spy: { mock: { calls: unknown[][] } }): Record<string, unknown>[] {
+      return spy.mock.calls.map((call) => JSON.parse(String(call[0])) as Record<string, unknown>);
+    }
+
+    it("leaves a file with a route line that does not parse as it is, and logs the stack id only", async () => {
+      const { manager, file, text } = await written();
+      // A hand edit: the first route line is cut short; the rebuilt file would lose that address.
+      const edited = text.replace(/^# @hp-app-route (\{.*)$/m, (_m, json: string) => `# @hp-app-route ${json.slice(0, -3)}`);
+      expect(edited).not.toBe(text);
+      await writeFile(file, edited);
+      const before = (await stat(file)).ino;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await manager.rerenderAppStackRoutes();
+        await manager.rerenderAppStackRoutes();
+        const lines = leftAsIsLines(warn);
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toMatchObject({ component: "hp-docker-executor", event: "app_stack_routes_left_as_is", stackId: "st1" });
+        const logged = JSON.stringify(lines);
+        expect(logged).not.toContain(SHOP);
+        expect(logged).not.toContain(file);
+        expect(logged).not.toContain(VERIFIER);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await readFile(file, "utf8")).toBe(edited);
+      expect((await stat(file)).ino).toBe(before);
+    });
+
+    it("leaves a file whose route lines hold no address as it is, and does not delete it", async () => {
+      const { manager, file, text } = await written();
+      const edited = text.replace(/^# @hp-app-route (\{.*)$/gm, (_m, json: string) => {
+        const entry = JSON.parse(json) as { hosts: unknown[] };
+        return `# @hp-app-route ${JSON.stringify({ ...entry, hosts: [] })}`;
+      });
+      expect(parsePersistedAppStackRoutesFromYaml(edited).every((r) => r.hosts.length === 0)).toBe(true);
+      await writeFile(file, edited);
+      const before = (await stat(file)).ino;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await manager.rerenderAppStackRoutes();
+        expect(leftAsIsLines(warn)).toEqual([
+          expect.objectContaining({ event: "app_stack_routes_left_as_is", stackId: "st1" }),
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await readFile(file, "utf8")).toBe(edited);
+      expect((await stat(file)).ino).toBe(before);
+    });
+
+    it("says nothing about a file that rewrites fine", async () => {
+      const { manager, file, text } = await written();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await manager.rerenderAppStackRoutes();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await readFile(file, "utf8")).toBe(text);
+    });
   });
 });

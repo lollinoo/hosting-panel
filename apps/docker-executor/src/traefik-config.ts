@@ -773,9 +773,14 @@ export function buildAppStackDynamicTraefikYaml(
   return lines.join("\n");
 }
 
-/** Lines "# @hp-app-route {json}" only; malformed lines are skipped. The builder re-checks every value it reads here. */
-export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppStackRouteEntry[] {
+/**
+ * Lines "# @hp-app-route {json}" only. A line that does not parse is not in `routes` and is counted in `malformed`: a
+ * reader that only wants the routes skips it, a writer that would rebuild the file from them must not (see
+ * rewriteAppStackFiles). The builder re-checks every value it reads here.
+ */
+export function scanPersistedAppStackRoutes(yamlContent: string): { routes: AppStackRouteEntry[]; malformed: number } {
   const routes: AppStackRouteEntry[] = [];
+  let malformed = 0;
   for (const line of yamlContent.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("# @hp-app-route ")) {
@@ -790,12 +795,19 @@ export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppSt
         parsed.hosts.every(isAppHostRouteShape)
       ) {
         routes.push({ componentKey: parsed.componentKey, internalPort: parsed.internalPort, hosts: parsed.hosts });
+        continue;
       }
     } catch {
-      // Ignore malformed comment lines
+      // Counted below
     }
+    malformed += 1;
   }
-  return routes;
+  return { routes, malformed };
+}
+
+/** The routes of the file; a line that does not parse is skipped. */
+export function parsePersistedAppStackRoutesFromYaml(yamlContent: string): AppStackRouteEntry[] {
+  return scanPersistedAppStackRoutes(yamlContent).routes;
 }
 
 function isAppHostRouteShape(value: unknown): value is AppStackHostRoute {
@@ -1114,15 +1126,37 @@ export class TraefikIngressFileManager {
     await this.rewriteAppStackFiles(names);
   }
 
-  /** A file without @hp-app-route lines is not ours to rewrite; one that would not change is not renamed. */
+  /**
+   * A file without @hp-app-route lines is not ours to rewrite; one that would not change is not renamed. The file is
+   * rebuilt from its route lines, so it is rewritten only when every one of them parses and the rebuilt text is not
+   * empty: otherwise the rewrite would drop an address or delete the file, and a hand-edited file stays as it is. That
+   * is logged with the stack id alone (never the path or the content).
+   */
   private async rewriteAppStackFiles(names: readonly string[]): Promise<void> {
     for (const name of names) {
       const stackId = APP_STACK_FILE_PATTERN.exec(name)?.[1];
       if (!stackId) continue;
-      const routes = await this.readAppStackRoutesNow(stackId);
-      if (routes.length === 0) continue;
-      await this.writeAppStackRoutesNow(stackId, routes).catch(() => undefined);
+      const { routes, malformed } = scanPersistedAppStackRoutes(
+        await readFile(this.getAppStackDynamicFilePath(stackId), "utf8").catch(() => ""),
+      );
+      if (routes.length === 0 && malformed === 0) continue;
+      if (malformed > 0 || routes.every((route) => route.hosts.length === 0)) {
+        this.logAppStackFileLeftAsIs(stackId);
+        continue;
+      }
+      await this.writeAppStackRoutesNow(stackId, routes).catch(() => this.logAppStackFileLeftAsIs(stackId));
     }
+  }
+
+  private logAppStackFileLeftAsIs(stackId: string): void {
+    console.warn(
+      JSON.stringify({
+        component: "hp-docker-executor",
+        event: "app_stack_routes_left_as_is",
+        stackId,
+        timestamp: new Date().toISOString(),
+      }),
+    );
   }
 
   /**
