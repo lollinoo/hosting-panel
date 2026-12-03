@@ -3506,7 +3506,7 @@ x-hp-ingress:
       olderSettings: "Questa applicazione funziona ancora con le impostazioni di una versione precedente del pannello. Reinstallala per applicare quelle attuali.",
       platformWork: {
         backups_cleanup:
-          "Il pannello sta togliendo i backup scaduti di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",
+          "Il pannello sta lavorando sui backup di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",
       },
       sectionError: "Questa parte non è stata caricata. Ricarica la pagina.",
       section: {

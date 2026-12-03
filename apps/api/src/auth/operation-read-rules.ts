@@ -36,6 +36,9 @@ export const OPERATION_READ_RULES = {
   stack: "app",
 } as const satisfies Record<OperationResourceType, ReadRule>;
 
+/** The one kind queued in the customer's organisation that the customer never reads (issue #61). */
+const PLATFORM_QUEUED_KIND = "stack.download";
+
 type Predicate = ReturnType<typeof sql>;
 const ALWAYS: Predicate = sql`true`;
 const NEVER: Predicate = sql`false`;
@@ -117,5 +120,9 @@ export async function readableOperations(
     // A type no longer written (an old row) is of no rule: it is read by the caller who reads every site and application.
     sql`(${not(ofTypes(OPERATION_RESOURCE_TYPES))} and ${onSites.wide && onApps.wide ? ALWAYS : NEVER})`,
   ];
-  return sql`(${operations.organizationId} = ${organizationId} and (${sql.join(readable, sql` or `)}))`;
+  // The server administrator's download of a backup is queued in the customer's organisation, to hold the application's
+  // lock there, but it is work of the platform: its requester is the administrator, so the customer reads no such row,
+  // however they ask (the list, its total and cursor, the detail), and the detail answers as for an operation that is
+  // not theirs (issue #61).
+  return sql`(${operations.organizationId} = ${organizationId} and ${operations.kind} <> ${PLATFORM_QUEUED_KIND} and (${sql.join(readable, sql` or `)}))`;
 }

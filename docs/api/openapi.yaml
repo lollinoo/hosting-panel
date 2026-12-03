@@ -2277,7 +2277,9 @@ paths:
         operation of that type, one of a deleted site too, except those of a resource a denial
         refuses; a caller who does not reads those of the resources they were granted. Once a site
         is deleted, a grant or a denial on it decides nothing more, so its operations and those of
-        its services are read only with the permission for the whole organization. What the
+        its services are read only with the permission for the whole organization. The server
+        administrator's download of an application backup (`stack.download`, ADR-0038) is queued in
+        the organization but is never read here, whatever the permission. What the
         caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
         an unknown cursor. The optional `resourceId` and `kind` filters narrow that same list and
         never widen it: the page, `meta.total` and the cursor's row all use the readable rule and the
@@ -2356,7 +2358,8 @@ paths:
       summary: Retrieve specific operation timeline and progress (operation.read)
       description: >-
         An operation the caller may not read (see the list route: the permission on the site or
-        application it is about) answers `404 NOT_FOUND` with the body of an unknown operation.
+        application it is about, and a `stack.download` whoever asks) answers `404 NOT_FOUND` with the
+        body of an unknown operation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - in: path
@@ -15791,8 +15794,9 @@ components:
               nullable: true
               description: >-
                 The application is held by work of the platform (`backups_cleanup`: the nightly clean-up of its
-                backups, ADR-0038). Only the kind of work is given, never the operation, which the organisation cannot
-                read; its actions answer `409 RESOURCE_LOCKED` until it ends
+                backups, or the server administrator reading one of them, ADR-0038). Only the kind of work is given,
+                never the operation, which the organisation cannot read (no list, no read by id, and no administrator
+                is named); its actions answer `409 RESOURCE_LOCKED` until it ends
             allowedActions:
               type: array
               description: >-

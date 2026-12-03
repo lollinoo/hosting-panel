@@ -3478,7 +3478,7 @@ x-hp-ingress:
       olderSettings: "This application still runs with settings from an earlier version of the panel. Reinstall it to apply the current ones.",
       platformWork: {
         backups_cleanup:
-          "The panel is removing this application's expired backups: until it is done, no action on it can be started. It usually takes a few minutes.",
+          "The panel is working on this application's backups: until it is done, no action on it can be started. It usually takes a few minutes.",
       },
       sectionError: "This part could not be loaded. Reload the page.",
       section: {

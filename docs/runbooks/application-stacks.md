@@ -952,7 +952,7 @@ approval.
    application stay for that period, then every copy and row goes. The
    clean-up runs with the nightly backup run (`stack.prune`, «Pulizia dei backup»), so the list can show more than
    three for some hours. It is an operation of the platform, not of the customer: the customer cannot open it, and
-   while it runs the application page says that its expired backups are being removed and every action on it answers
+   while it runs the application page says that the panel is working on its backups and every action on it answers
    `409 RESOURCE_LOCKED`. A destination that fails keeps the rows, and the next night finishes the work.
    On a server with no usable destination the sites' nightly run does nothing, but the applications' clean-up still runs
    once a night, from the schedule hour: it closes the rows an interrupted action left open, and it still tries the
@@ -1062,7 +1062,10 @@ approval.
       volumes, so the application is not stopped and keeps its status. While the archive is prepared the application's
       lock is held (operation `stack.download`): another action asked in that
       moment answers `409 RESOURCE_LOCKED`, and the nightly backup of the application waits and is asked again on a
-      later pass of the day. A backup removed by the clean-up, and a deleted application, release their archive.
+      later pass of the day. It is queued in the customer's organization but is not the customer's operation: their
+      application page shows no operation to follow and no progress, only the line that the panel is working on the
+      application's backups (as during the clean-up of step 7); their list of operations does not hold it, and its read
+      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, and a deleted application, release their archive.
     - **Why it can fail.** The page says «Il server non ha abbastanza spazio libero per questo archivio»: the executor's
       folder for archives (`/var/lib/hosting-panel/backups/archives` unless the executor is set otherwise) needs the size of
       a restore plus 1 GiB free; free space there and ask again. A refusal as busy: another action holds the

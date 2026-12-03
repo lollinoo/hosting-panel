@@ -490,9 +490,13 @@ export class AppStacksService {
           ),
         ),
     ]);
-    const own = active?.organizationId === stack.organizationId ? active : undefined;
-    // Of an operation of the platform the customer learns the kind of work, never the operation.
-    const platformWork = active?.organizationId === PLATFORM_OPS_ORG_ID && active.kind === "stack.prune" ? "backups_cleanup" : null;
+    // The server administrator's download of a backup is queued in the customer's organisation (it holds the application's
+    // lock there) but is not the customer's operation: it has no progress to follow and no result to read (issue #61).
+    const ofPlatform =
+      active !== undefined && (active.organizationId === PLATFORM_OPS_ORG_ID ? active.kind === "stack.prune" : active.kind === "stack.download");
+    const own = active?.organizationId === stack.organizationId && active.kind !== "stack.download" ? active : undefined;
+    // Of work of the platform the customer learns the kind of work, never the operation.
+    const platformWork = ofPlatform ? "backups_cleanup" : null;
     const latest = await this.#offered(stack, template, version);
     // The way back is an earlier revision that ran (never an attempt that failed) and whose plan is not the current one.
     // It must also be one the way back accepts: today's whole rule (a plan stored with the mark of a platform feature is

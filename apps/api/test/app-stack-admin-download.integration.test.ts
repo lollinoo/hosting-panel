@@ -213,6 +213,61 @@ describe("the administrator's download of an application backup (#61)", () => {
     await settle(stackId);
   });
 
+  it("is no operation of the customer: their page, their list and their read by id show nothing of it while it runs and after it fails (#61 review)", async () => {
+    const stackId = await running("riservato-bis");
+    const backupId = await saved(stackId);
+    const ordinary = (await opsOf(stackId)).find((op) => op.kind === "stack.backup")!;
+    h.sim.backupState.failNext("no_space");
+    const accepted = await prepare(stackId, backupId);
+    expect(accepted.status, accepted.raw).toBe(202);
+    const opId = accepted.body.data.operationId as string;
+    const adminUserId = (await downloadsOf(stackId))[0]!.requestedByUserId!;
+    expect(adminUserId).toBeTruthy();
+
+    const orgOps = `/v1/organizations/${h.a.orgId}/operations`;
+    const customerSees = async (phase: string) => {
+      const detail = await h.call(h.a.token, "GET", `${base(h.a)}/${stackId}`);
+      expect(detail.status, `${phase}: ${detail.raw}`).toBe(200);
+      // Not their operation: no id to follow, no "Installation" panel. The page says the platform works on it, as for a clean-up.
+      expect(detail.body.data, phase).toMatchObject({ activeOperationId: null });
+      const list = await h.call(h.a.token, "GET", `${orgOps}?limit=100`);
+      expect(list.status, `${phase}: ${list.raw}`).toBe(200);
+      const ofStack = await h.call(h.a.token, "GET", `${orgOps}?limit=100&resourceId=${stackId}`);
+      const ofKind = await h.call(h.a.token, "GET", `${orgOps}?kind=stack.download`);
+      const byId = await h.call(h.a.token, "GET", `${orgOps}/${opId}`);
+      // The same answer as for an operation that does not exist (the 404 names only the id that was asked).
+      const unknown = await h.call(h.a.token, "GET", `${orgOps}/op_${"0".repeat(32)}`);
+      expect(byId.status, `${phase}: ${byId.raw}`).toBe(404);
+      expect(byId.body.error, phase).toEqual({ ...unknown.body.error, message: byId.body.error.message, requestId: byId.body.error.requestId });
+      expect(byId.body.error.message, phase).toBe(`Operation '${opId}' not found.`);
+      for (const res of [detail, list, ofStack, ofKind]) {
+        expect(res.raw, phase).not.toContain(opId);
+        expect(res.raw, phase).not.toContain(adminUserId);
+        expect(res.raw, phase).not.toContain("stack.download");
+      }
+      expect(byId.raw, phase).not.toContain(adminUserId);
+      expect(ofKind.body.data, phase).toEqual([]);
+      expect(ofKind.body.meta.total, phase).toBe(0);
+      // The customer's own operations are still read, with the same total as the rows listed.
+      const ids = (list.body.data as Json[]).map((op) => op.id);
+      expect(ids, phase).toContain(ordinary.id);
+      expect(list.body.meta.total, phase).toBe(list.body.data.length);
+      return detail.body.data as Json;
+    };
+
+    const running_ = await customerSees("queued");
+    expect(running_.platformWork).toBe("backups_cleanup");
+    expect(running_.allowedActions).toEqual([]);
+    // The administrator's own view of it is unchanged.
+    expect((await backups(stackId)).body.data.backups[0].archive).toEqual({ status: "preparing", readyUntil: null, problem: null });
+
+    expect(await settle(stackId)).toBe("running");
+    expect((await downloadsOf(stackId))[0]).toMatchObject({ status: "failed" });
+    const after = await customerSees("failed");
+    expect(after.platformWork).toBeNull();
+    expect((await backups(stackId)).body.data.backups[0].archive).toEqual({ status: "failed", readyUntil: null, problem: "no_space" });
+  });
+
   it("reads the archive range by range under the name of the application, and leaves one audit row for the request and one for the first read, with ids only", async () => {
     const stackId = await running("tutto-il-file");
     const backupId = await saved(stackId);
