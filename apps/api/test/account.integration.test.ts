@@ -12,6 +12,7 @@ import * as crypto from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword } from "../src/auth/password.js";
 import { generateTotpSecret, totpCodeAt } from "../src/auth/totp.js";
+import { AccountController } from "../src/controllers/account.controller.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 
 vi.mock("node:crypto", async (importOriginal) => {
@@ -352,6 +353,45 @@ describe("self-service account API", () => {
     const secret = await startSetup(a);
     expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
     expect((await call(a, "POST", "/v1/me/totp/setup")).status).toBe(400);
+  });
+
+  it("an enable with no code or an empty one is a validation error on the field code", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    await startSetup(a);
+    for (const body of [{}, { code: "" }]) {
+      const res = await call(a, "POST", "/v1/me/totp/enable", body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      const error = ((await res.json()) as { error: { code: string; details: Array<{ field?: string }> } }).error;
+      expect(error.code).toBe("VALIDATION_ERROR");
+      expect(error.details[0]?.field).toBe("code");
+    }
+  });
+
+  it("an enable that loses the race to another tab says two-step verification is already on, not a wrong code", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    // The other tab enables it with the same code after this request read the account and before it saves.
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<void> };
+    const reserve = proto.reserveTotp;
+    const lost = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      await dbClient.db
+        .update(users)
+        .set({ totpEnabledAt: new Date(), totpLastStep: Math.floor(Date.now() / 30_000) })
+        .where(eq(users.id, "usr_a"));
+      return reserve.apply(this, args);
+    });
+    const res = await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) });
+    lost.mockRestore();
+    expect(res.status).toBe(400);
+    const error = ((await res.json()) as { error: { code: string; details: unknown[] } }).error;
+    expect(error.code).toBe("VALIDATION_ERROR");
+    expect(error.details).toEqual([{ message: expect.any(String), reason: "totp_already_enabled" }]);
+    // It is not a failed code: no failed enable is recorded for it.
+    const audits = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "account.totp.enable"));
+    expect(JSON.stringify(audits)).not.toContain("TOTP_INVALID");
+    expect((await me(a)).totpEnabled).toBe(true);
   });
 
   it("concurrent setup and enable never leave 2FA enabled with an unconfirmed secret", async () => {

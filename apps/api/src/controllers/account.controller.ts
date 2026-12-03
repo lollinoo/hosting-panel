@@ -128,7 +128,14 @@ export class AccountController {
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
     const extra = { totpEnabledAt: new Date(), totpFailedCount: 0 };
-    if (!result.ok || !(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+    if (!result.ok) {
+      return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
+    }
+    if (!(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+      // A right code that saved nothing: another tab switched it on after this request read the account. That is not a
+      // wrong code, and it is not counted as one.
+      const [now] = await this.dbClient.db.select({ enabledAt: users.totpEnabledAt }).from(users).where(eq(users.id, user.id)).limit(1);
+      if (now?.enabledAt) throw totpAlreadyEnabled();
       await this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.enable", targetType: "user", targetId: user.id });
