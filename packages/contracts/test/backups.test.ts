@@ -55,6 +55,8 @@ import {
   SiteBackupAcceptedDtoSchema,
   SiteBackupDtoSchema,
   SiteBackupsDtoSchema,
+  AppStackArchiveChunkDtoSchema,
+  appStackArchiveFileName,
   backupArchiveFileName,
   type BackupsIpcRequest,
 } from "../src/index.js";
@@ -849,6 +851,24 @@ describe("backups public contracts (R55, R56)", () => {
     expect(backupArchiveFileName("Shop", new Date("2026-11-15T23:30:00-05:00"))).toBe(
       "Shop-backup-2026-11-16-0430.zip",
     );
+  });
+
+  it("the download of an application is a tar file with a name that cannot leave its folder (#61)", () => {
+    const chunk = { dataBase64: "YQ==", size: 1, eof: true, fileName: "shop-backup-2026-11-15-0304.tar" };
+    expect(AppStackArchiveChunkDtoSchema.safeParse(chunk).success).toBe(true);
+    for (const fileName of ["a/b.tar", "shop.zip", "backup.tar.gz", ".tar", `${"a".repeat(121)}.tar`]) {
+      expect(AppStackArchiveChunkDtoSchema.safeParse({ ...chunk, fileName }).success, fileName).toBe(false);
+    }
+    expect(AppStackArchiveChunkDtoSchema.safeParse({ ...chunk, extra: 1 }).success).toBe(false);
+    const startedAt = new Date("2026-11-15T03:04:05.000Z");
+    for (const name of ["../../etc/passwd", "", "...", "   ", "Café à la crème", "a".repeat(300), `${"-".repeat(100)}${"b".repeat(100)}`]) {
+      const out = appStackArchiveFileName(name, startedAt);
+      expect(out, name).toMatch(/^[A-Za-z0-9._-]{1,120}\.tar$/);
+      expect(out, name).not.toMatch(/^[.-]/);
+      expect(out, name).toMatch(/-backup-2026-11-15-0304\.tar$/);
+    }
+    expect(appStackArchiveFileName("My Shop", startedAt)).toBe("My-Shop-backup-2026-11-15-0304.tar");
+    expect(appStackArchiveFileName("", startedAt)).toBe("app-backup-2026-11-15-0304.tar");
   });
 });
 
