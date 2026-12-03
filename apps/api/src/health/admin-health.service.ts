@@ -3,6 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   SITE_TYPE_KEYS,
   ALERT_KINDS,
+  APP_WRITABLE_CRITICAL_BYTES,
+  APP_WRITABLE_WARN_BYTES,
   AdminHealthDtoSchema,
   ALERT_SEVERITY,
   DISK_HIGH_PERCENT,
@@ -37,6 +39,7 @@ import {
   latestPanelBackupOutcome,
   listAdminBackupStatus,
   listBackupTargets,
+  listLargeAppStackWritableLayers,
   listUnsettledOperations,
   lte,
   not,
@@ -179,6 +182,17 @@ export class AdminHealthService {
         subject: m.versionId,
         since: null,
         details: { siteId: m.siteId, siteName: m.siteName, certificateId: m.certificateId, certificateName: m.certificateName, notAfter: m.notAfter, tier: m.tier },
+      });
+    }
+    // The last measured writable layer of a standard container of a live application, from the stored rows (issue #47): the
+    // observer measures, the alert only tells. An application that is stopped keeps its alert, since nothing measures it then.
+    for (const l of await listLargeAppStackWritableLayers(db, { aboveBytes: APP_WRITABLE_WARN_BYTES })) {
+      push({
+        kind: "app_writable_layer_large",
+        severity: l.writableBytes > APP_WRITABLE_CRITICAL_BYTES ? "critical" : "warning",
+        subject: `${l.stackId}:${l.componentKey}`,
+        since: null,
+        details: { stackId: l.stackId, stackName: l.stackName, componentKey: l.componentKey, writableBytes: l.writableBytes, observedAt: l.observedAt.toISOString() },
       });
     }
     for (const b of await listAdminBackupStatus(db)) {
