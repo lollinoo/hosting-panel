@@ -1201,4 +1201,6 @@ or recreates anything because of it.
    (recreating the component) is the administrator action of issue #352 and is not available yet: until then the layer
    goes away only when the application is deleted.
 5. **When the alert ends.** At the first measure at or below 2 GiB, or when the component or the application no longer
-   exists. A deleted application leaves no alert.
+   exists. An application with no `standard` component left (rolled back to a version 1 template, or a component
+   changed to the strict profile) has its sizes cleared at its next measure, within about a quarter hour, and the alert
+   ends. A deleted application leaves no alert.
