@@ -3214,6 +3214,8 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
     BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
+    // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
+    ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
     generic: "Si è verificato un errore. Riprova; se il problema continua contatta l'assistenza.",
   },
   apps: {

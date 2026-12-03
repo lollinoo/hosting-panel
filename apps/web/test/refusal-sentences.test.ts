@@ -1,0 +1,211 @@
+// Issue #307: a refusal the API answers with a code of its own reads as that code's sentence on every page, not as the
+// generic "try again". The shared `errors` map holds one sentence per code; each page falls back to it. A suspended customer is
+// told why a site, address or notification change was refused. To give another code a sentence, add a row to REFUSALS and the
+// sentence to `errors` in en.ts and it.ts: the checks below then run on every page that changes something.
+import * as React from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SiteDomainDto, SiteDomainsDto, NotificationSettingsDto } from "@hosting-panel/contracts";
+import { errorMessage, type Messages } from "@/i18n";
+import { en } from "@/i18n/en";
+import { it as itMsgs } from "@/i18n/it";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/",
+  redirect: vi.fn(),
+}));
+
+import { Button } from "@/components/ui/button";
+import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
+import { DomainsPanel } from "@/components/customer/domains-panel";
+import { createErrorView } from "@/components/customer/new-site";
+import { SiteActions } from "@/components/customer/site-actions";
+import { NotificationSettings } from "@/components/shared/notification-settings";
+
+type Refusal = { code: string; status: number; en: string; it: string };
+const REFUSALS: Refusal[] = [
+  {
+    code: "ORGANIZATION_SUSPENDED",
+    status: 403,
+    en: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
+    it: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
+  },
+];
+const locales = [
+  ["en", en],
+  ["it", itMsgs],
+] as const;
+const sentence = (r: Refusal, m: Messages) => (m === en ? r.en : r.it);
+const cases = REFUSALS.flatMap((r) => locales.map(([name, m]) => [r.code, name, r, m] as const));
+
+describe("errorMessage gives the sentence of the code, not the generic one", () => {
+  it.each(cases)("%s in %s", (_code, _name, r, m) => {
+    expect(errorMessage(m, r.code)).toBe(sentence(r, m));
+    expect(errorMessage(m, r.code)).not.toBe(m.errors.generic);
+  });
+
+  it("an unknown code and an empty code still read as the generic sentence", () => {
+    for (const [, m] of locales) {
+      expect(errorMessage(m, "NO_SUCH_CODE")).toBe(m.errors.generic);
+      expect(errorMessage(m, "")).toBe(m.errors.generic);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A client component called once with stand-in hooks, so its handlers can be run without a DOM; `state` sets the first value of a slot.
+const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
+function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages, state: Record<number, unknown> = {}) {
+  let s = 0;
+  const sets: Array<[number, unknown]> = [];
+  const ctx = { locale: m === en ? "en" : "it", messages: m };
+  const prev = internals.H;
+  internals.H = {
+    useState: (v: unknown) => {
+      const k = s++;
+      return [k in state ? state[k] : typeof v === "function" ? (v as () => unknown)() : v, (x: unknown) => void sets.push([k, x])];
+    },
+    useRef: (v: unknown) => ({ current: v }),
+    useCallback: (f: unknown) => f,
+    useMemo: (f: () => unknown) => f(),
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useContext: () => ctx,
+    use: () => ctx,
+    useId: () => "qa-id",
+  };
+  try {
+    return { tree: C(props), sets };
+  } finally {
+    internals.H = prev;
+  }
+}
+type El = ReactElement<Record<string, unknown>>;
+const els = (node: unknown): El[] => {
+  if (Array.isArray(node)) return node.flatMap(els);
+  if (!isValidElement(node)) return [];
+  return [node as El, ...els((node.props as Record<string, unknown>).children)];
+};
+const textOf = (node: unknown): string =>
+  typeof node === "string" || typeof node === "number" ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join("")
+    : isValidElement(node) ? textOf((node.props as Record<string, unknown>).children) : "";
+const button = (tree: ReactNode, name: string) => els(tree).find((e) => e.type === Button && (e.props["aria-label"] === name || textOf(e) === name));
+const destructive = (tree: ReactNode) => els(tree).find((e) => e.type === Button && e.props.variant === "destructive");
+const press = (b: El | undefined) => (b!.props.onClick as () => Promise<void>)();
+const ev = { preventDefault() {} };
+
+const fetchMock = vi.fn();
+const refuse = (r: Refusal) =>
+  fetchMock.mockImplementation(
+    async () => new Response(JSON.stringify({ error: { code: r.code, message: "m", requestId: "r", retryable: false, details: [] } }), { status: r.status, headers: { "Content-Type": "application/json" } }),
+  );
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+describe("the site page says why a change was refused", () => {
+  const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.4", phpVersions: ["8.4", "8.5"], csrfToken: "csrf" };
+  const outcome = (r: Refusal, m: Messages) => [1, { tone: "error", text: sentence(r, m) }];
+
+  it.each(cases)("%s in %s: Start, Stop, Restart and Change version", async (_code, _name, r, m) => {
+    refuse(r);
+    for (const [status, label] of [
+      ["stopped", m.site.manage.start],
+      ["ready", m.site.manage.stop],
+      ["ready", m.site.manage.restart],
+    ] as const) {
+      const { tree, sets } = callHooks(SiteActions, { ...props, status } as never, m);
+      await press(button(tree, label));
+      expect(sets, label).toContainEqual(outcome(r, m));
+    }
+    const { tree, sets } = callHooks(SiteActions, { ...props, status: "ready" } as never, m, { 2: "8.5" });
+    await press(button(tree, m.site.manage.phpApply));
+    expect(sets, "Change version").toContainEqual(outcome(r, m));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(cases)("%s in %s: the delete", async (_code, _name, r, m) => {
+    refuse(r);
+    const { tree } = callHooks(SiteActions, { ...props, status: "ready" } as never, m);
+    const dialog = els(tree).find((e) => e.type === DeleteSiteDialog)!;
+    expect(await (dialog.props.onConfirm as (name: string) => Promise<string | null>)("wp-a.example.test")).toBe(sentence(r, m));
+  });
+});
+
+describe("the addresses page says why a change was refused", () => {
+  const NOW = Date.now();
+  const dom = (over: Partial<SiteDomainDto> = {}): SiteDomainDto => ({
+    id: "d1",
+    hostname: "example.com",
+    isPrimary: true,
+    routed: true,
+    challenge: "http-01",
+    dns: { status: "ok", checkedAt: null, nextCheckAt: new Date(NOW + 86_400_000).toISOString(), observedA: [], observedAaaa: [] },
+    certificate: { status: "active", problem: null, expiresAt: new Date(NOW + 60 * 86_400_000).toISOString(), retryAt: null, trusted: true },
+    tls: { mode: "acme", certificateId: null, versionId: null, state: null, problem: null },
+    ...over,
+  });
+  const initial: SiteDomainsDto = { domains: [dom()], serverIpv4: "203.0.113.5", routesPending: false, mail: { configured: false, fromAddress: null } };
+  const panel = (m: Messages, state: Record<number, unknown> = {}) =>
+    callHooks(DomainsPanel, { basePath: "/api/bff/orgs/o1/managed-sites/s1/domains", csrfToken: "csrf", initial }, m, state);
+  const ERROR = 2; // the slot of the page's error text
+
+  it.each(cases)("%s in %s: add, check and remove an address", async (_code, _name, r, m) => {
+    refuse(r);
+    const add = panel(m, { 4: "shop.example.com" });
+    await (els(add.tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    expect(add.sets, "add").toContainEqual([ERROR, sentence(r, m)]);
+
+    const check = panel(m);
+    await press(button(check.tree, m.site.domains.checkNow));
+    expect(check.sets, "check").toContainEqual([ERROR, sentence(r, m)]);
+
+    const remove = panel(m, { 3: initial.domains[0] });
+    await press(destructive(remove.tree));
+    expect(remove.sets, "remove").toContainEqual([ERROR, sentence(r, m)]);
+  });
+});
+
+describe("the new site page says why the site was not created", () => {
+  it.each(cases)("%s in %s", (_code, _name, r, m) => {
+    expect(createErrorView(m, r.code, [], true, [])).toEqual({ error: sentence(r, m), fieldErrors: {}, refresh: false });
+  });
+});
+
+describe("the notification settings say why a change was refused", () => {
+  const settings: NotificationSettingsDto = {
+    audience: "server",
+    mailReady: true,
+    groups: ["availability", "backups", "certificates", "server"],
+    channels: {
+      email: { enabled: true, groups: ["availability", "server"], updatedAt: "2026-01-01T00:00:00.000Z", lastTestedAt: null, recipients: ["ops@example.org"] },
+      webhook: null,
+      telegram: null,
+    },
+    deliveries: [],
+  };
+  const ERROR = 9; // the slot of the card's error text
+  const card = (m: Messages) => {
+    const { tree } = callHooks(NotificationSettings, { csrfToken: "csrf", initial: settings, base: "/api/admin/notifications" }, m);
+    const email = els(tree).find((e) => e.props.kind === "email")!;
+    return callHooks(email.type as (p: unknown) => ReactNode, email.props, m);
+  };
+
+  it.each(cases)("%s in %s: save, test and remove a channel", async (_code, _name, r, m) => {
+    refuse(r);
+    const save = card(m);
+    await (els(save.tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    expect(save.sets, "save").toContainEqual([ERROR, sentence(r, m)]);
+
+    const test = card(m);
+    await press(button(test.tree, m.notifications.test));
+    expect(test.sets, "test").toContainEqual([ERROR, sentence(r, m)]);
+
+    const remove = card(m);
+    await press(destructive(remove.tree));
+    expect(remove.sets, "remove").toContainEqual([ERROR, sentence(r, m)]);
+  });
+});

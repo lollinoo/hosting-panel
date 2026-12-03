@@ -3186,6 +3186,8 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
+    // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
+    ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
     generic: "Something went wrong. Try again, and contact support if it keeps happening.",
   },
   apps: {
