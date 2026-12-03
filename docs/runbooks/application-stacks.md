@@ -406,6 +406,12 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     leaves the route file as it was), or after a stop that failed before it withdrew the routes, the routes are not
     refreshed and the address stays marked until a start, a restart, a stop or the deletion of the application
     succeeds.
+11. **Health checks by a command (`app-health-exec`, `ADR-0036` §2.12).** The same command exits with **code 8** when
+    the target release does not list `app-health-exec` and a template version has a service whose health check is
+    `exec`, or the plan of a revision of an application that is not deleted has a component with one. The previous
+    release lists `app-format-v2` and would pass that gate, but it refuses the `exec` kind: the application would lose its
+    observed health, its actions would fail on a plan that release cannot read, and the template version would turn
+    invalid. Procedure 20 step 6 says what blocks and the ways out.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -1570,3 +1576,14 @@ command prints is read and thrown away, never stored, logged or shown.
    published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
    report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned
    into a `tcp` or `http` check as before.
+6. **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+   `app-health-exec` and either a template version has a service with an `exec` check, or the plan of a revision of an
+   application that is not deleted has a component with one: an older release refuses the kind, so such an application
+   would lose its observed health, its actions would fail on a plan that release cannot read, and the version would turn
+   invalid. Template versions are never deleted, so the only way back is `--allow-feature-loss` (the data stays
+   unreachable until the panel is upgraded again). See them:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id where v.compiled_schema @> jsonb_build_object('services', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, r.revision_number from app_stack_revisions r join app_stacks s on s.id = r.stack_id where s.deleted_at is null and r.plan @> jsonb_build_object('components', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   ```
+   The automatic rollback of a failed update stays ungated: no migration changed.

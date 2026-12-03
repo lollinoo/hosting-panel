@@ -100,6 +100,16 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     out="$(_hp_features_psql "${pw}" "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null) or exists (select 1 from public.app_stack_backups where kind = 'scheduled')")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
+  if grep -qx '0025_app_stacks.sql' <<<"${applied}"; then
+    # a health check by a command (ADR-0036 2.12): a template version whose spec has a service with healthcheck.kind
+    # "exec" (every version counts, as for the tasks: versions are never deleted), or the plan of a revision of a stack
+    # that is not deleted with a component of that kind. A release before it lists app-format-v2 and passes the
+    # gate of that feature, but its health union and its validator refuse the kind: the stack would lose its observed
+    # health, its actions would fail on a plan it cannot read, and the version would turn invalid. Containment (@>)
+    # looks in every element of the array, and the JSON is built so that no double quote enters this shell string
+    out="$(_hp_features_psql "${pw}" "select 'app-health-exec' where exists (select 1 from public.app_template_versions where compiled_schema @> jsonb_build_object('services', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))) or exists (select 1 from public.app_stack_revisions r join public.app_stacks s on s.id = r.stack_id where s.deleted_at is null and r.plan @> jsonb_build_object('components', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec')))))")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
   return 0
 }
 
