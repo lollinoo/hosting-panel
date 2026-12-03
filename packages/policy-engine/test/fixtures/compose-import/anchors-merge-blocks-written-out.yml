@@ -1,0 +1,48 @@
+# name: Tracker
+# category: apps
+#
+# The same file as anchors-merge-blocks.yml, with every anchor, alias, merge key and block scalar written out.
+
+services:
+  web:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    image: ghcr.io/example/tracker:2.4
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: UTC
+      LOG_LEVEL: debug
+      DATABASE_HOST: db
+    command: tracker serve --listen 0.0.0.0:8080
+    depends_on:
+      - db
+
+  worker:
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    image: ghcr.io/example/tracker:2.4
+    environment:
+      TZ: UTC
+      LOG_LEVEL: info
+    command: tracker work --queue default
+    depends_on: [db]
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+volumes:
+  db-data:

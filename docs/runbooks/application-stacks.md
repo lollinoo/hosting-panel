@@ -1240,3 +1240,50 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timesta
    - A piece of a password is still visible: that is the case for the fallback of issue #304 (the read returns the exit
      code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
      could read the audit, and report the row's `id` (not its text) on the issue.
+
+## 17. Administrator: import a Compose file that uses anchors, merge keys or block scalars
+
+A Compose file often writes a shared part once, with an anchor (`&name`), and uses it again with an alias (`*name`) or
+a merge key (`<<: *name`), and writes a command or a value over several lines as a block scalar (`|` or `>`). **Importa
+da Compose** in **Amministrazione › Modelli** reads all of them (`ADR-0036` §2.8). The draft and the report are the ones
+the same file gets when it is written out: every alias is replaced by a copy of its value, a merge key by the keys it
+brings in, a block scalar by its text. The usual `x-...` block that holds the anchors is dropped with a `KEY_DROPPED`
+line, as any `x-` key. The draft itself never has an anchor, an alias, a merge key or a block scalar: a template source,
+in the editor or through the API, still refuses all four. Nothing is stored by the import.
+
+1. **What is read.**
+   - An anchor in front of a whole value after `key:` or `-` (`&name`, 1 to 64 letters, digits, `_`, `-` or `.`), and an
+     alias to it (`*name`) in a block or in a flow collection. An alias names an anchor written earlier in the file and
+     complete; a later anchor of the same name, written once the earlier value is complete, replaces the earlier one for
+     the aliases after it. A name is **open** from its `&` until its value is complete: inside that value no alias and no
+     anchor may use it, even when an earlier anchor already has the name (Compose refuses the first as a value that
+     contains itself, and reads the second another way than a plain reading of the file would).
+   - `<<` with one mapping (`<<: *base`, or one written there) or a list of mappings (`<<: [*a, *b]`). A key the mapping
+     writes itself wins over a merged one; between two merged mappings, the first of the list wins. The merged keys stand
+     where `<<` stands.
+   - `|` (keeps the line breaks) and `>` (folds a line break between two ordinary lines into a space), each with `-`
+     (no final line break) or `+` (keeps the final ones) and an indentation digit from 1 to 9, as YAML 1.2 says.
+2. **A file that expands too far is refused whole.** The file is read after the aliases are expanded, within the
+   limits of every template: 4096 values and keys, 16 levels of nesting, and at most 256 uses of an alias. Over a limit
+   the report has one refusal, `YAML_EXPANSION_TOO_LARGE`, with the line of the alias that went over, and there is no
+   draft. The size of the answer never depends on how the aliases fan out. Write the repeated part out, or use fewer
+   aliases.
+3. **A refusal that says `YAML_UNREADABLE`.** The line gives the reader's code, the line and the column, then a
+   sentence for the codes below. Nothing is guessed: a construct the importer cannot read as the file means is refused.
+
+   | Code | Cause | What to do |
+   | :--- | :--- | :--- |
+   | `ALIAS` | The anchor is not written before the alias, is not complete yet (an alias inside the value it names, also when an earlier anchor has the same name), or the alias has no valid name or has an anchor of its own. | Write the anchor first, or the value out. |
+   | `ANCHOR` | An anchor with a bad name, in front of a key, in a flow collection or on the whole document, two anchors on one value, or an anchor inside the value of an anchor of the same name. | Put it after `key:` or `-`, in front of the whole value, and give each anchor its own name. |
+   | `MERGE_KEY` | The value of `<<` is not a mapping or a list of mappings, or `<<` is written in quotes. | Merge a mapping, or write the keys. |
+   | `BLOCK_SCALAR` | Text after the header, a digit of `0`, a block scalar as a key, in a flow collection or as the document, or a blank line before the text with more spaces than the text. | Use `|` or `>`, at most one of `-` and `+` and one digit 1 to 9, and the text indented under its key. |
+   | `TAG` | Any tag: `!reset` and `!override` of Compose, `!!str`. | Remove it and write the result of the tag. |
+   | `TOO_DEEP`, `TOO_MANY_NODES` | The file goes past 16 levels (an alias counts the levels of its value too) or has more than 4096 values and keys written out. | Simplify it. |
+
+4. **What the importer then does with the text.** The rules for a value do not change. A command written as `>` or `>-`
+   is one line of plain words and is split as such (the final line break of `>` is not part of the command); a command
+   written as `|` with more than one line is refused (`COMMAND_REFUSED`: write it as a list). An environment value that
+   holds a line break, as a `|` block does, is dropped with `ENV_VALUE_DROPPED`; written as `|-` or `>-` on one line it
+   is kept.
+5. **Check.** Import the file and read the report: with the aliases in place and with the file written out, the report
+   must be the same, but for the `x-` block that held the anchors. Review the draft as for any import.
