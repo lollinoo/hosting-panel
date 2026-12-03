@@ -168,6 +168,7 @@ const BACKUPS: AppStackBackupsDto = {
       restore: null,
       restorable: true,
       incompleteData: false,
+      lacksCurrentData: false,
     },
   ],
   unavailableReason: null,

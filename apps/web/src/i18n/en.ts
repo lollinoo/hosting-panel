@@ -3451,6 +3451,10 @@ x-hp-ingress:
         "The application's data goes back to what it was on {date}: whatever changed after that is replaced. The application is stopped, we make a backup of the data as it is now, put back the data of this backup and start the application again; if it is already stopped, it stays stopped. The software version does not change.",
       restoreBodyDatabase:
         "The database's data goes back to what it was on {date}: whatever changed after that is replaced. The database is stopped, we make a backup of the data as it is now, put back the data of this backup and start the database again; if it is already stopped, it stays stopped. Until it starts again, the applications connected to it cannot reach it. The software version does not change.",
+      restoreLacksData:
+        "This backup was made before some of the application's data existed: that data is not in the backup and stays as it is now.",
+      restoreLacksDataDatabase:
+        "This backup was made before some of the database's data existed: that data is not in the backup and stays as it is now.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",

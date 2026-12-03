@@ -267,7 +267,11 @@ export function AppStackBackups({
             <form onSubmit={restore} className="space-y-4">
               <DialogHeader>
                 <DialogTitle>{t.restoreTitle}</DialogTitle>
-                <DialogDescription>{format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}</DialogDescription>
+                <DialogDescription>
+                  {format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}
+                  {/* Data added after this backup (ADR-0038 K5) is not written back: the customer is told it stays as it is. */}
+                  {source.lacksCurrentData && ` ${database ? t.restoreLacksDataDatabase : t.restoreLacksData}`}
+                </DialogDescription>
               </DialogHeader>
               <p className={muted}>{t.restoreFailNote}</p>
               <div className="space-y-2">

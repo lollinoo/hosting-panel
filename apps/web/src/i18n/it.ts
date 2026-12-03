@@ -3479,6 +3479,10 @@ x-hp-ingress:
         "I dati dell'applicazione tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. L'applicazione viene fermata, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e la facciamo ripartire; se è già ferma, resta ferma. La versione del software non cambia.",
       restoreBodyDatabase:
         "I dati del database tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. Il database viene fermato, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e lo facciamo ripartire; se è già fermo, resta fermo. Finché non riparte, le applicazioni collegate non riescono a raggiungerlo. La versione del software non cambia.",
+      restoreLacksData:
+        "Questo backup è stato fatto prima che esistessero alcuni dati dell'applicazione: quei dati non sono nel backup e restano come sono ora.",
+      restoreLacksDataDatabase:
+        "Questo backup è stato fatto prima che esistessero alcuni dati del database: quei dati non sono nel backup e restano come sono ora.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",
