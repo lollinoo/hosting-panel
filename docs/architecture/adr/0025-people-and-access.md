@@ -3,7 +3,7 @@
 - **Stato:** `APPROVATO — M5a`
 - **Data:** 2026-11-16
 - **Riferimento:** spec `docs/superpowers/specs/2026-11-08-production-hosting-panel-design.md` (§2, §4 riga «Utenti» e primo paragrafo sull'accesso di assistenza, §5 «Recupero password»), `ADR-0018`, `ADR-0023`; regole `R178`, `R179`
-- **Migrazioni:** `0014_password_reset_tokens.sql` (additiva: tabella `password_reset_tokens`)
+- **Migrazioni:** `0014_password_reset_tokens.sql` (additiva: tabella `password_reset_tokens`); `0035_organization_deleted_at.sql` (additiva, issue #14: colonna `organizations.deleted_at`, §2.6)
 
 ## 1. Contesto
 
@@ -63,8 +63,32 @@ Dentro la `PATCH`, in una transazione, il server blocca le righe di tutti gli am
 | `auth.password_reset.completed` | una conferma riuscita | il cliente | nessuno |
 | `admin.support_access.open` | apertura di una visita, nella stessa transazione della concessione | l'amministratore | organizzazione del cliente, il sito come bersaglio, l'ora di fine |
 | `admin.support_access.close` | uscita, o apertura di una nuova visita mentre una è aperta | l'amministratore | organizzazione del cliente |
+| `admin.customer.delete` | la rimozione di un cliente (§2.6), nella stessa transazione | l'amministratore | il nome del cliente, quante iscrizioni sono state tolte, quanti utenti sono stati disattivati |
 
 La disattivazione e la riattivazione scrivono l'evento già spedito della `PATCH`. Nessuna riga di audit, riga di log, riga di outbox o messaggio di errore contiene una password, una password temporanea, una chiave TOTP, un token, il suo hash o il link.
+
+### 2.6 Rimuovere un cliente (issue #14)
+
+Un server ha un solo cliente (`host_allocations` tiene l'unico posto). Prima di #14 nessuna route lo toglieva: se il cliente se ne andava, il server restava occupato e `POST /v1/admin/customer-account` rispondeva che un cliente c'era già.
+
+- **La route.** `DELETE /v1/admin/customer-account/:organizationId`, corpo `{confirmName}`, `Idempotency-Key` obbligatoria, solo amministratori del server: la stessa guardia (`requireServerAdmin`), la stessa idempotenza e la stessa forma dell'audit di `DELETE /v1/admin/sites/:siteId`. Come per quella route, non c'è un passo di verifica del secondo fattore proprio della route: il TOTP è richiesto al login di chi ha un ruolo di piattaforma. Risponde `200` con `{data: {organizationId}}`. Un nome diverso da quello del cliente (gli spazi ai bordi non contano) risponde `400 VALIDATION_ERROR` sul campo `confirmName` e non cambia nulla. Un id sconosciuto, quello dell'organizzazione della piattaforma o di un cliente già rimosso risponde `404`: la seconda chiamata risponde quindi `404`.
+- **Quando rifiuta.** `409 RESOURCE_LOCKED`, con una voce di `details[]` per ogni cosa che il cliente ancora possiede e la sua `reason` (nessun codice di errore nuovo; l'elenco è `CUSTOMER_REMOVAL_BLOCKERS` in `packages/contracts/src/resources.ts`):
+  - `has_sites`: esiste una riga in `sites`. Il sito si elimina prima, con la sua route, che toglie file, database e container nel modo di sempre;
+  - `has_applications`: esiste un'applicazione non eliminata;
+  - `has_certificates`: esiste un certificato importato. Tiene una chiave privata e nessuna lapide deve conservarla: si toglie con la route dei certificati che c'è;
+  - `operation_open`: un'operazione del cliente non è conclusa. Si contano tutti gli stati non finali: `queued`, `processing`, `accepted`, `reconciling` e `unknown` (gli stati finali sono `succeeded`, `failed` e `cancelled`).
+- **Cosa fa, in una sola transazione** (`removeCustomerTransactional`, `apps/api/src/controllers/customer-removal.ts`; non manda nulla all'executor). Prima blocca la riga dell'organizzazione con `FOR UPDATE`, così un sito, un'applicazione o un certificato creato nello stesso istante o arriva prima del controllo o trova il cliente già rimosso. Poi:
+  - cancella iscrizioni e ruoli, concessioni di assistenza e di risorsa, quote e prenotazioni, segreti cifrati, canali di notifica (con i loro avvisi e le consegne), le righe di `hosting_admin_scopes` che nominano il cliente, le righe delle applicazioni già eliminate e l'assegnazione dell'host: quest'ultima libera l'unico posto del server;
+  - chiude ogni sessione di ogni membro;
+  - disattiva i membri che non hanno un'altra iscrizione a un cliente vivo (chi ne ha una resta attivo e vi può entrare);
+  - imposta `organizations.deleted_at`, e scrive la riga di audit `admin.customer.delete` (bersaglio `organization`, nel dettaglio il nome, il numero di membri tolti e di utenti disattivati), tutto nella stessa transazione: se la riga non si scrive, il cliente resta com'era.
+- **Una lapide, non una cancellazione.** La riga dell'organizzazione resta con `deleted_at`, e gli utenti restano. Le chiavi esterne `audit_events.organization_id` e `actor_id` sono `ON DELETE SET NULL`: cancellare le righe svuoterebbe di nome e di autore le righe dell'audit. Così il registro delle attività conserva e legge ogni riga (`GET /v1/admin/audit?organizationId=<id>`), anche quelle di un cliente rimosso.
+- **Il cliente sparisce da ogni elenco e da ogni lettura.** Una route sull'id di un cliente rimosso risponde `404`: il controllo è uno solo, in `requireOrgPermission`, per chi non è membro, più i filtri di `GET /v1/organizations/:orgId`, dell'elenco dei clienti, dei tre limiti per cliente (siti, applicazioni, risorse), della creazione di siti e applicazioni e dell'importazione dei certificati. `GET /v1/admin/users` ha un campo nuovo, facoltativo, `organizationId`: il primo cliente vivo della persona, `null` per un amministratore e per chi non appartiene più a nessun cliente. La pagina Utenti offre di nuovo «Crea cliente» quando nessuno appartiene a un cliente vivo.
+- **Gli amministratori del server non sono toccati.** Un amministratore che per qualche ragione è anche membro del cliente perde l'iscrizione, ma non è disattivato né disconnesso: i suoi diritti non sono quelli del cliente.
+- **Un nuovo cliente, subito.** Con il posto libero, `POST /v1/admin/customer-account` crea un cliente nuovo sullo stesso server. Lo slug di un cliente ha un suffisso casuale, quindi quello nuovo non collide con quello della lapide.
+- **Cosa resta, e come lo trova l'operatore.**
+  - *Il registro delle attività*, le operazioni concluse (e i loro passi), le righe dei terminali aperti dagli amministratori, l'organizzazione con `deleted_at` e le persone disattivate. Tutto si legge ancora per id.
+  - *I backup dei siti e delle applicazioni che il cliente aveva eliminato.* Le tabelle `site_backups` e `app_stack_backups` (con le loro copie) non hanno chiavi esterne verso `sites`, `app_stacks` né `organizations`: restano come prima, insieme agli snapshot nel repository di backup, e si fermano al passo notturno della conservazione (`retentionDays` della politica `default_site`, la stessa regola dei backup di un sito o di un'applicazione eliminata, `ADR-0022` §2.6 e `ADR-0038`). La pulizia è un'operazione della piattaforma e non ha bisogno del cliente. Nel repository stanno in `sites/<siteId>` e in `stacks/<stackId>` sotto la destinazione (cfr. `docs/runbooks/application-stacks.md`, procedura 8). L'operatore trova gli id nelle righe di audit del cliente, `GET /v1/admin/audit?organizationId=<id>` (ogni riga di eliminazione di un sito o di un'applicazione ha l'id come bersaglio), e non scrive, sposta o cancella nulla a mano nel repository.
 
 ## 3. Alternative scartate
 
@@ -125,6 +149,16 @@ La disattivazione e la riattivazione scrivono l'evento già spedito della `PATCH
 27. **La quota di `4` conta ogni controllo nella coda, non solo quelli degli indirizzi sconosciuti (`a.8`).** Mentre gli account veri tengono `4` posti o più, un indirizzo sconosciuto riceve subito `401 INVALID_CREDENTIALS`, senza il controllo finto.
     - *Cosa deve fare chi accede:* nulla; la risposta è la stessa di un indirizzo sconosciuto controllato, solo più veloce (limite 22).
 
+28. **L'email di una persona rimossa resta occupata (issue #14).** Gli utenti non si cancellano (le righe di audit e le colonne «chi l'ha fatto» li nominano), e `users.email` è unica: dopo la rimozione di un cliente, nessun nuovo cliente può usare l'indirizzo dei suoi ex membri. È un limite noto, non un errore.
+    - *Cosa deve fare l'amministratore:* creare il nuovo cliente con un altro indirizzo. Non c'è una route per liberare l'indirizzo vecchio.
+29. **I backup di ciò che il cliente aveva eliminato restano nel repository fino alla loro scadenza (issue #14).** La rimozione del cliente non li tocca (§2.6): né i dati né le righe `site_backups` e `app_stack_backups`.
+    - *Cosa deve fare l'amministratore:* aspettare la scadenza (di norma 14 giorni, impostabile da 1 a 365) e il giro notturno; per cercare un sito o un'applicazione di un cliente rimosso, leggere nell'audit del cliente l'id eliminato e usare `sites/<siteId>` o `stacks/<stackId>` sotto la destinazione. Dopo la scadenza restano pochi KiB (limite `ADR-0022` §4.5).
+30. **Se la rimozione di un cliente viene annullata da un aggiornamento all'indietro (issue #14).** La release precedente non conosce `organizations.deleted_at`: dopo un ritorno automatico a quella release il cliente rimosso comparirebbe di nuovo, con le iscrizioni già tolte e gli utenti disattivati, quindi senza nessuno che possa entrare.
+    - *Cosa deve fare l'amministratore:* dopo un ritorno indietro, rimuovere di nuovo il cliente quando la release nuova è tornata.
+31. **La finestra dice una sola cosa da togliere per volta (issue #14).** L'API elenca ogni ragione del rifiuto (`details[]`), ma la finestra del pannello mostra la frase della prima.
+    - *Cosa deve fare l'amministratore:* togliere ciò che la finestra dice e riprovare: ogni tentativo mostra la ragione successiva.
+32. **Una rimozione concorrente a una creazione.** Il blocco di riga (`FOR UPDATE`) serializza la rimozione con la creazione di un sito, di un'applicazione o di un certificato dello stesso cliente su PostgreSQL; PGlite, il database dei test, esegue una transazione alla volta e prova il risultato, non il blocco (come al punto 18).
+
 **Non in questa milestone:** l'elenco delle sessioni, promuovere o degradare un account, eliminare un utente, invitare altri utenti del cliente, mail diverse da quella di reimpostazione, la reimpostazione per email della password di un amministratore.
 
 ## 5. Modello di fiducia
@@ -141,7 +175,7 @@ La disattivazione e la riattivazione scrivono l'evento già spedito della `PATCH
 - **Socket Docker solo nell'executor:** l'API non invia mail e non avvia programmi; la mail passa dall'IPC firmato.
 - **`CP-01`:** nulla di M5a ferma, riavvia o ricrea un sito o il relay.
 - **Isolamento e audit:** senza visita le route del cliente rispondono `404` all'amministratore; ogni route dell'amministratore risponde `403` con una riga di audit a un cliente; ogni modifica scrive un evento senza segreti.
-- **Nessun permesso nuovo, nessuna dipendenza npm nuova** (l'elenco delle dipendenze ammesse non cambia); due nuovi codici di errore: `LAST_ADMINISTRATOR_PROTECTED` (`409`) e `PASSWORD_RESET_INVALID` (`400`).
+- **Nessun permesso nuovo, nessuna dipendenza npm nuova** (l'elenco delle dipendenze ammesse non cambia); due nuovi codici di errore: `LAST_ADMINISTRATOR_PROTECTED` (`409`) e `PASSWORD_RESET_INVALID` (`400`). La rimozione di un cliente (§2.6) non aggiunge codici di errore (usa `RESOURCE_LOCKED`, `VALIDATION_ERROR` e `NOT_FOUND`, con `reason` nuove), né permessi, né variabili d'ambiente, né dipendenze, e non manda nulla all'executor.
 - **Testi:** ogni frase in italiano e inglese. Le pagine di reimpostazione e la mail dicono cosa è successo e cosa fare, e non dicono mai se un account esiste. Il segno della visita sta nella vista del cliente e non usa parole tecniche vietate.
 
 ## 7. Verifica
@@ -155,5 +189,6 @@ La disattivazione e la riattivazione scrivono l'evento già spedito della `PATCH
   - limiti, uso unico e scadenza dei token nel database: `packages/database/test/password-reset-repository.test.ts`;
   - testi della mail, link come unica parte variabile, nessun indirizzo né link nel log: `apps/docker-executor/test/panel-mail.test.ts`;
   - contratti e codici di errore: `packages/contracts/test/contracts.test.ts`; migrazione: `packages/database/test/{phase2-database,site-sftp-users-database}.test.ts`;
-  - pannello web (finestra dell'amministratore, pagine di reimpostazione, vista di assistenza): `apps/web/test/admin-administrators.test.ts`, `apps/web/test/password-reset.test.ts`, `apps/web/test/support-view.test.ts` e `apps/web/test/m5a-web-qa.test.ts`.
+  - pannello web (finestra dell'amministratore, pagine di reimpostazione, vista di assistenza): `apps/web/test/admin-administrators.test.ts`, `apps/web/test/password-reset.test.ts`, `apps/web/test/support-view.test.ts` e `apps/web/test/m5a-web-qa.test.ts`;
+  - la rimozione di un cliente (§2.6): `packages/database/test/organization-deleted-at.test.ts` (la colonna), `apps/api/test/admin-customer-remove.integration.test.ts` (la route: rifiuti con ragione, nome sbagliato, tutto ciò che si toglie, sessioni e utenti, `404` su ogni lettura, il nuovo cliente, i backup che restano, l'atomicità con l'audit) e `apps/web/test/admin-customer-removal.test.ts` (la finestra, i testi nelle due lingue, la route del pannello e «Crea cliente» che torna).
 - **Nessun collaudo su Docker reale per M5a** (cfr. `§4.18`). L'esito dei test è in `docs/security/step-6-acceptance-report.md`.
