@@ -1173,3 +1173,30 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timesta
    - A piece of a password is still visible: that is the case for the fallback of issue #304 (the read returns the exit
      code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
      could read the audit, and report the row's `id` (not its text) on the issue.
+
+## 18. Administrator: a large writable layer of an application
+
+A `standard` container may write anywhere in its own filesystem (a `strict` one cannot: its root is read-only). What it
+writes outside its volumes lands in the container's *writable layer*, on the server's disk. The Docker Engine cannot cap
+that layer here (ADR-0036 §4, limit 1), so the panel measures it and tells the administrator. It never stops, restarts
+or recreates anything because of it.
+
+1. **What you see.** The Health page and the `server` group of the notification channels list
+   `<application> / <component>` with the size: a warning above 2 GiB, critical above 8 GiB. Only administrators see it:
+   a customer's pages show neither the alert nor a size.
+2. **How old the figure is.** The panel reads each `standard` container of a running application at most every 15
+   minutes, and at most two applications per minute. The alert carries the time of its last measure (`observedAt`), so
+   the size may be up to about 15 minutes old.
+3. **What to do.**
+   1. Open the application from the alert (Open the application) and look at the component the alert names. The usual
+      causes are logs, caches or uploads written inside the container instead of a volume, and a program that keeps its
+      own data outside the folders the template gives it a volume for.
+   2. If it keeps growing and the disk is at risk (the `disk_high` alert), stop the application: Stop on its page (the
+      `stack.stop` operation). Volumes keep their data; the web addresses stop answering until it is started again.
+   3. Ask the customer what the application writes there. The panel cannot tell.
+4. **What stopping does not do.** A stopped application keeps its container, and with it the layer, so no space comes
+   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer
+   (recreating the component) is the administrator action of issue #352 and is not available yet: until then the layer
+   goes away only when the application is deleted.
+5. **When the alert ends.** At the first measure at or below 2 GiB, or when the component or the application no longer
+   exists. A deleted application leaves no alert.
