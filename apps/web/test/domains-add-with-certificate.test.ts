@@ -249,6 +249,30 @@ describe("DomainsPanel: an address under an imported wildcard (issue #280)", () 
     }
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: a stale token on the add, or on the add with a certificate, reads as a page to reload (#249)", async (_n, m) => {
+    const stale = refusal("PERMISSION_DENIED", [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }]);
+    // the plain add
+    fetchMock.mockResolvedValueOnce(answer(403, stale));
+    const p = panel([wildcard], m);
+    await submitAdd(p, "b.example.com");
+    expect(textOf(p.tree)).toContain(m.errors.csrfStale);
+    expect(textOf(p.tree)).not.toContain(m.errors.PERMISSION_DENIED);
+    expect(withCertificate(p.tree, m)).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // the add with the certificate, after a captures_host refusal
+    fetchMock.mockReset().mockResolvedValueOnce(answer(409, CAPTURES)).mockResolvedValueOnce(answer(403, stale));
+    const q = panel([wildcard], m);
+    await submitAdd(q, "b.example.com");
+    await (withCertificate(q.tree, m)[0]!.props.onClick as () => Promise<void>)();
+    q.render();
+    expect(textOf(q.tree)).toContain(m.errors.csrfStale);
+    expect(textOf(q.tree)).not.toContain(m.errors.PERMISSION_DENIED);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("offers nothing for another refusal, with or without a CERTIFICATE_* code", async () => {
     for (const body of [refusal("CERTIFICATE_IN_USE"), refusal("DOMAIN_CONFLICT"), refusal("CERTIFICATE_IN_USE", [{ reason: "manual_overlap" }])]) {
       fetchMock.mockReset().mockResolvedValueOnce(answer(409, body));
