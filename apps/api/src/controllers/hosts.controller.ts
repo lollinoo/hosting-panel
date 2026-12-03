@@ -786,11 +786,6 @@ export class HostsController {
     return { data: mapAllocationToDto(result.allocation) };
   }
 
-  /**
-   * A host action is queued and audited in one transaction (ADR-0027 2.1): if the row cannot be written, nothing is
-   * queued, and the same key repeated for the same request writes no second row. The key is bound to the request hash,
-   * so the same key for another action is refused. The worker runs after the commit.
-   */
   /** A removed customer is not on the server any more: the released slot its kept application points at is not listed. */
   private ofLiveCustomers() {
     return inArray(
@@ -799,6 +794,11 @@ export class HostsController {
     );
   }
 
+  /**
+   * A host action is queued and audited in one transaction (ADR-0027 2.1): if the row cannot be written, nothing is
+   * queued, and the same key repeated for the same request writes no second row. The key is bound to the request hash,
+   * so the same key for another action is refused. The worker runs after the commit.
+   */
   private async enqueueAudited(
     auth: AuthenticatedRequestContext,
     req: FastifyRequest,
