@@ -285,8 +285,18 @@ describe("fixed texts, problems and codes", () => {
     expect(text).not.toContain("/");
   });
 
+  it("tells a missing image is the administrator's to put back: nothing is pulled by a recreation, so no retry (#352)", () => {
+    const { code, text } = APP_STACK_FAILURE.STACK_IMAGE_MISSING;
+    expect(code).toBe("HOST_POLICY_DENIED");
+    expect(text).toMatch(/administrator/i);
+    expect(text).not.toMatch(/try again|retry/i);
+    expect(text).toMatch(/this action was not done/i);
+  });
+
   it.each([
     ["an executor reason", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "image", message: "x", reason: "STACK_IMAGE_NOT_ALLOWED" }]), "STACK_IMAGE_NOT_ALLOWED"],
+    // The executor's image refusal has the not-found code: the reason keeps it from reading as an outage to retry (#352).
+    ["an image the server no longer holds", new ExecutorIpcClientError("refused", "NOT_FOUND", 404, false, [{ field: "image", message: "x", reason: "STACK_IMAGE_MISSING" }]), "STACK_IMAGE_MISSING"],
     ["a control-plane reason", new ControlPlaneError("VALIDATION_ERROR", "x", { details: [{ field: "s", message: "x", reason: "STACK_SECRET_MISSING" }] }), "STACK_SECRET_MISSING"],
     ["an image folder no volume covers wins over the code that would read as not allowed", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "image", message: "The image of component web declares the folder /data and no volume of the component is mounted at exactly that folder", reason: "STACK_IMAGE_VOLUME_UNCOVERED" }]), "STACK_IMAGE_VOLUME_UNCOVERED"],
     // A full range of network addresses is its own problem, not a safety refusal or an outage (#99).

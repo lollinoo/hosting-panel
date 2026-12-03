@@ -94,6 +94,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
   "STACK_NETWORK_RANGE_FULL",
+  "STACK_IMAGE_MISSING",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -161,6 +162,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     STACK_NETWORK_RANGE_FULL: {
       code: "HOST_POLICY_DENIED",
       text: "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
+    },
+    // Only a recreation of one component meets it: it never pulls, so software the server no longer holds is the
+    // administrator's to put back, never "try again" (#352).
+    STACK_IMAGE_MISSING: {
+      code: "HOST_POLICY_DENIED",
+      text: "The software of this application is not on this server, so this action was not done. Contact the server administrator.",
     },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
@@ -611,6 +618,8 @@ export function appStackRecoveryVerdict(input: {
   readonly domainCount: number;
   /** Delete: some volume has retention_policy 'destroy'. */
   readonly destroyVolumes: boolean;
+  /** The operation never began its first change (a step still pending): a recreation seen running was not replaced. */
+  readonly untouched?: boolean;
 }): AppStackRecoveryVerdict {
   const { kind, plan, observed } = input;
   if (kind === "stack.delete") {
@@ -662,6 +671,13 @@ export function appStackRecoveryVerdict(input: {
     domainCount: input.domainCount,
     routesPublished: observed.routes.published,
   });
+  if (kind === "stack.recreate_component") {
+    // A replaced container is created and not running until the start step: one seen running before that step began was
+    // never replaced, and what runs is shown as it is. No revision is applied by a recreation (#352).
+    return aggregate === "failed" || input.untouched === true
+      ? { outcome: "failed", stackStatus: aggregate, applied: false, health, problem: "OPERATION_INTERRUPTED" }
+      : { outcome: "succeeded", stackStatus: aggregate, applied: false, health, problem: null };
+  }
   return aggregate === "failed"
     ? { outcome: "failed", stackStatus: "failed", applied: true, health, problem: "OPERATION_INTERRUPTED" }
     : { outcome: "succeeded", stackStatus: aggregate, applied: true, health, problem: null };

@@ -155,7 +155,7 @@ describe("AppStackRuntime (RT3)", () => {
     return { stackId, rev, write };
   }
 
-  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null, destroyData = false) {
+  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null, destroyData = false, componentKey?: string) {
     n += 1;
     return enqueueAppStackOperationTransactional(db(), {
       organizationId: ORG,
@@ -166,6 +166,7 @@ describe("AppStackRuntime (RT3)", () => {
       requestHash: hex(`enqueue ${String(n)}`),
       revision: rev,
       destroyData,
+      ...(componentKey === undefined ? {} : { componentKey }),
     });
   }
 
@@ -2223,6 +2224,123 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
       expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
       expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
+  describe("stack.recreate_component (#352)", () => {
+    const LAYER = 3_000_000_000;
+    const sizesOf = async (stackId: string) =>
+      Object.fromEntries(
+        (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.writableBytes === null ? null : Number(c.writableBytes)]),
+      );
+    /** A running application whose two components both have a measured writable layer, as the observer left them. */
+    async function measured() {
+      const created = await running();
+      await db()
+        .update(appStackComponents)
+        .set({ writableBytes: LAYER, writableObservedAt: new Date(START - 3_600_000) })
+        .where(eq(appStackComponents.stackId, created.stackId));
+      return created;
+    }
+    /** The enqueue, and the payload the worker hands `apply` (the outbox row carries the component key). */
+    async function ask(stackId: string, componentKey: string) {
+      const write = await enqueue(stackId, "stack.recreate_component", null, false, componentKey);
+      const payload = { operationId: write.operation!.id, stackId, deploymentId: write.deployment!.id, revisionId: write.deployment!.revisionId, componentKey };
+      return { write, payload };
+    }
+    const recreateCalls = () => trace().filter((c) => /^(start|restart)AppStackComponent/.test(c));
+
+    it("replaces the one component and restarts what depends on it; no pull, no prepare, no new revision, and the layer it had is forgotten", async () => {
+      const { stackId, rev } = await measured();
+      const routesHash = (await stackOf(stackId)).appliedRoutesHash;
+      const { write, payload } = await ask(stackId, "cache");
+      expect((await stackOf(stackId)).status).toBe("updating");
+
+      expect(await run(write, runtime(), payload)).toBeUndefined();
+
+      const create = fake.calls.filter((c) => c.method === "createAppStackComponents");
+      expect(create).toHaveLength(1);
+      expect((create[0]!.request as { recreate?: string }).recreate).toBe("cache");
+      expect(trace()).not.toContain("pullAppStackImage");
+      expect(trace()).not.toContain("prepareAppStack");
+      expect(trace()).not.toContain("stopAppStack");
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect(trace()).not.toContain("publishAppStackRoutes");
+      // The target is started; web depends on it, so it restarts.
+      expect(recreateCalls()).toEqual(["startAppStackComponent:cache", "restartAppStackComponent:web"]);
+      expect(fake.stack(stackId).components.get("cache")?.state).toBe("running");
+
+      const stack = await stackOf(stackId);
+      expect(stack.status).toBe("running");
+      expect(stack.appliedRevisionId).toBe(rev.revisionId);
+      expect(stack.appliedRoutesHash).toBe(routesHash);
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+      expect((await opOf(write.operation!.id)).status).toBe("succeeded");
+      expect(await stepsOf(write)).toEqual(done("stack.recreate_component"));
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      // Cleared in the transaction that settled it, so the large-layer alert ends at once; the dependant kept its container.
+      expect(await sizesOf(stackId)).toEqual({ cache: null, web: LAYER });
+    });
+
+    it("a component nothing depends on is replaced alone: no other component is created, started or restarted", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+
+      expect(await run(write, runtime(), payload)).toBeUndefined();
+
+      expect(recreateCalls()).toEqual(["startAppStackComponent:web"]);
+      expect(trace().filter((c) => c.endsWith(":cache"))).toEqual([]);
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+      expect((await stackOf(stackId)).status).toBe("running");
+    });
+
+    it("an image the server no longer holds is refused before anything changed: nothing is pulled, the application shows what runs, the layer is kept", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+      fake.failNext("createAppStackComponents", "definite", "STACK_IMAGE_MISSING", { beforeChange: true });
+
+      expectFailure(await run(write, runtime(), payload), "STACK_IMAGE_MISSING");
+
+      expect(trace()).not.toContain("pullAppStackImage");
+      expect(recreateCalls()).toEqual([]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: "STACK_IMAGE_MISSING" });
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+      expect((await stepsOf(write))["create"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
+    });
+
+    it("a start that fails after the new container exists leaves the application failed, removes nothing, and forgets the old layer", async () => {
+      const { stackId, rev } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(write, runtime(), payload), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect(fake.stack(stackId).components.has("web")).toBe(true);
+      const stack = await stackOf(stackId);
+      expect(stack.status).toBe("failed");
+      expect(stack.appliedRevisionId).toBe(rev.revisionId);
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: "DOCKER_ENGINE_UNAVAILABLE" });
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+    });
+
+    it("a payload that names no component of the plan is refused at validate and touches nothing", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+
+      expectFailure(await run(write, runtime(), { ...payload, componentKey: "ghost" }), "STACK_TEMPLATE_INVALID");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+
+      const second = await ask(stackId, "web");
+      const { componentKey: _dropped, ...bare } = second.payload;
+      fake.calls.length = 0;
+      expectFailure(await run(second.write, runtime(), bare), "STACK_TEMPLATE_INVALID");
+      expect(trace()).not.toContain("createAppStackComponents");
+      expect((await opOf(second.write.operation!.id)).status).toBe("failed");
     });
   });
 

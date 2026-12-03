@@ -89,6 +89,7 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "stack.upgrade": stackAction,
   "stack.rollback": stackAction,
   "stack.delete": stackAction,
+  "stack.recreate_component": stackAction,
   "stack.backup": stackBackupOrRestore,
   "stack.restore": stackBackupOrRestore,
   "stack.prune": operationOnly,

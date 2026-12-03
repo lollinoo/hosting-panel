@@ -7,6 +7,7 @@ import {
   operations,
   operationSteps,
   recordAppStackComponentHealthTransactional,
+  recordAppStackComponentWritableTransactional,
   settleOperation,
   transitionAppStackTransactional,
   updateAppStackDeploymentTransactional,
@@ -47,6 +48,11 @@ export interface AppStackSettlement {
     readonly observedAt: Date;
     readonly components: readonly { componentKey: string; health: AppStackComponentHealth; bodyCurrent?: boolean | null }[];
   };
+  /**
+   * Components whose container was replaced: the measured size of their writable layer is cleared with the settlement
+   * (#352), so the large-layer alert ends at once instead of at the next measure.
+   */
+  readonly clearedWritable?: { readonly observedAt: Date; readonly componentKeys: readonly string[] };
   /** Outcome failed: that step "failed"; null = every open step "failed". */
   readonly failedStep?: AppStackStepKey | null;
 }
@@ -129,6 +135,14 @@ export async function writeAppStackSettlement(
   }
   if (s.health && target !== "deleted") {
     await recordAppStackComponentHealthTransactional(tx, { ...scope, ...s.health });
+  }
+  if (s.clearedWritable && target !== "deleted") {
+    const { observedAt, componentKeys } = s.clearedWritable;
+    await recordAppStackComponentWritableTransactional(tx, {
+      ...scope,
+      observedAt,
+      components: componentKeys.map((componentKey) => ({ componentKey, writableBytes: null })),
+    });
   }
 }
 
