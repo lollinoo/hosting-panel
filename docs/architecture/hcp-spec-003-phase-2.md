@@ -279,6 +279,7 @@ La migrazione `0002` **NON modifica né elimina** vincoli di `0001_phase1_docker
 - Il riconciliatore interroga in sola lettura `dockerExecutor.getObservedState(serviceInstanceId)`:
   - Se il container attivo espone già `io.hostingpanel.spec_hash === targetRevision.specHash` ed è `running` (o `stopped` per `service.stop`), l'operazione transiziona `unknown -> reconciling -> succeeded`.
   - Se il container non è stato creato o è rimasto alla revisione precedente ed è fermo/assente, transiziona `unknown -> failed` con codice `OPERATION_INTERRUPTED` rilasciando il lock in sicurezza.
+  - Se la lettura dichiara `changing: true` (un deploy, riavvio o arresto di quel servizio è ancora in corso nell'executor), l'operazione `service.deploy`, `service.restart` o `service.stop` resta `unknown` con il `lockKey` attivo e il passaggio successivo rilegge: lo stato visto può essere a metà, e rilasciare il lock sotto una chiamata viva permetterebbe una seconda azione sullo stesso servizio. Senza una chiamata in volo l'executor risponde `changing: false`, e un executor più vecchio non invia il campo: in entrambi i casi la lettura si risolve come sopra.
 
 ### 7.3 Drift Reconciler *Observe-Only* (`TH-10` & `AC-F1-08` `T5`)
 
