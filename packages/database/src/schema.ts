@@ -518,6 +518,9 @@ export const appStackComponents = pgTable(
     componentKey: text("component_key").notNull(),
     health: text("health").$type<AppStackComponentHealth>().notNull().default("unknown"),
     healthObservedAt: timestamp("health_observed_at", { withTimezone: true }),
+    /** The size of the writable layer of its container as last measured (issue #47); null = not measured or not known. Administrators only. */
+    writableBytes: bigint("writable_bytes", { mode: "number" }),
+    writableObservedAt: timestamp("writable_observed_at", { withTimezone: true }),
     appliedRevisionId: text("applied_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

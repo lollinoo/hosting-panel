@@ -746,3 +746,54 @@ describe("0034 a private value the platform generated is marked, so it does not 
     expect(await rows(pg, "SELECT generated FROM app_stack_secrets WHERE id = 'ssec_rolled_back'")).toEqual([{ generated: false }]);
   });
 });
+
+describe("0035 the size of the writable layer of a container is kept per component, and unknown until measured (issue #47)", () => {
+  const M0035 = "0035_app_stack_component_writable_size.sql";
+  let pg: PGlite;
+  const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default
+    FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, column_name`;
+  // What the previous release writes: it does not name the columns.
+  const OLD_INSERT = `INSERT INTO app_stack_components (stack_id, organization_id, component_key) VALUES ('stk_a', 'o', 'old')`;
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await migrateTo(pg, M0035);
+    await pg.exec(SEED_0024);
+    await pg.exec(FIXTURES);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  it("adds two nullable columns that are null on every existing row, and runs again unchanged", async () => {
+    const colsBefore = await rows<Record<string, unknown>>(pg, COLUMNS);
+    await pg.exec(read(M0035));
+    const colsAfter = await rows<Record<string, unknown>>(pg, COLUMNS);
+    const text = (r: Record<string, unknown>) => JSON.stringify(r);
+    expect(colsAfter.filter((c) => !colsBefore.map(text).includes(text(c)))).toEqual([
+      { table_name: "app_stack_components", column_name: "writable_bytes", data_type: "bigint", is_nullable: "YES", column_default: null },
+      { table_name: "app_stack_components", column_name: "writable_observed_at", data_type: "timestamp with time zone", is_nullable: "YES", column_default: null },
+    ]);
+    expect(colsBefore.filter((c) => !colsAfter.map(text).includes(text(c)))).toEqual([]);
+    expect(await rows(pg, "SELECT stack_id, writable_bytes, writable_observed_at FROM app_stack_components ORDER BY stack_id")).toEqual([
+      { stack_id: "stk_a", writable_bytes: null, writable_observed_at: null },
+      { stack_id: "stk_b", writable_bytes: null, writable_observed_at: null },
+    ]);
+    await pg.exec(read(M0035));
+    expect(await rows(pg, COLUMNS)).toEqual(colsAfter);
+  });
+
+  it("an insert that does not name the columns, as the previous release writes it after a rollback, stores no size", async () => {
+    await pg.exec(OLD_INSERT);
+    expect(await rows(pg, "SELECT writable_bytes, writable_observed_at FROM app_stack_components WHERE component_key = 'old'")).toEqual([
+      { writable_bytes: null, writable_observed_at: null },
+    ]);
+  });
+
+  it("keeps a size above four gibibytes, and refuses a negative one", async () => {
+    await pg.exec("UPDATE app_stack_components SET writable_bytes = 9663676416, writable_observed_at = NOW() WHERE component_key = 'old'");
+    expect(await rows(pg, "SELECT writable_bytes::text AS bytes FROM app_stack_components WHERE component_key = 'old'")).toEqual([{ bytes: "9663676416" }]);
+    await expect(pg.exec("UPDATE app_stack_components SET writable_bytes = -1 WHERE component_key = 'old'")).rejects.toThrow();
+  });
+});
