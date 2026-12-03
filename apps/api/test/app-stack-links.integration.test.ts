@@ -27,10 +27,11 @@ import {
 import { appStackInternalNetworkName, type InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
-import { LINK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-links.service.js";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
+import { APP_STACK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
+import { driveAnswerWait } from "./fixtures/answer-wait-clock.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // ADR-0039 through HTTP, on the simulator: a database is an application of a `database` template; an application of the
@@ -60,50 +61,6 @@ const LINK_KEYS = [
 /** Two ports: a database nothing can be connected to. */
 const TWO_PORTS = (source: string, port: number, second: number) =>
   source.replace(`    expose:\n      - ${String(port)}\n`, `    expose:\n      - ${String(port)}\n      - ${String(second)}\n`);
-
-/**
- * The wait of a link request, on a clock the test drives: only a timer of exactly LINK_ANSWER_WAIT_MS is taken over (the
- * HTTP client and the database pool keep the real ones), it never fires by itself, and `elapse()` fires it.
- */
-function driveAnswerWait() {
-  const realSet = globalThis.setTimeout;
-  const realClear = globalThis.clearTimeout;
-  const timers: { run: () => void; cleared: boolean; unref: boolean; handle: object }[] = [];
-  const set = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
-    if (ms !== LINK_ANSWER_WAIT_MS) return realSet(fn, ms, ...args);
-    const timer = {
-      run: fn,
-      cleared: false,
-      unref: false,
-      handle: {
-        unref() {
-          timer.unref = true;
-          return this;
-        },
-        ref() {
-          return this;
-        },
-        hasRef: () => !timer.unref,
-      },
-    };
-    timers.push(timer);
-    return timer.handle;
-  }) as never);
-  const clear = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: Parameters<typeof realClear>[0]) => {
-    const timer = timers.find((t) => t.handle === handle);
-    if (timer) timer.cleared = true;
-    else realClear(handle);
-  }) as never);
-  return {
-    timers,
-    /** Five seconds pass: every wait that is still running ends. */
-    elapse: () => timers.filter((t) => !t.cleared).forEach((t) => t.run()),
-    restore: () => {
-      set.mockRestore();
-      clear.mockRestore();
-    },
-  };
-}
 
 function expectRefusal(res: Reply, status: number, code: string, detail?: Json): void {
   expect(res.status, res.raw).toBe(status);
@@ -393,7 +350,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
   it("the wait ends before the web tier gives up", () => {
     // The fake clock follows the imported value, so only this line holds it under the web tier's default budget
     // (`timeoutMs ?? 8000` in apps/web/src/lib/upstream.ts).
-    expect(LINK_ANSWER_WAIT_MS).toBeLessThan(8_000);
+    expect(APP_STACK_ANSWER_WAIT_MS).toBeLessThan(8_000);
   });
 
   it("a connect whose pass takes longer than the wait answers with the link pending, and the pass makes it active", async () => {

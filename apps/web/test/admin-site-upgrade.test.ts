@@ -147,6 +147,20 @@ describe("SitesTable template column", () => {
     expect(html).not.toContain(`>${en.admin.sites.upgrade}<`);
   });
 
+  it.each(locales)("a refused support access says to reload for a stale token and keeps the permission text otherwise (#249, %s)", async (_l, m) => {
+    const stale = [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }];
+    for (const [details, want] of [[stale, m.errors.csrfStale], [[], m.errors.PERMISSION_DENIED]] as const) {
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: { code: "PERMISSION_DENIED", details } }), { status: 403 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const { tree, sets } = callHooks(SitesTable, { sites, customers: [], csrfToken: "csrf" }, m);
+      const open = els(tree).filter((e) => e.type === Button && textOf(e) === m.admin.sites.support.open);
+      await (open[0]!.props.onClick as () => Promise<void>)();
+      expect(sets).toContainEqual([3, { error: true, text: want }]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+    vi.unstubAllGlobals();
+  });
+
   it("opens the dialog through a fifth state slot and refreshes after an accepted upgrade", () => {
     const { tree, sets } = callHooks(SitesTable, { sites, customers: [], csrfToken: "csrf" }, en);
     const buttons = els(tree).filter((e) => e.type === Button && textOf(e) === en.admin.sites.upgrade);

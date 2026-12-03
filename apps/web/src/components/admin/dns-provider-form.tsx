@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { startMailRelayPolling } from "@/lib/mail-relay-poll";
 
@@ -101,7 +102,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
         setNotice(t.saved);
         return;
       }
-      const code: string = json?.error?.code ?? "";
+      const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
       const details: { field?: string; message?: string }[] = json?.error?.details ?? [];
       const known = code === "VALIDATION_ERROR" ? details.filter((d) => d.message && fieldText(d.message)) : [];
       if (known.length) {
@@ -132,7 +133,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
         setFieldErrors({});
       } else {
         const details: { reason?: string }[] = json?.error?.details ?? [];
-        setError(details.some((d) => d.reason === "dns_challenge_in_use") ? t.inUse : errorMessage(m, json?.error?.code ?? ""));
+        setError(details.some((d) => d.reason === "dns_challenge_in_use") ? t.inUse : errorMessage(m, refusalCode(json?.error?.code, details[0]?.reason)));
       }
     } catch {
       setError(m.errors.generic);

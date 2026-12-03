@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
@@ -158,7 +159,8 @@ export function AppTemplateEditor({
         setResult(body.data);
         return body.data;
       }
-      setError(appTemplateRefusalText(m, body?.error?.code ?? "", body?.error?.details?.[0]?.reason));
+      const reason = body?.error?.details?.[0]?.reason;
+      setError(appTemplateRefusalText(m, refusalCode(body?.error?.code, reason), reason));
     } catch {
       setError(m.errors.generic);
     }

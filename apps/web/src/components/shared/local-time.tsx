@@ -29,16 +29,19 @@ export function zoneName(iso: string, locale: Locale, zone?: string): string {
  * The server does not know the reader's zone. Until the page is mounted in the browser, a time is shown in UTC and
  * marked as such, the same text on the server and in the browser's first render; after that, in the reader's zone.
  */
-function useReaderZone(): boolean {
+export function useReaderZone(): boolean {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   return mounted;
 }
 
+/** The zone to show a time in: UTC until the page is mounted, then `zone` (the reader's own when there is none). */
+export const zoneShown = (mounted: boolean, zone?: string): string | undefined => (mounted ? zone : "UTC");
+
 /** The text of a time for a sentence or an attribute, with the same rule as <LocalTime>. */
 export function useTimeText(locale: Locale, zone?: string): (iso: string) => string {
   const mounted = useReaderZone();
-  return (iso) => formatTime(iso, locale, mounted ? zone : "UTC");
+  return (iso) => formatTime(iso, locale, zoneShown(mounted, zone));
 }
 
 /**

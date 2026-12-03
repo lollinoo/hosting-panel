@@ -1,7 +1,7 @@
 import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
-import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
+import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
 import { AppStackDelete } from "@/components/app-stacks/app-stack-delete";
 import { AppStackDomains } from "@/components/app-stacks/app-stack-domains";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
@@ -153,6 +153,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
           database={s.isDatabase}
+          linkedDatabases={hasLinkedDatabases(links)}
         />
       </Section>
       <Section id="resources" title={d.section.resources}>

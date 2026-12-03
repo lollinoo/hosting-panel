@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type AppImageAllowlistEntry } from "@hosting-panel/contracts";
 import {
   and,
+  appStackComponents,
   appStackDeployments,
   appStackParameters,
   appStackRevisions,
@@ -103,15 +104,16 @@ describe("an application whose stored setting holds the mark of a platform featu
    * A stored revision never changes, and the rule that refuses the mark came after this one was stored: the revision is
    * put in the state a release before the rule left it in (the mark in the value of the worker, the plan hash made
    * again from it), and the trigger that keeps revisions immutable is off for that one write only. `setting`: the
-   * stored setting of the application holds it too, as it does when the customer typed it.
+   * stored setting of the application holds it too, as it does when the customer typed it. `was`: the value the
+   * revision was made with.
    */
-  async function storedWithMark(stackId: string, revisionId: string, mark: string, setting: boolean): Promise<void> {
+  async function storedWithMark(stackId: string, revisionId: string, mark: string, setting: boolean, was = CLEAN): Promise<void> {
     const db = h.dbClient.db;
     const [row] = await db.select().from(appStackRevisions).where(eq(appStackRevisions.id, revisionId));
-    const value = `${CLEAN} ${mark}`;
+    const value = `${was} ${mark}`;
     const plan = structuredClone(row!.plan) as Json;
     const component = (plan.components as Json[]).find((c) => c.key === "worker")!;
-    expect(component.environment).toEqual([{ name: "GREETING", value: CLEAN }]);
+    expect(component.environment).toEqual([{ name: "GREETING", value: was }]);
     component.environment = [{ name: "GREETING", value }];
     plan.planHash = computeAppStackPlanHash(plan as never);
     const parameters = (row!.parameters as Json[]).map((entry) => (entry.key === "greeting" ? { ...entry, value } : entry));
@@ -166,6 +168,25 @@ describe("an application whose stored setting holds the mark of a platform featu
       expect((list.body.data as Json[]).map((s) => s.id)).toContain(stackId);
     });
 
+    it("shows the same status on the list as on the page when a component is unhealthy (issue #247)", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      await storedWithMark(stackId, rev1!.id, mark, true);
+      // A fresh reading says the worker is down. Every component of this application is essential (it has no address).
+      await h.dbClient.db
+        .update(appStackComponents)
+        .set({ health: "unhealthy", healthObservedAt: new Date() })
+        .where(and(eq(appStackComponents.stackId, stackId), eq(appStackComponents.componentKey, "worker")));
+
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.status).toBe("failed");
+      const list = await get("");
+      expect(list.status, list.raw).toBe(200);
+      // The list reads the plan as the page does: a mark in the plan hides neither the failure nor the health of the application.
+      expect((list.body.data as Json[]).find((s) => s.id === stackId)?.status).toBe("failed");
+    });
+
     it("refuses a deploy that keeps the stored value, on the setting, and replaces it with a deploy that gives a new one", async () => {
       const stackId = await installed();
       const [rev1] = await revisions(stackId);
@@ -214,11 +235,16 @@ describe("an application whose stored setting holds the mark of a platform featu
       // A way back needs another revision to be the current one: a deploy with a new value makes revision 2.
       expect((await post(`/${stackId}/deploy`, { parameters: greeting(NEW_VALUE) })).status).toBe(202);
       await untilRunning(stackId);
-      // Before the mark is there, the way back is planned.
+      // Before the mark is there, the way back is planned, and the page offers it.
       const allowed = await post(`/${stackId}/plan`, { revisionId: rev1!.id });
       expect(allowed.status, allowed.raw).toBe(200);
+      expect((await get(`/${stackId}`)).body.data.rollback).toMatchObject({ revisionId: rev1!.id });
 
       await storedWithMark(stackId, rev1!.id, mark, false);
+      // The page no longer offers a button that the review would refuse (issue #246): no earlier revision is left to offer.
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.rollback).toBeNull();
       const before = await h.counts();
       const refused = { field: "revisionId", reason: "revision_unusable" };
       expectRefusal(await post(`/${stackId}/plan`, { revisionId: rev1!.id }), 400, "VALIDATION_ERROR", refused);
@@ -228,6 +254,48 @@ describe("an application whose stored setting holds the mark of a platform featu
       // The current revision is clean and its page opens.
       expect((await get(`/${stackId}`)).status).toBe(200);
     });
+
+    it("offers the newest earlier revision that the way back accepts, skipping the marked one (issue #246)", async () => {
+      const stackId = await installed();
+      const [rev1] = await revisions(stackId);
+      // Revision 2 runs with another value, revision 3 is the current one.
+      for (const value of [NEW_VALUE, `${NEW_VALUE}-again`]) {
+        expect((await post(`/${stackId}/deploy`, { parameters: greeting(value) })).status).toBe(202);
+        await untilRunning(stackId);
+      }
+      const [, rev2, rev3] = await revisions(stackId);
+      expect(rev3).toBeDefined();
+      expect((await get(`/${stackId}`)).body.data.rollback).toMatchObject({ revisionId: rev2!.id });
+
+      await storedWithMark(stackId, rev2!.id, mark, false, NEW_VALUE);
+
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.rollback).toMatchObject({ revisionId: rev1!.id, revisionNumber: 1 });
+      // The offer is one the way back takes.
+      expect((await post(`/${stackId}/plan`, { revisionId: rev1!.id })).status).toBe(200);
+    });
+  });
+
+  it("does not offer a way back to a revision whose image the allowlist no longer accepts (issue #246)", async () => {
+    const stackId = await installed();
+    const [rev1] = await revisions(stackId);
+    expect((await post(`/${stackId}/deploy`, { parameters: greeting(NEW_VALUE) })).status).toBe(202);
+    await untilRunning(stackId);
+    expect((await get(`/${stackId}`)).body.data.rollback).toMatchObject({ revisionId: rev1!.id });
+
+    // The repository stays listed but must now run as another user: the way back refuses the revision's software.
+    const row = allowlist.findIndex((entry) => entry.repository === "valkey/valkey");
+    expect(row).toBeGreaterThanOrEqual(0);
+    const saved = [...allowlist];
+    try {
+      allowlist[row] = { ...allowlist[row]!, runAsUser: "1000:1000" };
+      const refused = await post(`/${stackId}/plan`, { revisionId: rev1!.id });
+      expectRefusal(refused, 400, "VALIDATION_ERROR", { field: "revisionId", reason: "STACK_IMAGE_NOT_ALLOWED" });
+      expect((await get(`/${stackId}`)).body.data.rollback).toBeNull();
+    } finally {
+      allowlist.splice(0, allowlist.length, ...saved);
+    }
   });
 
   // Issue #271: the page offers a way back only when the review accepts it, and the review also checks the template

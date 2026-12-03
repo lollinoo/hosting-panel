@@ -4,6 +4,7 @@ import * as React from "react";
 import { PLATFORM_OPS_ORG_ID, type SupportAccessDto } from "@hosting-panel/contracts";
 import { Button } from "@/components/ui/button";
 import { errorMessage, format } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 /** Support view mark: whose sites, until when, and Leave (ends the visit, back to the admin sites). */
@@ -24,8 +25,8 @@ export function SupportBanner({ support, csrfToken }: { support: SupportAccessDt
     setError(null);
     const res = await fetch("/api/admin/support-access", { method: "DELETE", headers: { "X-CSRF-Token": csrfToken } }).catch(() => null);
     if (res?.ok) return window.location.assign("/admin/sites");
-    const body = (await res?.json().catch(() => null)) as { error?: { code?: string } } | null;
-    setError(errorMessage(m, body?.error?.code ?? ""));
+    const body = (await res?.json().catch(() => null)) as { error?: { code?: string; details?: { reason?: string }[] } } | null;
+    setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
     setBusy(false);
   }
 

@@ -408,8 +408,9 @@ export class AppStacksService {
     const now = new Date();
     const data = kept.map((stack) => {
       const running = stack.appliedRevisionId === null ? undefined : appliedById.get(stack.appliedRevisionId);
-      // A plan that cannot be read shows the stored status; the list never fails for one application.
-      const plan = running === undefined ? null : ApprovedStackPlanSchema.safeParse(running.plan);
+      // A plan that cannot be read shows the stored status; the list never fails for one application. It reads the stored
+      // plan, as the page does, only to show the status: nothing here reaches the executor (issue #247).
+      const plan = running === undefined ? null : StoredStackPlanSchema.safeParse(running.plan);
       return appStackSummaryDto({
         stack,
         templateName: names.get(stack.templateId) ?? "",
@@ -480,14 +481,23 @@ export class AppStacksService {
     // Of an operation of the platform the customer learns the kind of work, never the operation.
     const platformWork = active?.organizationId === PLATFORM_OPS_ORG_ID && active.kind === "stack.prune" ? "backups_cleanup" : null;
     const latest = await this.#offered(stack, template, version);
-    // The way back is an earlier revision that ran (never an attempt that failed), whose plan is not the current one and
-    // whose template version today's checks accept, as the review of it asks (issue #271): the newest that passes.
+    // The way back is an earlier revision that ran (never an attempt that failed) and whose plan is not the current one.
+    // It must also be one the way back accepts: today's whole rule (a plan stored with the mark of a platform feature is
+    // refused as `revision_unusable`) and today's allowlist, read as #rollbackCandidate reads them, so the button is never
+    // one that the review refuses (issue #246); and a template version today's checks accept (issue #271). It is the newest
+    // that passes all of them.
     const ranIds = new Set(ran.map((d) => d.revisionId));
+    const restorable = (plan: unknown): boolean => {
+      const parsed = ApprovedStackPlanSchema.safeParse(plan);
+      return parsed.success && appStackPlanImageProblems(parsed.data, this.validation.allowlist ?? APP_IMAGE_ALLOWLIST).length === 0;
+    };
     let previous: AppStackRevisionRow | undefined;
     let previousVersion: AppTemplateVersionRow | null = null;
     if (desired) {
       for (const r of revisions) {
-        if (r.revisionNumber >= desired.revision.revisionNumber || r.planHash === desired.revision.planHash || !ranIds.has(r.id)) continue;
+        if (r.revisionNumber >= desired.revision.revisionNumber || r.planHash === desired.revision.planHash || !ranIds.has(r.id) || !restorable(r.plan)) {
+          continue;
+        }
         const candidate = await this.#version(stack, r.templateVersionId);
         if (!this.#templateAccepts(candidate)) continue;
         previous = r;

@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, format } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { notificationChannelInput, notificationInputErrors } from "@/lib/notification-form";
 import type { NotificationField as Field, NotificationFieldErrors as FieldErrors } from "@/lib/notification-form";
@@ -98,7 +99,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
         setNotice(t.saved);
         return;
       }
-      const code: string = json?.error?.code ?? "";
+      const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
       const details: { field?: string; message?: string }[] = json?.error?.details ?? [];
       const known = code === "VALIDATION_ERROR" ? details.filter((d) => d.message && fieldText(d.message)) : [];
       if (known.length) setFieldErrors(Object.fromEntries(known.map((d) => [d.field ?? "groups", d.message!])));
@@ -128,7 +129,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
         setFieldErrors({});
         setNotice(t.removed);
       } else {
-        setError(errorMessage(m, json?.error?.code ?? ""));
+        setError(errorMessage(m, refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason)));
       }
     } catch {
       setError(m.errors.generic);
@@ -151,7 +152,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
           .catch(() => null);
         if (fresh?.data) onData(fresh.data as NotificationSettingsDto);
       } else {
-        const code: string = json?.error?.code ?? "";
+        const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
         setError(code === "RATE_LIMITED" ? t.testTooSoon : code === "NOT_SUPPORTED" ? t.testNoRecipient : errorMessage(m, code));
       }
     } catch {

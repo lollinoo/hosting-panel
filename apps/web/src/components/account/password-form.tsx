@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { errorMessage } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 /** Change-password fields; `onDone` runs after the server accepted the new password. */
@@ -45,7 +46,7 @@ export function PasswordForm({
         return;
       }
       const data = await res.json().catch(() => null);
-      const code: string = data?.error?.code ?? "";
+      const code: string = refusalCode(data?.error?.code, data?.error?.details?.[0]?.reason);
       setError(
         code === "INVALID_CREDENTIALS"
           ? m.account.currentPasswordWrong
