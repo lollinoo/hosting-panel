@@ -6,6 +6,7 @@ import {
   type SiteFileEntryDto,
 } from "@hosting-panel/contracts";
 import { errorMessage, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 
 export const CHUNK_BYTES = SITE_FILE_CHUNK_BYTES;
 export const EDITOR_MAX_BYTES = SITE_FILE_CHUNK_BYTES;
@@ -417,6 +418,8 @@ export function fileErrorText(
   scope: "files" | "upload" | "zip" = "files",
   details?: ReadonlyArray<{ field?: string; reason?: string }>,
 ): string {
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever the scope would say of a refusal.
+  if (refusalCode(code, details?.[0]?.reason) === CSRF_STALE_CODE) return errorMessage(m, CSRF_STALE_CODE);
   if (code === "FILE_UNREADABLE") {
     return m.site.files.errors.uploadRead;
   }

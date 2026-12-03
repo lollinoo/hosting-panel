@@ -16,6 +16,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { errorMessage } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { TotpKey } from "@/components/account/totp-card";
 import { TempPasswordBody } from "./create-customer-dialog";
@@ -71,7 +72,7 @@ export function CreateAdministratorDialog({ csrfToken }: { csrfToken: string }) 
       });
       const body = await res.json().catch(() => null);
       const data = body?.data;
-      const code: string = body?.error?.code ?? "";
+      const code: string = refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason);
       if (res.ok && [data?.temporaryPassword, data?.totpSecretBase32, data?.otpauthUri].every((v) => typeof v === "string")) {
         setResult(data);
       } else setError(code === "VALIDATION_ERROR" ? a.invalid : errorMessage(m, code));

@@ -14,6 +14,8 @@ import {
 } from "@hosting-panel/database";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
+import { APP_STACK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-runtime-policy.js";
+import { driveAnswerWait } from "./fixtures/answer-wait-clock.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -283,6 +285,151 @@ describe("application stack domains HTTP API (H6)", () => {
     expect(res.status, res.raw).toBe(201);
     expect(await rows(stackId)).toHaveLength(1);
     expect(reconcile).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a pass of the observer that is still running does not hold the answer (issue #235)", () => {
+    const OFF = { redirectToDomainId: null, compression: false, protection: null, pathRoutes: [] };
+
+    /**
+     * The observer is behind a slow executor: its pass for this application does not end. The request must not follow it
+     * for ever: when the wait is over it answers with the addresses as stored. The pass is still the one the write asked for.
+     */
+    async function whileBusy(act: () => Promise<Reply>): Promise<{ res: Reply; end: () => void }> {
+      const wait = driveAnswerWait();
+      let end: () => void = () => undefined;
+      reconcile.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            end = resolve;
+          }),
+      );
+      try {
+        const request = act();
+        await vi.waitFor(() => expect(wait.timers, "the request arms no wait: it follows the pass").toHaveLength(1));
+        expect(reconcile).toHaveBeenCalledTimes(1);
+        wait.elapse();
+        return { res: await request, end: () => end() };
+      } catch (err) {
+        end();
+        throw err;
+      } finally {
+        wait.restore();
+      }
+    }
+
+    it("the wait ends before the web tier gives up", () => {
+      // `timeoutMs ?? 8000` in apps/web/src/lib/upstream.ts: the BFF routes of the addresses pass no bound of their own.
+      expect(APP_STACK_ANSWER_WAIT_MS).toBeLessThan(8_000);
+    });
+
+    it("an added address is answered as stored, and the pass is the one the add asked for", async () => {
+      const stackId = await draft();
+      const { res, end } = await whileBusy(() => add(stackId, appDomain("busy-add.example.test")));
+      try {
+        expect(res.status, res.raw).toBe(201);
+        expect(res.body.data).toEqual([expect.objectContaining({ hostname: "busy-add.example.test", status: "pending", certificateStatus: "none" })]);
+        const [row] = await rows(stackId);
+        expect(res.body.data[0].id).toBe(row!.id);
+        expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [row!.id] });
+      } finally {
+        end();
+      }
+    }, 30_000);
+
+    it("a changed address is answered as stored, and the pass is the one the change asked for", async () => {
+      const stackId = await draft();
+      const added = await add(stackId, appDomain("busy-change.example.test"));
+      const domainId = added.body.data[0].id as string;
+      reconcile.mockClear();
+      const { res, end } = await whileBusy(() =>
+        h.call(h.a.token, "PATCH", `${base(h.a, stackId)}/${domainId}`, { ...OFF, compression: true }),
+      );
+      try {
+        expect(res.status, res.raw).toBe(200);
+        expect(res.body.data).toEqual([expect.objectContaining({ id: domainId, hostname: "busy-change.example.test", compression: true })]);
+        expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [], optionsChanged: true });
+      } finally {
+        end();
+      }
+    }, 30_000);
+
+    it("a removed address is answered as stored, and the pass is the one the removal asked for", async () => {
+      const stackId = await draft();
+      const added = await add(stackId, appDomain("busy-remove.example.test"));
+      const domainId = added.body.data[0].id as string;
+      reconcile.mockClear();
+      const { res, end } = await whileBusy(() => h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${domainId}`));
+      try {
+        expect(res.status, res.raw).toBe(200);
+        expect(res.body.data).toEqual([]);
+        expect(await rows(stackId)).toHaveLength(0);
+        expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [] });
+      } finally {
+        end();
+      }
+    }, 30_000);
+
+    it("a check is answered as stored, and the pass is the one the check asked for", async () => {
+      const stackId = await draft();
+      const added = await add(stackId, appDomain("busy-check.example.test"));
+      const domainId = added.body.data[0].id as string;
+      reconcile.mockClear();
+      const { res, end } = await whileBusy(() => h.call(h.a.token, "POST", `${base(h.a, stackId)}/${domainId}/check`));
+      try {
+        expect(res.status, res.raw).toBe(200);
+        expect(res.body.data).toEqual([expect.objectContaining({ id: domainId, hostname: "busy-check.example.test" })]);
+        expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [domainId] });
+      } finally {
+        end();
+      }
+    }, 30_000);
+
+    it("a pass that fails after the answer raises nothing", async () => {
+      const stackId = await draft();
+      const raised: unknown[] = [];
+      const onRaised = (reason: unknown) => raised.push(reason);
+      process.on("unhandledRejection", onRaised);
+      const wait = driveAnswerWait();
+      let fail: (reason: Error) => void = () => undefined;
+      reconcile.mockImplementationOnce(
+        () =>
+          new Promise<void>((_, reject) => {
+            fail = reject;
+          }),
+      );
+      try {
+        const request = add(stackId, appDomain("busy-fail.example.test"));
+        await vi.waitFor(() => expect(wait.timers, "the request arms no wait: it follows the pass").toHaveLength(1));
+        wait.elapse();
+        expect((await request).status).toBe(201);
+        fail(new Error("the executor does not answer"));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(raised).toEqual([]);
+        expect(await rows(stackId)).toHaveLength(1);
+      } finally {
+        fail(new Error("the executor does not answer"));
+        wait.restore();
+        process.off("unhandledRejection", onRaised);
+      }
+    }, 30_000);
+
+    it("the wait leaves no timer behind when the pass ends first", async () => {
+      const stackId = await draft();
+      const wait = driveAnswerWait();
+      try {
+        const added = await add(stackId, appDomain("quick.example.test"));
+        expect(added.status, added.raw).toBe(201);
+        const gone = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${added.body.data[0].id as string}`);
+        expect(gone.status, gone.raw).toBe(200);
+        expect(wait.timers, "each request arms one wait").toHaveLength(2);
+        for (const timer of wait.timers) {
+          expect(timer.cleared).toBe(true);
+          expect(timer.unref).toBe(true);
+        }
+      } finally {
+        wait.restore();
+      }
+    }, 30_000);
   });
 
   it("refuses an add while the application is being deleted, and a foreign stack is 404", async () => {

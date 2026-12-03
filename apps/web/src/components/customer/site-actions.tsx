@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { errorMessage } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { refusalCode } from "@/lib/csrf-stale";
 import { deleteErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter } from "@/lib/site-setup";
 
@@ -75,7 +76,8 @@ export function SiteActions({
         return { ok: true, operationId: data.data.operationId };
       }
       if (renewKeyAfter(res.status)) delete keys.current[name];
-      return { ok: false, code: data?.error?.code ?? "", field: data?.error?.details?.[0]?.field, reason: data?.error?.details?.[0]?.reason };
+      const first = data?.error?.details?.[0];
+      return { ok: false, code: refusalCode(data?.error?.code, first?.reason), field: first?.field, reason: first?.reason };
     } catch {
       return { ok: false, code: "" };
     }

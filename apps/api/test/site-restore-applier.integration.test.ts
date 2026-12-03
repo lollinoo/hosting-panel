@@ -1567,6 +1567,49 @@ describe("site restore and download applier (M3b)", () => {
     });
   });
 
+  // Issue #254: the address job is refused the same way when recovery sends it again while the first send still runs.
+  // The refusal answers that earlier send: recording "address not updated" for it would be a false record.
+  it("an address job refused as already running is left to recovery, which sends it again and settles the restore with no problem (#254)", async () => {
+    const { backupId } = await seedSucceededBackup();
+    const { operationId } = await enqueueRestore(backupId);
+    let sends = 0;
+    sim.onJob = async (req) => {
+      if (req.kind !== "wordpress.set-url") return;
+      sends += 1;
+      if (sends === 1) throw alreadyRunning();
+    };
+    const addressJobs = () => sim.jobs.filter((j) => j.kind === "wordpress.set-url");
+    const finished = async () =>
+      (await newAudits()).filter(
+        (a) => a.action === "site.backups.restore.finished" && (a.details as Record<string, unknown>)["operationId"] === operationId,
+      );
+    const addressStep = async () =>
+      (await dbClient.db.select().from(operationSteps).where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, "update_address"))))[0];
+
+    expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]).toMatchObject({
+      status: "unknown",
+      errorCode: "OPERATION_AMBIGUOUS",
+    });
+    expect((await addressStep())?.status).not.toBe("failed");
+    const [pending] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(pending?.restoreStatus).toBe("running");
+    expect(pending?.restoreProblem).toBeNull();
+    expect(await finished()).toHaveLength(0);
+    expect(addressJobs()).toHaveLength(1);
+
+    // The next pass sends the same job again, once the first has ended: it answers, and the restore succeeds.
+    expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+    expect(addressJobs()).toHaveLength(2);
+    expect(addressJobs()[1]?.jobId).toBe(addressJobs()[0]?.jobId);
+    expect((await addressStep())?.status).toBe("succeeded");
+    const [settled] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect(settled?.restoreStatus).toBe("succeeded");
+    expect(settled?.restoreProblem).toBeNull();
+    expect((await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]?.status).toBe("succeeded");
+    expect(await finished()).toHaveLength(1);
+  });
+
   it("handles download prepare apply (ready with readyUntil, failed with class) and recovery (status unknown -> interrupted)", async () => {
     // 1. Succeeded download preparation via simulator.
     const { backupId: okBakId } = await seedSucceededBackup();

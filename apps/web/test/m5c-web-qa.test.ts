@@ -56,6 +56,7 @@ import * as partRestartMod from "@/app/api/admin/panel-containers/[component]/re
 import * as operationMod from "@/app/api/admin/operations/[operationId]/route";
 import { RestartButton, RestartForm } from "@/components/admin/restart-dialog";
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
+import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -800,6 +801,23 @@ describe("10. the customer's side did not change, except Change version", () => 
         }
       }
     });
+  });
+
+  it("a stale token reads as a page to reload on Start and on the delete, and a plain refusal keeps the permission text (#249)", async () => {
+    const stale = err("PERMISSION_DENIED", [{ field: "X-CSRF-Token", message: "m", reason: "csrf_token_stale" }]);
+    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.3", csrfToken: "csrf", status: "stopped" as const };
+    for (const m of [en, itMsgs]) {
+      for (const [body, want] of [[stale, m.errors.csrfStale], [err("PERMISSION_DENIED"), m.errors.PERMISSION_DENIED]] as const) {
+        fetchMock.mockImplementation(async () => answer({ status: 403, body }));
+        const { tree, sets } = callHooks(SiteActions, props, m);
+        await (button(tree, m.site.manage.start)!.props.onClick as () => Promise<void>)();
+        expect(sets, "Start").toContainEqual([1, { tone: "error", text: want }]);
+        const dialog = els(tree).find((e) => e.type === DeleteSiteDialog)!;
+        expect(await (dialog.props.onConfirm as (name: string) => Promise<string | null>)("wp-a.example.test"), "delete").toBe(want);
+      }
+    }
+    // The page never sends again with a token read again: one request for each press.
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 });
 

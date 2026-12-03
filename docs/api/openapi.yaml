@@ -6938,8 +6938,12 @@ paths:
         reaches it, and the applications connected to it. For any other application: the databases it is connected
         to, and the customer's databases it can still be connected to that the caller may read and update (those the
         caller may read, when the caller may not update the application itself, as for a suspended customer: a connect
-        is then refused with its own reason). At most 50 are offered, from the first 500 of the customer's databases
-        by name. Nothing here is reserved: the address works only from a connected application, and no password is
+        is then refused with its own reason). At most 50 are offered. The search reads the customer's databases by name,
+        500 at a time, until 50 are found, a page is short or 5,000 were read in all. The ones already linked or being
+        deleted are not read, and one the caller may not use counts toward the 5,000 read but takes no check and no place in the list. At most 500 databases are checked for an
+        address per list, and one that cannot take a link counts as one of them. When a bound stops the search the list
+        holds what was found so far, which can be short or empty; whether a database was listed does not change
+        what a connect answers. Nothing here is reserved: the address works only from a connected application, and no password is
         ever part of a link. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -15295,7 +15299,7 @@ components:
 
     AppStackBackupDto:
       type: object
-      required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData]
+      required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData, lacksCurrentData]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -15369,6 +15373,11 @@ components:
           description: >-
             A backup, `manual` or `pre_restore`, taken while the application's data were half written (see
             `goBackTo`): writing it back leaves them so
+        lacksCurrentData:
+          type: boolean
+          description: >-
+            The application has data today that this backup does not hold, such as a volume an upgrade added after it:
+            a restore leaves that data as it is. No volume name or path is given
 
     AppStackBackupsDto:
       type: object

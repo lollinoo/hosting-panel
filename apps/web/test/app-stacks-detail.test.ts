@@ -74,6 +74,7 @@ import { AppStackDomainOptions, buildDomainOptions } from "@/components/app-stac
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
+import { formatTime } from "@/components/shared/local-time";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const ORG = "org_a1";
@@ -168,6 +169,7 @@ const BACKUPS: AppStackBackupsDto = {
       restore: null,
       restorable: true,
       incompleteData: false,
+      lacksCurrentData: false,
     },
   ],
   unavailableReason: null,
@@ -1465,6 +1467,31 @@ describe("databases", () => {
     expect(h).toContain(en.apps.links.addressTitle);
   });
 
+  it("issue #269: the backup section is told about linked databases from the links the page already read, with no other request", async () => {
+    const NOTE = {
+      en: "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
+      it: "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
+    } as const;
+    const read = async (detail: unknown, links: unknown) => {
+      answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: links });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return els(tree).find((e) => e.type === AppStackBackups)!.props.linkedDatabases;
+    };
+    expect(await read(DETAIL, ok(LINKS))).toBe(true);
+    expect(await read(DETAIL, ok({ ...LINKS, links: [] }))).toBe(false);
+    expect(await read(DETAIL, fail(500, "INTERNAL_ERROR"))).toBe(false);
+    expect(await read({ ...DETAIL, isDatabase: true }, ok(DATABASE_LINKS))).toBe(false);
+    for (const [l, m] of [["en", en], ["it", itMsgs]] as const) {
+      loc.value = l;
+      answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok(LINKS) });
+      expect(await page()).toContain(NOTE[l]);
+      answer({ [UP]: ok(DETAIL), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/backups`]: ok(BACKUPS), [`${UP}/links`]: ok({ ...LINKS, links: [] }) });
+      expect(await page(), m.apps.detail.section.backups).not.toContain(NOTE[l]);
+    }
+    // The links were read already for their own section: the page asks nothing more for this.
+    expect(reads().filter((p) => p.endsWith("/links"))).toHaveLength(reads().filter((p) => p === UP).length);
+  });
+
   it("the private values and the backups are told what the application is, even when its links could not be read (#179, #192)", async () => {
     const read = async (detail: unknown, links: unknown) => {
       answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: links });
@@ -1923,6 +1950,49 @@ describe("address options (ADR-0037)", () => {
     expect(keyedSend).not.toHaveBeenCalled();
   });
 
+  it("an answer the web tier made up refreshes the page and says the change may still be being applied, for an add, a change and a removal (#235)", async () => {
+    const body = { redirectToDomainId: null, compression: true, protection: null, pathRoutes: [] };
+    for (const [refusal, name] of [
+      [{ code: "INTERNAL_ERROR" }, "a timeout"],
+      [{ code: "OPERATION_AMBIGUOUS" }, "a lost connection"],
+    ] as const) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+
+      router.refresh.mockClear();
+      const adding = callHooks(AppStackDomains, props(), en, { 1: "later.example.test" });
+      await submit(adding.out);
+      expect(router.refresh, `add after ${name}`).toHaveBeenCalledOnce();
+      expect(adding.sets, `add after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+      expect(adding.sets.filter(([slot]) => slot === 0 || slot === 1), `add after ${name}`).toEqual([]);
+
+      router.refresh.mockClear();
+      const changing = callHooks(AppStackDomains, props(), en, { 6: "sdom_1" });
+      await save(changing.out, body);
+      expect(router.refresh, `change after ${name}`).toHaveBeenCalledOnce();
+      expect(changing.sets, `change after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+      expect(changing.sets.filter(([slot]) => slot === 6), `change after ${name}`).toEqual([]);
+
+      router.refresh.mockClear();
+      const removing = callHooks(AppStackDomains, props(), en, { 5: "sdom_1" });
+      await (buttons(removing.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+      expect(router.refresh, `removal after ${name}`).toHaveBeenCalledOnce();
+      expect(removing.sets, `removal after ${name}`).toContainEqual([4, en.apps.links.stillApplying]);
+    }
+    // The words of the databases fit a list of addresses too: what is saved is shown, and the change may still follow.
+    expect(en.apps.links.stillApplying).not.toMatch(/database|link/i);
+    expect(itMsgs.apps.links.stillApplying).not.toMatch(/database|collegament/i);
+  });
+
+  it("the other refusals of an address do not refresh the page and keep their own sentence (#235)", async () => {
+    for (const refusal of [{ code: "DOMAIN_CONFLICT" }, { code: "VALIDATION_ERROR", reason: "unknown_ingress" }, { code: "NOT_FOUND" }]) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+      const { out, sets } = callHooks(AppStackDomains, props(), en, { 1: "later.example.test" });
+      await submit(out);
+      expect(sets, refusal.code).not.toContainEqual([4, en.apps.links.stillApplying]);
+    }
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
   it("Italian has its own words for every option, none of them the proxy's", () => {
     const words = JSON.stringify([itMsgs.apps.domains.options, en.apps.domains.options, itMsgs.apps.reasons, en.apps.reasons]);
     for (const jargon of [/middleware/i, /router/i, /traefik/i, /proxy/i, /basic ?auth/i, /gzip/i, /htpasswd/i, /apr1/i]) expect(words).not.toMatch(jargon);
@@ -2065,8 +2135,64 @@ describe("scheduled tasks", () => {
     }
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: before the page is mounted the schedule and the hour choices name the UTC hour only, mounted they add the reader's zone (#108)", (locale, m) => {
+    const t = m.apps.tasks.schedule;
+    const zone = "Asia/Kolkata";
+    const when = { now: new Date("2026-11-24T10:00:00.000Z"), timeZone: zone };
+    const localOf = (iso: string) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: zone }).format(new Date(iso));
+    const OWN_ZONE = /your time zone|nel tuo fuso orario/;
+    const daily: AppStackTaskSchedule = { frequency: "daily", hourUtc: 23 };
+    const weekly: AppStackTaskSchedule = { frequency: "weekly", weekday: 1, hourUtc: 23 };
+    // The sentence, with the option the component passes before it is mounted: the UTC part alone, no local hour or day.
+    const dailyUtc = appStackTaskScheduleText(m, daily, locale, { ...when, local: false });
+    const weeklyUtc = appStackTaskScheduleText(m, weekly, locale, { ...when, local: false });
+    expect(dailyUtc).toBe(format(t.dailyUtc, { utc: "23:00" }));
+    expect(weeklyUtc).toBe(format(t.weeklyUtc, { day: m.apps.tasks.weekdays.d1, utc: "23:00" }));
+    for (const text of [dailyUtc, weeklyUtc]) {
+      expect(text).toContain("23:00 UTC");
+      expect(text).not.toMatch(OWN_ZONE);
+      expect(text).not.toContain(localOf("2026-11-24T23:00:00.000Z"));
+    }
+    // "Never" and "every hour" have no hour to name either way.
+    expect(appStackTaskScheduleText(m, { frequency: "never" }, locale, { local: false })).toBe(t.never);
+    expect(appStackTaskScheduleText(m, { frequency: "hourly" }, locale, { local: false })).toBe(t.hourly);
+    // Without the option, as before: the reader's local hour and day.
+    expect(appStackTaskScheduleText(m, daily, locale, when)).toBe(format(t.daily, { utc: "23:00", local: localOf("2026-11-24T23:00:00.000Z") }));
+
+    // The page as the server renders it (not mounted), then mounted.
+    const sunday = format(t.weeklyUtc, { day: m.apps.tasks.weekdays.d7, utc: "03:00" });
+    const server = html(callHooks(AppStackTasks, props, m).out, m);
+    expect(server).toContain(sunday);
+    expect(server).not.toMatch(OWN_ZONE);
+    const mounted = html(callHooks(AppStackTasks, props, m, { 9: true }).out, m);
+    expect(mounted).toContain(appStackTaskScheduleText(m, TASKS[0]!.schedule, locale));
+    expect(mounted).toMatch(OWN_ZONE);
+    expect(mounted).not.toContain(sunday);
+
+    // The hour choices: the stored value is the UTC hour in both, the text is "05:00 UTC" until mounted.
+    const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
+    const hourOptions = (state: Record<number, unknown>) =>
+      [...html(callHooks(AppStackTasks, props, m, { ...editing, ...state }).out, m).matchAll(/<option value="(\d+)"[^>]*>([^<]*)<\/option>/g)].filter(([, , text]) =>
+        /\bUTC\b/.test(text!),
+      );
+    const before = hourOptions({});
+    expect(before).toHaveLength(24);
+    for (const [, value, text] of before) {
+      expect(text).toBe(format(t.hourOptionUtc, { utc: `${String(value).padStart(2, "0")}:00` }));
+      expect(text).not.toMatch(OWN_ZONE);
+    }
+    const after = hourOptions({ 9: true });
+    expect(after).toHaveLength(24);
+    for (const [, value, text] of after) expect(text).toBe(format(t.hourOption, { utc: `${String(value).padStart(2, "0")}:00`, local: local(Number(value), locale) }));
+    expect(after.map(([, v]) => Number(v))).toEqual(before.map(([, v]) => Number(v)));
+  });
+
   it("each task shows its name, its schedule, the skipped time and how the last run went", () => {
-    const h = html(callHooks(AppStackTasks, props).out);
+    // Mounted (slot 9): the schedule sentence has the reader's local hour too (#108).
+    const h = html(callHooks(AppStackTasks, props, en, { 9: true }).out);
     expect(h).toContain(en.apps.tasks.intro);
     expect(h).toMatch(/<h3[^>]*>Save now<\/h3>/);
     expect(h).toContain(appStackTaskScheduleText(en, TASKS[0]!.schedule, "en"));
@@ -2085,7 +2211,8 @@ describe("scheduled tasks", () => {
   it("a caller who may not control the application reads its tasks and has no button or form to run or schedule one (#217)", () => {
     // The schedule form is open in the state given, and the run is off for a reason: a caller without the right gets neither.
     const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
-    const read = callHooks(AppStackTasks, { ...props, canControl: false, run: { allowed: false, reason: "busy" as const } }, en, editing).out;
+    // Mounted (slot 9), so the schedule sentence is the one with the reader's local hour (#108).
+    const read = callHooks(AppStackTasks, { ...props, canControl: false, run: { allowed: false, reason: "busy" as const } }, en, { ...editing, 9: true }).out;
     expect(buttons(read, en.apps.tasks.runNow)).toHaveLength(0);
     expect(buttons(read, en.apps.tasks.schedule.change)).toHaveLength(0);
     expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
@@ -2184,9 +2311,35 @@ describe("scheduled tasks", () => {
     expect(keyedSend).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: every time of the panel names its zone, the same text on the server and in the browser's first render, then the reader's zone (#108)", (locale, m) => {
+    const t = m.apps.tasks;
+    const task = TASKS[0]!;
+    const at = (iso: string, zone?: string) => formatTime(iso, locale, zone);
+    const sentences = (zone?: string) => [
+      format(t.next, { date: at(task.nextRunAt!, zone) }),
+      format(t.skipped.not_running, { date: at(task.skipped!.at, zone) }),
+      format(t.last, { status: t.trigger.schedule, date: at(NOW, zone) }),
+    ];
+    // The slots: 6 the task whose runs are shown, 7 the runs, 9 whether the page is mounted in the browser.
+    const shown = (mounted: boolean) => html(callHooks(AppStackTasks, props, m, { 6: "save", 7: RUNS, 9: mounted }).out, m);
+    const server = shown(false);
+    for (const sentence of sentences("UTC")) expect(server).toContain(sentence);
+    expect(server).toContain(`<time dateTime="${NOW}">${at(NOW, "UTC")}</time>`);
+    // Not a time without a zone: every date of the panel carries the name of its zone.
+    for (const [, text] of server.matchAll(/<time dateTime="[^"]*">([^<]*)<\/time>/g)) expect(text).toMatch(/\bUTC\b/);
+    // Once mounted, the browser's own zone (the one the test runs in).
+    const mounted = shown(true);
+    for (const sentence of sentences()) expect(mounted).toContain(sentence);
+    expect(mounted).toContain(`<time dateTime="${NOW}">${at(NOW)}</time>`);
+  });
+
   it("the schedule form has labelled choices and saves exactly what was chosen; the answered list replaces the rows", async () => {
     const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
-    const h = html(callHooks(AppStackTasks, props, en, editing).out);
+    // Mounted (slot 9): the choices carry the reader's local time beside the UTC hour; before, the UTC hour alone (#108).
+    const h = html(callHooks(AppStackTasks, props, en, { ...editing, 9: true }).out);
     for (const field of ["frequency", "weekday", "hour"]) {
       expect(h).toMatch(new RegExp(`<label[^>]*for="app-task-save-${field}"`));
       expect(h).toMatch(new RegExp(`<select[^>]*id="app-task-save-${field}"`));

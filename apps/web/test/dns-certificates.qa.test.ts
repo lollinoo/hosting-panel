@@ -506,6 +506,17 @@ describe("admin challenge control", () => {
       expect(byId(tree, "challenge-hotel.it")!.props.value).toBe("dns-01");
     });
 
+    it("a stale token reads as a page to reload, a plain PERMISSION_DENIED as no permission, and nothing is sent twice (#249)", async () => {
+      const stale = [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }];
+      for (const [details, want] of [[stale, en.errors.csrfStale], [[], en.errors.PERMISSION_DENIED]] as const) {
+        fetchMock.mockReset();
+        fetchMock.mockResolvedValue(json({ error: { code: "PERMISSION_DENIED", details } }, 403));
+        const tree = await change("dns-01");
+        expect(alerts(tree)).toEqual([want]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
     it("dns_provider_missing from the API (provider removed meanwhile) shows noProvider, not the hostname error", async () => {
       fetchMock.mockResolvedValue(json({ error: { code: "VALIDATION_ERROR", details: [{ reason: "dns_provider_missing" }] } }, 422));
       const tree = await change("dns-01");

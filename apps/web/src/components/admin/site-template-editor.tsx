@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
@@ -107,13 +108,13 @@ export function SiteTemplateEditor({
       });
       const body = (await res.json().catch(() => null)) as {
         data?: SiteTemplateValidationDto;
-        error?: { code?: string };
+        error?: { code?: string; details?: { reason?: string }[] };
       } | null;
       if (res.ok && body?.data) {
         setResult(body.data);
         return body.data;
       }
-      setError(errorMessage(m, body?.error?.code ?? ""));
+      setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
     } catch {
       setError(errorMessage(m, ""));
     }

@@ -798,7 +798,9 @@ export class SiteRestoreApplier {
       // R104: an unknown outcome is left to recovery, which sends the job again, and the step stays running (issue #272).
       // The error goes on as it is: an answer that could not be read counts towards the bound there.
       if (isAmbiguousError(err)) throw err;
-      // The executor refuses a second send while the first still runs: this job, sent again, is still in doubt.
+      // The executor refuses a site job while one of the same kind runs, and the restore holds the site: that is this
+      // job, sent again while the first send still runs (issue #254, as #238 for the password job). It is not a failure
+      // of this send: the step stays running and recovery sends the job again once the first has ended.
       if (extractKnownErrorCode(err) === "RESOURCE_LOCKED") {
         throw new ControlPlaneError("OPERATION_AMBIGUOUS", "Address job outcome is unknown; recovery will settle job state.");
       }

@@ -15,7 +15,7 @@ import {
   resourceQuotas,
 } from "@hosting-panel/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { AppStackLinksService, LINK_CANDIDATES_LIMIT } from "../src/app-stacks/app-stack-links.service.js";
+import { AppStackLinksService, LINK_CANDIDATES_LIMIT, LINK_CANDIDATES_SEARCH_MAX } from "../src/app-stacks/app-stack-links.service.js";
 import { AuthzContextService } from "../src/auth/authz-context.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
@@ -497,38 +497,99 @@ x-hp-tasks:
       expect([gone.status, code(gone)], gone.raw).toEqual([404, "NOT_FOUND"]);
     });
 
-    it("the search for databases to offer looks at the first 500 by name, and a database that cannot be offered takes no place in it", async () => {
-      const application = await draft(web);
-      const target = await draft(valkey);
-      const [base] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, target));
-      // 500 databases that sort before the target, a name of their own so no other test's database comes between.
-      const fillers = Array.from({ length: LINK_CANDIDATES_LIMIT }, (_, i) => ({
-        ...base!,
-        id: `stk_${"b".repeat(20)}${String(i).padStart(4, "0")}`,
-        name: `aaa-bound-${String(i).padStart(4, "0")}`,
-        idempotencyKey: null,
-        requestHash: null,
-        status: "deleting" as const,
-      }));
-      const ids = fillers.map((f) => f.id);
-      const offered = async () => ((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId as string);
-      await h.dbClient.db.insert(appStacks).values(fillers);
-      try {
-        // Being deleted, they are not offered and they do not count: the target is within the bound.
-        expect(await offered()).toContain(target);
-
-        // Not offered to this caller (the grants are the policy engine's, which the search asks one database at a time),
-        // they are the first 500: the target is the 501st and is not looked at.
-        await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(inArray(appStacks.id, ids));
-        await h.dbClient.db
-          .insert(resourceGrants)
-          .values(ids.map((id) => ({ id: `rg_${randomUUID()}`, organizationId: h.a.orgId, principalUserId: h.a.userId, resourceId: id, permission: "app.read" as const, effect: "deny" as const })));
-        expect(await offered()).not.toContain(target);
-      } finally {
-        await h.dbClient.db.delete(resourceGrants);
-        await h.dbClient.db.delete(appStacks).where(inArray(appStacks.id, ids));
+    // Issue #251: the search reads the customer's databases by name, a page of LINK_CANDIDATES_LIMIT at a time; what the caller
+    // may do with a database is the policy engine's answer in memory, so a database that is denied takes no place in it.
+    describe("the search for the databases to offer", () => {
+      /** Databases that sort before every other one of the customer (a name of their own), copied from a real one. */
+      async function fillers(count: number, id: (i: number) => string, status: "draft" | "deleting" = "draft"): Promise<string[]> {
+        const [base] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, target));
+        const rows = Array.from({ length: count }, (_, i) => ({
+          ...base!,
+          id: id(i),
+          name: `aaa-bound-${String(i).padStart(4, "0")}`,
+          idempotencyKey: null,
+          requestHash: null,
+          status,
+        }));
+        // One statement carries at most 65,535 values.
+        for (let at = 0; at < rows.length; at += 500) await h.dbClient.db.insert(appStacks).values(rows.slice(at, at + 500));
+        return rows.map((row) => row.id);
       }
-      expect(await offered()).toContain(target);
+      const bound = (i: number) => `stk_${"b".repeat(20)}${String(i).padStart(4, "0")}`;
+      async function denyAll(ids: readonly string[], permission: PermissionKey): Promise<void> {
+        const rows = ids.map((id) => ({ id: `rg_${randomUUID()}`, organizationId: h.a.orgId, principalUserId: h.a.userId, resourceId: id, permission, effect: "deny" as const }));
+        for (let at = 0; at < rows.length; at += 1000) await h.dbClient.db.insert(resourceGrants).values(rows.slice(at, at + 1000));
+      }
+      let application: string;
+      let target: string;
+      /** The application, and the one database to be found: it sorts right after the fillers, ahead of the databases other tests left. */
+      async function setUp(): Promise<void> {
+        application = await draft(web);
+        target = await draft(valkey);
+        await h.dbClient.db.update(appStacks).set({ name: "aab-target" }).where(eq(appStacks.id, target));
+      }
+      afterEach(async () => {
+        await h.dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, target));
+      });
+      const offered = async () => ((await get(h.a, application, "/links")).body.data.candidates as Json[]).map((c) => c.stackId as string);
+      const clean = async (ids: readonly string[]) => {
+        await h.dbClient.db.delete(resourceGrants);
+        await h.dbClient.db.delete(appStacks).where(inArray(appStacks.id, [...ids]));
+      };
+
+      it("a database the caller may not read, or may read and not update, takes no place: the one after 500 of them is offered", async () => {
+        await setUp();
+        const ids = await fillers(LINK_CANDIDATES_LIMIT, bound, "deleting");
+        try {
+          // Being deleted, they are not read at all.
+          expect(await offered()).toContain(target);
+
+          // Not read by this caller: they are the first 500 by name and the target is the 501st, which a second page reaches.
+          await h.dbClient.db.update(appStacks).set({ status: "draft" }).where(inArray(appStacks.id, ids));
+          await denyAll(ids, "app.read");
+          const unreadable = await offered();
+          expect(unreadable).toContain(target);
+          expect(unreadable).not.toContain(ids[0]);
+
+          // Read and not updated: a connect asks both, and the caller may update the application, so they are not offered either.
+          await h.dbClient.db.delete(resourceGrants);
+          await denyAll(ids, "app.update");
+          const unwritable = await offered();
+          expect(unwritable).toContain(target);
+          expect(unwritable).not.toContain(ids[0]);
+        } finally {
+          await clean(ids);
+        }
+        expect(await offered()).toContain(target);
+      });
+
+      it("at most 500 databases are checked for an address, and one that cannot take a link takes a place among them", async () => {
+        await setUp();
+        // An id this short names no address (appStackLinkAlias), so no revision or template is read for it.
+        const ids = await fillers(LINK_CANDIDATES_LIMIT, (i) => `stk_u${String(i).padStart(4, "0")}`);
+        try {
+          expect(await offered()).not.toContain(target);
+          // One check fewer: the target is the 500th check made.
+          await h.dbClient.db.delete(appStacks).where(eq(appStacks.id, ids[0]!));
+          expect(await offered()).toContain(target);
+        } finally {
+          await clean(ids);
+        }
+      });
+
+      it("the search stops after LINK_CANDIDATES_SEARCH_MAX databases: the one after them is not offered", async () => {
+        await setUp();
+        const ids = await fillers(LINK_CANDIDATES_SEARCH_MAX, bound);
+        try {
+          await denyAll(ids, "app.read");
+          expect(await offered()).not.toContain(target);
+          // One database fewer: the target is the last one read.
+          await h.dbClient.db.delete(appStacks).where(eq(appStacks.id, ids[ids.length - 1]!));
+          expect(await offered()).toContain(target);
+        } finally {
+          await clean(ids);
+        }
+      });
     });
 
     it("a suspended customer's application still lists the databases the caller may read, and a connect answers the suspension", async () => {
