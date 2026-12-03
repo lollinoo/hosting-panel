@@ -5860,6 +5860,168 @@ paths:
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/app-stacks/{stackId}/backups:
+    get:
+      tags: [App Stacks]
+      operationId: adminListAppStackBackups
+      summary: List the good backups of one customer's application with the state of their download (server administrator only, read-only)
+      description: >-
+        The backups of the application that ended good (`succeeded` or `partial`), newest first, each with when it
+        was made, its kind, the name of every destination that holds a good copy and what its tar archive is doing
+        (`preparing`, `ready` until a time, `failed` with a problem class, or null when none was asked for or it is
+        gone). It never carries a snapshot id, a job id, an address or a path, and never starts a backup or a
+        restore. The server administrator only: a customer, whatever their role, is 403 and has no route of
+        their own (ADR-0038 K13). A deleted application is 404. Returns 422 NOT_SUPPORTED (reason
+        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false; where this
+        server runs no application backups `available` is false and the list is empty.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: The backups
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackBackupsDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/backups/{backupId}/download:
+    post:
+      tags: [App Stacks]
+      operationId: adminPrepareAppStackBackupDownload
+      summary: Prepare the tar archive of one backup of a customer's application (server administrator only; audited as admin.app_stack.backup.download, 202 Accepted)
+      description: >-
+        Queues the preparation of one tar archive that holds the raw files of each data folder of the backup (a
+        database application's raw data files, usable with the same image; not a SQL dump), read from the snapshot
+        in the backup repository. The application is not stopped and keeps its status; the application's lock is
+        held while the archive is prepared, so a customer's own action waits and a lock held by another action
+        refuses this request with 409. The archive may hold passwords the application wrote into its own files:
+        keep it as safely as the server. One archive is kept per application: asking again while it is preparing or
+        ready, from the same destination, answers with the same operation and queues nothing, and preparing another
+        backup's archive releases the previous one. No hourly limit applies to the server administrator. Follow the
+        preparation by reading the list of the backups. The request leaves one audit row
+        (`admin.app_stack.backup.download`, ids only). `Idempotency-Key` is required.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackBackupIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareAppStackDownloadInput"
+      responses:
+        "202":
+          description: Accepted (or already preparing or ready)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackDownloadAcceptedDto"
+        "400":
+          description: Missing or invalid `Idempotency-Key`, or a body with a field this route does not know (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            Unknown or deleted application, or a backup that is not one of this application's good backups, or a
+            `targetId` that holds no good copy of it (`NOT_FOUND`); queues nothing and writes no audit row
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            The application is locked by another action (`RESOURCE_LOCKED`), or the same `Idempotency-Key` was
+            used for another request (`IDEMPOTENCY_CONFLICT`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications or application backups are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [App Stacks]
+      operationId: adminReadAppStackBackupArchiveChunk
+      summary: Read a base64 chunk of a prepared tar archive of an application's backup (server administrator only; the first chunk is audited as admin.app_stack.backup.download.fetched)
+      description: >-
+        Chunks of up to 512 KiB (524,288 raw bytes) from the prepared archive, read from the server's backup work
+        directory with no lock held. The archive is kept for a limited time after it is ready (`readyUntil` in the
+        list); one that is gone or past its time answers 404 and the list stops offering it. The read of the
+        first range (`offset` 0) leaves one audit row (`admin.app_stack.backup.download.fetched`, ids only); the
+        ranges that follow leave none.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackBackupIdParam"
+        - in: query
+          name: offset
+          required: false
+          description: Zero-based byte offset to start reading from
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+            default: 0
+        - in: query
+          name: length
+          required: false
+          description: Maximum raw bytes to read (at most 524,288 bytes / 512 KiB before base64)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 524288
+            default: 524288
+      responses:
+        "200":
+          description: Base64-encoded archive chunk with the file name to save it under
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackArchiveChunkDto"
+        "400":
+          description: Invalid `offset` or `length` query parameter (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            Unknown or deleted application, a backup that is not one of its good backups (`NOT_FOUND`), or an archive
+            that was never prepared, is gone or is past its time (`NOT_FOUND`, reason `archive_gone`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: The archive is still being prepared (`RESOURCE_LOCKED`, reason `archive_preparing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications or application backups are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server could not confirm the read (`OPERATION_AMBIGUOUS`)
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The download is temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/logs:
     get:
       tags: [App Stacks]
@@ -10726,6 +10888,12 @@ components:
     AppStackIdParam:
       in: path
       name: stackId
+      required: true
+      schema:
+        type: string
+    AppStackBackupIdParam:
+      in: path
+      name: backupId
       required: true
       schema:
         type: string
@@ -15875,6 +16043,118 @@ components:
           type: string
           format: date-time
           nullable: true
+
+    PrepareAppStackDownloadInput:
+      type: object
+      additionalProperties: false
+      description: "`{}` reads the first good copy by priority; `targetId` names the destination whose copy is read"
+      properties:
+        targetId:
+          $ref: "#/components/schemas/BackupTargetId"
+
+    AdminAppStackBackupsDto:
+      type: object
+      additionalProperties: false
+      required: [available, backups]
+      properties:
+        available:
+          type: boolean
+          description: False where this server runs no application backups, so nothing can be downloaded
+        backups:
+          type: array
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/AdminAppStackBackupDto"
+
+    AdminAppStackBackupDto:
+      type: object
+      additionalProperties: false
+      required: [id, kind, startedAt, sizeBytes, destinations, archive]
+      properties:
+        id:
+          $ref: "#/components/schemas/AppEntityId"
+        kind:
+          type: string
+          enum: [manual, pre_restore, scheduled]
+        startedAt:
+          type: string
+          format: date-time
+        sizeBytes:
+          type: integer
+          minimum: 0
+          nullable: true
+        destinations:
+          type: array
+          minItems: 1
+          maxItems: 2
+          description: >-
+            The destinations that hold a good copy, by priority, named as the administrator named them; never an
+            address, a bucket or a path
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetId, name, kind]
+            properties:
+              targetId:
+                $ref: "#/components/schemas/BackupTargetId"
+              name:
+                type: string
+                minLength: 1
+                maxLength: 120
+              kind:
+                type: string
+                enum: [s3, local]
+        archive:
+          type: object
+          additionalProperties: false
+          nullable: true
+          description: What the tar archive of this backup is doing; null when none was asked for or it is gone
+          required: [status, readyUntil, problem]
+          properties:
+            status:
+              type: string
+              enum: [preparing, ready, failed]
+            readyUntil:
+              type: string
+              format: date-time
+              nullable: true
+              description: Until when the ready archive is kept
+            problem:
+              type: string
+              maxLength: 64
+              nullable: true
+              description: A problem class (for example `no_space`), never free text
+
+    AdminAppStackDownloadAcceptedDto:
+      type: object
+      additionalProperties: false
+      required: [stackId, backupId, operationId]
+      properties:
+        stackId:
+          $ref: "#/components/schemas/AppEntityId"
+        backupId:
+          $ref: "#/components/schemas/AppEntityId"
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    AppStackArchiveChunkDto:
+      type: object
+      additionalProperties: false
+      required: [dataBase64, size, eof, fileName]
+      properties:
+        dataBase64:
+          type: string
+        size:
+          type: integer
+          minimum: 0
+          description: The whole size of the archive in bytes
+        eof:
+          type: boolean
+        fileName:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,120}\\.tar$"
 
     AppStackBackupDto:
       type: object

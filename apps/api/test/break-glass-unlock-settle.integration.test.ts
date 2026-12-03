@@ -518,6 +518,7 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
       ["service.stop", "service"],
       ["host.job", "host"],
       ["stack.prune", "stack"],
+      ["stack.download", "stack"],
       ["site.wordpress.inspect", "site"],
     ] as const)("%s closes the operation only: no row of a resource is written", async (kind, resourceType) => {
       const resourceId = `res_bg201_${String((n += 1))}`;
