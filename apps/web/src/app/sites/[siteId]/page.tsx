@@ -24,6 +24,9 @@ const ACTIVITY: Partial<Record<OperationKind, keyof Messages["site"]["activity"]
   "site.wordpress.import": "wordpressImport",
 };
 
+const ACTIVITY_KINDS = Object.keys(ACTIVITY) as OperationKind[];
+const RECENT_ACTIVITY = 5;
+
 const outcome = (s: OperationStatus) =>
   s === "succeeded" ? "done" : s === "failed" || s === "cancelled" ? "failed" : "running";
 
@@ -37,12 +40,19 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   const locale = await getRequestLocale();
   const m = getMessages(locale);
   const ids = new Set([site.id, ...site.services.map((s) => s.id), ...site.domains.map((d) => d.id)]);
-  const operations = await fetchServerOrgOperations(orgId);
+  // The organization's newest operations are mostly nightly backups of every site, so the page does not read them and keep
+  // what is its own (issue #337): the API reads the site's ids and the kinds shown, and the setup is read on its own, so a
+  // failed setup keeps its progress card and its retry button however many backups ran after it. The filtering below stays,
+  // so an answer that did not apply the filters still shows only what belongs here.
+  const [operations, setup] = await Promise.all([
+    fetchServerOrgOperations(orgId, { resourceIds: [...ids], kinds: ACTIVITY_KINDS, limit: RECENT_ACTIVITY }),
+    fetchServerOrgOperations(orgId, { resourceIds: [site.id], kinds: ["site.provision"], limit: 1 }),
+  ]);
   const recent = (operations ?? [])
     .filter((op: OperationDto) => ids.has(op.resourceId) && ACTIVITY[op.kind])
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-    .slice(0, 5);
-  const provision = (operations ?? [])
+    .slice(0, RECENT_ACTIVITY);
+  const provision = (setup ?? [])
     .filter((op: OperationDto) => op.kind === "site.provision" && op.resourceId === site.id)
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
   const type = findWebSiteType(site.siteType);
