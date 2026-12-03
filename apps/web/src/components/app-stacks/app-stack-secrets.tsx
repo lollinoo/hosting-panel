@@ -148,7 +148,14 @@ export function AppStackSecrets({
                     aria-invalid={fieldError !== null || undefined}
                   />
                   {suggest && (
-                    <RoutePasswordSuggest id="app-secret-value" fieldRef={inputRef} busy={busy} suggestedText={m.apps.wizard.databaseSecretSuggested} />
+                    <RoutePasswordSuggest
+                      id="app-secret-value"
+                      fieldRef={inputRef}
+                      busy={busy}
+                      suggestedText={m.apps.wizard.databaseSecretSuggested}
+                      // A suggested password replaces the one that was refused, so the refusal goes with it.
+                      onSuggest={() => setFieldError(null)}
+                    />
                   )}
                   <p id="app-secret-value-note" className="text-sm text-muted-foreground">
                     {t.writeOnly}

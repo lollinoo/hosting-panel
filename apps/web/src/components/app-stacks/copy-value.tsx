@@ -10,7 +10,7 @@ import { useMessages } from "@/i18n/provider";
  * says what to type into a connected application. The value is what the page already shows as text, never a private one,
  * and it is not kept anywhere but where the page got it from.
  */
-export function CopyValue({ value, label }: { value: string; label: string }) {
+export function CopyValue({ value, label, owner }: { value: string; label: string; owner?: string }) {
   const t = useMessages().apps.links;
   const [copy, setCopy] = useState<"no" | "copied" | "failed">("no");
 
@@ -26,7 +26,7 @@ export function CopyValue({ value, label }: { value: string; label: string }) {
 
   return (
     <>
-      <Button type="button" variant="outline" size="sm" aria-label={format(t.copyNamed, { label })} onClick={copyIt}>
+      <Button type="button" variant="outline" size="sm" aria-label={owner === undefined ? format(t.copyNamed, { label }) : format(t.copyNamedOf, { label, name: owner })} onClick={copyIt}>
         {t.copy}
       </Button>
       <span role="status" className="text-xs text-muted-foreground">

@@ -336,6 +336,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
             fieldRef={own}
             busy={busy}
             suggestedText={t.databaseSecretSuggested}
+            fieldLabel={p.label}
             // The field was written to, not typed into: the value goes where a typed one does.
             onSuggest={() => (finishing ? retypeSecret : typeSecret)(p.key, own.current?.value ?? "")}
           />

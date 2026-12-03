@@ -1147,6 +1147,9 @@ describe("AppWizard of a built-in database (#68)", () => {
       expect(out).toMatch(new RegExp(`aria-describedby="app-param-${key}-note"`));
     }
     expect(out.match(new RegExp(`>${en.apps.domains.options.suggest}<`, "g"))).toHaveLength(2);
+    // Two password fields, so each pair of buttons names its own field (a screen reader tells them apart).
+    for (const e of found) expect(e.props.fieldLabel).toBe(els(tree).find((x) => x.props.htmlFor === e.props.id)!.props.children);
+    expect(new Set(found.map((e) => e.props.fieldLabel)).size).toBe(2);
     expect(t.databaseSecretHint).toMatch(/cannot show|can't show/);
     expect(t.databaseSecretHint).toMatch(/copy/i);
     expect(t.databaseSecretHint).not.toBe(t.secretHint);

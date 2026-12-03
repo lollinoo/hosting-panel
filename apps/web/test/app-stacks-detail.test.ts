@@ -963,6 +963,23 @@ describe("private values", () => {
       for (const key of ["value", "defaultValue", "onChange"]) expect(input.props, key).not.toHaveProperty(key);
     });
 
+    it("a suggestion clears the refusal of the value it replaces", () => {
+      const { out, sets } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD", 2: en.apps.wizard.required });
+      expect(byId(out, "app-secret-value")!.props["aria-invalid"]).toBe(true);
+      (suggestOf(out)!.props.onSuggest as () => void)();
+      expect(sets).toEqual([[2, null]]);
+    });
+
+    it("its buttons name the field they fill when the form names one, and keep the names they show otherwise", () => {
+      const base = { id: "x", fieldRef: { current: null }, busy: false };
+      for (const m of [en, itMsgs]) {
+        const named = html(callHooks(RoutePasswordSuggest, { ...base, fieldLabel: "Admin password" } as never, m, { 0: true }).out);
+        expect(named).toContain(`aria-label="${format(m.apps.domains.options.suggestFor, { label: "Admin password" })}"`);
+        expect(named).toContain(`aria-label="${format(m.apps.domains.options.copyFor, { label: "Admin password" })}"`);
+      }
+      expect(html(callHooks(RoutePasswordSuggest, base as never, en, { 0: true }).out)).not.toContain("aria-label");
+    });
+
     it("an application, and a database already installed, are offered none: a new value changes nothing in a database that exists", () => {
       for (const over of [{}, { suggest: false }, { database: true }, { database: true, suggest: false }]) {
         const { out } = callHooks(AppStackSecrets, { ...props, ...over }, en, { 0: "ADMIN_PASSWORD" });
@@ -1749,9 +1766,9 @@ describe("databases", () => {
       const { out } = callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: DATABASE_LINKS }));
       const h = html(out);
       for (const t of [L.database, L.user, "<code class=\"select-all font-mono\">orders</code>", "<code class=\"select-all font-mono\">orders_app</code>", L.addressHint]) expect(h).toContain(t);
-      expect(copies(out).map((e) => [e.props.value, e.props.label])).toEqual([
-        ["orders", L.database],
-        ["orders_app", L.user],
+      expect(copies(out).map((e) => [e.props.value, e.props.label, e.props.owner])).toEqual([
+        ["orders", L.database, undefined],
+        ["orders_app", L.user, undefined],
       ]);
       // The page knows no password, so it shows no field for one and no value that looks like one.
       expect(h).not.toMatch(/<input|type="password"/);
@@ -1766,6 +1783,11 @@ describe("databases", () => {
       expect(h).toContain(L.database);
       expect(h).toContain(">orders_app<");
       expect(copies(out).map((e) => e.props.value)).toEqual(["orders", "orders_app"]);
+      // Several databases can be listed: each button names the database it copies from.
+      expect(copies(out).map((e) => e.props.owner)).toEqual([LINK.databaseName, LINK.databaseName]);
+      const named = els(callHooks(CopyValue, { value: "orders", label: L.database, owner: "orders-db" }).out).find((e) => e.type === Button)!;
+      expect(named.props["aria-label"]).toBe(format(L.copyNamedOf, { label: L.database, name: "orders-db" }));
+      expect(itMsgs.apps.links.copyNamedOf).toContain("{name}");
     });
 
     it("a database with no user or no database name shows only what it has; one with neither (a cache) shows the address alone, with the shorter hint", () => {

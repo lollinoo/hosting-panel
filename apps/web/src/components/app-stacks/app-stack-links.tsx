@@ -29,7 +29,7 @@ const tone = (s: AppStackLinkDto["state"]) => (s === "active" ? "success" : "sec
  * names them, the database and the user to use, each with a button that copies it (#68). The password is never here: it
  * is the one the customer set at the install, and the panel cannot show it.
  */
-function Address({ connection, t }: { connection: AppStackLinkConnectionDto | null; t: Messages["apps"]["links"] }) {
+function Address({ connection, t, owner }: { connection: AppStackLinkConnectionDto | null; t: Messages["apps"]["links"]; owner?: string }) {
   if (connection === null) return <p className="text-muted-foreground">{t.noAddress}</p>;
   const names = [
     { label: t.database, value: connection.database },
@@ -55,7 +55,7 @@ function Address({ connection, t }: { connection: AppStackLinkConnectionDto | nu
             <dt className="text-muted-foreground">{label}</dt>
             <dd className="flex flex-wrap items-center gap-2">
               <code className="select-all font-mono">{value}</code>
-              <CopyValue value={value} label={label} />
+              <CopyValue value={value} label={label} owner={owner} />
             </dd>
           </div>
         ),
@@ -156,7 +156,7 @@ export function AppStackLinks({
             {!isDatabase && (
               <>
                 <p className="text-muted-foreground">{l.databaseKind}</p>
-                <Address connection={l.connection} t={t} />
+                <Address connection={l.connection} t={t} owner={l.databaseName} />
               </>
             )}
             <Badge variant={tone(l.state)}>{t.state[l.state]}</Badge>
