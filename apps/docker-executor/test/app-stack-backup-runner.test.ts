@@ -1873,9 +1873,9 @@ describe("the tar archive of an application backup (#61)", () => {
           }
         : upStep(name);
   async function ready(over: StepBehavior = {}) {
-    let current!: Env;
-    const env = await setup({ steps: tarStep(() => current, over) });
-    current = env;
+    const box = {} as { env: Env };
+    const env = await setup({ steps: tarStep(() => box.env, over) });
+    box.env = env;
     // The repository of the application exists on the destination once a copy was made.
     await copied(env);
     return env;
@@ -2006,11 +2006,11 @@ describe("the tar archive of an application backup (#61)", () => {
     const gateOpen = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let current!: Env;
+    const box = {} as { env: Env };
     const env = await setup({
-      steps: (name) => (name === `hp_bk_${OP(1)}_up` || name === `hp_bk_${OP(2)}_up` ? { stdout: summaryLine(), onStart: () => gateOpen } : tarStep(() => current)(name)),
+      steps: (name) => (name === `hp_bk_${OP(1)}_up` || name === `hp_bk_${OP(2)}_up` ? { stdout: summaryLine(), onStart: () => gateOpen } : tarStep(() => box.env)(name)),
     });
-    current = env;
+    box.env = env;
     await expect(env.runner.run(copyReq(OP(1)))).resolves.toMatchObject({ state: "running" });
     await expect(env.runner.run(archiveReq(OP(5)))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
     await expect(env.runner.run(copyReq(OP(2), { stackId: OTHER_STACK, volumeKeys: ["data"] }))).resolves.toMatchObject({
@@ -2041,19 +2041,19 @@ describe("the tar archive of an application backup (#61)", () => {
   });
 
   it("fails with no_space when the folder cannot hold the tar, and leaves nothing in it", async () => {
-    let current!: Env;
+    const box = {} as { env: Env };
     const env = await setup({
       steps: (name) =>
         name.endsWith("_tar")
           ? {
               exitCode: 75,
               onStart: async () => {
-                await writeFile(path.join(archivesOf(current), `${jobOf(name)}.part`), "partial");
+                await writeFile(path.join(archivesOf(box.env), `${jobOf(name)}.part`), "partial");
               },
             }
           : upStep(name),
     });
-    current = env;
+    box.env = env;
     await copied(env);
     await env.runner.run(archiveReq(OP(1)));
     await expect(settled(env.runner, OP(1))).resolves.toEqual({ jobId: OP(1), state: "failed", failure: "no_space", snapshot: null });
@@ -2099,9 +2099,9 @@ describe("the tar archive of an application backup (#61)", () => {
 
   it("expires after an hour: a read then finds nothing and the file goes", async () => {
     let clock = Date.parse("2026-12-01T10:00:00Z");
-    let current!: Env;
-    const env = await setup({ steps: tarStep(() => current) });
-    current = env;
+    const box = {} as { env: Env };
+    const env = await setup({ steps: tarStep(() => box.env) });
+    box.env = env;
     await copied(env);
     const runner = new BackupRunner({ ...env.deps, now: () => clock });
     await runner.run(archiveReq(OP(1)));
