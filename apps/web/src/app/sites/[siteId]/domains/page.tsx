@@ -9,7 +9,8 @@ export default async function SiteDomainsPage({ params }: { params: Promise<{ si
   const { siteId } = await params;
   const { orgId, session, capabilities } = await getCustomerContext();
   const result = await getSite(orgId, siteId);
-  if (!result.ok || !orgId) return null; // the layout shows the 404 or the load error
+  if (!result.ok) return result.outcome === "error" ? <LoadError m={getMessages(await getRequestLocale())} /> : null; // a 404 is the layout's page
+  if (!orgId) return null;
   const [initial, certificates] = await Promise.all([
     fetchServerSiteDomains(orgId, result.data.id),
     fetchServerSiteTlsCertificates(orgId, result.data.id),

@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { SiteProgress } from "@/components/customer/site-progress";
 import { StatusPill, toSiteStatusView } from "@/components/customer/status-pill";
 import { SiteActions } from "@/components/customer/site-actions";
+import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { showSetupProgress } from "@/lib/site-setup";
 import { findWebSiteType } from "@/site-types";
@@ -34,11 +35,12 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   const { siteId } = await params;
   const { orgId, session, capabilities } = await getCustomerContext();
   const result = await getSite(orgId, siteId);
-  if (!result.ok || !orgId) return null; // the layout shows the 404 or the load error
-  const site = result.data;
-
   const locale = await getRequestLocale();
   const m = getMessages(locale);
+  if (!result.ok) return result.outcome === "error" ? <LoadError m={m} /> : null; // a 404 is the layout's page
+  if (!orgId) return null;
+  const site = result.data;
+
   const ids = new Set([site.id, ...site.services.map((s) => s.id), ...site.domains.map((d) => d.id)]);
   // The organization's newest operations are mostly nightly backups of every site, so the page does not read them and keep
   // what is its own (issue #337): the API reads the site's ids and the kinds shown, and the setup is read on its own, so a

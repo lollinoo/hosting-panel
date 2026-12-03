@@ -1,6 +1,9 @@
 import { Suspense } from "react";
 import { getCustomerContext, getSite } from "@/app/sites/data";
 import { FilesNotReady, FilesPanel } from "@/components/customer/files-panel";
+import { LoadError } from "@/components/shared/load-error";
+import { getMessages } from "@/i18n";
+import { getRequestLocale } from "@/i18n/server";
 
 export default async function SiteFilesPage({
   params,
@@ -9,10 +12,9 @@ export default async function SiteFilesPage({
 }) {
   const { siteId } = await params;
   const { session, orgId } = await getCustomerContext();
-  if (!session || !orgId) return null;
-
   const result = await getSite(orgId, siteId);
-  if (!result.ok) return null;
+  if (!result.ok) return result.outcome === "error" ? <LoadError m={getMessages(await getRequestLocale())} /> : null; // a 404 is the layout's page
+  if (!session || !orgId) return null;
 
   if (result.data.status === "deploying") {
     return <FilesNotReady />;
