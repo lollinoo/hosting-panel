@@ -4,7 +4,9 @@ import path from "node:path";
 import { createApprovedServiceSpec } from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { DockerEngineSocketAdapter } from "../src/index.js";
+import type { HostRouteReader } from "../src/host-routes.js";
 import { startMockDockerDaemon } from "./mock-docker-daemon.js";
+import { noRoutes, routesOf } from "./support/host-routes.js";
 import { subnetsOverlap } from "./support/ipam.js";
 
 const cleanupTasks: Array<() => Promise<unknown>> = [];
@@ -12,7 +14,7 @@ afterEach(async () => {
   for (const task of cleanupTasks.splice(0).reverse()) await task();
 });
 
-async function setup() {
+async function setup(hostRoutes: HostRouteReader = noRoutes) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "hp-site-subnets-"));
   cleanupTasks.push(() => rm(tmp, { recursive: true, force: true }));
   const daemon = await startMockDockerDaemon();
@@ -23,9 +25,13 @@ async function setup() {
     ingressRootDir: path.join(tmp, "ingress"),
     ingressHttpPort: 18080,
     pullMissingImages: false,
+    hostRoutes,
   });
-  const deploy = (siteId: string, domains: string[] = [`${siteId.replace(/_/g, "-")}.hosting.example`]) =>
-    adapter.deployService(
+  /** A site reached over HTTP by default; `http: false` is a site with no domain and no HTTP exposure. */
+  const deploy = (siteId: string, options?: { http?: boolean; domains?: string[] }) => {
+    const http = options?.http ?? true;
+    const domains = http ? (options?.domains ?? [`${siteId.replace(/_/g, "-")}.hosting.example`]) : [];
+    return adapter.deployService(
       createApprovedServiceSpec({
         serviceInstanceId: `svc_${siteId}`,
         siteId,
@@ -38,11 +44,12 @@ async function setup() {
         revisionNumber: 1,
         specHash: "hash_a",
         domains,
-        exposeHttp: true,
+        exposeHttp: http,
         internalPort: 3000,
         resolvedSecrets: {},
       }),
     );
+  };
   const network = (name: string) => daemon.createdNetworks.find((n) => n.Name === name);
   const subnetOf = (name: string) => network(name)?.IPAM?.Config?.[0]?.Subnet;
   return { daemon, adapter, deploy, network, subnetOf };
@@ -95,11 +102,55 @@ describe("a site's networks take a small subnet from the platform range (ADR-004
     expect(network("hp_edge_site_alpha_net")?.IPAM?.Config).toEqual([{ Subnet: "172.16.0.16/28" }]);
   });
 
+  it("skips the blocks that a route of the host overlaps (a VPN or a LAN inside the range)", async () => {
+    const { deploy, subnetOf } = await setup(routesOf("172.16.0.0/28", "172.16.0.40/32"));
+    await deploy("site_alpha");
+    expect(subnetOf("hp_site_site_alpha_net")).toBe("172.16.0.16/28");
+    expect(subnetOf("hp_edge_site_alpha_net")).toBe("172.16.0.48/28");
+  });
+
+  it("refuses, with the reason of a full range and before any container, when a route of the host covers the range", async () => {
+    const { daemon, deploy } = await setup(routesOf("172.16.0.0/12"));
+    await expect(deploy("site_alpha")).rejects.toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+    expect(daemon.createdNetworks.filter((n) => n.IPAM !== undefined)).toEqual([]);
+    expect([...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web")).toEqual([]);
+  });
+
   it("refuses, with the reason of a full range and before any container, when the range has no free block", async () => {
     const { daemon, deploy } = await setup();
     daemon.createdNetworks.push({ Name: "wide", IPAM: { Config: [{ Subnet: "172.16.0.0/16" }] } });
     const err = await deploy("site_alpha").catch((e: unknown) => e);
     expect(err).toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
     expect([...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web")).toEqual([]);
+  });
+
+  it("leaves the running container as it was when the range is full for the edge network of a site that is newly reached over HTTP", async () => {
+    const { daemon, deploy } = await setup();
+    await deploy("site_alpha", { http: false });
+    const before = [...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web");
+    expect(before).toHaveLength(1);
+    expect(before[0]?.running).toBe(true);
+    expect(daemon.createdNetworks.some((n) => n.Name === "hp_edge_site_alpha_net")).toBe(false);
+
+    // The server has no block left for a second network now.
+    daemon.createdNetworks.push({ Name: "wide", IPAM: { Config: [{ Subnet: "172.16.0.0/16" }] } });
+    await expect(deploy("site_alpha")).rejects.toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+
+    const after = [...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web");
+    expect(after.map((c) => c.id)).toEqual(before.map((c) => c.id));
+    expect(after[0]?.running).toBe(true);
+    expect(daemon.createdNetworks.some((n) => n.Name === "hp_edge_site_alpha_net")).toBe(false);
+  });
+
+  it("redeploys over HTTP as before when the edge network can be created", async () => {
+    const { daemon, deploy, subnetOf } = await setup();
+    await deploy("site_alpha", { http: false });
+    const first = [...daemon.containers.values()].find((c) => c.name === "hp-site-alpha-web");
+    await expect(deploy("site_alpha")).resolves.toMatchObject({ status: "succeeded" });
+    const second = [...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web");
+    expect(second).toHaveLength(1);
+    expect(second[0]?.id).not.toBe(first?.id);
+    expect(second[0]?.running).toBe(true);
+    expect(subnetOf("hp_edge_site_alpha_net")).toBe("172.16.0.16/28");
   });
 });

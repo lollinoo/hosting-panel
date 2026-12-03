@@ -1,4 +1,5 @@
 import { AppStackExecutorError } from "./app-stacks/errors.js";
+import { readHostRouteSpans, type HostRouteReader } from "./host-routes.js";
 import { ExecutorCodedError } from "./traefik-config.js";
 
 /**
@@ -9,6 +10,7 @@ import { ExecutorCodedError } from "./traefik-config.js";
 export const PLATFORM_NETWORK_RANGE = "172.16.0.0/16";
 const RANGE_FIRST = 0xac10_0000; // 172.16.0.0
 const RANGE_SIZE = 2 ** 16;
+const RANGE_LAST = RANGE_FIRST + RANGE_SIZE - 1; // 172.16.255.255
 
 /** A site's networks and an application's edge network: 13 usable addresses are plenty for a few containers. */
 export const SMALL_NETWORK_PREFIX = 28;
@@ -17,7 +19,7 @@ export const SMALL_NETWORK_PREFIX = 28;
  * (at most 4), so up to 12 containers beside the gateway: a /28 would be too small, a /27 (29 usable) is not.
  */
 export const APP_INTERNAL_NETWORK_PREFIX = 27;
-/** Blocks tried before giving up on the answers of the Engine, one per lost race or host route that the list cannot show. */
+/** Blocks tried before giving up on the answers of the Engine, one per lost race with another create. */
 export const NETWORK_RANGE_ATTEMPTS = 8;
 
 export type NetworkRangeRequest = (
@@ -71,36 +73,49 @@ async function usedSpans(request: NetworkRangeRequest): Promise<Span[]> {
   for (const network of Array.isArray(list) ? (list as Array<{ IPAM?: { Config?: Array<{ Subnet?: unknown }> | null } | null }>) : []) {
     for (const entry of network?.IPAM?.Config ?? []) {
       const span = spanOf(entry?.Subnet);
-      if (span !== null && span[0] <= RANGE_FIRST + RANGE_SIZE - 1 && span[1] >= RANGE_FIRST) spans.push(span);
+      if (span !== null && span[0] <= RANGE_LAST && span[1] >= RANGE_FIRST) spans.push(span);
     }
   }
   return spans;
 }
 
-/** The Engine's answer for a subnet that another network holds (or a host route covers): a refusal that names the overlap. */
+/**
+ * The Engine's answer for a subnet that another network of its own holds: a refusal that names the overlap. It is the
+ * answer of a lost race with another create. It does not check a requested subnet against the host's routes: that is
+ * done before the create, from the routing table (host-routes.ts).
+ */
 function isPoolOverlap(res: { readonly statusCode: number; readonly body: Buffer }): boolean {
   return res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 404 && res.statusCode !== 409 && /overlap/i.test(res.body.toString("utf8", 0, 2048));
 }
 
 /**
  * Creates a network with a /`prefix` subnet: the first aligned block of the platform range that no listed network
- * overlaps. The list shows networks, not host routes, so a block can still be refused as overlapping: the next block
- * is tried, up to NETWORK_RANGE_ATTEMPTS times. Every other answer, 201 and 409 included, goes back to the caller.
- * No block left (or none that the Engine accepts) is STACK_NETWORK_RANGE_FULL, never an engine outage.
+ * and no route of the host overlaps. Docker checks an explicit subnet only against its own networks (it avoids the
+ * host's routes only when it picks a pool itself), so a VPN or a LAN inside the range would lose its addresses to a
+ * block that Docker accepts: the executor reads the routing table and skips those blocks. The default route is
+ * ignored, and so is a route that Docker made for one of its own networks (the list already holds that subnet). A
+ * table that cannot be read leaves the list as the only check. A block can still be refused as overlapping (a lost
+ * race with another create): the next block is tried, up to NETWORK_RANGE_ATTEMPTS times. Every other answer, 201 and
+ * 409 included, goes back to the caller. No block left (or none that the Engine accepts) is STACK_NETWORK_RANGE_FULL,
+ * never an engine outage.
  */
 export async function createNetworkInRange(
   request: NetworkRangeRequest,
   body: NetworkCreateBody,
   prefix: number,
+  hostRoutes: HostRouteReader = readHostRouteSpans,
 ): Promise<{ readonly statusCode: number; readonly body: Buffer }> {
   const used = await usedSpans(request);
+  const dockerOwn = new Set(used.map(([from, to]) => `${String(from)}-${String(to)}`));
+  const routed = (await hostRoutes()).filter(([from, to]) => from <= RANGE_LAST && to >= RANGE_FIRST && !dockerOwn.has(`${String(from)}-${String(to)}`));
+  const taken: Span[] = [...used, ...routed];
   const size = 2 ** (32 - prefix);
   const refused: number[] = [];
   for (let attempt = 0; attempt < NETWORK_RANGE_ATTEMPTS; attempt += 1) {
     let block: number | null = null;
-    for (let first = RANGE_FIRST; first < RANGE_FIRST + RANGE_SIZE; first += size) {
+    for (let first = RANGE_FIRST; first <= RANGE_LAST; first += size) {
       if (refused.includes(first)) continue;
-      if (used.some(([from, to]) => from <= first + size - 1 && first <= to)) continue;
+      if (taken.some(([from, to]) => from <= first + size - 1 && first <= to)) continue;
       block = first;
       break;
     }

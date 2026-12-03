@@ -16,8 +16,10 @@ import {
   type AppStackHealthProbe,
 } from "../src/app-stacks/index.js";
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
+import type { HostRouteReader } from "../src/host-routes.js";
 import type { AppStackRouteEntry } from "../src/traefik-config.js";
 import { createAppStackFakeEngine, type FakeHostConfig } from "./support/app-stack-fake-engine.js";
+import { noRoutes, routesOf } from "./support/host-routes.js";
 import { POOL_OVERLAP_MESSAGE } from "./support/ipam.js";
 import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
 
@@ -46,7 +48,9 @@ afterEach(async () => {
 
 const mutations = (log: readonly string[]) => log.filter((line) => !line.startsWith("GET "));
 
-async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe } = {}) {
+async function setup(
+  options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe; hostRoutes?: HostRouteReader } = {},
+) {
   const fake = createAppStackFakeEngine();
   const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-engine-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -72,8 +76,11 @@ async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: st
   const readLogs = vi.fn(async () => logLines);
   const probe = vi.fn<AppStackHealthProbe>(options.probe ?? (async () => "passed"));
   const request = vi.fn(fake.request);
+  // No route of the machine that runs the test is read: the subnets below are the ones the range gives to an empty host.
+  const hostRoutes = options.hostRoutes ?? noRoutes;
   const engine = new AppStackEngine({
     request,
+    hostRoutes,
     secretsRootDir: options.secretsRootDir ?? root,
     pullMissingImages: options.pullMissingImages ?? true,
     allowlist: TEST_ALLOWLIST,
@@ -87,7 +94,7 @@ async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: st
   await fake.request("POST", `/containers/create?name=${PROXY}`, { Image: "traefik:test" });
   fake.log.length = 0;
   fake.bodies.clear();
-  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine };
+  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine, hostRoutes };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -445,6 +452,20 @@ describe("prepareAppStack (5.9)", () => {
       "172.16.0.32/27",
       "172.16.0.0/28",
     ]);
+  });
+
+  it("skips the blocks that a route of the host overlaps (a VPN or a LAN inside the range)", async () => {
+    const h = await setup({ hostRoutes: routesOf("172.16.0.0/27", "172.16.0.40/32") });
+    await h.engine.prepareAppStack({ plan });
+    const subnet = (name: string) => h.fake.networks.get(name)?.IPAM?.Config?.[0]?.Subnet;
+    expect([subnet(NET), subnet(EDGE)]).toEqual(["172.16.0.64/27", "172.16.0.48/28"]);
+  });
+
+  it("refuses with its own reason, and creates nothing, when a route of the host covers the platform range", async () => {
+    const h = await setup({ hostRoutes: routesOf("172.16.0.0/12") });
+    const err = await h.engine.prepareAppStack({ plan }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+    expect(mutations(h.fake.log)).toEqual([]);
   });
 
   it("refuses with its own reason, not as an engine failure, when the platform range has no free block", async () => {
