@@ -1557,6 +1557,7 @@ export const en: Messages = {
         backup_storage_test_failed: "The last test of the backup storage failed on {date}. Open Backups, check the storage settings, then use Test the connection again.",
         backup_target_space_low: "The backup folder on this server is running low on space ({free} free of {total}). Open Backups, free up space or mount a larger disk, then use Test the connection again.",
         backup_site_without_target: "The site {site} has no backup destination it can use, so it is skipped every night. Open Backups, choose an active destination for it (or for all sites) and save.",
+        panel_backup_without_target: "The panel copy has no backup destination it can use, so it is skipped every night. Open Backups, choose an active destination for the panel copy and save.",
         backup_partial: "The backup of {site} on {date} succeeded in one destination and failed in the other. The site is protected only by the copy that worked. Open Backups, check the failed destination and run a new backup.",
         component_down: "{part}: {state}. {reason}. {fix}",
         site_container_down: "{site}: the site should be running, but its container is \"{observed}\". Check its log on the Logs page, then use Restart on its row under Sites' containers.",

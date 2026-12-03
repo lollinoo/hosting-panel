@@ -25,7 +25,8 @@ export type NotificationGroup = (typeof NOTIFICATION_GROUPS)[number];
 export const NOTIFICATION_GROUP_OF: Readonly<Record<AlertKind, NotificationGroup>> = {
   component_down: "availability", site_container_down: "availability",
   backup_failed: "backups", backup_partial: "backups", panel_backup_failed: "backups", backup_storage_test_failed: "backups",
-  backup_target_space_low: "backups", backup_site_without_target: "backups", restore_undo_incomplete: "backups", restore_stuck: "backups",
+  backup_target_space_low: "backups", backup_site_without_target: "backups", panel_backup_without_target: "backups",
+  restore_undo_incomplete: "backups", restore_stuck: "backups",
   certificate_expiring: "certificates", certificate_not_issued: "certificates", panel_certificate_expiring: "certificates",
   manual_certificate_expiring: "certificates",
   disk_high: "server", operation_unknown: "server", operation_stuck: "server",
@@ -127,6 +128,8 @@ export function notificationEventFromAlert(alert: AdminAlertDto, id: string, sta
       return { ...head, site: site(alert.details.siteName), date: alert.details.failedAt };
     case "panel_backup_failed":
       return { ...head, date: alert.details.failedAt };
+    case "panel_backup_without_target":
+      return head;
     case "backup_storage_test_failed":
     case "backup_target_space_low":
       return { ...head, date: alert.details.testedAt };

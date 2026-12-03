@@ -26,6 +26,7 @@ import {
   setPolicyTargets,
   setSitePolicy,
   settlePanelBackupCopy,
+  updateBackupTarget,
   recordObservedStateReconciliationTransactional,
   serviceInstances,
   siteBackups,
@@ -57,6 +58,8 @@ const SITE = {
   adminPassword: "sentinel-Pass-123456",
 };
 const PLANTED = "PLANTEDENGINEWORD";
+// Only its presence matters here: it says the nightly panel copy is set up.
+const PANEL_DUMP = { dir: "/srv/panel-dump-test", databaseUrl: "postgresql://panel@127.0.0.1:5432/panel" };
 const HASH = "c".repeat(64);
 const MIN = 60_000;
 const AlertsSchema = z.array(AdminAlertDtoSchema);
@@ -139,6 +142,7 @@ describe("admin health and alerts", () => {
       driftReconcileIntervalMs: null,
       domainReconcileIntervalMs: null,
       recoverUnknownOnStart: false,
+      ...(opts.panelDump !== undefined ? { panelDump: opts.panelDump } : {}),
     });
     adminToken = await login("admin@example.test", PW, admin.totpSecretBase32);
     hostId = (await dbClient.db.select({ id: hosts.id }).from(hosts))[0]!.id;
@@ -660,6 +664,69 @@ describe("admin health and alerts", () => {
         // Back to inheriting the default policy, which has a usable target.
         await setSitePolicy(dbClient.db, siteId, null, null);
         expect(await without()).toEqual([]);
+      });
+
+      describe("panel_backup_without_target", () => {
+        const without = async () => (await both()).alerts.filter((a) => a.kind === "panel_backup_without_target");
+        const s3 = (name: string) =>
+          insertS3Target(dbClient.db, KEY, { name, endpoint: `https://${name}.example.test`, region: "r", bucket: `${name}-bucket`, prefix: "", accessKeyId: "k", secretAccessKey: "s", customerSelectable: false, actorId: null });
+
+        it("is raised when the panel's only destination is archived while another is usable, next to a failed copy, and clears once the panel has an active destination", async () => {
+          await start({ panelDump: PANEL_DUMP });
+          await createSite();
+          const kept = await local({ outcome: "ok", availableBytes: 90 * GIB, totalBytes: 100 * GIB });
+          const gone = await s3("gone");
+          const panel = await getPolicy(dbClient.db, "panel");
+          await setPolicyTargets(dbClient.db, panel.id, [gone.id]);
+          await panelBackup("op_panel_before", gone.id, "failed", ago(10 * MIN));
+          expect(await without()).toEqual([]);
+          await archiveBackupTarget(dbClient.db, gone.id);
+          const [alert] = await without();
+          expect(alert).toMatchObject({ severity: "warning", subject: "panel", since: null, details: {} });
+          expect(Object.keys(alert!.details as object)).toEqual([]);
+          // The failed-copy alert is a different question and stays as it was.
+          expect(kinds((await both()).alerts)).toContain("panel_backup_failed");
+          await setPolicyTargets(dbClient.db, panel.id, [kept]);
+          expect(await without()).toEqual([]);
+        });
+
+        it("is raised when the panel's only destination is disabled, and clears when it is enabled again", async () => {
+          await start({ panelDump: PANEL_DUMP });
+          await local({ outcome: "ok", availableBytes: 90 * GIB, totalBytes: 100 * GIB });
+          const off = await s3("off");
+          await setPolicyTargets(dbClient.db, (await getPolicy(dbClient.db, "panel")).id, [off.id]);
+          expect(await without()).toEqual([]);
+          await updateBackupTarget(dbClient.db, off.id, { enabled: false }, KEY);
+          expect(await without()).toHaveLength(1);
+          await updateBackupTarget(dbClient.db, off.id, { enabled: true }, KEY);
+          expect(await without()).toEqual([]);
+        });
+
+        it("is raised for a panel policy that names no destination while one is usable, and gone once an active one is saved", async () => {
+          await start({ panelDump: PANEL_DUMP });
+          const id = await local({ outcome: "ok", availableBytes: 90 * GIB, totalBytes: 100 * GIB });
+          expect(await without()).toHaveLength(1);
+          const panel = await getPolicy(dbClient.db, "panel");
+          await setPolicyTargets(dbClient.db, panel.id, [id]);
+          expect(await without()).toEqual([]);
+          await setPolicyTargets(dbClient.db, panel.id, []);
+          expect(await without()).toHaveLength(1);
+        });
+
+        it("stays quiet when no destination is usable at all, archived ones included", async () => {
+          await start({ panelDump: PANEL_DUMP });
+          expect(await without()).toEqual([]);
+          const only = await s3("only");
+          await setPolicyTargets(dbClient.db, (await getPolicy(dbClient.db, "panel")).id, [only.id]);
+          await archiveBackupTarget(dbClient.db, only.id);
+          expect(await without()).toEqual([]);
+        });
+
+        it("stays quiet when the panel copy is not set up, even with a usable destination the panel policy does not name", async () => {
+          await start({ panelDump: null });
+          await local({ outcome: "ok", availableBytes: 90 * GIB, totalBytes: 100 * GIB });
+          expect(await without()).toEqual([]);
+        });
       });
 
       it("reads panel_backup_failed from the newest panel copies and ignores an older failure", async () => {

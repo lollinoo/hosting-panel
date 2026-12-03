@@ -1180,7 +1180,7 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
     expect(ALERT_KINDS).toEqual([
       "disk_high", "certificate_expiring", "certificate_not_issued", "panel_certificate_expiring",
       "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
-      "backup_site_without_target", "backup_partial", "component_down",
+      "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
       "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck",
     ]);
     expect(PANEL_COMPONENTS).toEqual([
@@ -1192,6 +1192,13 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
 
   it("gives every alert kind a severity", () => {
     expect(Object.keys(ALERT_SEVERITY).sort()).toEqual([...ALERT_KINDS].sort());
+  });
+
+  it("accepts the alert of a panel copy without a usable destination with no details and nothing else", () => {
+    const alert = { kind: "panel_backup_without_target", severity: "warning", subject: "panel", since: null, details: {} };
+    expect(ALERT_SEVERITY.panel_backup_without_target).toBe("warning");
+    expect(AdminAlertDtoSchema.safeParse(alert).success).toBe(true);
+    expect(AdminAlertDtoSchema.safeParse({ ...alert, details: { targetId: "bkt_x" } }).success).toBe(false);
   });
 
   it("accepts a manual certificate alert per tier with either severity and nothing else", () => {

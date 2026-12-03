@@ -70,6 +70,7 @@ const raw: Record<AlertKind, unknown> = {
   backup_storage_test_failed: { severity: "warning", subject: "storage", since: T, kind: "backup_storage_test_failed", details: { testedAt: T, targetId: "bkt_" + "a".repeat(32), targetKind: "s3", problem: null } },
   backup_target_space_low: { severity: "warning", subject: "bkt_" + "b".repeat(32), since: T, kind: "backup_target_space_low", details: { targetId: "bkt_" + "b".repeat(32), targetKind: "local", availableBytes: 2_000_000_000, totalBytes: 100_000_000_000, testedAt: T } },
   backup_site_without_target: { severity: "warning", subject: "site_1", since: null, kind: "backup_site_without_target", details: { siteId: "site_1", siteName: "Shop" } },
+  panel_backup_without_target: { severity: "warning", subject: "panel", since: null, kind: "panel_backup_without_target", details: {} },
   backup_partial: { severity: "warning", subject: "s1", since: T, kind: "backup_partial", details: { ...site, backupId: "bkp_1", at: T } },
   component_down: { severity: "critical", subject: "sftp", since: T, kind: "component_down", details: { component: "sftp", state: "down", reason: "stopped" } },
   site_container_down: { severity: "critical", subject: "s1", since: T, kind: "site_container_down", details: { ...site, observed: "stopped" } },
@@ -153,6 +154,15 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(itMsgs.admin.health.alerts.manual_certificate_expiring).not.toBe(en.admin.health.alerts.manual_certificate_expiring);
     expect(itMsgs.admin.health.openCertificates).not.toBe(en.admin.health.openCertificates);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
+    // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
+    expect(alertText(en, A.panel_backup_without_target)).toBe(
+      "The panel copy has no backup destination it can use, so it is skipped every night. Open Backups, choose an active destination for the panel copy and save.",
+    );
+    expect(alertText(itMsgs, A.panel_backup_without_target)).toBe(
+      "La copia del pannello non ha una destinazione di backup utilizzabile, quindi ogni notte viene saltata. Apri Backup, scegli una destinazione attiva per la copia del pannello e salva.",
+    );
+    expect(en.admin.backups.policy.panel.title).toBe("Panel copy");
+    expect(itMsgs.admin.backups.policy.panel.title).toBe("Copia del pannello");
     // R184 2.5(b), as built by health: an hp-api restart does not end a stuck restore; an executor restart does
     for (const m of [en, itMsgs]) expect(alertText(m, A.restore_stuck)).toContain("sudo systemctl restart hp-docker-executor:");
   });
@@ -189,6 +199,7 @@ describe("alert sentences and links (a, b, c)", () => {
       backup_storage_test_failed: { href: "/admin/backups", label: "openBackups" },
       backup_target_space_low: { href: "/admin/backups", label: "openBackups" },
       backup_site_without_target: { href: "/admin/backups", label: "openBackups" },
+      panel_backup_without_target: { href: "/admin/backups", label: "openBackups" },
       backup_partial: { href: "/admin/backups", label: "openBackups" },
       component_down: { href: "/admin/logs?source=sftp", label: "openLog" },
       site_container_down: { href: "/admin/logs?source=site:s1", label: "openLog" },

@@ -55,6 +55,7 @@ const ALERTS: AdminAlertDto[] = [
   { kind: "backup_storage_test_failed", severity: "warning", subject: TARGET, since: AT, details: { testedAt: AT, targetId: TARGET, targetKind: "s3", problem: null } },
   { kind: "backup_target_space_low", severity: "warning", subject: TARGET, since: AT, details: { targetId: TARGET, targetKind: "local", availableBytes: 1, totalBytes: 100, testedAt: AT } },
   { kind: "backup_site_without_target", severity: "warning", subject: "site_1", since: null, details: { ...SITE } },
+  { kind: "panel_backup_without_target", severity: "warning", subject: "panel", since: null, details: {} },
   { kind: "backup_partial", severity: "warning", subject: "site_1", since: AT, details: { ...SITE, backupId: "bkp_1", at: AT } },
   { kind: "component_down", severity: "critical", subject: "executor", since: null, details: { component: "executor", state: "down", reason: "not_reporting" } },
   { kind: "site_container_down", severity: "critical", subject: "site_1", since: AT, details: { ...SITE, observed: "stopped" } },
@@ -91,7 +92,7 @@ describe("notification groups and audiences", () => {
     for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
       expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer, kind).toContain(NOTIFICATION_GROUP_OF[kind]);
     }
-    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "backup_storage_test_failed", "operation_stuck"] as const) {
+    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
     }
   });
@@ -214,6 +215,8 @@ describe("notification texts", () => {
     expect(notificationLine("it", "server", eventOf("operation_unknown"))).toBe("Operazione in uno stato indeterminato: site.deploy su Shop");
     expect(notificationLine("en", "server", eventOf("operation_stuck"))).toBe("Operation stuck: site.backups.create");
     expect(notificationLine("it", "server", eventOf("panel_backup_failed"))).toBe("Backup del pannello non riuscito");
+    expect(notificationLine("it", "server", eventOf("panel_backup_without_target"))).toBe("Copia del pannello senza una destinazione di backup utilizzabile");
+    expect(notificationLine("en", "server", eventOf("panel_backup_without_target"))).toBe("Panel copy without a usable backup destination");
   });
 
   it("speak to a customer in the customer's words", () => {
