@@ -222,7 +222,7 @@ export const APP_STACK_STOP_TIMEOUT_MS = 150_000; // <= 8 x stop t=10
 export const APP_STACK_ROUTES_TIMEOUT_MS = 300_000; // may run ensureIngressProxy (= DEPLOY_TIMEOUT_MS)
 export const APP_STACK_REMOVE_TIMEOUT_MS = 180_000;
 export const APP_STACK_LINKS_TIMEOUT_MS = 60_000; // <= 8 applications: one inspect, one attach or detach each
-export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // POST that reads (#45); probes and checks by a command run in parallel, each <= 30 s (+ one kill <= 10 s, + one clean-up <= 10 s)
+export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // POST that reads (#45); probes and checks by a command run in parallel, each run <= 40 s of deadline (clean-up, create, upgrade, wait) + one kill <= 10 s
 export const APP_STACK_SIZES_TIMEOUT_MS = 60_000; // GET; one list with sizes (the Engine measures each layer)
 export const APP_STACK_LOGS_TIMEOUT_MS = 35_000; // GET
 export const APP_STACK_RESOLVE_TIMEOUT_MS = 40_000; // GET; engine registry lookup budget 30 s

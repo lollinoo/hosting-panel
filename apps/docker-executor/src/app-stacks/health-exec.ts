@@ -11,7 +11,9 @@ import { APP_STACK_TASK_KILL_TIMEOUT_MS, APP_STACK_TASK_MARK, killMarkedProcesse
  * every process it starts carries `HP_TASK_RUN=hchk_<random>`, the mark the kill script of the tasks already looks for.
  * The prefix `hchk_` is not the `srun_` of a task, so neither one's clean-up ever kills the other's process.
  *
- * A kill that was not confirmed is tried again at the next due check, before any command.
+ * A run has one deadline (`APP_STACK_HEALTH_EXEC_DEADLINE_MS`) for all it does before the kill, so that it, and the kill
+ * after it, end within the time of a status read whatever the engine does. A kill that was not confirmed is tried again
+ * at the next due check.
  *
  * Nothing the command prints is kept, logged or returned: it is read to be thrown away. The only result is `passed`
  * (exit code 0) or `failed` (anything else: a code, a limit of time, a command that could not start, a request that
@@ -20,6 +22,15 @@ import { APP_STACK_TASK_KILL_TIMEOUT_MS, APP_STACK_TASK_MARK, killMarkedProcesse
 export const APP_STACK_HEALTH_EXEC_MARK_PREFIX = "hchk_";
 /** Containers whose last result and clean-up are remembered at once. One more evicts the oldest quiet one. */
 export const APP_STACK_HEALTH_EXEC_REMEMBERED = 2_048;
+/**
+ * One deadline for everything a run does before its kill: the clean-up, the create of the exec, the upgrade of its
+ * connection, the wait for the command and the read of how it ended. Each of them has a limit of its own and, one by one
+ * at their longest, they add up to more than a status read lasts (`APP_STACK_STATUS_TIMEOUT_MS`, 60 s). The deadline
+ * is what keeps the sum inside: it and the one try of the kill after it (`APP_STACK_TASK_KILL_TIMEOUT_MS`, 10 s) leave
+ * a margin of 10 s. At the deadline the check reads as not answered (`failed`) and is cleaned up as one that ran out of
+ * its time.
+ */
+export const APP_STACK_HEALTH_EXEC_DEADLINE_MS = 40_000;
 
 export type AppStackHealthExecOutcome = "passed" | "failed";
 
@@ -27,6 +38,8 @@ export interface AppStackHealthExecLimits {
   /** Milliseconds in one second of a time limit and of an interval (tests shorten it). */
   readonly secondMs?: number;
   readonly killTimeoutMs?: number;
+  /** The deadline of a run, in real milliseconds (tests shorten it; default `APP_STACK_HEALTH_EXEC_DEADLINE_MS`). */
+  readonly deadlineMs?: number;
   /** Containers remembered at once (tests lower it; default `APP_STACK_HEALTH_EXEC_REMEMBERED`). */
   readonly remembered?: number;
 }
@@ -61,8 +74,8 @@ interface ContainerMemory {
   /** No /bin/sh, or pid 1 carries the mark itself: a command could never be stopped there, so none ever starts. */
   refused: boolean;
   /**
-   * A kill at the time limit was not confirmed: no command starts in this container until the clean-up of the next due
-   * check answers, or the container starts again.
+   * A kill at the time limit was not confirmed (or an exec that came after the deadline may be running): no command
+   * starts in this container until the clean-up of the next due check answers, or the container starts again.
    */
   killUnconfirmed: boolean;
   lastStartMs: number | null;
@@ -73,16 +86,34 @@ interface ContainerMemory {
 const inRange = (value: number | undefined, min: number, max: number): value is number =>
   value !== undefined && Number.isInteger(value) && value >= min && value <= max;
 
+const EXPIRED = Symbol("deadline");
+type Expired = typeof EXPIRED;
+
+/** The deadline of one run, in real time: it starts with the run and ends with it. */
+interface RunDeadline {
+  readonly expired: Promise<Expired>;
+  remainingMs(): number;
+  clear(): void;
+}
+
+/** The engine told that the exec was not created (the container is gone, or the create was refused): nothing to stop. */
+const notCreated = (err: unknown): boolean =>
+  err instanceof DockerExecCreateRefusedError || (err instanceof ExecutorCodedError && err.code === "NOT_FOUND");
+
+const ignore = (): undefined => undefined;
+
 export class AppStackHealthExecRunner {
   private readonly memory = new Map<string, ContainerMemory>();
   private readonly secondMs: number;
   private readonly killTimeoutMs: number;
+  private readonly deadlineMs: number;
   private readonly rememberedMax: number;
   private readonly nowMs: () => number;
 
   public constructor(private readonly deps: AppStackHealthExecRunnerDeps) {
     this.secondMs = deps.limits?.secondMs ?? 1_000;
     this.killTimeoutMs = deps.limits?.killTimeoutMs ?? APP_STACK_TASK_KILL_TIMEOUT_MS;
+    this.deadlineMs = deps.limits?.deadlineMs ?? APP_STACK_HEALTH_EXEC_DEADLINE_MS;
     this.rememberedMax = deps.limits?.remembered ?? APP_STACK_HEALTH_EXEC_REMEMBERED;
     this.nowMs = deps.nowMs ?? (() => performance.now());
   }
@@ -145,7 +176,40 @@ export class AppStackHealthExecRunner {
     return created;
   }
 
+  private startDeadline(): RunDeadline {
+    const startedAt = performance.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Expired>((resolve) => {
+      timer = setTimeout(() => resolve(EXPIRED), this.deadlineMs);
+    });
+    return {
+      expired,
+      remainingMs: () => Math.max(0, this.deadlineMs - (performance.now() - startedAt)),
+      clear: () => clearTimeout(timer),
+    };
+  }
+
+  /** A step of a run, or `EXPIRED` when the deadline comes first (the step then goes on alone, and is let go of). */
+  private within<T>(deadline: RunDeadline, step: Promise<T>): Promise<T | Expired> {
+    return Promise.race([step, deadline.expired]);
+  }
+
   private async run(
+    memory: ContainerMemory,
+    containerId: string,
+    command: readonly string[],
+    timeoutSeconds: number,
+  ): Promise<AppStackHealthExecOutcome> {
+    const deadline = this.startDeadline();
+    try {
+      return await this.runWithin(deadline, memory, containerId, command, timeoutSeconds);
+    } finally {
+      deadline.clear();
+    }
+  }
+
+  private async runWithin(
+    deadline: RunDeadline,
     memory: ContainerMemory,
     containerId: string,
     command: readonly string[],
@@ -155,38 +219,58 @@ export class AppStackHealthExecRunner {
     // an engine that stalled may have recovered. The flag stays until the clean-up answers (it ran, or the container is
     // gone); while it does not, no command starts and the answer is the old one.
     if (memory.killUnconfirmed) {
-      const retry = await killMarkedProcesses(this.deps.target, containerId, APP_STACK_HEALTH_EXEC_MARK_PREFIX, this.killTimeoutMs);
+      const retry = await this.within(deadline, killMarkedProcesses(this.deps.target, containerId, APP_STACK_HEALTH_EXEC_MARK_PREFIX, this.killTimeoutMs));
       if (retry !== "done" && retry !== "gone") return "failed";
       memory.killUnconfirmed = false;
     }
     // The clean-up first, once for each start of the container: it proves a kill can run there, and ends what an
     // executor that stopped meanwhile left behind. Where it cannot run, no command starts.
     if (!memory.probed) {
-      const probe = await killMarkedProcesses(this.deps.target, containerId, APP_STACK_HEALTH_EXEC_MARK_PREFIX, this.killTimeoutMs);
+      const probe = await this.within(deadline, killMarkedProcesses(this.deps.target, containerId, APP_STACK_HEALTH_EXEC_MARK_PREFIX, this.killTimeoutMs));
+      if (probe === EXPIRED) return "failed";
       if (probe === "no_shell" || probe === "own_mark") memory.refused = true;
       if (probe !== "done") return "failed";
       memory.probed = true;
     }
 
     const runId = `${APP_STACK_HEALTH_EXEC_MARK_PREFIX}${randomBytes(12).toString("hex")}`;
-    let exec: { readonly execId: string; readonly socket: Duplex };
-    try {
-      exec = await startDockerExec(this.deps.target, {
-        container: containerId,
-        cmd: command,
-        env: [`${APP_STACK_TASK_MARK}=${runId}`],
+    const starting = startDockerExec(this.deps.target, {
+      container: containerId,
+      cmd: command,
+      env: [`${APP_STACK_TASK_MARK}=${runId}`],
+    }).then(
+      (exec) => ({ exec }) as const,
+      (err: unknown) => ({ err }) as const,
+    );
+    const started = await this.within(deadline, starting);
+    if (started === EXPIRED) {
+      // Neither whether the exec exists nor what it does is known: one try of the kill, as for a time limit. An exec
+      // that comes after it is let go of, and since nothing killed it the clean-up of the container is owed again.
+      void starting.then((late) => {
+        if ("exec" in late) {
+          late.exec.socket.on("error", ignore);
+          late.exec.socket.destroy();
+          memory.killUnconfirmed = true;
+        } else if (!notCreated(late.err)) {
+          memory.killUnconfirmed = true;
+        }
       });
-    } catch (err) {
+      await this.stop(memory, containerId, runId);
+      return "failed";
+    }
+    if ("err" in started) {
       // The container is gone or stopped, or the engine refused the create: no exec exists, nothing to stop.
-      if (err instanceof DockerExecCreateRefusedError || (err instanceof ExecutorCodedError && err.code === "NOT_FOUND")) return "failed";
+      if (notCreated(started.err)) return "failed";
       // The command may be running (a create or a start whose answer could not be read).
       await this.stop(memory, containerId, runId);
       return "failed";
     }
+    const exec = started.exec;
 
     // A late error of the stream must never be an unhandled one.
-    exec.socket.on("error", () => undefined);
-    const how = await this.follow(exec.socket, timeoutSeconds * this.secondMs);
+    exec.socket.on("error", ignore);
+    // The wait ends at the limit of the check or at what is left of the deadline, whichever comes first.
+    const how = await this.follow(exec.socket, Math.min(timeoutSeconds * this.secondMs, deadline.remainingMs()));
     exec.socket.destroy();
     if (how !== "ended") {
       // At its limit, or with a stream that broke: stopped only where a kill is confirmed. One try, for the answer must
@@ -194,7 +278,15 @@ export class AppStackHealthExecRunner {
       await this.stop(memory, containerId, runId);
       return "failed";
     }
-    const state = await inspectExecState(this.deps.target, exec.execId).catch(() => null);
+    const state = await this.within(
+      deadline,
+      inspectExecState(this.deps.target, exec.execId).catch(() => null),
+    );
+    // The deadline came while the state was read: as for a time limit, the command may still be going.
+    if (state === EXPIRED) {
+      await this.stop(memory, containerId, runId);
+      return "failed";
+    }
     // An end of the output with the engine still calling the exec running is not the end of the command (a connection
     // that broke ends the output the same way): it may still be going, so it is stopped like one at its limit.
     if (state?.exitCode === null && state.pid !== 0) {
@@ -207,8 +299,8 @@ export class AppStackHealthExecRunner {
   }
 
   /**
-   * One try of the kill of a run. Not confirmed: this container gets no other command until the clean-up of a later due
-   * check answers, or it starts again.
+   * One try of the kill of a run, outside the deadline and with a limit of its own. Not confirmed: this container gets
+   * no other command until the clean-up of a later due check answers, or it starts again.
    */
   private async stop(memory: ContainerMemory, containerId: string, runId: string): Promise<void> {
     const outcome = await killMarkedProcesses(this.deps.target, containerId, runId, this.killTimeoutMs);

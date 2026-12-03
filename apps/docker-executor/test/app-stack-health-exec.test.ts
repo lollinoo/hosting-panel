@@ -1,6 +1,7 @@
 import { APP_TEMPLATE_LIMITS } from "@hosting-panel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_STACK_HEALTH_EXEC_DEADLINE_MS,
   APP_STACK_HEALTH_EXEC_MARK_PREFIX,
   APP_STACK_STATUS_TIMEOUT_MS,
   APP_STACK_TASK_KILL_OWN_MARK_EXIT,
@@ -12,6 +13,7 @@ import {
   type AppStackHealthExecRequest,
 } from "../src/index.js";
 import { DockerSocketHttpClient } from "../src/docker-engine-adapter.js";
+import { EXEC_HTTP_TIMEOUT_MS, EXEC_INSPECT_WAIT_MS } from "../src/docker-exec.js";
 import { type MockDockerDaemon, type MockExecPlan, startMockDockerDaemon } from "./mock-docker-daemon.js";
 
 /** A running container of the application, known to the mock engine by this id. */
@@ -63,9 +65,11 @@ const MARK = `${APP_STACK_TASK_MARK}=`;
 interface Script {
   command?: (call: ExecCall, daemon: MockDockerDaemon) => MockExecPlan | undefined;
   kill?: (call: ExecCall, daemon: MockDockerDaemon) => MockExecPlan | undefined;
+  /** An answer of the engine held back (or never given): the request goes on once the returned promise settles. */
+  hold?: (method: string, path: string, body: unknown) => Promise<void> | undefined;
 }
 
-async function setup(script: Script = {}, limits?: { readonly remembered?: number }) {
+async function setup(script: Script = {}, limits?: { readonly remembered?: number; readonly deadlineMs?: number }) {
   const holder: { daemon?: MockDockerDaemon } = {};
   const daemon = await startMockDockerDaemon({
     execUpgrade: true,
@@ -78,7 +82,10 @@ async function setup(script: Script = {}, limits?: { readonly remembered?: numbe
   const clock = { ms: 1_000_000 };
   const runner = new AppStackHealthExecRunner({
     target: {
-      request: (m, p, b, o) => client.request(m, p, b, o),
+      request: async (m, p, b, o) => {
+        await script.hold?.(m, p, b);
+        return client.request(m, p, b, o);
+      },
       socketPath: client.socketPath,
       get apiPrefix() {
         return client.effectiveApiPrefix;
@@ -470,11 +477,132 @@ describe("the interval", () => {
 });
 
 describe("the times fit the status read", () => {
-  it("the longest check, with the clean-up before it and the kill after it, ends within the time of a status read", () => {
-    const killMs = APP_STACK_TASK_KILL_TIMEOUT_MS;
-    // The limit of a check (30 s) and the kill after it fit the 60 s of the status read ...
-    expect(APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000 + killMs).toBeLessThan(APP_STACK_STATUS_TIMEOUT_MS);
-    // ... and so does the first check of a container, which starts with a clean-up of its own.
-    expect(APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000 + 2 * killMs).toBeLessThan(APP_STACK_STATUS_TIMEOUT_MS);
+  const killMs = APP_STACK_TASK_KILL_TIMEOUT_MS;
+  const marginMs = 5_000;
+
+  it("counts every step of a run: each at its own longest they do not fit a status read, so one deadline bounds them", () => {
+    const steps = [
+      killMs, // the clean-up before the first command of a container (or the retry of an unconfirmed kill)
+      EXEC_HTTP_TIMEOUT_MS, // the create of the exec
+      EXEC_HTTP_TIMEOUT_MS, // the upgrade of the connection
+      APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000, // the wait for the command
+      EXEC_HTTP_TIMEOUT_MS + EXEC_INSPECT_WAIT_MS, // the read of how it ended
+      killMs, // the kill at the limit
+    ];
+    expect(steps.reduce((sum, step) => sum + step, 0)).toBeGreaterThan(APP_STACK_STATUS_TIMEOUT_MS);
+  });
+
+  it("the deadline of the run, then the one try of the kill after it, end within the time of a status read with a margin", () => {
+    expect(APP_STACK_HEALTH_EXEC_DEADLINE_MS + killMs + marginMs).toBeLessThanOrEqual(APP_STACK_STATUS_TIMEOUT_MS);
+  });
+
+  it("the longest check still has room under the deadline for the clean-up, the create and the upgrade at their usual speed", () => {
+    expect(APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000 + 2_000).toBeLessThan(APP_STACK_HEALTH_EXEC_DEADLINE_MS);
   });
 });
+
+describe("one deadline for a run", () => {
+  const DEADLINE_MS = 150;
+  const MARK_PATTERN = /^hchk_[0-9a-f]{24}$/;
+
+  it("ends a check whose exec create never answers, at the deadline, with the kill of the run's own mark", async () => {
+    let mark = "";
+    const { daemon, runner } = await setup(
+      {
+        hold: (method, path, body) => {
+          if (method !== "POST" || !path.endsWith("/exec")) return undefined;
+          const exec = body as { Cmd: string[]; Env: string[] };
+          if (exec.Cmd[2] === APP_STACK_TASK_KILL_SCRIPT) return undefined;
+          mark = (exec.Env[0] ?? "").slice(MARK.length);
+          return new Promise<void>(() => undefined);
+        },
+      },
+      { deadlineMs: DEADLINE_MS },
+    );
+    const startedAt = Date.now();
+    expect(await runner.check(request())).toBe("failed");
+    const took = Date.now() - startedAt;
+    expect(took).toBeGreaterThanOrEqual(DEADLINE_MS - 20);
+    expect(took).toBeLessThan(DEADLINE_MS + 700);
+    // The clean-up as for a time limit: the probe, then one try of the kill by the mark the command was given.
+    expect(mark).toMatch(MARK_PATTERN);
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX, mark]);
+    expect(commandRuns(daemon)).toEqual([]);
+  });
+
+  it("cuts the wait for the command at what is left of the deadline, even when the limit of the check is longer", async () => {
+    let timer: NodeJS.Timeout | undefined;
+    cleanup.push(async () => clearTimeout(timer));
+    const { daemon, runner } = await setup(
+      {
+        // Without a deadline this command would end well inside the 600 ms limit and pass.
+        command: (call, d) => {
+          timer = setTimeout(() => d.endExec(call.execId, 0), 400);
+          return { stayOpen: true };
+        },
+      },
+      { deadlineMs: DEADLINE_MS },
+    );
+    expect(await runner.check(request({ timeoutSeconds: 30, intervalSeconds: 60 }))).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+    expect(killRuns(daemon)[1]).toMatch(MARK_PATTERN);
+  });
+
+  it("ends a check whose read of the exit never answers, at the deadline, and cleans up as for a time limit", async () => {
+    let commandExec = "";
+    const { daemon, runner } = await setup(
+      {
+        command: (call) => {
+          commandExec = call.execId;
+          return { exitCode: 0 };
+        },
+        hold: (method, path) => (method === "GET" && path === `/exec/${commandExec}/json` ? new Promise<void>(() => undefined) : undefined),
+      },
+      { deadlineMs: DEADLINE_MS },
+    );
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+    expect(killRuns(daemon)[1]).toMatch(MARK_PATTERN);
+  });
+
+  it("ends a clean-up that never answers at the deadline and starts no command", async () => {
+    const { daemon, runner } = await setup(
+      {
+        hold: (method, path, body) =>
+          method === "POST" && path.endsWith("/exec") && (body as { Cmd: string[] }).Cmd[2] === APP_STACK_TASK_KILL_SCRIPT
+            ? new Promise<void>(() => undefined)
+            : undefined,
+      },
+      { deadlineMs: DEADLINE_MS },
+    );
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+  });
+
+  it("destroys an exec that arrives after the deadline, and owes the clean-up of the container at the next due check", async () => {
+    let letThrough = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      letThrough = resolve;
+    });
+    const { daemon, runner, clock } = await setup(
+      {
+        hold: (method, path, body) =>
+          method === "POST" && path.endsWith("/exec") && (body as { Cmd: string[] }).Cmd[2] !== APP_STACK_TASK_KILL_SCRIPT ? gate : undefined,
+      },
+      { deadlineMs: DEADLINE_MS },
+    );
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+    // The engine answers late: the command is started after the kill that ran at the deadline.
+    letThrough();
+    await vi.waitFor(() => expect(commandRuns(daemon)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // At the next due check the clean-up of the container comes first, then the check runs.
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(killRuns(daemon)).toHaveLength(3);
+    expect(killRuns(daemon)[2]).toBe(APP_STACK_HEALTH_EXEC_MARK_PREFIX);
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+});
+

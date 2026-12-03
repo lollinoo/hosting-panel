@@ -2,8 +2,10 @@ import http from "node:http";
 import type { Duplex } from "node:stream";
 import { ExecutorCodedError } from "./traefik-config.js";
 
-const EXEC_HTTP_TIMEOUT_MS = 10_000;
-const EXEC_INSPECT_WAIT_MS = 2_000;
+/** Longest wait for one answer of the engine: the create of an exec, the upgrade of its connection, a read of its state. */
+export const EXEC_HTTP_TIMEOUT_MS = 10_000;
+/** Longest wait for an exec the engine still calls running, when its state is read after its output ended. */
+export const EXEC_INSPECT_WAIT_MS = 2_000;
 const EXEC_INSPECT_POLL_MS = 50;
 
 export type DockerJsonRequest = (

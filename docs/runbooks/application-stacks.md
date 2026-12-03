@@ -1574,6 +1574,9 @@ command prints is read and thrown away, never stored, logged or shown.
    read of the page) it tries the clean-up again before anything else; when the clean-up answers, or the container is
    gone, the checks resume by themselves, so a stalled container engine that recovers needs no action. If the clean-up
    keeps failing the component stays `failed`: **Riavvia** starts the container again and the checks resume.
+   A single run, from its clean-up to its end, is bounded by a deadline of 40 seconds (the kill after it has 10 more),
+   so a slow container engine never holds the read of the application status for longer than its 60 seconds: a check
+   that does not finish in time reads `failed`, as one that exceeded its `timeoutSeconds` does.
 5. **Version 1 templates and Compose imports.** A version 1 template cannot have an `exec` check (it is refused when
    published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
    report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned
