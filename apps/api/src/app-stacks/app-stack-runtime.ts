@@ -61,6 +61,7 @@ import {
   appStackComponentReady,
   appStackCreateRefusedBeforeChange,
   appStackEssentialKeys,
+  appStackFailureOf,
   appStackHealthRows,
   appStackObservedComponent,
   appStackProblemOf,
@@ -323,7 +324,10 @@ export class AppStackRuntime {
         // for any reason leaves them open and the application busy, and nothing says whether a change was made: the
         // operation is parked unknown, and its recovery reads the executor, then settles (an upgrade or a rollback whose
         // create step never started is taken back there).
-        if (cleanupError === null) throw new ControlPlaneError(APP_STACK_FAILURE[problem].code, APP_STACK_FAILURE[problem].text);
+        if (cleanupError === null) {
+          const failure = appStackFailureOf(problem, ctx.op.kind, ctx.current);
+          throw new ControlPlaneError(failure.code, failure.text);
+        }
       }
       await parkAppStackOperationUnknown(this.#deps.db, ctx.op, ctx.deploymentId);
       throw new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);

@@ -92,6 +92,35 @@ describe("application refusal texts", () => {
     expect(text).toMatch(name === "en" ? /wait for it to finish, then try again/i : /attendi che finisca, poi riprova/i);
   });
 
+  it.each(locales)("%s: a delete refused by the server tells the cause of the refusal, then that the delete did not finish and asking again finishes it (#325)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const causes = m.apps.history.deleteUnfinishedCause as Record<string, string>;
+    const unfinished = [...Object.keys(causes)];
+    expect(unfinished.sort()).toEqual(["STACK_IMAGE_DIGEST_MISMATCH", "STACK_NAMESPACE_CONFLICT", "STACK_PLAN_HASH_MISMATCH", "STACK_SAFETY_REFUSED"]);
+    const texts = new Set<string>();
+    for (const problem of unfinished) {
+      const text = appStackProblemText(m, problem, "stack.delete") ?? "";
+      // The cause is the one of the refusal's own sentence, whose ending ("this action was not done") is the part that does not hold.
+      expect(reasons[problem]!.startsWith(`${causes[problem]},`), problem).toBe(true);
+      expect(text.startsWith(`${causes[problem]},`), problem).toBe(true);
+      expect(text, problem).not.toMatch(name === "en" ? /not done/i : /non è stata eseguita/i);
+      expect(text, problem).toMatch(name === "en" ? /the delete did not finish/i : /l'eliminazione non è stata completata/i);
+      expect(text, problem).toMatch(name === "en" ? /already be stopped or unreachable/i : /già ferma o irraggiungibile/i);
+      expect(text, problem).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+      expect(text, problem).toMatch(name === "en" ? /asking for the delete again finishes it/i : /chiedere di nuovo l'eliminazione la completa/i);
+      expect(text, problem).not.toMatch(/\{|\}/);
+      // Any other kind of operation keeps the refusal's own sentence.
+      for (const kind of ["stack.deploy", "stack.upgrade", "stack.rollback", "stack.start", "stack.stop", "stack.restart", undefined]) expect(appStackProblemText(m, problem, kind), problem).toBe(reasons[problem]);
+      texts.add(text);
+    }
+    expect(texts.size).toBe(4);
+    // Busy has its own delete line and every other problem of a delete reads as before.
+    expect(appStackProblemText(m, "STACK_BUSY", "stack.delete")).toBe(reasons.STACK_BUSY);
+    expect(appStackProblemText(m, "STACK_HEALTH_TIMEOUT", "stack.delete")).toBe(reasons.STACK_HEALTH_TIMEOUT);
+    expect(appStackProblemText(m, null, "stack.delete")).toBeNull();
+    expect(appStackProblemText(m, "constructor", "stack.delete")).toBe(m.apps.history.problemGeneric);
+  });
+
   const WORDS = {
     it: {
       cpu_limit_reached:

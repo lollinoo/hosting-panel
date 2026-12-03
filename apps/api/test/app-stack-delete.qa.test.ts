@@ -16,7 +16,7 @@ import {
 import type { AppStackSimFault, AppStackSimStep, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
-import { APP_STACK_FAILURE } from "../src/app-stacks/app-stack-runtime-policy.js";
+import { appStackFailureOf } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
@@ -410,12 +410,13 @@ describe("application stacks delete and data retention (Q4: A18)", () => {
     }, 60_000);
 
     // The engine's three policy refusals that are not about the list of software (#325): the delete ends delete_failed
-    // with the refusal's own problem and sentence, nothing is purged, and the customer can ask again.
+    // with the refusal's own problem, nothing is purged, and the customer can ask again. The stop before it has already
+    // stopped the application, so the sentence is the delete's own, not "this action was not done".
     it.each([
       ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
       ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
       ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
-    ] as const)("a %s refused at remove ends delete_failed with the problem %s, its own sentence and nothing purged (#325)", async (fault, problem) => {
+    ] as const)("a %s refused at remove ends delete_failed with the problem %s, the delete's own sentence and nothing purged (#325)", async (fault, problem) => {
       const { stackId, name } = await running();
       const secretRows = (await secretsOf(stackId)).length;
       sim.appStacks.failNextAppStackStep("remove", fault);
@@ -423,9 +424,11 @@ describe("application stacks delete and data retention (Q4: A18)", () => {
       expect((await del(stackId, name, true)).status).toBe(202);
       await drain(stackId);
 
-      expect(await lastOp(stackId)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: APP_STACK_FAILURE[problem].text });
-      expect(APP_STACK_FAILURE[problem].text).toMatch(/contact the server administrator/i);
-      expect(APP_STACK_FAILURE[problem].text).not.toMatch(/not allowed|does not allow/i);
+      const expected = appStackFailureOf(problem, "stack.delete", "remove");
+      expect(await lastOp(stackId)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: expected.text });
+      expect(expected.text).toMatch(/contact the server administrator/i);
+      expect(expected.text).toMatch(/asking for the delete again finishes it/i);
+      expect(expected.text).not.toMatch(/not allowed|does not allow/i);
       expect((await stackRow(stackId)).status).toBe("delete_failed");
       const [deployment] = (await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stackId))).slice(-1);
       expect(deployment).toMatchObject({ status: "failed", problem });
@@ -436,6 +439,33 @@ describe("application stacks delete and data retention (Q4: A18)", () => {
       expect((await del(stackId, name, true)).status).toBe(202);
       await drain(stackId);
       expect((await stackRow(stackId)).status).toBe("deleted");
+    }, 60_000);
+
+    // The engine asks a stack network to go after the containers and their secrets are gone (#325): a refusal there
+    // leaves an application that no longer runs, so the sentence is not "this action was not done" but the delete's own.
+    it("a delete refused at the network, after the containers are gone, says it may be stopped and that asking again finishes it (#325)", async () => {
+      const { stackId, name } = await running();
+      sim.appStacks.failNextAppStackStep("remove", "network_in_use");
+
+      expect((await del(stackId, name, true)).status).toBe(202);
+      await drain(stackId);
+
+      const op = await lastOp(stackId);
+      expect(op).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED" });
+      expect(op.errorMessage).toMatch(/may already be stopped or unreachable/);
+      expect(op.errorMessage).toMatch(/asking for the delete again finishes it/);
+      expect(op.errorMessage).toMatch(/contact the server administrator/i);
+      expect(op.errorMessage).not.toMatch(/this action was not done/);
+      expect((await stackRow(stackId)).status).toBe("delete_failed");
+      const [deployment] = (await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stackId))).slice(-1);
+      expect(deployment).toMatchObject({ status: "failed", problem: "STACK_NAMESPACE_CONFLICT" });
+      expect(engine(stackId).containers).toEqual({});
+      expect(Object.keys(engine(stackId).networks).length).toBeGreaterThan(0);
+
+      expect((await del(stackId, name, true)).status).toBe(202);
+      await drain(stackId);
+      expect((await stackRow(stackId)).status).toBe("deleted");
+      expect(sim.appStacks.getAppStackSnapshot(stackId)).toBeNull();
     }, 60_000);
 
     it("a failed delete without the flag, retried without the flag, still keeps the data", async () => {

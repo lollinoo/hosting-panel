@@ -15550,6 +15550,10 @@ components:
             refused the change for its own safety checks, that the action was not done, and to contact the server
             administrator. Until this problem existed such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, which still
             stands for the executor's refusal of the software itself.
+            A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
+            refused at its removal has already stopped the application, and one refused at a private network has
+            already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
+            application may already be stopped or unreachable, and that asking for the delete again finishes it.
         startedAt:
           type: string
           format: date-time

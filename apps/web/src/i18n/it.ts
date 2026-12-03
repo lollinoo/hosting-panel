@@ -3573,6 +3573,15 @@ x-hp-ingress:
       },
       problemGeneric: "Operazione non riuscita.",
       unconfirmed: "Non è stato possibile confermare l'esito: controlla lo stato dell'applicazione prima di riprovare.",
+      // Un'eliminazione che il server ha rifiutato dopo aver cominciato: la causa, poi cosa lascia l'eliminazione (#325).
+      deleteUnfinished:
+        "{cause}, quindi l'eliminazione non è stata completata. L'applicazione potrebbe essere già ferma o irraggiungibile. Contatta l'amministratore del server: una volta risolto, chiedere di nuovo l'eliminazione la completa.",
+      deleteUnfinishedCause: {
+        STACK_NAMESPACE_CONFLICT: "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno",
+        STACK_IMAGE_DIGEST_MISMATCH: "Il software scaricato per questa applicazione non è quello che era stato approvato",
+        STACK_PLAN_HASH_MISMATCH: "Le impostazioni di questa applicazione non sono arrivate integre al server",
+        STACK_SAFETY_REFUSED: "Questo server ha rifiutato la modifica per i propri controlli di sicurezza",
+      },
     },
     actions: {
       start: "Avvia",

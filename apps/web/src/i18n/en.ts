@@ -3545,6 +3545,15 @@ x-hp-ingress:
       },
       problemGeneric: "The operation failed.",
       unconfirmed: "The outcome could not be confirmed: check the application's state before you try again.",
+      // A delete the server refused after it had begun: the refusal's cause, then what the delete leaves behind (#325).
+      deleteUnfinished:
+        "{cause}, so the delete did not finish. The application may already be stopped or unreachable. Contact the server administrator: once it is fixed, asking for the delete again finishes it.",
+      deleteUnfinishedCause: {
+        STACK_NAMESPACE_CONFLICT: "Something else on this server is using a name this application needs",
+        STACK_IMAGE_DIGEST_MISMATCH: "The software downloaded for this application is not the one that was approved",
+        STACK_PLAN_HASH_MISMATCH: "The settings of this application did not reach the server intact",
+        STACK_SAFETY_REFUSED: "This server refused the change for its own safety checks",
+      },
     },
     actions: {
       start: "Start",

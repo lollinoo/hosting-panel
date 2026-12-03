@@ -81,9 +81,19 @@ export function appStackSecretRefusalText(m: Messages, sent: { readonly code: st
   return appStackRefusalText(m, sent.code, sent.reason);
 }
 
-/** Deployment `problem`: a STACK_* reason or an application code says why; any other value reads as a generic failure. */
-export function appStackProblemText(m: Messages, problem: string | null): string | null {
+/**
+ * Deployment `problem`: a STACK_* reason or an application code says why; any other value reads as a generic failure.
+ * `kind` is the deployment's operation kind. A delete refused by the server for one of the four causes only the
+ * administrator can look into has already withdrawn the web addresses and stopped the application, so it never reads "this
+ * action was not done": it says the delete did not finish and that asking again completes it (#325, as the API tells it).
+ * The deployment does not carry the step the delete failed at, and the sentence says "may", so the kind alone decides.
+ */
+export function appStackProblemText(m: Messages, problem: string | null, kind?: string): string | null {
   if (problem === null) return null;
+  if (kind === "stack.delete" && Object.hasOwn(m.apps.history.deleteUnfinishedCause, problem)) {
+    const cause = (m.apps.history.deleteUnfinishedCause as Record<string, string>)[problem]!;
+    return format(m.apps.history.deleteUnfinished, { cause });
+  }
   if ((APP_STACK_REASONS as readonly string[]).includes(problem)) return (m.apps.reasons as Record<string, string>)[problem]!;
   return Object.hasOwn(m.apps.codes, problem) ? (m.apps.codes as Record<string, string>)[problem]! : m.apps.history.problemGeneric;
 }
