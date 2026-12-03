@@ -390,7 +390,7 @@ describe("the body version says when the container body changed (#172)", () => {
    * change. The older entries stay as history and are never edited.
    */
   const BODY_DIGEST_BY_VERSION: Readonly<Record<number, string>> = {
-    1: "e02726ebacb22ccb240c58cab26c6459a81db4b665adc1c0916781499c64c6e1",
+    1: "81c6103d17bb5e921da9aadd594452120c0b0386ff8451004ec44dc07014c6ee",
   };
 
   /** Keys in code unit order, so that the text does not depend on a locale. */
@@ -413,7 +413,8 @@ describe("the body version says when the container body changed (#172)", () => {
     const planV2 = appStackTestPlanV2();
     const ctxV2 = {
       ...ctx,
-      allowlist: TEST_ALLOWLIST,
+      // A scratch area, as the allowlist row of the production postgres image has, so its tmpfs is in the digest too.
+      allowlist: TEST_ALLOWLIST.map((row) => ({ ...row, scratchPaths: ["/run/postgresql"] })),
       secretContents: Object.fromEntries(V2_CREATE_SECRETS.map((secret) => [secret.parameterKey, secret.content])),
     };
     const v2 = planV2.components.map((component) =>
