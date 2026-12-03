@@ -160,9 +160,13 @@ export function recentlyChecked(checkedAt: Date | null, now: Date): boolean {
   return age >= 0 && age < MANUAL_CHECK_MIN_INTERVAL_MS;
 }
 
-/** True 15 minutes after the last order, and when no order is known. An order stamped later than now holds nothing back. */
+/**
+ * True 15 minutes after the last order, and when no order is known. An order stamped later than now counts as placed
+ * now, so the gap holds (at most 4 orders an hour, under the issuer's 5 failures an hour); the reconcilers store now as
+ * that time, so the gap ends 15 minutes later and never waits for the clock.
+ */
 export function orderGapPassed(requestedAt: Date | null, now: Date): boolean {
-  return requestedAt === null || requestedAt > now || now.getTime() - requestedAt.getTime() >= MANUAL_CERT_RETRY_GAP_MS;
+  return requestedAt === null || now.getTime() - notLaterThan(requestedAt, now).getTime() >= MANUAL_CERT_RETRY_GAP_MS;
 }
 
 /** The earlier retry time "Check now" may set, or null for no change. */
@@ -172,7 +176,9 @@ export function manualCertRetryAt(
 ): Date | null {
   // No request time means the 15-min gap cannot be enforced: fail closed.
   if (row.certStatus !== "failed" || row.certProblem === "rate_limited" || !row.certRequestedAt) return null;
-  const earliest = orderGapPassed(row.certRequestedAt, now) ? now.getTime() : row.certRequestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS;
+  const earliest = orderGapPassed(row.certRequestedAt, now)
+    ? now.getTime()
+    : notLaterThan(row.certRequestedAt, now).getTime() + MANUAL_CERT_RETRY_GAP_MS;
   const t = row.certRetryAt ? Math.min(earliest, row.certRetryAt.getTime()) : earliest;
   return new Date(t);
 }

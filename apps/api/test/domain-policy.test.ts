@@ -62,11 +62,14 @@ describe("domain policy", () => {
     // Fail closed: without a request time the 15-min gap cannot be enforced.
     expect(manualCertRetryAt(click, { ...row, certRequestedAt: null })).toBeNull();
   });
-  it("manualCertRetryAt keeps no gap after an order stamped later than now (#298)", () => {
+  it("manualCertRetryAt holds the 15-minute gap from now after an order stamped later than now (#298)", () => {
     const click = new Date("2026-01-01T10:00:00Z");
+    const gap = new Date(click.getTime() + 15 * 60_000);
     const ahead = { certStatus: "failed" as const, certProblem: "other" as const, certRequestedAt: new Date(click.getTime() + 60 * 60_000) };
-    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: new Date(click.getTime() + 3 * 60 * 60_000) })).toEqual(click);
-    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: null })).toEqual(click);
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: new Date(click.getTime() + 3 * 60 * 60_000) })).toEqual(gap);
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: null })).toEqual(gap);
+    // A retry already due before the gap ends is not pushed back.
+    expect(manualCertRetryAt(click, { ...ahead, certRetryAt: new Date(click.getTime() + 5 * 60_000) })).toEqual(new Date(click.getTime() + 5 * 60_000));
   });
   it("notLaterThan reads a stored time later than now as now", () => {
     const hour = 60 * 60_000;
@@ -90,12 +93,15 @@ describe("domain policy", () => {
     expect(recentlyChecked(sec(1), now)).toBe(false);
     expect(recentlyChecked(sec(3600), now)).toBe(false);
   });
-  it("a new order waits 15 min after the last one, which an order stamped later than now does not hold back", () => {
+  it("a new order waits 15 min after the last one; an order stamped later than now counts as placed now", () => {
     const min = (n: number) => new Date(now.getTime() + n * 60_000);
     expect(orderGapPassed(null, now)).toBe(true);
     expect(orderGapPassed(min(-14), now)).toBe(false);
     expect(orderGapPassed(min(-15), now)).toBe(true);
-    expect(orderGapPassed(min(60), now)).toBe(true);
+    expect(orderGapPassed(min(0), now)).toBe(false);
+    expect(orderGapPassed(min(1), now)).toBe(false);
+    expect(orderGapPassed(min(60), now)).toBe(false);
+    expect(orderGapPassed(min(60 * 24 * 365), now)).toBe(false);
   });
   it("a failed order keeps a retry time already scheduled, unless it lies beyond the longest backoff", () => {
     const min = (n: number) => new Date(now.getTime() + n * 60_000);

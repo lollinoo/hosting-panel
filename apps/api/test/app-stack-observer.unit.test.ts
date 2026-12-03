@@ -864,15 +864,36 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(await domainRow("open.example.com")).toMatchObject({ certStatus: "failed", certProblem: "other", certRetryAt: at(25) });
     });
 
-    it("a name with DNS ready is ordered although its last order is stamped ahead", async () => {
+    it("a name in none with DNS ready is not ordered at once: its order time becomes now and the 15 minutes run from it", async () => {
       await seedStack({
         status: "stopped",
         domains: [{ hostname: "go.example.com", status: "active", dnsStatus: "ok", certStatus: "none", certRequestedAt: at(60) }],
       });
 
       await observer().reconcileOnce(NOW);
+      expect(await domainRow("go.example.com")).toMatchObject({ certStatus: "none", certRequestedAt: NOW });
+      await observer().reconcileOnce(at(14));
+      expect((await domainRow("go.example.com")).certStatus).toBe("none");
+      await observer().reconcileOnce(at(15));
 
-      expect(await domainRow("go.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: NOW });
+      expect(await domainRow("go.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: at(15) });
+    });
+
+    it("a failed name that is due is not ordered at once either, and is ordered 15 minutes later", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [
+          { hostname: "fail.example.com", status: "active", dnsStatus: "ok", certStatus: "failed", certProblem: "other", certAttempts: 1, certRetryAt: at(-1), certRequestedAt: at(60) },
+        ],
+      });
+
+      await observer().reconcileOnce(NOW);
+      expect(await domainRow("fail.example.com")).toMatchObject({ certStatus: "failed", certRequestedAt: NOW });
+      await observer().reconcileOnce(at(14));
+      expect((await domainRow("fail.example.com")).certStatus).toBe("failed");
+      await observer().reconcileOnce(at(15));
+
+      expect(await domainRow("fail.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: at(15) });
     });
 
     it("a name whose last order is at a normal time keeps the 15 minutes between two orders", async () => {

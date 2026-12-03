@@ -217,6 +217,12 @@ export class DomainReconcilerService {
     for (const row of await listSiteDomains(this.dbClient.db, site.id)) {
       // Manual certificates are owned by the TLS applier: no order, no status rewrite.
       if (row.certMode === "manual") continue;
+      // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock (#298).
+      if (row.certRequestedAt && row.certRequestedAt > now) {
+        await this.#transition(row, { certRequestedAt: now }, now);
+        row.certRequestedAt = now;
+      }
       const cert = stored.get(row.hostname);
       // A busy site's failing name must lose its resolver, or every proxy reload re-orders it.
       if (site.busy && (row.certStatus !== "requested" || cert)) continue;
@@ -265,8 +271,7 @@ export class DomainReconcilerService {
       }
 
       if (row.certStatus === "requested") {
-        // An order stamped later than now (a clock that was ahead) counts as placed now, so it neither hides a failure nor waits for the clock.
-        const since = row.certRequestedAt ? notLaterThan(row.certRequestedAt, now).getTime() : 0;
+        const since = row.certRequestedAt?.getTime() ?? 0;
         const failure = failures.find((f) => Date.parse(f.at) >= since);
         if (failure) {
           await this.#fail(site, row, failure.problem, failure.detail, now);
@@ -279,9 +284,6 @@ export class DomainReconcilerService {
         } else if (!dnsReady && row.certExpiresAt === null) {
           // Only a fresh request is DNS-gated; a re-request of a lost certificate (expiry kept) stays.
           await this.#transition(row, { certStatus: "none" }, now);
-        } else if (row.certRequestedAt && row.certRequestedAt > now) {
-          // The clamped time is kept, or the 10 minutes would restart on every pass.
-          await this.#transition(row, { certRequestedAt: now }, now);
         }
         continue;
       }

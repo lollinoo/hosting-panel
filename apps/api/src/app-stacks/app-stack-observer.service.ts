@@ -369,6 +369,12 @@ export class AppStackObserverService {
     const stored = new Map(report.certificates.map((c) => [c.hostname, c]));
 
     for (const row of await listAppStackDomains(this.dbClient.db, stack)) {
+      // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock (#298).
+      if (row.certRequestedAt && row.certRequestedAt > now) {
+        await this.#transition(row, { certRequestedAt: now });
+        row.certRequestedAt = now;
+      }
       const cert = stored.get(row.hostname);
       // A busy stack's failing name must lose its resolver, or every proxy reload re-orders it.
       if (stack.busy && (row.certStatus !== "requested" || cert)) continue;
@@ -417,8 +423,7 @@ export class AppStackObserverService {
       }
 
       if (row.certStatus === "requested") {
-        // An order stamped later than now (a clock that was ahead) counts as placed now, so it neither hides a failure nor waits for the clock.
-        const since = row.certRequestedAt ? notLaterThan(row.certRequestedAt, now).getTime() : 0;
+        const since = row.certRequestedAt?.getTime() ?? 0;
         const failure = failures.find((f) => Date.parse(f.at) >= since);
         if (failure) {
           await this.#fail(stack, row, failure.problem, failure.detail, now);
@@ -431,9 +436,6 @@ export class AppStackObserverService {
         } else if (!dnsReady && row.certExpiresAt === null) {
           // Only a fresh request is DNS-gated; a re-request of a lost certificate (expiry kept) stays.
           await this.#transition(row, { certStatus: "none" });
-        } else if (row.certRequestedAt && row.certRequestedAt > now) {
-          // The clamped time is kept, or the 10 minutes would restart on every pass.
-          await this.#transition(row, { certRequestedAt: now });
         }
         continue;
       }
