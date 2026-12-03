@@ -232,7 +232,8 @@ describe("private links between a database and an application (ADR-0039)", () =>
         const passwords = env(["MARIADB_PASSWORD", "Zq9-planted"], ["MARIADB_PASSWORD_FILE", "/run/secrets/database_password"], ["POSTGRES_PASSWORD", "Zq9-planted"]);
         expect(appStackLinkNames(passwords)).toEqual({ database: null, user: null });
         // An entry with no value (a secret of the template) is skipped.
-        expect(appStackLinkNames([{ name: "MARIADB_USER", secretParameter: "database_password" }, ...env(["MARIADB_DATABASE", "app"])])).toEqual({ database: "app", user: null });
+        const reference = { name: "MARIADB_USER", secretParameter: "database_password" };
+        expect(appStackLinkNames([reference, ...env(["MARIADB_DATABASE", "app"])])).toEqual({ database: "app", user: null });
       });
     });
 
