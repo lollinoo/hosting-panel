@@ -1,7 +1,7 @@
 import { SetDomainTlsRequestSchema } from "@hosting-panel/contracts";
 import { type SiteCtx, forwardSiteCall } from "@/lib/bff-files";
 
-const isSetTlsBody = (b: unknown) => SetDomainTlsRequestSchema.safeParse(b).success;
+const isSetTlsBody = (b: unknown) => SetDomainTlsRequestSchema.safeParse(b);
 
 export const POST = async (req: Request, ctx: SiteCtx) =>
   forwardSiteCall(req, ctx, `domains/${(await ctx.params).domainId}/tls`, "POST", {

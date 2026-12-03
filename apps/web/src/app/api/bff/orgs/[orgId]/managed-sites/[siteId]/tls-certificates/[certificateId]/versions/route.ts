@@ -1,7 +1,7 @@
 import { CreateTlsCertificateVersionRequestSchema } from "@hosting-panel/contracts";
 import { type SiteCtx, forwardSiteCall } from "@/lib/bff-files";
 
-const isVersionBody = (b: unknown) => CreateTlsCertificateVersionRequestSchema.safeParse(b).success;
+const isVersionBody = (b: unknown) => CreateTlsCertificateVersionRequestSchema.safeParse(b);
 
 export const POST = async (req: Request, ctx: SiteCtx) =>
   forwardSiteCall(req, ctx, `tls-certificates/${(await ctx.params).certificateId}/versions`, "POST", {

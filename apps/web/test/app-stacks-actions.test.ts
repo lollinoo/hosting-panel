@@ -523,6 +523,18 @@ describe("upgrade and rollback plan dialog", () => {
     expect(button(out, en.apps.upgrade.confirm)!.props.disabled).toBe(true);
   });
 
+  it.each(locales)("a stale token at the opening of the review reads as a page to reload, and a plain refusal as no permission (#249, %s)", async (_l, m) => {
+    const stale = { code: "PERMISSION_DENIED", details: [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }] };
+    for (const [error, want] of [[stale, m.errors.csrfStale], [{ code: "PERMISSION_DENIED" }, m.errors.PERMISSION_DENIED]] as const) {
+      const fetchMock = vi.fn(async () => respond(403, { error }));
+      vi.stubGlobal("fetch", fetchMock);
+      const { effects, sets } = run(openDialog("upgrade", m).d, m);
+      effects.forEach((f) => f());
+      await vi.waitFor(() => expect(sets).toContainEqual([1, want]));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it.each(locales)("an address still being removed in the way reads as a wait, on the plan and on the confirm (issue #112, %s)", async (_l, m) => {
     const removing = { code: "RESOURCE_LOCKED", details: [{ field: "domains", reason: "address_removing" }] };
     vi.stubGlobal("fetch", vi.fn(async () => respond(409, { error: removing })));
@@ -1002,6 +1014,28 @@ describe("AppStackDelete", () => {
     expect(markup).toContain(t.destroyWarning);
     expect(markup).toMatch(/<svg[^>]*aria-hidden="true"/);
     expect(button(out, t.confirmWithData)!.props.disabled).toBe(false);
+  });
+
+  // #267: the copies of the data in the application's backups outlive the volumes until they expire (ADR-0038 K7), so the
+  // warning about the data being gone for good is followed by a sentence on them, and only when the box is ticked.
+  const BACKUPS_NOTE = {
+    en: "Copies of this application's data in its backups stay in the backup storage until they expire, then they are removed; they cannot be restored from the panel.",
+    it: "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
+  } as const;
+
+  it.each(locales)("issue #267: with the data box ticked the dialog says its backups keep copies until they expire (%s)", (l, m) => {
+    const { out } = callHooks(AppStackDelete, props(), m, { 0: true, 1: "team-notes", 2: true });
+    const markup = html(out);
+    expect(markup).toContain(m.apps.delete.destroyWarning);
+    expect(markup).toContain(BACKUPS_NOTE[l]);
+    // The warning comes first and the sentence on the backups follows it.
+    expect(markup.indexOf(BACKUPS_NOTE[l])).toBeGreaterThan(markup.indexOf(m.apps.delete.destroyWarning));
+  });
+
+  it.each(locales)("issue #267: with the box unticked the dialog says neither the warning nor the backups sentence (%s)", (l, m) => {
+    const markup = html(callHooks(AppStackDelete, props(), m, { 0: true, 1: "team-notes" }).out);
+    expect(markup).not.toContain(m.apps.delete.destroyWarning);
+    expect(markup).not.toContain(BACKUPS_NOTE[l]);
   });
 
   it("without stored data there is no data checkbox", () => {

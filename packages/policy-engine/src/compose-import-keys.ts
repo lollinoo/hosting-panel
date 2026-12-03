@@ -21,10 +21,11 @@ export const COMPOSE_IMPORT_KEY_LEVELS = Object.freeze({
     refused: ["secrets", "configs", "include", "extends", "models"],
   },
   service: {
-    read: ["image", "command", "environment", "volumes", "ports", "expose", "depends_on", "healthcheck", "deploy", "mem_limit", "cpus"],
+    // 'profiles' and 'scale' are read for what they say about whether the service runs, and dropped otherwise.
+    read: ["image", "command", "environment", "volumes", "ports", "expose", "depends_on", "healthcheck", "deploy", "mem_limit", "cpus", "profiles", "scale"],
     dropped: [
       "restart", "container_name", "labels", "annotations", "networks", "hostname", "domainname", "logging", "working_dir", "read_only",
-      "stop_signal", "stop_grace_period", "init", "tty", "stdin_open", "attach", "profiles", "pull_policy", "platform", "scale", "ulimits",
+      "stop_signal", "stop_grace_period", "init", "tty", "stdin_open", "attach", "pull_policy", "platform", "ulimits",
       "memswap_limit", "mem_reservation", "mem_swappiness", "cpuset", "cpu_shares", "cpu_quota", "cpu_period", "cpu_count", "cpu_percent",
       "cpu_rt_runtime", "cpu_rt_period", "blkio_config", "pids_limit", "shm_size",
       // Dropping capabilities only takes rights away, and the platform drops them all anyway.
@@ -43,8 +44,9 @@ export const COMPOSE_IMPORT_KEY_LEVELS = Object.freeze({
     ],
   },
   deploy: {
-    read: ["resources"],
-    dropped: ["mode", "replicas", "endpoint_mode", "labels", "update_config", "rollback_config", "restart_policy", "placement"],
+    // 'replicas' is read like 'scale'.
+    read: ["resources", "replicas"],
+    dropped: ["mode", "endpoint_mode", "labels", "update_config", "rollback_config", "restart_policy", "placement"],
     refused: [],
   },
   resources: { read: ["limits"], dropped: ["reservations"], refused: [] },
@@ -59,13 +61,16 @@ export const COMPOSE_IMPORT_KEY_LEVELS = Object.freeze({
 
 export type ComposeImportKeyLevel = keyof typeof COMPOSE_IMPORT_KEY_LEVELS;
 
+/** The note of a key that is dropped: it names the key, which is on a fixed list or is read by the importer. */
+export const droppedKeyMessage = (key: string): string => `'${key}' has no equivalent in a template: it is dropped.`;
+
 /** Writes one note per key that is not read. A key on a list is fixed text, so the note can name it; any other key is only in the path. */
 export function checkComposeKeys(report: ImportReport, mapping: Mapping, path: TemplatePath, level: ComposeImportKeyLevel): void {
   const lists: KeyLevel = COMPOSE_IMPORT_KEY_LEVELS[level];
   for (const key of Object.keys(mapping)) {
     const at = [...path, key];
     if (lists.read.includes(key)) continue;
-    if (lists.dropped.includes(key)) report.dropped("KEY_DROPPED", at, `'${key}' has no equivalent in a template: it is dropped.`);
+    if (lists.dropped.includes(key)) report.dropped("KEY_DROPPED", at, droppedKeyMessage(key));
     else if (lists.refused.includes(key)) {
       report.refused("KEY_REFUSED", at, `'${key}' gives a container a privilege, a way to the host or code from outside its image: a template cannot carry it.`);
     } else if (key.startsWith("x-")) report.dropped("KEY_DROPPED", at, "An extension key ('x-...') means nothing to the platform: it is dropped.");

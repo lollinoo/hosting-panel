@@ -5,5 +5,5 @@ import { forwardIdempotent } from "@/lib/bff-idempotent";
 export const POST = (req: Request) =>
   forwardIdempotent(req, {}, "v1/admin/app-templates", "POST", {
     timeoutMs: 20_000,
-    body: (b) => CreateAppTemplateInputSchema.safeParse(b).success,
+    body: (b) => CreateAppTemplateInputSchema.safeParse(b),
   });

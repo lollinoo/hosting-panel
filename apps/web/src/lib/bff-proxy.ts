@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionFromRequest } from "./server-session";
 import { validateCsrfAndOrigin } from "./bff-guard";
-import { bffErrorResponse, bffJsonResponse } from "./bff-response";
+import { bffBodyRefusal, bffErrorResponse, bffJsonResponse, type BodyCheck } from "./bff-response";
 import { fetchUpstream, type UpstreamResponse } from "./upstream";
 import type { SessionData } from "./session";
 
@@ -115,7 +115,7 @@ export async function forwardToUpstream(
   upstreamPath: string,
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   onSuccess?: (session: SessionData, body: unknown, response: NextResponse) => Promise<void>,
-  opts?: { timeoutMs?: number; body?: (b: unknown) => boolean; idempotencyKey?: boolean }
+  opts?: { timeoutMs?: number; body?: (b: unknown) => BodyCheck; idempotencyKey?: boolean }
 ): Promise<NextResponse> {
   const session = await getSessionFromRequest(req);
   if (method === "GET") {
@@ -130,9 +130,8 @@ export async function forwardToUpstream(
     const parsed = await readBoundedJsonBody(req);
     if (!parsed.ok) return parsed.response;
     body = parsed.body;
-    if (opts?.body && !opts.body(body)) {
-      return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
-    }
+    const refused = opts?.body ? bffBodyRefusal(opts.body(body)) : null;
+    if (refused) return refused;
   }
 
   // Opt-in: the page's key goes on when it sent one; a call without one goes as before.

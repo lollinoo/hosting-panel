@@ -30,6 +30,7 @@ import {
   listAppStackLinks,
   markAppStackLinkRemoving,
   not,
+  sql,
   type AppStackRow,
   type DatabaseClient,
   type DatabaseExecutor,
@@ -43,6 +44,7 @@ import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { validatedSpec } from "./app-stack-compile.js";
 import { mapAppStackError } from "./app-stack-errors.js";
 import { AppStackLinksApplier, isDatabaseCategory } from "./app-stack-links-applier.js";
+import { APP_STACK_ANSWER_WAIT_MS } from "./app-stack-runtime-policy.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
 
 const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", message);
@@ -50,13 +52,10 @@ const refusal = (field: string, reason: string, message: string) => appRefusal("
 
 /** Databases offered to an application at most. */
 const CANDIDATES_MAX = 50;
-/** Databases of a customer the search for them looks at, by name; the ones after that are not offered. */
+/** Databases of a customer one query of the search reads, by name; also the most linkability checks one search makes. */
 export const LINK_CANDIDATES_LIMIT = 500;
-/**
- * How long a connect or a disconnect waits for its pass before it answers with the links as stored. It must stay below the
- * web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can wait behind others and then for the server for much longer.
- */
-export const LINK_ANSWER_WAIT_MS = 5_000;
+/** Databases of a customer the search reads in all, page after page; the ones after that are not offered. */
+export const LINK_CANDIDATES_SEARCH_MAX = 5_000;
 
 /** A database in one of these cannot take a new link. */
 const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
@@ -232,14 +231,14 @@ export class AppStackLinksService {
   }
 
   /**
-   * Starts the pass of the database and waits for it at most LINK_ANSWER_WAIT_MS. The pass goes on after that and settles
+   * Starts the pass of the database and waits for it at most APP_STACK_ANSWER_WAIT_MS. The pass goes on after that and settles
    * the rows by itself; it never rejects, and whatever it does, nothing here is left waiting: the timer is cleared as soon
    * as the pass ends and never keeps the process alive.
    */
   #applied(providerStackId: string): Promise<void> {
     const pass = this.applier.apply(providerStackId);
     return new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, LINK_ANSWER_WAIT_MS);
+      const timer = setTimeout(resolve, APP_STACK_ANSWER_WAIT_MS);
       timer.unref();
       const done = () => {
         clearTimeout(timer);
@@ -263,8 +262,12 @@ export class AppStackLinksService {
    * The customer's databases the application is not connected to yet, by name, that the caller may read and update: a
    * connect asks both of the database. The cap counts the ones offered, so a denied database never takes a place. A caller
    * who may not update the application itself is offered the ones they may read. The ones already linked and the ones
-   * that cannot take a link are left out by the query, so they take no place in the first LINK_CANDIDATES_LIMIT it reads;
-   * the caller's permissions are the policy engine's answer for each database, so those stay out of the query.
+   * being deleted are left out by the query. The caller's permissions are the policy engine's answer for each database,
+   * in memory (the controller's `#may`: no query per row), so they stay out of the query and are asked of each row read.
+   * The rows come a page of LINK_CANDIDATES_LIMIT at a time, after the last (name, id) of the page before, until the list
+   * is full, a page is short, LINK_CANDIDATES_SEARCH_MAX rows were read, or LINK_CANDIDATES_LIMIT databases were checked
+   * for an address: a denied database costs no check, one that cannot take a link does. When a bound stops the search,
+   * the answer is what was found so far, a short list or none, as when there is no other database.
    */
   async #candidates(
     db: DatabaseExecutor,
@@ -272,30 +275,42 @@ export class AppStackLinksService {
     linked: ReadonlySet<string>,
     may: MayOnApplication,
   ): Promise<AppStackLinksDto["candidates"]> {
-    const rows = await db
-      .select({ stack: appStacks, kind: appTemplates.name })
-      .from(appStacks)
-      .innerJoin(appTemplates, eq(appTemplates.id, appStacks.templateId))
-      .where(
-        and(
-          eq(appStacks.organizationId, stack.organizationId),
-          isNull(appStacks.deletedAt),
-          eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
-          not(inArray(appStacks.status, NOT_OFFERED)),
-          not(inArray(appStacks.id, [...linked])),
-        ),
-      )
-      .orderBy(asc(appStacks.name), asc(appStacks.id))
-      .limit(LINK_CANDIDATES_LIMIT);
     // Without `app.update` on the application (every caller of a suspended customer) a connect is refused whatever the
     // database, with its own reason: the update filter would only hide the databases.
     const mayConnect = may("app.update", stack.id);
     const candidates: AppStackLinksDto["candidates"] = [];
-    for (const row of rows) {
-      if (candidates.length >= CANDIDATES_MAX) break;
-      if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
-      if ((await this.#connection(db, row.stack)) === null) continue;
-      candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
+    let scanned = 0;
+    let checked = 0;
+    let after: AppStackRow | undefined;
+    while (candidates.length < CANDIDATES_MAX && scanned < LINK_CANDIDATES_SEARCH_MAX && checked < LINK_CANDIDATES_LIMIT) {
+      const size = Math.min(LINK_CANDIDATES_LIMIT, LINK_CANDIDATES_SEARCH_MAX - scanned);
+      const rows = await db
+        .select({ stack: appStacks, kind: appTemplates.name })
+        .from(appStacks)
+        .innerJoin(appTemplates, eq(appTemplates.id, appStacks.templateId))
+        .where(
+          and(
+            eq(appStacks.organizationId, stack.organizationId),
+            isNull(appStacks.deletedAt),
+            eq(appTemplates.category, APP_DATABASE_TEMPLATE_CATEGORY),
+            not(inArray(appStacks.status, NOT_OFFERED)),
+            not(inArray(appStacks.id, [...linked])),
+            after === undefined ? undefined : sql`(${appStacks.name}, ${appStacks.id}) > (${after.name}, ${after.id})`,
+          ),
+        )
+        .orderBy(asc(appStacks.name), asc(appStacks.id))
+        .limit(size);
+      for (const row of rows) {
+        if (candidates.length >= CANDIDATES_MAX) break;
+        if (!may("app.read", row.stack.id) || (mayConnect && !may("app.update", row.stack.id))) continue;
+        if (checked >= LINK_CANDIDATES_LIMIT) break;
+        checked += 1;
+        if ((await this.#connection(db, row.stack)) === null) continue;
+        candidates.push({ stackId: row.stack.id, name: row.stack.name, kind: row.kind });
+      }
+      scanned += rows.length;
+      if (rows.length < size) break;
+      after = rows[rows.length - 1]!.stack;
     }
     return candidates;
   }

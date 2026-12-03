@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { refusalCode } from "@/lib/csrf-stale";
 import { keyedSend } from "@/lib/keyed-send";
 import { appStackChangeRefusalText, appStackRefusalText, appStackSecretRefusalText } from "./app-stack-view";
 
@@ -206,7 +207,8 @@ function PlanDialog({
       if (res.ok && body?.data) setDiff(body.data);
       else {
         setDiff(null);
-        setError(appStackChangeRefusalText(m, body?.error?.code ?? "", body?.error?.details?.[0]?.reason));
+        const reason = body?.error?.details?.[0]?.reason;
+        setError(appStackChangeRefusalText(m, refusalCode(body?.error?.code, reason), reason));
       }
     } catch {
       setDiff(null);

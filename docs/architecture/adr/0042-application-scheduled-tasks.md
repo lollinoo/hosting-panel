@@ -104,7 +104,7 @@ Un'uscita vuota con `outputTruncated` vero vuol dire una cosa sola: l'esecuzione
 
 Le righe stampate stanno **solo** nella riga dell'esecuzione: mai nell'audit, nell'operazione, nella coda o in un log dell'API, del web o dell'esecutore. Per ogni attività restano le ultime 20 esecuzioni.
 
-Due righe di audit, solo per ciò che fa una persona: `app.task.run` (chi ha lanciato quale attività) e `app.task.schedule` (chi ha cambiato quale programma, e come). Un'esecuzione partita dal programma non ha una riga di audit: la sua traccia è l'esecuzione stessa.
+Due righe di audit, solo per ciò che fa una persona: `app.task.run` (chi ha lanciato quale attività) e `app.task.schedule` (chi ha cambiato quale programma, e come; salvare la stessa programmazione non scrive la riga). Un'esecuzione partita dal programma non ha una riga di audit: la sua traccia è l'esecuzione stessa.
 
 ### A9 — Chi
 
@@ -162,7 +162,7 @@ Le scelte qui sotto sono state prese dall'agente durante la costruzione, dentro 
 
 **Database (`packages/database`, migrazione `0031`).**
 
-- Nessuna riga in `app_stack_task_schedules` vuol dire «mai»: scegliere «mai» cancella la riga. Una programmazione cambiata riparte pulita: nessun orario precedente al cambio è dovuto.
+- Nessuna riga in `app_stack_task_schedules` vuol dire «mai»: scegliere «mai» cancella la riga. Una programmazione cambiata riparte pulita: nessun orario precedente al cambio è dovuto. Salvare la stessa programmazione non è un cambio: l'orario dovuto e la sua nota restano.
 - Un'esecuzione è una riga di `app_stack_task_runs` e un'operazione `stack.task`, scritte nella stessa transazione. L'operazione aspetta con il blocco `stack:<id>:task` (una sola esecuzione in coda o in corso per applicazione) e, quando parte, in una sola transazione con la riga dell'applicazione bloccata, lo cambia nel blocco dell'applicazione `stack:<id>` e passa l'esecuzione a `running`; se in quel momento un'altra operazione dell'applicazione è in coda o in corso, o l'applicazione non è `running` o `degraded`, non scrive niente e l'esecuzione non parte. `stack.task` è un tipo di operazione ma **non** uno dei tipi che cambiano l'applicazione: nessuna riga di installazione, nessuna revisione, stato invariato. Si può chiedere solo mentre l'applicazione è `running` o `degraded` e non ha altre operazioni in coda o in corso; mentre un'esecuzione **gira**, una modifica dell'applicazione è rifiutata (`409`).
 - Un'esecuzione programmata che non può partire restituisce il suo orario: la riga del programma torna a doverlo, con il motivo (`busy` o `not_running`), e l'esecuzione, che non è partita, viene cancellata (un orario saltato non è un'esecuzione). La passata la rimette in coda dentro i 30 minuti; un orario partito non torna mai indietro.
 - Le applicazioni si cancellano scrivendo `deleted_at` (la riga resta): un trigger toglie le loro programmazioni e le loro esecuzioni. Le operazioni restano.

@@ -207,6 +207,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
       restore: null,
       restorable: false,
       incompleteData: false,
+      lacksCurrentData: false,
     });
     expect(queued.body.data.goBackTo).toBeNull();
 

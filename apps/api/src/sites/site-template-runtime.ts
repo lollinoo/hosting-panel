@@ -1,5 +1,6 @@
 import {
   PHP_VERSION_PARAMETER_KEY,
+  SUPPORTED_PHP_VERSIONS,
   SiteTemplateParameterValueSchema,
   restoreSiteTemplateParameterMap,
   renderSiteTemplate,
@@ -16,6 +17,7 @@ import {
   getSiteTemplate,
   getSiteTemplateForCreate,
   getSiteTemplateVersion,
+  getSiteTemplateVersionById,
   readSiteTemplateSpec,
   type DatabaseExecutor,
   type SiteTemplateRow,
@@ -133,4 +135,22 @@ export function expectedTemplateImage(
 
 export function phpVersionParameter(spec: SiteTemplateSpec): SiteTemplateParameter | undefined {
   return spec.parameters.find((parameter) => parameter.key === PHP_VERSION_PARAMETER_KEY);
+}
+
+/**
+ * The PHP versions a change of this site accepts (issue #274): the options of the `php_version` parameter of the
+ * template version the site runs, the same list `resolveSiteTemplateParameters` checks a change against; a site
+ * without a template version takes every supported version. One read of that version, none for a legacy site.
+ * Undefined when the site is not a PHP site, or its version cannot be read: the client then offers the supported ones.
+ */
+export async function sitePhpVersions(
+  db: DatabaseExecutor,
+  site: { readonly phpVersion: string | null; readonly templateVersionId: string | null },
+): Promise<PhpVersion[] | undefined> {
+  if (site.phpVersion === null) return undefined;
+  if (!site.templateVersionId) return [...SUPPORTED_PHP_VERSIONS];
+  const loaded = await getSiteTemplateVersionById(db, site.templateVersionId);
+  if (!loaded) return undefined;
+  const options = phpVersionParameter(readSiteTemplateSpec(loaded.version))?.options ?? [];
+  return SUPPORTED_PHP_VERSIONS.filter((version) => options.includes(version));
 }

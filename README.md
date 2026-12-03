@@ -150,7 +150,7 @@ Il bootstrap genera anche la chiave di firma JWT (`/etc/hosting-panel/jwt-signin
 Requisiti: **minimo 2 GB di RAM** (l'installer avvisa sotto circa 1,8 GB e prosegue). Sistemi supportati: Ubuntu 24.04/26.04 e Debian 12/13 (Node 26, PostgreSQL 18 da PGDG, Traefik 3.7, Docker CE). Scaricare e verificare la release, poi lanciare l'installer:
 
 ```bash
-V=0.17.13
+V=0.17.14
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz.sha256
 sha256sum -c hosting-panel-$V-linux-x64.tar.gz.sha256
@@ -361,7 +361,7 @@ Cosa sapere prima:
 
 ```bash
 sudo hp-update                    # ultima release
-sudo hp-update --version 0.17.13    # oppure --archive <file>
+sudo hp-update --version 0.17.14    # oppure --archive <file>
 ```
 
 `hp-update` (wrapper dello `update.sh` della release corrente) accetta `--version` | `--archive`, `--allow-downgrade`, `--allow-feature-loss`, `--dry-run`, `--allow-other-linux`. Riavvia **solo** `hp-host-agent`, `hp-docker-executor`, `hp-api` e `hp-web`; non tocca mai direttamente container Docker, proxy o firewall (**il proxy non viene ricreato** per i certificati caricati a mano e le destinazioni di backup, che non richiedono nessuna interruzione; lo ricrea solo un aggiornamento che cambia la sua configurazione di avvio, come quello col limite di 300 s per leggere una richiesta, una volta e di nuovo se l'aggiornamento torna indietro, con qualche secondo senza risposta). Dopo l'aggiornamento esegue il health check e, se fallisce, esegue il rollback automatico; conserva le ultime 3 release. Codici di uscita: `0` aggiornato o già aggiornato, `1` errore generico (un passo è fallito o un altro aggiornamento è in corso), `2` downgrade rifiutato, argomenti errati o archivio il cui `VERSION` non corrisponde al nome del file, `4` checksum, `6` rollback eseguito, `7` rollback fallito, `8` downgrade rifiutato perché la release di destinazione perderebbe una funzione già in uso.
@@ -374,7 +374,7 @@ sudo hp-update --version 0.17.13    # oppure --archive <file>
 
 **Backup delle applicazioni nell'aggiornamento.** La migrazione `0027` è solo additiva. Un downgrade deciso dall'operatore esce con **codice 8** anche quando esiste un backup di un'applicazione, in qualunque stato e anche se l'applicazione è stata cancellata, e la release di destinazione non conosce `app-stack-backups`. Nessun comando cancella un backup: lo toglie la pulizia notturna, per un'applicazione cancellata solo quando il periodo di conservazione è passato. Con `--allow-feature-loss` la release precedente non elenca, non ripristina e non rimuove questi backup: le righe restano nel database e le copie sulle destinazioni.
 
-**Collegamenti ai database nell'aggiornamento.** La migrazione `0028` è solo additiva. Un downgrade deciso dall'operatore esce con **codice 8** anche quando esiste un collegamento fra un database e un'applicazione, in qualunque stato, e la release di destinazione non conosce `app-stack-links`. Per rientrare senza forzare: scollegare i database dalle applicazioni nel pannello. Con `--allow-feature-loss` la release precedente non conosce i collegamenti: un database resta attaccato solo finché il suo container non viene sostituito, e nulla lo riattacca.
+**Collegamenti ai database nell'aggiornamento.** La migrazione `0028` è solo additiva. Un downgrade deciso dall'operatore esce con **codice 8** anche quando esiste un collegamento fra un database e un'applicazione, in qualunque stato, oppure un'applicazione database non cancellata (MariaDB, PostgreSQL o Valkey, collegata o no), e la release di destinazione non conosce `app-stack-links`. Per rientrare senza forzare: scollegare i database dalle applicazioni nel pannello e cancellare le applicazioni database (la procedura 4 del runbook elenca quali). Con `--allow-feature-loss` la release precedente non conosce i collegamenti: un database resta attaccato solo finché il suo container non viene sostituito, e nulla lo riattacca.
 
 **Notifiche nell'aggiornamento.** La migrazione `0029` è solo additiva (tre tabelle nuove). Un downgrade deciso dall'operatore esce con **codice 8** anche quando esiste un canale di notifica, acceso o spento, del server o di un cliente, e la release di destinazione non conosce `notifications`: una versione precedente non spedisce nulla, e nessuno saprebbe che gli avvisi sono diventati muti. Per rientrare senza forzare: rimuovere ogni canale con **Rimuovi** (quelli di un cliente li rimuove un proprietario del suo account). Con `--allow-feature-loss` le tabelle restano intatte e non parte nulla finché non torna una release con le notifiche.
 

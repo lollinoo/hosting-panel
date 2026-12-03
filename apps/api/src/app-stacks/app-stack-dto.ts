@@ -247,7 +247,8 @@ export function appStackDeploymentDto(
 
 /**
  * What the customer sees of a backup: whether each copy is good, never where it is. `presentVolumeKeys` are the data
- * volumes the application holds now: a backup none of whose data belongs to it any more cannot be restored.
+ * volumes the application holds now: a backup none of whose data belongs to it any more cannot be restored, and one that
+ * lacks a volume the application has now (added by an upgrade after it, ADR-0038 K5) leaves that volume as it is.
  */
 export function appStackBackupDto(
   row: AppStackBackupRow,
@@ -268,6 +269,7 @@ export function appStackBackupDto(
     restore: row.restoreStatus === null ? null : { status: row.restoreStatus, problem: row.restoreProblem, at: iso(row.restoredAt) },
     restorable: good && row.volumeKeys.some((key) => presentVolumeKeys.has(key)),
     incompleteData: row.incompleteData,
+    lacksCurrentData: [...presentVolumeKeys].some((key) => !row.volumeKeys.includes(key)),
   };
 }
 

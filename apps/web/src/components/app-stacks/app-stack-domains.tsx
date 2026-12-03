@@ -75,11 +75,17 @@ export function AppStackDomains({
     const sent = await keyedSend(keys.current, csrfToken, name, method, url, body);
     setBusy(false);
     if (!sent.ok) {
+      // The web tier gave up (a timeout or a lost connection): the change may be stored and the server goes on with it, so
+      // the list shows where it stands. The words are the links', which fit a list of addresses as well.
+      const gaveUp = sent.code === "INTERNAL_ERROR" || sent.code === "OPERATION_AMBIGUOUS";
+      if (gaveUp) router.refresh();
       // The plan's sentence for this reason speaks of applications and resources: here the limit is of addresses, and fixed.
       setError(
-        sent.reason === "STACK_QUOTA_EXCEEDED"
-          ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
-          : appStackRefusalText(m, sent.code, sent.reason),
+        gaveUp
+          ? m.apps.links.stillApplying
+          : sent.reason === "STACK_QUOTA_EXCEEDED"
+            ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
+            : appStackRefusalText(m, sent.code, sent.reason),
       );
       return null;
     }

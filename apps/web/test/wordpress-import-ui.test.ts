@@ -532,6 +532,14 @@ describe.each(LOCALES)("R171 (%s)", (locale) => {
     expect(importErrorText(m, 403, err("PERMISSION_DENIED", "protected"))).toBe(m.site.files.errors.PERMISSION_DENIED);
   });
 
+  it("a 503 unavailable on the import's actions (pick, delete, start) reads as the file manager's text, not the general one (#241)", () => {
+    const body = { error: { code: "DOCKER_ENGINE_UNAVAILABLE", message: "sentinel", details: [] } };
+    expect(m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE).not.toBe(m.errors.INTERNAL_ERROR);
+    expect(importErrorText(m, 503, body)).toBe(m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE);
+    // Another 503, or no envelope, is not that cause.
+    expect(importErrorText(m, 503, null)).toBe(m.errors.INTERNAL_ERROR);
+  });
+
   it("R171.4: the copy line names no cause; the running step keeps its own", () => {
     expect(t.outcome.backup.skipped).not.toMatch(/because|not set up|perché|non sono configurati/i);
     expect(box(parsedLast({ outcome: "nothing_changed", reason: "dump_unsafe", backup: "skipped" }))).toContain(t.outcome.backup.skipped);

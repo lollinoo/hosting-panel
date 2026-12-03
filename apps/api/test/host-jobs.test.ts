@@ -8,6 +8,7 @@ import {
   enqueueOperationTransactional,
   eq,
   inArray,
+  markExpiredOperationsUnknownTransactional,
   operationSteps,
   outboxEvents,
   operations,
@@ -465,6 +466,136 @@ describe("executeHostJob, recoverHostJob and settleHostJob", () => {
     expect(calls).toEqual(["requestHostJob", "readHostJob", "readHostJob"]);
     expect((await opOf(op.id)).status).toBe("succeeded");
     expect(await endRows(op.id)).toHaveLength(1);
+  });
+
+  describe("a job cut short by a server restart is not recorded as not started (#286)", () => {
+    const INTERRUPTED =
+      "The job stopped before it ended, for example because the server restarted. Read its log on the Logs page and check Health before you try again.";
+    const NOT_STARTED = "The job did not start. Check Health, then try again.";
+    const runStep = async (id: string) =>
+      (await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, id)))[0]!;
+    const longAgo = () => new Date(Date.now() - HOST_JOB_START_DEADLINE_MS - 60_000);
+    /** The lapse of the lease of a stopped API: the operation and its running step read unknown. */
+    async function lapse(id: string): Promise<Op> {
+      await dbClient.db.update(operations).set({ leaseExpiresAt: new Date(Date.now() - 1_000), startedAt: longAgo(), submittedAt: longAgo() }).where(eq(operations.id, id));
+      await markExpiredOperationsUnknownTransactional(dbClient.db);
+      return opOf(id);
+    }
+    /** A job the API stopped watching after the agent had answered its request. */
+    async function stoppedAfterRequest(job: HostJob): Promise<Op> {
+      const op = await processing(job);
+      const stop = new AbortController();
+      const agent = {
+        async requestHostJob(j: HostJob) { return state(j, "running", sec(op)); },
+        async readHostJob(j: HostJob) { stop.abort(); return state(j, "running", sec(op)); },
+      } as unknown as HostAgentPort;
+      await executeHostJob(dbClient.db, agent, op, Date.now, stop.signal);
+      return op;
+    }
+
+    it("the run step says Starting the job while the request is out and Running the job once the agent has answered it", async () => {
+      const op = await processing("restart_hp_web");
+      const seen: Array<Record<string, unknown>> = [];
+      const look = async () => {
+        const step = await runStep(op.id);
+        seen.push({ status: step.status, message: step.message });
+      };
+      const agent = {
+        async requestHostJob(job: HostJob) { await look(); return state(job, "running", sec(op)); },
+        async readHostJob(job: HostJob) { await look(); return state(job, "succeeded", sec(op), 0); },
+      } as unknown as HostAgentPort;
+      await executeHostJob(dbClient.db, agent, op);
+      expect(seen).toEqual([
+        { status: "pending", message: "Starting the job" },
+        { status: "running", message: "Running the job" },
+      ]);
+    });
+
+    it("a request the agent refuses never reads Running the job and still ends not_started", async () => {
+      const op = await processing("restart_hp_web");
+      const seen: Array<string | null> = [];
+      const agent = {
+        async requestHostJob() { seen.push((await runStep(op.id)).message); throw coded("RESOURCE_LOCKED"); },
+        async readHostJob() { throw new Error("a refused request is never followed"); },
+      } as unknown as HostAgentPort;
+      await executeHostJob(dbClient.db, agent, op);
+      expect(seen).toEqual(["Starting the job"]);
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "RESOURCE_LOCKED", errorMessage: NOT_STARTED });
+      expect((await endRows(op.id))[0]!.details).toMatchObject({ result: "not_started" });
+      expect(await runStep(op.id)).toMatchObject({ status: "failed", message: NOT_STARTED });
+    });
+
+    it("a request the agent answered, then a run that does not read as ours past the deadline, ends failed as interrupted, never not_started", async () => {
+      for (const read of [
+        (op: Op) => state("restart_hp_web", "succeeded", sec(op, -5_000), 0),
+        () => state("restart_hp_web", "running", null),
+        () => state("restart_hp_web", "never_run", null),
+      ]) {
+        const op = await processing("restart_hp_web");
+        let shift = 0; // the clock jumps past the deadline once the agent has answered
+        const request = () => { shift = HOST_JOB_START_DEADLINE_MS + 1_000; return state("restart_hp_web", "running", null); };
+        const { agent, calls } = fakeAgent({ request, reads: [read(op)] });
+        await executeHostJob(dbClient.db, agent, op, () => Date.now() + shift);
+        expect(calls).toEqual(["requestHostJob", "readHostJob"]);
+        const after = await opOf(op.id);
+        expect(after).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: INTERRUPTED });
+        expect(after.errorMessage).not.toContain("did not start");
+        expect((await endRows(op.id))[0]!.details).toEqual({ operationId: op.id, outcome: "failed", result: "failed", exitStatus: null });
+        expect(await runStep(op.id)).toMatchObject({ status: "failed", message: INTERRUPTED });
+      }
+    });
+
+    it("a request whose answer was lost writes no mark: the same reads still end not_started", async () => {
+      const op = await processing("restart_hp_web");
+      const request = () => { throw coded("OPERATION_AMBIGUOUS"); };
+      const { agent } = fakeAgent({ request, reads: [state("restart_hp_web", "never_run", null)] });
+      await executeHostJob(dbClient.db, agent, op, () => Date.now() + HOST_JOB_START_DEADLINE_MS + 1_000);
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: NOT_STARTED });
+      expect((await endRows(op.id))[0]!.details).toMatchObject({ result: "not_started" });
+    });
+
+    it("the interrupted end of the panel update keeps fromVersion and toVersion", async () => {
+      const op = await processing("panel_update", "admin.update.panel", { fromVersion: "1.2.0" });
+      vi.mocked(installedPanelVersion).mockReturnValue("1.3.0");
+      await settleHostJob(dbClient.db, op, { interrupted: true });
+      expect((await endRows(op.id))[0]!.details).toEqual({
+        operationId: op.id, outcome: "failed", result: "failed", exitStatus: null, fromVersion: "1.2.0", toVersion: "1.3.0",
+      });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: INTERRUPTED });
+    });
+
+    it("recovery after the lease lapsed: a request the agent had answered, a server restart (never_run, no start time) settles failed as interrupted", async () => {
+      const op = await stoppedAfterRequest("os_upgrade");
+      expect(await runStep(op.id)).toMatchObject({ status: "running", message: "Running the job" });
+      const unknown = await lapse(op.id);
+      expect(unknown.status).toBe("unknown");
+      // The lapse rewrites the text of the step, so the mark cannot be its text.
+      expect((await runStep(op.id)).message).not.toBe("Running the job");
+      const { agent } = fakeAgent({ reads: [state("os_upgrade", "never_run", null)] });
+      expect(await recoverHostJob(dbClient.db, agent, unknown)).toBe("settled");
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: INTERRUPTED });
+      expect((await endRows(op.id))[0]!.details).toMatchObject({ outcome: "failed", result: "failed", exitStatus: null });
+    });
+
+    it("recovery after the lease lapsed: a stop while the request was out (nothing reached the agent) still ends not_started", async () => {
+      const op = await processing("os_upgrade");
+      let answer: (err: Error) => void = () => undefined;
+      const agent = {
+        requestHostJob: () => new Promise<never>((_, reject) => { answer = reject; }),
+        readHostJob: async () => state("os_upgrade", "never_run", null),
+      } as unknown as HostAgentPort;
+      const follow = executeHostJob(dbClient.db, agent, op);
+      await vi.waitFor(async () => expect((await runStep(op.id)).message).toBe("Starting the job"));
+      const unknown = await lapse(op.id);
+      expect(unknown.status).toBe("unknown");
+      const { agent: later } = fakeAgent({ reads: [state("os_upgrade", "never_run", null)] });
+      expect(await recoverHostJob(dbClient.db, later, unknown)).toBe("settled");
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: NOT_STARTED });
+      expect((await endRows(op.id))[0]!.details).toMatchObject({ result: "not_started" });
+      answer(coded("RESOURCE_LOCKED")); // lets the follow end; it finds the operation settled and writes nothing
+      await follow;
+      expect(await endRows(op.id)).toHaveLength(1);
+    });
   });
 
   it("recovery is pending while the job runs or the agent is away, and settles once its run has ended", async () => {

@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A deleted site's restore leaves nothing behind, every reader reads a plan the same way and more fixes (2026-12-03)
+*hosting-panel v0.17.14*
+
+**Bug Fixes & Stability**
+- **backups**: A deleted site's restore leaves nothing behind, every reader reads a plan the same way and more fixes
+
+---
+
 ### The application page says what is true, a refused internal call is not a sign-out, logs carry no control characters and more fixes (2026-11-29)
 *hosting-panel v0.17.13*
 

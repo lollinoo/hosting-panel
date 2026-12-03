@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 const SELECT_CLASS = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
@@ -114,8 +115,9 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
         data?: ComposeImportDto;
         error?: { code?: string; details?: { reason?: string }[] };
       } | null;
+      const reason = body?.error?.details?.[0]?.reason;
       if (res.ok && body?.data) setAnswer(body.data);
-      else setError(composeImportRefusalText(m, res.status, body?.error?.code ?? "", body?.error?.details?.[0]?.reason));
+      else setError(composeImportRefusalText(m, res.status, refusalCode(body?.error?.code, reason), reason));
     } catch {
       setError(m.errors.generic);
     }

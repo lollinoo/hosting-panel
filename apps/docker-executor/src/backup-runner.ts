@@ -60,13 +60,18 @@ import {
   BACKUP_RESTORE_UNDO_TIMEOUT_MS,
   RESTORE_EXIT_INVALID_OBJECT_NAME,
   RESTORE_JOB_ID_PATTERN,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
   RestoreEarlierUnsettledError,
+  isGateOffNote,
+  isUndoIncompleteNote,
   buildArchiveContainerPayload,
   buildRestoreFetchContainerPayload,
   buildRestoreFetchFilesContainerPayload,
   buildRestoreGateContainerPayload,
   buildRestoreFilesContainerPayload,
   buildRestoreFilesFinishContainerPayload,
+  buildRestoreCleanupContainerPayload,
+  buildRestoreDropContainerPayload,
   buildRestoreFinishContainerPayload,
   buildRestoreOwnContainerPayload,
   buildRestorePrepareContainerPayload,
@@ -1378,12 +1383,20 @@ export class BackupRunner {
     }
   }
 
-  /** The step that removes the restore dir: the database finish, or the files finish of a type without a database. */
-  private restoreFinishSpec(t: ExecutorSiteType, ids: RestoreIds, dbSecret: SecretMounts | null): BackupContainerSpec {
+  /**
+   * The step that removes the restore dir: the database finish, or the files finish of a type without a database.
+   * `cleanup` is the finish without its gate step; a type without a gate has none to leave out.
+   */
+  private restoreFinishSpec(
+    t: ExecutorSiteType,
+    ids: RestoreIds,
+    dbSecret: SecretMounts | null,
+    step: "finish" | "cleanup" = "finish",
+  ): BackupContainerSpec {
     const base = { jobId: ids.jobId, siteId: ids.siteId, serviceInstanceId: ids.serviceInstanceId, siteType: t };
     if (t.def.database === null) return buildRestoreFilesFinishContainerPayload(base);
     if (dbSecret === null) throw new ExecutorCodedError("Database secret missing", "INTERNAL_ERROR");
-    return buildRestoreFinishContainerPayload({
+    return (step === "cleanup" ? buildRestoreCleanupContainerPayload : buildRestoreFinishContainerPayload)({
       ...base,
       sharedDbNetworkName: this.deps.sharedDbNetworkName,
       secretBinds: dbSecret.secretBinds,
@@ -1580,6 +1593,50 @@ export class BackupRunner {
     });
   }
 
+  /**
+   * Drops the temporary schemas of one restore in a container that mounts no volume (#261). With a `deadlineMs` (a time
+   * of `nowMs`, a site delete's budget) the image check and the container share it: the image check ends on it, the
+   * container gets what is left. Without one (the start's retry) the image check keeps its own limit and the container
+   * gets `BACKUP_RESTORE_UNDO_TIMEOUT_MS`, as before the budget.
+   * `ok` only on exit 0; `exitCode` is set when the container ran (124 when it ended on the deadline). A type without a
+   * database has no schema to drop. It never throws.
+   */
+  private async dropRestoreSchemas(
+    note: RestoreNote,
+    deadlineMs?: number,
+  ): Promise<{ readonly ok: boolean; readonly exitCode?: number }> {
+    const createdRefs: string[] = [];
+    const secretInstanceIds: string[] = [];
+    try {
+      const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
+      if (t.def.database === null) return { ok: true };
+      const imageMs = deadlineMs === undefined ? undefined : deadlineMs - this.nowMs();
+      if ((await this.tryEnsureImage(SHARED_MARIADB_IMAGE, imageMs)) !== "ok") return { ok: false };
+      const dbSecret = await this.writeDbSecrets(`job_bk_db_${note.jobId}`, secretInstanceIds);
+      if (dbSecret === null) return { ok: false };
+      const leftMs = deadlineMs === undefined ? BACKUP_RESTORE_UNDO_TIMEOUT_MS : deadlineMs - this.nowMs();
+      if (leftMs <= 0) return { ok: false };
+      const outcome = await this.tryRunContainer(
+        buildRestoreDropContainerPayload({
+          jobId: note.jobId,
+          siteId: note.siteId,
+          siteType: t,
+          sharedDbNetworkName: this.deps.sharedDbNetworkName,
+          secretBinds: dbSecret.secretBinds,
+          secretFileEnv: dbSecret.secretFileEnv,
+        }),
+        createdRefs,
+        leftMs,
+      );
+      if (outcome.kind !== "exited") return { ok: false };
+      return outcome.exitCode === 0 ? { ok: true } : { ok: false, exitCode: outcome.exitCode };
+    } catch {
+      return { ok: false };
+    } finally {
+      await this.cleanupContainersAndSecrets(createdRefs, null, secretInstanceIds);
+    }
+  }
+
   /** Creates the missing site files volume and gives it to the type's owner; false when either step fails. */
   private async createSiteVolume(
     req: RestoreBackupRequest,
@@ -1670,12 +1727,12 @@ export class BackupRunner {
   ): Promise<void> {
     const notes = await this.listRestoreNotesSafe({ logErrors: false }).catch(() => []);
     for (const note of notes) {
+      // A leftover of a deleted site has no volume to clean: the start drops its schemas (#264).
       if (
         note.siteId !== siteId ||
         note.jobId === currentJobId ||
-        note.stage !== "ended" ||
-        note.state !== "failed" ||
-        note.failure !== "undo_incomplete"
+        !isUndoIncompleteNote(note) ||
+        note.siteDeleted === true
       ) {
         continue;
       }
@@ -1685,20 +1742,18 @@ export class BackupRunner {
       const cleanupRefs: string[] = [];
       try {
         const t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
-        const finishOutcome = await this.tryRunContainer(
-          this.restoreFinishSpec(t, note, dbSecret),
+        // The clean-up step, not the finish: the gate belongs to the restore that just ended, and a leftover's clean-up
+        // must never touch the maintenance page (#264).
+        const cleanupOutcome = await this.tryRunContainer(
+          this.restoreFinishSpec(t, note, dbSecret, "cleanup"),
           cleanupRefs,
           BACKUP_RESTORE_FINISH_TIMEOUT_MS,
         );
-        if (
-          finishOutcome.kind !== "exited" ||
-          (finishOutcome.exitCode !== 0 &&
-            classifyRestoreFinishExitCode(finishOutcome.exitCode) !== null)
-        ) {
+        // Anything but exit 0 (97, 11 and 124 too) leaves schemas behind, so its volume and note stay for the next restore.
+        if (cleanupOutcome.kind !== "exited" || cleanupOutcome.exitCode !== 0) {
           this.logRunnerError("undo_incomplete_cleanup_failed", {
             jobId: note.jobId,
-            siteId,
-            reason: "finish_failed",
+            ...(cleanupOutcome.kind === "exited" ? { exitCode: cleanupOutcome.exitCode } : {}),
           });
           continue;
         }
@@ -1709,7 +1764,6 @@ export class BackupRunner {
       } catch (err) {
         this.logRunnerError("undo_incomplete_cleanup_failed", {
           jobId: note.jobId,
-          siteId,
           code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
         });
       } finally {
@@ -2090,12 +2144,14 @@ export class BackupRunner {
     const stagingVolumeName = `hp_bk_${note.jobId}`;
     let keepVolume = false;
     let leaveNoteSwitched = false;
+    // The note was removed by this worker, so no ended note is written over it (#261).
+    let noteGone = false;
     let finalState: "succeeded" | "failed" = "failed";
     let finalFailure: BackupJobStatus["failure"] =
       note.stage === "prepare" ? "interrupted" : "undo_incomplete";
     let t: ExecutorSiteType | null = null;
     // R79 (issue #243): `state: "succeeded"` on a `switched` note says the gate came off and only the clean-up is left.
-    const gateOff = note.stage === "switched" && note.state === "succeeded";
+    const gateOff = isGateOffNote(note);
     // A retry that does not succeed: with the gate off the restore stays succeeded, whatever the retry ended with, and
     // the note stays to be tried again at the next start (exit 96 included: the files and the database are switched,
     // only the site's maintenance file could not be removed); otherwise the gate may still be on and the restore is
@@ -2117,6 +2173,27 @@ export class BackupRunner {
     };
 
     try {
+      if (note.siteDeleted === true) {
+        // The site and its volumes are gone, so nothing but the schemas is left to drop: no gate, no finish, no volume.
+        // The restore keeps the outcome its note already says; the note goes only when the drop exits 0 (#261).
+        finalState = note.state === "succeeded" ? "succeeded" : "failed";
+        finalFailure = note.failure ?? null;
+        const dropped = await this.dropRestoreSchemas(note);
+        if (dropped.ok) {
+          noteGone = await unlink(this.notePathForJob(note.jobId)).then(
+            () => true,
+            (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT",
+          );
+        }
+        if (!noteGone) {
+          leaveNoteSwitched = true;
+          this.logRunnerError("restore_cleanup_retry_failed", {
+            jobId: note.jobId,
+            ...(dropped.exitCode === undefined ? {} : { exitCode: dropped.exitCode }),
+          });
+        }
+        return;
+      }
       t = this.resolveSiteType((note.siteType ?? LEGACY_SITE_TYPE) as SiteTypeKey);
       const noDb = t.def.database === null;
       if (note.stage === "prepare") {
@@ -2179,8 +2256,9 @@ export class BackupRunner {
         if (!dbReady || (!noDb && !dbSecret)) {
           retryCannotRun();
         } else {
+          // With the gate off the site's maintenance file is no longer this job's (a later restore may hold it, #260).
           const finishOutcome = await this.tryRunContainer(
-            this.restoreFinishSpec(t, note, dbSecret),
+            this.restoreFinishSpec(t, note, dbSecret, gateOff ? "cleanup" : "finish"),
             createdRefs,
             BACKUP_RESTORE_FINISH_TIMEOUT_MS,
           );
@@ -2201,13 +2279,17 @@ export class BackupRunner {
               }
               finalState = "succeeded";
               finalFailure = null;
-              await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
+              // A later restore's leftovers are theirs to clean up, and a retry runs long after the restore ended.
+              if (!gateOff) await this.cleanupSameSiteUndoIncomplete(note.siteId, note.jobId, dbSecret, entry);
             }
           }
         }
       }
     } catch {
-      if (note.stage === "prepare") {
+      if (note.siteDeleted === true) {
+        // Whatever threw, the note stays as it is for the next start.
+        leaveNoteSwitched = true;
+      } else if (note.stage === "prepare") {
         finalState = "failed";
         finalFailure = "interrupted";
       } else if (gateOff) {
@@ -2225,7 +2307,7 @@ export class BackupRunner {
         finalFailure !== "undo_incomplete" &&
         !keepVolume;
       const ended = this.endedRestoreNote(note, finalState, finalFailure);
-      const noteSettled = leaveNoteSwitched || (await this.writeEndedRestoreNote(ended));
+      const noteSettled = leaveNoteSwitched || noteGone || (await this.writeEndedRestoreNote(ended));
       await this.cleanupContainersAndSecrets(
         createdRefs,
         keepVolume ? null : stagingVolumeName,
@@ -3450,7 +3532,8 @@ export class BackupRunner {
     const unsettled: RestoreNote[] = [];
 
     for (const note of notes) {
-      if (note.stage === "ended") {
+      // An ended note of a deleted site still waits for its schemas to be dropped: it is settled like an open one (#261).
+      if (note.stage === "ended" && note.siteDeleted !== true) {
         const isUndoIncomplete = note.state === "failed" && note.failure === "undo_incomplete";
         const endedMs = Date.parse(note.endedAt ?? "");
         if (!isUndoIncomplete && (!Number.isFinite(endedMs) || now - endedMs > BACKUP_STATUS_TTL_MS)) {
@@ -3579,7 +3662,8 @@ export class BackupRunner {
     assertSafeIdentifier(siteId, "siteId");
     if (this.activeSiteIds.has(siteId)) return { busy: "job", notes: [] };
     const notes = (await this.listRestoreNotesSafe({ logErrors: false })).filter((note) => note.siteId === siteId);
-    return { busy: notes.some((note) => note.stage !== "ended") ? "restore" : null, notes };
+    // A note whose gate is off holds nothing: it only waits to have its schemas dropped (#261).
+    return { busy: notes.some((note) => note.stage !== "ended" && !isGateOffNote(note)) ? "restore" : null, notes };
   }
 
   /** Clears a purged site's archive and ended restore notes/staging volumes, refusing unsettled restores. */
@@ -3603,8 +3687,31 @@ export class BackupRunner {
       await this.removeArchiveFiles(archiveJobId);
     }
 
+    // The purge call is given up on after 120 s, so the drops share one budget; once it is spent the notes left are marked
+    // without a drop (#261).
+    const dropsEndAtMs = this.nowMs() + SITE_DELETE_SCHEMA_DROP_BUDGET_MS;
     for (const note of siteNotes) {
       await this.deleteStagingVolume(`hp_bk_${note.jobId}`);
+      if (isGateOffNote(note) || isUndoIncompleteNote(note)) {
+        // Its schemas are the only record of the site's data left in the shared database. When the drop fails, the delete
+        // goes on and the note stays, marked, for the next start to retry (#261, #264).
+        const budgetSpent = dropsEndAtMs - this.nowMs() <= 0;
+        const dropped = budgetSpent ? { ok: false } : await this.dropRestoreSchemas(note, dropsEndAtMs);
+        if (!dropped.ok) {
+          this.logRunnerError("restore_schema_drop_failed", {
+            jobId: note.jobId,
+            ...(dropped.exitCode === undefined ? {} : { exitCode: dropped.exitCode }),
+            ...(budgetSpent ? { skipped: "budget" } : {}),
+          });
+          await writeRestoreNote(this.restoresDir, { ...note, siteDeleted: true }).catch((err: unknown) =>
+            this.logRunnerError("restore_note_write_failed", {
+              jobId: note.jobId,
+              code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+            }),
+          );
+          continue;
+        }
+      }
       await unlink(this.notePathForJob(note.jobId)).catch((err: unknown) => {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       });

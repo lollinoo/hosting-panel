@@ -110,10 +110,14 @@ export function AppStackDelete({
                   {t.keepNote}
                 </p>
                 {destroyData && (
-                  <p role="status" className="flex items-center gap-2 text-sm font-medium text-destructive">
-                    <AlertTriangle aria-hidden className="h-4 w-4 shrink-0" />
-                    {t.destroyWarning}
-                  </p>
+                  <>
+                    <p role="status" className="flex items-center gap-2 text-sm font-medium text-destructive">
+                      <AlertTriangle aria-hidden className="h-4 w-4 shrink-0" />
+                      {t.destroyWarning}
+                    </p>
+                    {/* The backups of a deleted application stay until the retention period is over (ADR-0038 K7). */}
+                    <p className="text-sm text-muted-foreground">{t.destroyBackupsNote}</p>
+                  </>
                 )}
               </div>
             )}

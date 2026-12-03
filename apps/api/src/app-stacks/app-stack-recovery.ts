@@ -11,7 +11,7 @@ import {
   settleOperation,
   type operations,
 } from "@hosting-panel/database";
-import { appStackPort, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
+import { appStackPort, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
   appStackAggregate,
@@ -83,7 +83,9 @@ export async function recoverAppStackOperation(
   const refresh = appStackRoutesRefresh(op);
   const deploys = !refresh && (APP_STACK_REVISION_KINDS as readonly string[]).includes(kind);
   const plan = await planOf(deploys ? deployment.revisionId : (stack.appliedRevisionId ?? stack.desiredRevisionId));
-  const previous = deploys ? await planOf(stack.appliedRevisionId) : null;
+  // The applied revision is only compared with what the executor shows (nothing of it is sent), so it is read as stored,
+  // as the deploy reads it: a plan kept from before the rule of issue #135 is judged by what it runs (#248).
+  const previous = deploys ? await readAppStackPlan(db, scope, stack.appliedRevisionId, "stored") : null;
 
   let observed: ObservedAppStack;
   try {

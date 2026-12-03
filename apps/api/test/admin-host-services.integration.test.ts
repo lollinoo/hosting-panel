@@ -295,4 +295,21 @@ describe("admin host services: restart, Health and journals", () => {
     const off = await read("hp-web");
     expect([off.status, off.body.error?.code]).toEqual([422, "NOT_SUPPORTED"]);
   });
+
+  it("logs/hp-api shows no control, direction or unpaired surrogate character, keeps a joiner, a tab and the line breaks of one message (#283)", async () => {
+    await start();
+    agent.setHostJournal("hp-api", [
+      { at: SINCE, message: "open \u202Egpj.exe \u2066x\u001B[31m red\u0000 end\nsecond\tline" },
+      { at: "2026-11-17T08:00:01.000Z", message: "family 👨\u200D👩\u200D👧 a\u200Cb" },
+      // The cut at 2000 characters splits the pair of the last emoji: its first half must not reach the page.
+      { at: "2026-11-17T08:00:02.000Z", message: `${"x".repeat(1_999)}😀` },
+    ]);
+    const res = await call("GET", "/v1/admin/logs/hp-api", adminToken);
+    expect(res.status).toBe(200);
+    expect(res.body.data.map((l: Json) => l.text)).toEqual([
+      "open gpj.exe x[31m red end\nsecond\tline",
+      "family 👨\u200D👩\u200D👧 a\u200Cb",
+      "x".repeat(1_999),
+    ]);
+  });
 });

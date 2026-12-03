@@ -11,11 +11,12 @@ import {
   OperationDtoSchema,
   PANEL_COMPONENTS,
   PANEL_CONTAINERS,
+  SUPPORTED_PHP_VERSIONS,
   TerminalReadDtoSchema,
   TerminalSessionDtoSchema,
   type AdminHealthDto,
 } from "@hosting-panel/contracts";
-import type { Messages } from "@/i18n";
+import { errorMessage, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -55,6 +56,7 @@ import * as partRestartMod from "@/app/api/admin/panel-containers/[component]/re
 import * as operationMod from "@/app/api/admin/operations/[operationId]/route";
 import { RestartButton, RestartForm } from "@/components/admin/restart-dialog";
 import { TerminalConsole, TerminalOutput } from "@/components/admin/terminal-console";
+import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { SiteActions } from "@/components/customer/site-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -742,6 +744,80 @@ describe("10. the customer's side did not change, except Change version", () => 
     const stopped = callHooks(SiteActions, { ...props, status: "stopped" }, en).tree;
     expect(button(stopped, en.site.manage.stop)!.props.disabled).toBe(true);
     expect(button(stopped, en.site.manage.restart)!.props.disabled).toBe(true);
+  });
+
+  // Issue #274: Change version offers what the site's own template accepts, and says so when it still refuses.
+  describe("Change version offers the versions of the site", () => {
+    const base = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", status: "ready" as const, csrfToken: "csrf" };
+    const offered = (props: Record<string, unknown>) =>
+      els(callHooks(SiteActions, { ...base, ...props } as never, en).tree)
+        .filter((e) => e.type === "option")
+        .map((e) => e.props.value);
+
+    it("lists only the versions the answer names", () => {
+      expect(offered({ phpVersion: "8.4", phpVersions: ["8.4"] })).toEqual(["8.4"]);
+      expect(offered({ phpVersion: "8.4", phpVersions: ["8.4", "8.5"] })).toEqual(["8.4", "8.5"]);
+    });
+
+    it("keeps the current version in the list even when the template no longer offers it", () => {
+      expect(offered({ phpVersion: "8.3", phpVersions: ["8.4", "8.5"] })).toEqual(["8.3", "8.4", "8.5"]);
+      expect(offered({ phpVersion: "8.5", phpVersions: ["8.3"] })).toEqual(["8.3", "8.5"]);
+    });
+
+    it("falls back to the supported versions when the answer has no list (an older API)", () => {
+      expect(offered({ phpVersion: "8.4" })).toEqual([...SUPPORTED_PHP_VERSIONS]);
+      expect(offered({ phpVersion: "8.4", phpVersions: undefined })).toEqual([...SUPPORTED_PHP_VERSIONS]);
+    });
+
+    it("the site page hands the list of the answer to the component", () => {
+      expect(read("src/app/sites/[siteId]/page.tsx")).toMatch(/<SiteActions[^>]*phpVersions=\{site\.phpVersions\}/);
+    });
+
+    const refused = async (m: Messages, status: number, body: unknown) => {
+      fetchMock.mockImplementation(async () => answer({ status, body }));
+      const { tree, sets } = callHooks(SiteActions, { ...base, phpVersion: "8.4", phpVersions: ["8.4", "8.5"] } as never, m, { 2: "8.5" });
+      await (button(tree, m.site.manage.phpApply)!.props.onClick as () => Promise<void>)();
+      return (sets.filter(([k]) => k === 1).map(([, v]) => v).filter(Boolean) as Array<{ tone: string; text: string }>).at(-1);
+    };
+    const notOffered = (field: string, reason: string) => err("VALIDATION_ERROR", [{ field, message: "m", reason }]);
+
+    it("says the version is not available for this site, in both languages", async () => {
+      expect(en.site.manage.phpNotOffered).toBe("This PHP version isn't available for this site.");
+      expect(itMsgs.site.manage.phpNotOffered).toBe("Questa versione di PHP non è disponibile per questo sito.");
+      for (const m of [en, itMsgs]) {
+        expect(await refused(m, 400, notOffered("phpVersion", "not_in_options"))).toEqual({ tone: "error", text: m.site.manage.phpNotOffered });
+      }
+    });
+
+    it("leaves every other refusal with the text it had", async () => {
+      for (const m of [en, itMsgs]) {
+        for (const [status, body, code] of [
+          [400, notOffered("phpVersion", "not_applicable"), "VALIDATION_ERROR"],
+          [400, notOffered("parameters.upload_limit", "not_in_options"), "VALIDATION_ERROR"],
+          [400, err("VALIDATION_ERROR"), "VALIDATION_ERROR"],
+          [409, err("RESOURCE_LOCKED"), "RESOURCE_LOCKED"],
+        ] as const) {
+          expect(await refused(m, status, body)).toEqual({ tone: "error", text: errorMessage(m, code) });
+        }
+      }
+    });
+  });
+
+  it("a stale token reads as a page to reload on Start and on the delete, and a plain refusal keeps the permission text (#249)", async () => {
+    const stale = err("PERMISSION_DENIED", [{ field: "X-CSRF-Token", message: "m", reason: "csrf_token_stale" }]);
+    const props = { orgId: "o1", siteId: "s1", siteName: "wp-a.example.test", phpVersion: "8.3", csrfToken: "csrf", status: "stopped" as const };
+    for (const m of [en, itMsgs]) {
+      for (const [body, want] of [[stale, m.errors.csrfStale], [err("PERMISSION_DENIED"), m.errors.PERMISSION_DENIED]] as const) {
+        fetchMock.mockImplementation(async () => answer({ status: 403, body }));
+        const { tree, sets } = callHooks(SiteActions, props, m);
+        await (button(tree, m.site.manage.start)!.props.onClick as () => Promise<void>)();
+        expect(sets, "Start").toContainEqual([1, { tone: "error", text: want }]);
+        const dialog = els(tree).find((e) => e.type === DeleteSiteDialog)!;
+        expect(await (dialog.props.onConfirm as (name: string) => Promise<string | null>)("wp-a.example.test"), "delete").toBe(want);
+      }
+    }
+    // The page never sends again with a token read again: one request for each press.
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 });
 

@@ -1355,6 +1355,18 @@ describe("@hosting-panel/contracts — the site DTOs carry the site type", () =>
     expect(ManagedSiteDtoSchema.parse({ ...site, primaryDomain: null }).siteType).toBe("wordpress");
     expect(AdminSiteDtoSchema.parse({ ...site, primaryDomain: null, owner: null, template: null }).siteType).toBe("wordpress");
   });
+
+  it("phpVersions (issue #274) is optional on the answer for one site and holds supported versions only", () => {
+    const managed = { ...site, primaryDomain: null };
+    expect(ManagedSiteDtoSchema.parse(managed)).not.toHaveProperty("phpVersions");
+    expect(ManagedSiteDtoSchema.parse({ ...managed, phpVersions: ["8.4", "8.5"] }).phpVersions).toEqual(["8.4", "8.5"]);
+    expect(ManagedSiteDtoSchema.safeParse({ ...managed, phpVersions: ["8.2"] }).success).toBe(false);
+    const detail = { ...site, services: [], domains: [], driftSummary: { totalServices: 0, inSyncCount: 0, driftedCount: 0, unknownCount: 0, overallDriftStatus: "in_sync" } };
+    expect(SiteDetailDtoSchema.parse(detail)).not.toHaveProperty("phpVersions");
+    expect(SiteDetailDtoSchema.parse({ ...detail, phpVersions: ["8.5"] }).phpVersions).toEqual(["8.5"]);
+    // The list row and the summary have no such field: a list does not read one template version per row.
+    expect(Object.keys(SiteSummaryDtoSchema.shape)).not.toContain("phpVersions");
+  });
 });
 
 describe("@hosting-panel/contracts — the sign-in input", () => {

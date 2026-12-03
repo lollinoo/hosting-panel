@@ -6,6 +6,6 @@ export async function POST(req: Request, context: { params: Promise<{ orgId: str
   const { orgId } = await context.params;
   return forwardIdempotent(req, { orgId }, `v1/organizations/${orgId}/app-stacks`, "POST", {
     timeoutMs: 20_000,
-    body: (b) => CreateAppStackInputSchema.safeParse(b).success,
+    body: (b) => CreateAppStackInputSchema.safeParse(b),
   });
 }

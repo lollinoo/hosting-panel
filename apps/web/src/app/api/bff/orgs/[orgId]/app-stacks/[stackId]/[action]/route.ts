@@ -24,6 +24,6 @@ export async function POST(req: Request, context: Ctx) {
   const a = APP_STACK_ACTIONS[action as keyof typeof APP_STACK_ACTIONS];
   return forwardIdempotent(req, { orgId, stackId }, `v1/organizations/${orgId}/app-stacks/${stackId}/${action}`, "POST", {
     timeoutMs: a.timeoutMs,
-    body: (b) => a.schema.safeParse(b).success,
+    body: (b) => a.schema.safeParse(b),
   });
 }

@@ -6,6 +6,7 @@ import {
   type TerminalReadDto,
 } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 
 /** No answer to a read for this long and the page counts the session as ended. */
 export const TERMINAL_PAGE_LOST_MS = 40_000;
@@ -61,6 +62,11 @@ export function terminalErrorText(m: Messages, status: number, body: unknown, ki
   const e = kind === "component" ? { ...m.admin.terminal.errors, ...m.admin.appStack.terminal.errors } : m.admin.terminal.errors;
   const err = (body as { error?: { code?: unknown; details?: Array<{ reason?: unknown }> } } | null)?.error;
   const code = err?.code;
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever else the refusal says.
+  const firstReason = err?.details?.[0]?.reason;
+  if (refusalCode(typeof code === "string" ? code : undefined, typeof firstReason === "string" ? firstReason : undefined) === CSRF_STALE_CODE) {
+    return m.errors.csrfStale;
+  }
   if (status === 401 && code !== "TOTP_INVALID") return e.signedOut;
   if (code === "RESOURCE_LOCKED") {
     const reason = err?.details?.[0]?.reason;

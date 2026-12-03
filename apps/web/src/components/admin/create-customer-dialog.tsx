@@ -16,6 +16,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 
 export type TempPasswordTexts = Pick<
@@ -112,7 +113,7 @@ export function CreateCustomerDialog({ csrfToken }: { csrfToken: string }) {
       } else if (res.status === 409) {
         setError(t.conflict);
       } else {
-        setError(errorMessage(m, body?.error?.code ?? ""));
+        setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
       }
     } catch {
       setError(m.errors.generic);

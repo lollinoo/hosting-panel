@@ -72,6 +72,7 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
             siteName={site.name}
             status={site.status}
             phpVersion={site.phpVersion}
+            phpVersions={site.phpVersions}
             csrfToken={session.csrfToken}
           />
         </div>

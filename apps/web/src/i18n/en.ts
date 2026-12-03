@@ -236,6 +236,8 @@ export const en: Messages = {
         last_domain: "A site needs at least one web address. Add the new address first, then remove this one.",
         primary_domain: "This is the main address. Choose another address as the main one first, then remove this one.",
         needs_https: "Wait until HTTPS is active on this address, then make it the main address.",
+        domain_not_active: "This site is not set up yet, so its addresses cannot use an imported certificate. Wait until the site is ready, then try again.",
+        too_many_sans: "This certificate would be used by too many addresses. Switch some of them to another certificate first, then try again.",
       },
       state: {
         settingUp: "Getting ready",
@@ -287,6 +289,8 @@ export const en: Messages = {
         confirmBodyAcme: "{host} will go back to the automatic Let's Encrypt certificate. The imported certificate stays in your list. Until the new one is ready, the address keeps the certificate it has now.",
         confirm: "Change certificate",
         confirming: "Changing…",
+        addCovered: "A certificate you imported already covers this address. Add the address with it:",
+        addWith: "Add with this certificate: {name} — expires {date}",
         cancel: "Cancel",
         applying: "Applying the certificate. The address keeps the previous one until the server has checked the new one; this page updates by itself.",
         failed: "The certificate could not be put in use. The previous certificate is still served.",
@@ -323,11 +327,11 @@ export const en: Messages = {
           parse_failed: "The certificate could not be read. Check that you pasted the whole certificate.",
           key_parse_failed: "The private key could not be read. Check that you pasted the whole key.",
           key_algorithm: "This kind of private key is not supported. Use an RSA key of at least 2048 bits or an EC key.",
-          key_mismatch: "The private key does not belong to this certificate.",
+          key_mismatch: "The private key does not belong to this certificate. Use the key that was created together with the certificate.",
           leaf_is_ca: "This is a certificate authority, not a certificate for a website. Paste the website's own certificate first.",
           eku_not_server_auth: "This certificate is not meant for websites.",
-          not_yet_valid: "This certificate is not valid yet.",
-          expired: "This certificate has expired.",
+          not_yet_valid: "This certificate is not valid yet. Check its start date and upload it again once it begins.",
+          expired: "This certificate has expired. Ask your provider for a new one and upload it.",
           expires_within_24h: "This certificate expires in less than 24 hours. Get a new one first.",
           no_dns_san: "This certificate lists no domain names.",
           too_many_sans: "This certificate lists too many domain names.",
@@ -340,10 +344,10 @@ export const en: Messages = {
           bad_signature: "A certificate in the chain does not match the one before it. Check the order of the chain.",
           verify_timeout: "Checking the chain took too long. Try again.",
           chain_invalid: "The chain is not valid. Check the certificates and their order.",
-          not_covered: "This certificate does not cover the address.",
+          not_covered: "This certificate does not cover the address. Choose a certificate issued for it, or get a new one that includes it.",
           domain_not_active: "The address is not ready yet. Wait until it is set up, then try again.",
           duplicate_certificate: "You have already imported this certificate.",
-          manual_overlap: "Another imported certificate covers the same address.",
+          manual_overlap: "Another imported certificate covers the same address. Remove the overlap or choose one certificate for both, then try again.",
           captures_host: "This certificate would also take over an address that does not use it.",
           acme_certificate_conflict: "An automatic certificate for this address is still stored on the server. Ask your server administrator to clean it up.",
           not_served: "The server could not confirm that visitors get this certificate.",
@@ -411,6 +415,7 @@ export const en: Messages = {
       phpApply: "Change version",
       phpHint: "Your site restarts for a few seconds.",
       phpStopped: "Start the site first, then change the PHP version.",
+      phpNotOffered: "This PHP version isn't available for this site.",
       dangerTitle: "Danger zone",
       dangerHint: "Deleting an application cannot be undone.",
       delete: "Delete application",
@@ -494,6 +499,7 @@ export const en: Messages = {
         leaveWarning: "Uploads are still running. Leaving this page stops them.",
         sessionEnded:
           "Your session has ended. Sign in again in another tab, then choose Try again: the upload continues where it stopped.",
+        unanswered: "The panel did not answer. Try again in a moment: the upload continues where it stopped.",
         replaceTitle: "Replace existing files?",
         replaceBody:
           "These files already exist in this folder: {names}. If you replace them, the current versions are lost.",
@@ -1434,6 +1440,8 @@ export const en: Messages = {
       reachable: "Reachable",
       unreachable: "Unreachable",
       noTelemetry: "Live telemetry is not available with runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "The host agent did not answer. Live telemetry shows again when it answers; see its status below.",
       noHeartbeat: "No heartbeat recorded",
       heartbeat: "v{version} • seen at {time}",
       waiting: "waiting",
@@ -3417,6 +3425,9 @@ x-hp-ingress:
     },
     backups: {
       intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
+      // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
+      linkedDatabases:
+        "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
       // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
       stopNoteDatabase:
@@ -3451,6 +3462,10 @@ x-hp-ingress:
         "The application's data goes back to what it was on {date}: whatever changed after that is replaced. The application is stopped, we make a backup of the data as it is now, put back the data of this backup and start the application again; if it is already stopped, it stays stopped. The software version does not change.",
       restoreBodyDatabase:
         "The database's data goes back to what it was on {date}: whatever changed after that is replaced. The database is stopped, we make a backup of the data as it is now, put back the data of this backup and start the database again; if it is already stopped, it stays stopped. Until it starts again, the applications connected to it cannot reach it. The software version does not change.",
+      restoreLacksData:
+        "This backup was made before some of the application's data existed: that data is not in the backup and stays as it is now.",
+      restoreLacksDataDatabase:
+        "This backup was made before some of the database's data existed: that data is not in the backup and stays as it is now.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",
@@ -3546,6 +3561,8 @@ x-hp-ingress:
       destroyData: "Also delete the application's data",
       keepNote: "If you leave this box unticked the data is kept.",
       destroyWarning: "The data will be deleted for good and cannot be recovered.",
+      destroyBackupsNote:
+        "Copies of this application's data in its backups stay in the backup storage until they expire, then they are removed; they cannot be restored from the panel.",
       confirm: "Delete the application",
       confirmWithData: "Delete application and data",
       deleting: "Deleting…",
@@ -3580,11 +3597,15 @@ x-hp-ingress:
         hourly: "It runs by itself every hour.",
         daily: "It runs by itself every day at {utc} UTC ({local} in your time zone).",
         weekly: "It runs by itself every {day} at {utc} UTC ({localDay} {local} in your time zone).",
+        // Before the page is mounted in the browser the reader's zone is not known: the UTC hour alone (#108).
+        dailyUtc: "It runs by itself every day at {utc} UTC.",
+        weeklyUtc: "It runs by itself every {day} at {utc} UTC.",
         change: "Change when it runs",
         frequency: "When it runs by itself",
         option: { never: "Never", hourly: "Every hour", daily: "Every day", weekly: "Every week" },
         hour: "Hour",
         hourOption: "{utc} UTC ({local} in your time zone)",
+        hourOptionUtc: "{utc} UTC",
         weekday: "Day (UTC)",
         save: "Save",
       },

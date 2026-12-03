@@ -256,9 +256,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 6. **Extended format (`app-format-v2`, `ADR-0036`).** A target release from `0.10.0` on that lists `app-stacks` but not
    `app-format-v2` knows the stacks but cannot read a plan of the extended template format (`HCP-STACK/v2`): the same
    command exits with **code 8** while a stack that is not deleted is on a template version of that format, or keeps a
-   revision written in it. Stacks of the first format do not block, and neither does a template of the extended format
-   that no stack uses (the built-in WordPress template is such a row on every panel). A `0.9` release also lists
-   `app-stacks` without `app-format-v2`, but step 1 applies to it: every stack blocks. See what blocks:
+   revision written in it. Stacks of the first format do not block this feature (a database application blocks
+   another one, step 9), and neither does a template of the extended format that no stack uses (the built-in
+   WordPress template is such a row on every panel). A `0.9` release also lists `app-stacks` without
+   `app-format-v2`, but step 1 applies to it: every stack blocks. See what blocks:
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.organization_id, s.name, s.status from app_stacks s where s.deleted_at is null and (exists (select 1 from app_template_versions v where v.id = s.template_version_id and v.spec_version >= 2) or exists (select 1 from app_stack_revisions r where r.stack_id = s.id and r.plan->>'schemaVersion' <> '1'))"
    ```
@@ -286,16 +287,24 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    period, or keep the current release. With `--allow-feature-loss` the older release has no code for these backups: it
    does not list, restore or remove them. Their rows stay in the database and their copies on the destinations, and
    the database still refuses to delete a destination that holds one.
-9. The links between a database and an application (procedure 12) are a feature of their own, `app-stack-links`:
-   the same command exits with **code 8** while a row exists in `app_stack_links`, whatever its state, and the
-   target release does not list that feature. See what blocks:
+9. The databases (procedure 12) are a feature of their own, `app-stack-links`: the same command exits with **code 8**
+   while a row exists in `app_stack_links`, whatever its state, or while an application that is not deleted is on a
+   template of the category `database` (MariaDB, PostgreSQL, Valkey), linked or not, and the target release does not
+   list that feature. A release without databases has no image row for MariaDB or PostgreSQL: its executor refuses the
+   plan of such an application (`STACK_IMAGE_NOT_ALLOWED`) when it next starts or restarts a component, so after a stop,
+   a backup or a restart the database does not start again.
+   See what blocks, the links first and then the databases:
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, consumer_stack_id, provider_stack_id, state from app_stack_links"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.organization_id, s.name, s.status, t.slug from app_stacks s join app_template_versions v on v.id = s.template_version_id join app_templates t on t.id = v.template_id where s.deleted_at is null and t.category = 'database'"
    ```
-   To go back without forcing: the customer presses **Scollega** on each link, and the query lists nothing once the
-   server has confirmed. With `--allow-feature-loss` the older release does not know the links: a database stays
-   attached only until its container is replaced, nothing attaches it again, and an application cannot be deleted
-   while a running database is still attached to its private network (`STACK_NAMESPACE_CONFLICT`).
+   To go back without forcing: the customer presses **Scollega** on each link, and the first query lists nothing once the
+   server has confirmed; the database applications are deleted (procedure 3; the data volumes stay unless the box is
+   ticked), and the second query lists nothing. With `--allow-feature-loss` the older release does not know the links
+   or the databases: a database stays attached only until its container is replaced, nothing attaches it again, and
+   an application cannot be deleted while a running database is still attached to its private network
+   (`STACK_NAMESPACE_CONFLICT`); a database that is stopped or restarted does not start again until the panel is
+   upgraded.
 10. **Addresses being removed (issue #112).** Before installing an older release, wait until no address is being
     removed (the query in procedure 10, step 1 lists none): an older release reads such an address as a live one and
     publishes it again. No gate checks it. The state normally lasts one route refresh (about a minute, ten after a
@@ -742,6 +751,10 @@ approval.
    Actions on other applications are not held up: backups and restores
    run in a worker lane of their own, one at a time (a second one waits for its turn), and the nightly clean-ups in
    another. The copy holds the data volumes only: no image, no settings, no web address and none of the **Valori riservati**.
+   The data of a database the application uses (a linked database, ADR-0039) are not in it either: that database is an
+   application of its own, saved and restored from its own page, and the **Backup** section of the application says so
+   when it has a linked database. The two are backed up separately: to bring such an application back as a whole,
+   restore on each page the backups made closest together in time.
 
    A job container that never exits blocks start, restart, install, update and removal of that application for good,
    and the customer only reads that the action could not finish. The way out (server administrator), either:
@@ -770,7 +783,9 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   is written; a backup none of whose volumes exist any more cannot be restored. A volume the application has today and the
+   backup lacks (added after it) is left as it is: the list flags such a backup (`lacksCurrentData`, never a volume name)
+   and the restore dialog says that this data is not in the backup and stays as it is now. When the backup has a good copy on two
    destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
    destination did not answer the executor's own check, or restic refused its key or found no repository on the first
    volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
@@ -869,7 +884,11 @@ approval.
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a
    person who cannot update the application itself, such as any user of a suspended customer; **Collega** is then
-   refused with its reason), at most 50 of the first 500 of the customer's databases by name. A link joins two
+   refused with its reason), at most 50, by name. The search reads the customer's databases 500 at a time, up to 5,000
+   in all, and checks at most 500 of them for an address. A database the person may not use counts toward the 5,000
+   but takes no check and no place in the list; one that cannot take a link takes a check. A database with 5,000
+   others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
+   be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
    The page of the database (section «Collegamento») shows the address and the port to type into the application.
    The panel copies no address, user or password from one to the other: the customer does.
@@ -949,7 +968,11 @@ needed, and a support visit gives none of this.
       does not show. It was set
       before this rule (a new one is refused, and a generated one has at least 8); the application still starts with
       it. The customer replaces it in **Valori riservati** with one of at least 6 characters, then presses
-      **Reinstalla**. The panel does not say which value is the short one.
+      **Reinstalla**. The panel does not say which value is the short one. A short *line* of a multi-line value is
+      not a short value: a read masks it where the value puts it, in consecutive lines of one stream whose lines
+      together hold at least 6 characters (line breaks counted). It stays visible when it is shown alone, when other
+      output comes between the value's lines, when the read starts inside the value, or when the application prints
+      only part of it.
    3. Still refused, and the executor's secret folder (`HP_SECRETS_ROOT_DIR`) was changed after the component's
       container was created: that container still has its secret files from the old folder, so its lines cannot be
       masked. **Riavvia** keeps the same container and its binds (it writes the files in the new folder, which that
@@ -1039,8 +1062,13 @@ terminal of the sites (`ADR-0027`) with a different place and a different user.
     `STACK_TEMPLATE_INVALID` (the deployment's problem in the history), a deploy that keeps the value is refused on that
     setting (`STACK_PARAMETER_INVALID`), and a way back to that revision is refused (`revision_unusable`). To correct
     it, the customer gives the setting a new value and deploys: that makes a new revision without the mark, and a
-    start works again once it is the current one. A private value saved before this rule that holds such text is
-    replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
+    start works again once it is the current one. That deploy is compared with the stored plan like any other deploy;
+    if it fails once the new containers are being created and before the addresses are published, the marked revision
+    stays the applied one, the containers it created for the changed components are removed and the application is
+    `failed`, as after any failed deploy (a failure while publishing the addresses applies the new revision and leaves
+    it `degraded`); the new revision stays the one asked for and the customer presses **Reinstalla** once the cause is
+    fixed. A private value saved before this rule that holds such
+    text is replaced from the application's page. Applications were first switched on in release 0.10.0, so none is
     expected. To give up on one, stop the application or delete it (procedure 3).
 
 ## 15. WordPress: upgrade installed applications to version 2

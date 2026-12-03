@@ -148,12 +148,14 @@ describe("AppStackObserverService (PGlite)", () => {
     ingress?: ApprovedStackPlan["ingress"];
     /** Keeps only this component of the fixture plan, with no volume and no address: a database that can be linked. */
     only?: string;
+    /** A plan stored before the mark of a platform feature was refused (issue #135): the mark is in a value of `app`. */
+    mark?: string;
   }): Promise<Seeded> {
     counter += 1;
     const id = `stk_obs_${String(counter).padStart(3, "0")}`;
     const revisionId = `astr_obs_${String(counter)}`;
     const full = { ...PLAN, stackId: id, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: "atv_obs1", revisionId };
-    const plan: ApprovedStackPlan =
+    const unmarked: ApprovedStackPlan =
       input.only !== undefined
         ? { ...full, components: full.components.filter((c) => c.key === input.only), volumes: [], ingress: [] }
         : {
@@ -170,6 +172,13 @@ describe("AppStackObserverService (PGlite)", () => {
                   }),
                 }
               : {}),
+          };
+    const plan: ApprovedStackPlan =
+      input.mark === undefined
+        ? unmarked
+        : {
+            ...unmarked,
+            components: unmarked.components.map((c) => (c.key === "app" ? { ...c, environment: [...c.environment, { name: "NOTE", value: `hello ${input.mark!}` }] } : c)),
           };
     await db()
       .insert(appStacks)
@@ -394,6 +403,23 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(statusReads()).toEqual([stack.id, stack.id]);
       // The pass that waited is the first one queued after the running one.
       expect((await health(stack.id)).map((c) => stampedAt(c.healthObservedAt, at(1)))).toEqual([true, true]);
+    });
+
+    it("reads the health of a plan that holds the mark of a platform feature, which the routes pass does not publish (issue #247)", async () => {
+      // The read sends the executor the ids of the stack, never a plan: the health pass only needs the keys of the components.
+      const stack = await seedStack({ status: "running", observedAt: at(-4), mark: "HP_TASK_RUN=srun_1" });
+      expect(JSON.stringify(stack.plan)).toContain("HP_TASK_RUN=");
+
+      await observer().reconcileOnce(NOW);
+
+      expect(statusReads()).toEqual([stack.id]);
+      const read = await health(stack.id);
+      expect(read.map((c) => [c.componentKey, c.health])).toEqual([
+        ["app", "healthy"],
+        ["cache", "stopped"],
+      ]);
+      expect(read.map((c) => stampedAt(c.healthObservedAt, NOW))).toEqual([true, true]);
+      expect(mutatingCalls()).toEqual([]);
     });
 
     it("a failed read records every component unknown at the current time", async () => {
@@ -810,6 +836,19 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(triggerAsync).toHaveBeenCalledTimes(1);
     });
 
+    it("publishes no address of a plan that holds the mark of a platform feature: no deploy is queued (issue #247)", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "marked.example.com" }], mark: "HP_TERMINAL_SESSION=term_1" });
+
+      await observer().reconcileOnce(NOW);
+
+      // The health pass reads it (the stack is observed); the routes pass sends the proxy a plan, so it needs the whole rule.
+      expect(statusReads()).toEqual([stack.id]);
+      expect(await deploys(stack.id)).toEqual([]);
+      expect(await db().select().from(operations)).toEqual([]);
+      expect(triggerAsync).not.toHaveBeenCalled();
+      expect(mutatingCalls()).toEqual([]);
+    });
+
     /** The fingerprint a successful publication of these routes leaves with the routes hash (issue #113: unknown means refresh). */
     const fingerprintOf = async (stackId: string, appliedRoutesHash: string | null) =>
       appStackAddressesHash(await db().select().from(appStackDomains).where(eq(appStackDomains.stackId, stackId)), appliedRoutesHash);
@@ -1169,6 +1208,67 @@ describe("AppStackObserverService (PGlite)", () => {
 
       for (const stack of [stopped, draft, bare]) expect(await deploys(stack.id)).toEqual([]);
       expect(triggerAsync).not.toHaveBeenCalled();
+    });
+
+    // Issue #275: a change the route file does not show, saved while a refresh ran or after one that failed.
+    /** A running application whose redirecting address changed its compression after the last publication: the route file is right, the stored fingerprint is not. */
+    const compressionMissed = async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "missed.example.com" }, { hostname: "missed-old.example.com" }] });
+      const target = (await db().select().from(appStackDomains).where(eq(appStackDomains.hostname, "missed.example.com")))[0]!;
+      await db().update(appStackDomains).set({ redirectToDomainId: target.id }).where(eq(appStackDomains.hostname, "missed-old.example.com"));
+      const hostnames = ["missed.example.com", "missed-old.example.com"];
+      const appliedRoutesHash = await routesOf(stack.id, hostnames);
+      await db().update(appStacks).set({ appliedRoutesHash, appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      await db().update(appStackDomains).set({ compression: true }).where(eq(appStackDomains.hostname, "missed-old.example.com"));
+      // A redirect publishes only its destination: the option changes the fingerprint and not the routes.
+      expect(await routesOf(stack.id, hostnames)).toBe(appliedRoutesHash);
+      expect(await fingerprintOf(stack.id, appliedRoutesHash)).not.toBe((await db().select().from(appStacks).where(eq(appStacks.id, stack.id)))[0]!.appliedAddressesHash);
+      return { stack, appliedRoutesHash };
+    };
+
+    it("a saved change that the route file does not show gets one routes-only refresh on the next pass, and no route file is written", async () => {
+      const { stack } = await compressionMissed();
+
+      await observer().reconcileOnce(NOW);
+
+      const [op, ...more] = await deploys(stack.id);
+      expect(more).toEqual([]);
+      expect(op).toMatchObject({ requestedByUserId: null, lockKey: `stack:${stack.id}` });
+      expect(op!.idempotencyKey).toMatch(/^sys_routes_[0-9a-f]{32}$/);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("once that refresh has recorded the fingerprint, the passes after it queue nothing", async () => {
+      const { stack, appliedRoutesHash } = await compressionMissed();
+      await observer().reconcileOnce(NOW);
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      // What the routes-only deploy leaves behind: the same routes, and the fingerprint of the rows it read.
+      await db().update(operations).set({ status: "succeeded", completedAt: at(1) }).where(eq(operations.resourceId, stack.id));
+      await db().update(appStacks).set({ status: "running", appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      for (const minute of [2, 9, 30]) await observer().reconcileOnce(at(minute));
+
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("a refresh of it that failed is retried only after the 10 minutes", async () => {
+      const { stack } = await compressionMissed();
+      const obs = observer();
+      await obs.reconcileOnce(NOW);
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      // The refresh fails on its status read: nothing is recorded and the stack reads degraded.
+      await db().update(operations).set({ status: "failed", completedAt: at(1) }).where(eq(operations.resourceId, stack.id));
+      await db().update(appStacks).set({ status: "degraded" }).where(eq(appStacks.id, stack.id));
+      for (const minute of [2, 10]) await obs.reconcileOnce(at(minute));
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      await obs.reconcileOnce(at(12));
+      expect(await allDeploys(stack.id)).toHaveLength(2);
+      expect(mutatingCalls()).toEqual([]);
     });
   });
 });

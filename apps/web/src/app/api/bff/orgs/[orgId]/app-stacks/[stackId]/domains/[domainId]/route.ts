@@ -10,7 +10,7 @@ export async function PATCH(req: Request, context: Context) {
   const segmentError = validatePathSegments({ orgId, stackId, domainId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/domains/${domainId}`, "PATCH", undefined, {
-    body: (b) => UpdateAppStackDomainInputSchema.safeParse(b).success,
+    body: (b) => UpdateAppStackDomainInputSchema.safeParse(b),
   });
 }
 
@@ -19,6 +19,6 @@ export async function DELETE(req: Request, context: Context) {
   const segmentError = validatePathSegments({ orgId, stackId, domainId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/domains/${domainId}`, "DELETE", undefined, {
-    body: (b) => b === undefined || AppStackActionInputSchema.safeParse(b).success,
+    body: (b) => b === undefined || AppStackActionInputSchema.safeParse(b),
   });
 }

@@ -17,6 +17,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "KEY_DROPPED", // dropped
   "KEY_REFUSED", // refused
   "KEY_UNKNOWN", // refused
+  "SERVICE_NOT_STARTED", // refused: Compose starts the service only when asked, a template starts every service
   // image
   "IMAGE_MISSING", // refused
   "IMAGE_INVALID", // refused
@@ -70,6 +71,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "EXPOSE_TOO_MANY", // refused
   "DEPENDS_ON_INVALID", // refused
   "DEPENDS_ON_CYCLE", // refused
+  "DEPENDS_ON_ONE_TIME_JOB", // refused: the service waits for a job that runs once, a component runs again each time it exits
   "DEPENDS_ON_CONDITION_DROPPED", // dropped
   "DEPENDS_ON_OPTIONAL_KEPT", // changed
   // healthcheck, command, limits

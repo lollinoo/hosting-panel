@@ -219,7 +219,7 @@ describe("domains UI", () => {
   });
 
   it("domain API errors map to next-step copy in both languages", () => {
-    const reasons = ["domain_limit", "last_domain", "primary_domain", "needs_https"];
+    const reasons = ["domain_limit", "last_domain", "primary_domain", "needs_https", "domain_not_active", "too_many_sans"];
     for (const m of [en, itMsgs]) {
       const t = m.site.domains;
       expect(domainErrorText(t, "DOMAIN_CONFLICT")).toBe(t.conflict);
@@ -229,9 +229,20 @@ describe("domains UI", () => {
         expect(text).toBe(t.errors[r as keyof typeof t.errors]);
         expect(text).not.toMatch(/validation failed/i);
       }
+      // a certificate switch refused for these two is not "this is not an address" (issue #280)
+      for (const r of ["domain_not_active", "too_many_sans"]) {
+        expect(domainErrorText(t, "VALIDATION_ERROR", [{ field: "domainIds", reason: r }]), r).not.toBe(t.errors.invalidHostname);
+      }
       expect(Object.keys(t.errors).sort()).toEqual(["invalidHostname", ...reasons].sort());
       expect(domainErrorText(t, "INTERNAL_ERROR")).toBeNull();
     }
+    // On the add with a certificate this reason means the site is not published yet and nothing was added (issue #280).
+    expect(en.site.domains.errors.domain_not_active).toBe(
+      "This site is not set up yet, so its addresses cannot use an imported certificate. Wait until the site is ready, then try again.",
+    );
+    expect(itMsgs.site.domains.errors.domain_not_active).toBe(
+      "Il sito non è ancora configurato, quindi i suoi indirizzi non possono usare un certificato importato. Aspetta che il sito sia pronto, poi riprova.",
+    );
     expect(en.site.domains.errors.invalidHostname).toContain("hotel.it");
     expect(itMsgs.site.domains.errors.primary_domain).toContain("principale");
   });

@@ -365,6 +365,23 @@ describe("wordpressErrorText", () => {
     expect(wordpressErrorText(en, "update", 502, null)).toBe(t.errors.uncertain);
   });
 
+  it("a 503 unavailable on a check or an update reads as the file manager's text; the reset keeps its own unknown outcome (#241)", () => {
+    for (const m of [en, itCatalog]) {
+      const text = m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE;
+      expect(text).not.toBe(m.errors.INTERNAL_ERROR);
+      for (const action of ["check", "update"] as const) {
+        expect(wordpressErrorText(m, action, 503, err("DOCKER_ENGINE_UNAVAILABLE")), action).toBe(text);
+        expect(wordpressErrorText(m, action, 503, err("DOCKER_ENGINE_UNAVAILABLE", [{ reason: "unavailable" }])), action).toBe(text);
+      }
+      // Only that code: another 503 answer, or a 500, keeps the general text.
+      expect(wordpressErrorText(m, "update", 503, null)).toBe(m.errors.INTERNAL_ERROR);
+      expect(wordpressErrorText(m, "update", 500, err("INTERNAL_ERROR"))).toBe(m.errors.INTERNAL_ERROR);
+      // The reset may have run: its unknown outcome stays, and never the text of a file that cannot be reached.
+      expect(wordpressErrorText(m, "reset", 503, err("DOCKER_ENGINE_UNAVAILABLE"))).toBe(m.site.wordpress.reset.failed.unknown);
+      expect(wordpressErrorText(m, "reset", 503, err("DOCKER_ENGINE_UNAVAILABLE", [{ reason: "unavailable" }]))).toBe(m.site.wordpress.reset.failed.unknown);
+    }
+  });
+
   it("maps suspension, permission, unavailability and session", () => {
     expect(wordpressErrorText(en, "update", 403, err("ORGANIZATION_SUSPENDED"))).toBe(t.errors.suspended);
     expect(wordpressErrorText(en, "update", 403, err("PERMISSION_DENIED"))).toBe(en.errors.PERMISSION_DENIED);

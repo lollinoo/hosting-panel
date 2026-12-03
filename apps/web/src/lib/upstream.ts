@@ -19,8 +19,8 @@ export interface UpstreamResponse<T = unknown> {
   error?: unknown;
 }
 
-/** Fixed envelope for a non-JSON error body: the status is kept, the upstream text is dropped. */
-function invalidUpstreamBody(status: number) {
+/** Fixed envelope for an upstream body the panel cannot use (a non-JSON error body, a 200 with no data): the upstream text is dropped. */
+export function invalidUpstreamBody(status: number) {
   return {
     error: {
       code: "INTERNAL_ERROR",

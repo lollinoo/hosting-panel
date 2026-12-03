@@ -177,10 +177,14 @@ describe("GET /v1/organizations/:orgId/managed-sites", () => {
       [gammaA, "gamma-a.it"],
       [gammaB, "gamma-b.it"],
     ]);
+    // `phpVersions` (issue #274) belongs to the answer for one site: a list would read one template version per row.
+    const listed = Object.keys(ManagedSiteDtoSchema.shape).filter((key) => key !== "phpVersions");
     for (const row of rows) {
-      expect(Object.keys(row).sort()).toEqual(Object.keys(ManagedSiteDtoSchema.shape).sort());
+      expect(Object.keys(row).sort()).toEqual(listed.sort());
       expect(ManagedSiteDtoSchema.strict().parse(row)).toEqual(row);
-      expect(row).toEqual((await getOne(row.id as string)).body.data);
+      const { phpVersions, ...one } = (await getOne(row.id as string)).body.data as Json;
+      expect(phpVersions).toEqual(expect.any(Array));
+      expect(row).toEqual(one);
     }
   });
 
@@ -201,7 +205,8 @@ describe("GET /v1/organizations/:orgId/managed-sites", () => {
 
     const [row] = (await list()).body.data as Json[];
     expect(row!.status).toBe("stopped");
-    expect(row).toEqual((await getOne(siteId)).body.data);
+    const { phpVersions: _phpVersions, ...one } = (await getOne(siteId)).body.data as Json;
+    expect(row).toEqual(one);
   });
 
   it("a stranger gets 404 and a member without site.read 403, exactly as GET …/sites", async () => {
