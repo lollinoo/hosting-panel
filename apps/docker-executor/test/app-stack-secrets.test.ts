@@ -152,10 +152,14 @@ describe("maskAppStackLogLines", () => {
     expect(lines[0]?.text).toBe("key=abcdefgh and abcdef twice abcdef");
   });
 
-  it("masks each line of six characters or more of a multi-line value", () => {
+  it("masks each line of six characters or more of a multi-line value, and its short last line only where the value puts it (#266)", () => {
     const pem = "-----BEGIN TEST KEY-----\r\nMIIBOgIBAAJBAKj34GkxFhD9\nend";
     const lines = [line("-----BEGIN TEST KEY-----"), line("key MIIBOgIBAAJBAKj34GkxFhD9 read"), line("end")];
+    // The line before "end" carries text after the value's line, so "end" does not follow it: it stays.
     expect(maskAppStackLogLines(lines, [pem])).toEqual([line("[REDACTED]"), line("key [REDACTED] read"), line("end")]);
+    // Printed in place, the value's three lines one after the other, "end" is masked with the rest.
+    const inPlace = [line("-----BEGIN TEST KEY-----"), line("MIIBOgIBAAJBAKj34GkxFhD9"), line("end")];
+    expect(maskAppStackLogLines(inPlace, [pem])).toEqual([line("[REDACTED]"), line("[REDACTED]"), line("[REDACTED]")]);
   });
 
   it("leaves no tail of two values that partly overlap", () => {
@@ -228,6 +232,101 @@ describe("maskAppStackLogLines", () => {
     it("leaves a line without such a character, and the other fields of a line, as they were", () => {
       const stamped = { at: "2026-11-22T00:00:00Z", stream: "stderr" as const, text: readable };
       expect(maskAppStackLogLines([stamped, line("plain text")], ["unrelated-value"])).toEqual([stamped, line("plain text")]);
+    });
+  });
+
+  describe("short lines of a multi-line value, where the value puts them (#266)", () => {
+    const on = (stream: "stdout" | "stderr") => (text: string) => ({ at: "2026-11-22T00:00:00Z", stream, text });
+    const out = on("stdout");
+    const err = on("stderr");
+    const masked = APP_STACK_LOG_MASK;
+
+    it("masks the pieces of a value printed over consecutive lines, and shows them when other output comes between", () => {
+      expect(maskAppStackLogLines([out("password=Zq9"), out("abc rest")], ["Zq9\nabc"])).toEqual([out(`password=${masked}`), out(`${masked} rest`)]);
+      expect(maskAppStackLogLines([out("Zq9"), out("abc")], ["Zq9\nabc"])).toEqual([out(masked), out(masked)]);
+      const between = [out("password=Zq9"), out("other output"), out("abc rest")];
+      expect(maskAppStackLogLines(between, ["Zq9\nabc"])).toEqual(between);
+    });
+
+    it("masks the short piece of a value whose other piece is long enough to be masked alone", () => {
+      expect(maskAppStackLogLines([out("password=pass"), out("word12 rest")], ["pass\nword12"])).toEqual([out(`password=${masked}`), out(`${masked} rest`)]);
+      expect(maskAppStackLogLines([out("a=Zq9"), out("abcdefgh")], ["Zq9\r\nabcdefgh"])).toEqual([out(`a=${masked}`), out(masked)]);
+    });
+
+    it("shows a short piece alone, out of order or next to text that is not the rest of the value", () => {
+      const alone = [out("x Zq9 y"), out("abc"), out("a=Zq9"), out("x"), out("abc rest"), out("abc"), out("Zq9")];
+      expect(maskAppStackLogLines(alone, ["Zq9\nabc"])).toEqual(alone);
+    });
+
+    it("counts a run by the cleaned text it covers, its line breaks included, as the panel counts a new value", () => {
+      // The shortest value of two lines the panel accepts: 6 characters once cleaned.
+      expect(maskAppStackLogLines([out("a=ab"), out("cd")], ["ab\r\ncd"])).toEqual([out(`a=${masked}`), out(masked)]);
+      // 5 characters: the panel refuses it, and a run that covers it is too short to count.
+      expect(maskAppStackLogLines([out("a=ab"), out("cd")], ["ab\ncd"])).toEqual([out("a=ab"), out("cd")]);
+      // A hidden character is not counted, in a value or in a line.
+      expect(maskAppStackLogLines([out("a=ab"), out("cd")], ["ab‮‮‮\ncd"])).toEqual([out("a=ab"), out("cd")]);
+      expect(maskAppStackLogLines([out("a=Zq‮9"), out("abc")], ["Zq9\nabc"])).toEqual([out(`a=${masked}`), out(masked)]);
+      // Four lines of one character, printed whole: every one is a piece of the run.
+      expect(maskAppStackLogLines(["a", "b", "c", "d"].map(out), ["a\nb\nc\nd"])).toEqual(["a", "b", "c", "d"].map(() => out(masked)));
+    });
+
+    it("masks the braces of a pretty-printed file and a short line of a certificate where they are printed", () => {
+      const json = '{\n  "token": "Sup3rS3cretValue"\n}';
+      expect(maskAppStackLogLines([out("{"), out('  "token": "Sup3rS3cretValue"'), out("}")], [json])).toEqual([out(masked), out(masked), out(masked)]);
+      expect(maskAppStackLogLines([out("{"), out("other"), out("}")], [json])).toEqual([out("{"), out("other"), out("}")]);
+      const pem = ["-----BEGIN TEST CERT-----", "MIIBOgIBAAJBAKj34GkxFhD9MIIBOgIBAAJBAKj34GkxFhD9", "Zq9=", "-----END TEST CERT-----"].join("\n");
+      const printed = pem.split("\n").map(out);
+      expect(maskAppStackLogLines(printed, [pem])).toEqual(printed.map(() => out(masked)));
+      // Cut off from the lines before it, the short line is masked where the next line of the value follows it, and only there.
+      const cut = [printed[0], printed[1], out("note"), out("Zq9="), printed[3]] as typeof printed;
+      expect(maskAppStackLogLines(cut, [pem])).toEqual([out(masked), out(masked), out("note"), out(masked), out(masked)]);
+      const elsewhere = [printed[0], printed[1], out("note"), out("Zq9="), out("other")] as typeof printed;
+      expect(maskAppStackLogLines(elsewhere, [pem])).toEqual([out(masked), out(masked), out("note"), out("Zq9="), out("other")]);
+    });
+
+    it("tracks the lines of each stream apart", () => {
+      expect(maskAppStackLogLines([out("password=Zq9"), err("noise"), out("abc rest")], ["Zq9\nabc"])).toEqual([out(`password=${masked}`), err("noise"), out(`${masked} rest`)]);
+      const across = [out("password=Zq9"), err("abc rest")];
+      expect(maskAppStackLogLines(across, ["Zq9\nabc"])).toEqual(across);
+    });
+
+    it("masks a piece that ends the value before a line break, and one that is only a blank line between two others", () => {
+      expect(maskAppStackLogLines([out("a=Zq9"), out("abc")], ["Zq9\nabc\n"])).toEqual([out(`a=${masked}`), out(masked)]);
+      expect(maskAppStackLogLines([out("a=Zq9"), out(""), out("abc")], ["Zq9\n\nabc"])).toEqual([out(`a=${masked}`), out(""), out(masked)]);
+    });
+
+    it("keeps the single-line rules for a value of one line and for the pieces of six characters or more", () => {
+      const lines = [out("k=Zq9abc"), out("Zq9"), out("abc")];
+      expect(maskAppStackLogLines(lines, ["Zq9abc"])).toEqual([out(`k=${masked}`), out("Zq9"), out("abc")]);
+    });
+
+    it("stays linear for a value of thousands of short lines and a read of thousands of lines", () => {
+      const pieces = Array.from({ length: 4_000 }, (_, i) => `${String.fromCharCode(97 + (i % 26))}${i % 1_000}`);
+      const noise = Array.from({ length: 4_000 }, (_, i) => out(`GET /${i} 200`));
+      const printed = [...pieces.map((piece) => out(piece)), ...noise];
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [pieces.join("\n")]);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(result.slice(0, 4_000)).toEqual(pieces.map(() => out(masked)));
+      expect(result.slice(4_000)).toEqual(noise);
+    });
+
+    it("stays linear against a value that repeats one short line and a read that repeats it", () => {
+      const value = Array.from({ length: 4_000 }, () => "a").join("\n");
+      const printed = Array.from({ length: 4_000 }, () => out("a"));
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [value]);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(result).toEqual(printed.map(() => out(masked)));
+    });
+
+    it("stays linear against lines of many lengths that all end and begin with the value's pieces", () => {
+      const value = Array.from({ length: 120 }, (_, i) => "a".repeat(i + 1)).join("\n");
+      const printed = Array.from({ length: 2_000 }, () => out("a".repeat(300)));
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [value]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(result).toEqual(printed.map(() => out(masked)));
     });
   });
 

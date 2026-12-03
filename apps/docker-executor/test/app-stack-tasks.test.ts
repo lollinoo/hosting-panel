@@ -328,6 +328,17 @@ describe("runAppStackTask on the Docker Engine", () => {
     expect(JSON.stringify(result)).not.toContain(CANARY);
   });
 
+  it("masks the short lines of a multi-line value where the command printed them one after the other, and no other short line (#266)", async () => {
+    const { adapter, secretsRootDir } = await setup({
+      command: () => ({ frames: [[1, "key=Zq9\n"], [2, "abc rest\n"], [1, "clean\n"], [1, "Zq9\n"], [1, "other\n"], [1, "abc\n"]] }),
+    });
+    const dir = path.join(secretsRootDir, appStackSecretDirKey(STACK, "web"));
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "app_key"), "Zq9\nabc");
+    const result = await adapter.runAppStackTask(request(1));
+    expect(result.output).toBe("key=[REDACTED]\n[REDACTED] rest\nclean\nZq9\nother\nabc");
+  });
+
   it("cleans each line before it masks it: a value printed with a direction character inside is still masked (#229)", async () => {
     const readable = "arabic مرحبا hebrew שלום èéü 👨\u200D👩\tcol";
     const { adapter, secretsRootDir } = await setup({
