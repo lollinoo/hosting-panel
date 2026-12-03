@@ -49,6 +49,8 @@ export class DomainReconcilerService {
   #stopped = false;
   #timer: NodeJS.Timeout | null = null;
   #serial: Promise<unknown> = Promise.resolve();
+  /** A full pass queued and not started yet: a call meanwhile joins it, so a long pass is followed by one pass, not one per tick. */
+  #waitingPass: Promise<void> | null = null;
   // shortcut: in memory, so after a restart a renewal failure logged <10 min before a renewal can
   // raise the problem again until the next certificate; upgrade with a stored serial + seen-at column.
   readonly #certSeenAt = new Map<string, number>();
@@ -79,8 +81,17 @@ export class DomainReconcilerService {
     await this.#serial;
   }
 
-  public reconcileOnce(now = new Date()): Promise<void> {
-    return this.#queue(() => this.#run(null, now, () => false));
+  /** A call while a full pass waits joins that pass. Without a time, the pass takes it when it starts, not when it was queued. */
+  public reconcileOnce(now?: Date): Promise<void> {
+    if (this.#waitingPass !== null) return this.#waitingPass;
+    const pass = this.#queue(() => {
+      this.#waitingPass = null;
+      // A pass that waited through a stop never starts: the stop does not run the passes behind the running one.
+      if (this.#stopped) return Promise.resolve();
+      return this.#run(null, now ?? new Date(), () => false);
+    });
+    this.#waitingPass = pass;
+    return pass;
   }
 
   /** `forceDnsIds` looks those domains up now even when not due; `forceDnsCheck` does it for every domain. */
