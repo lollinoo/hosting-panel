@@ -1,13 +1,14 @@
 /**
- * The Compose file as the importer reads it: the YAML subset of a template (no anchor, tag or block scalar) within the
- * same size bound, so one reader and one set of limits protect both. Also the small helpers every importer module
- * shares. Pure, synchronous and never throws.
+ * The Compose file as the importer reads it: the YAML subset of a template within the same size bound, so one reader and
+ * one set of limits protect both. A Compose file may also use anchors, aliases, the merge key and block scalars, which
+ * the Compose mode of that reader expands (a template source still refuses them); a tag is refused. Also the small
+ * helpers every importer module shares. Pure, synchronous and never throws.
  */
 import {
   TEMPLATE_SOURCE_MAX_BYTES,
   appStackImageLookupProblem,
-  parseTemplateYaml,
-  type YamlErrorCode,
+  parseComposeYaml,
+  type ComposeYamlErrorCode,
 } from "@hosting-panel/contracts";
 import { parseImageReference } from "./image-reference.js";
 
@@ -23,7 +24,7 @@ const LONE_SURROGATE = /\p{Cs}/u;
 export type ComposeDocument =
   | { readonly ok: true; readonly root: unknown }
   | { readonly ok: false; readonly problem: "too_large" }
-  | { readonly ok: false; readonly problem: "yaml"; readonly code: YamlErrorCode; readonly line: number; readonly column: number };
+  | { readonly ok: false; readonly problem: "yaml"; readonly code: ComposeYamlErrorCode; readonly line: number; readonly column: number };
 
 export function readComposeDocument(compose: unknown): ComposeDocument {
   if (typeof compose !== "string") return { ok: false, problem: "yaml", code: "UNSUPPORTED_SYNTAX", line: 1, column: 1 };
@@ -37,7 +38,7 @@ export function readComposeDocument(compose: unknown): ComposeDocument {
     const lines = compose.slice(compose.charCodeAt(0) === 0xfeff ? 1 : 0, surrogate).split(/\r\n?|\n/);
     return { ok: false, problem: "yaml", code: "CONTROL_CHARACTER", line: lines.length, column: (lines.at(-1)?.length ?? 0) + 1 };
   }
-  const parsed = parseTemplateYaml(compose);
+  const parsed = parseComposeYaml(compose);
   if (parsed.ok) return { ok: true, root: parsed.value };
   const [error] = parsed.errors;
   return { ok: false, problem: "yaml", code: error.code, line: error.line, column: error.column };

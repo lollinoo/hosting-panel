@@ -1,0 +1,51 @@
+# name: Tracker
+# category: apps
+#
+# Written for the importer tests of this repository: the shared parts of a file as anchors, aliases and merge keys,
+# and commands as block scalars. anchors-merge-blocks-written-out.yml says the same without them.
+
+x-common: &common
+  restart: unless-stopped
+  environment: &common-env
+    TZ: UTC
+    LOG_LEVEL: info
+  healthcheck: &common-check
+    test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+
+services:
+  web:
+    <<: *common
+    image: &tracker-image ghcr.io/example/tracker:2.4
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *common-env
+      LOG_LEVEL: debug
+      DATABASE_HOST: db
+    command: >-
+      tracker serve
+      --listen 0.0.0.0:8080
+    depends_on:
+      - db
+
+  worker:
+    <<: [*common]
+    image: *tracker-image
+    environment: *common-env
+    command: >
+      tracker work --queue default
+    depends_on: [db]
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+volumes:
+  db-data:
