@@ -79,6 +79,7 @@ import {
   isGateOffNote,
   isUndoIncompleteNote,
   writeRestoreNote,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
   type BackupContainerSpec,
   type RestoreNote,
 } from "../src/restore-jobs.js";
@@ -183,6 +184,7 @@ describe("restore-jobs constants and scripts", () => {
     expect(BACKUP_RESTORE_SETTLE_START_MS).toBe(150_000);
     expect(BACKUP_ARCHIVE_TIMEOUT_MS).toBe(7_200_000);
     expect(BACKUP_ARCHIVE_TTL_MS).toBe(3_600_000);
+    expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBe(60_000);
 
     const exitCodes = [
       RESTORE_EXIT_DB_UNREACHABLE,

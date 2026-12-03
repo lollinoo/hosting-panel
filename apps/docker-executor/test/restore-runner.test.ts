@@ -42,7 +42,12 @@ import {
   type BackupRunnerDeps,
   type DockerRequest,
 } from "../src/index.js";
-import { RESTORE_EXIT_INVALID_OBJECT_NAME, writeRestoreNote, type RestoreNote } from "../src/restore-jobs.js";
+import {
+  RESTORE_EXIT_INVALID_OBJECT_NAME,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
+  writeRestoreNote,
+  type RestoreNote,
+} from "../src/restore-jobs.js";
 
 // R124: lets a test fail chosen note writes the way a full disk does.
 const noteWrites = vi.hoisted(() => ({ fail: null as ((note: { stage: string; state?: string }) => boolean) | null }));
@@ -2337,6 +2342,103 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
     expect(third.harness.events.some((e) => e.startsWith("volume:create:"))).toBe(false);
     expect(await readRestoreNote(third.restoresDir, jid)).toBeNull();
     third.harness.assertCp01AndNoLeaks();
+  });
+
+  it("forgetSite drops the schemas of all a site's leftovers within one budget below the purge call's limit, and marks the rest without a drop (#261)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const [dropsFine, hangs, gateOff, leftover] = [jobHex(480), jobHex(481), jobHex(482), jobHex(483)];
+    const drop = (jobId: string): string => `hp_bk_${jobId}_rs_drop`;
+    const gateOffNote = (jobId: string): RestoreNote => ({
+      v: 1,
+      jobId,
+      siteId: "site1",
+      serviceInstanceId: "svc_site1",
+      stage: "switched",
+      state: "succeeded",
+    });
+    let done: Promise<void> | null = null;
+    let held: Awaited<ReturnType<typeof setupRestoreRunner>> | null = null;
+    let settled = false;
+    try {
+      // Every drop holds until a test ends it: the first ends after 40 s, the second would run for 300 s.
+      const first = await setupRestoreRunner({ harnessOpts: { stages: { rs_drop: { waitExitCode: "hang" } } } });
+      held = first;
+      await writeRestoreNote(first.restoresDir, gateOffNote(dropsFine));
+      await writeRestoreNote(first.restoresDir, undoIncompleteNote(hangs, "site1"));
+      await writeRestoreNote(first.restoresDir, gateOffNote(gateOff));
+      await writeRestoreNote(first.restoresDir, undoIncompleteNote(leftover, "site1"));
+      for (const jobId of [dropsFine, hangs, gateOff, leftover]) {
+        first.harness.liveVolumes.set(`hp_bk_${jobId}`, { "io.hostingpanel.role": "backup_staging" });
+      }
+
+      done = first.runner.forgetSite("site1").finally(() => {
+        settled = true;
+      });
+      await waitUntil(() => first.harness.pendingWaitResolvers.has(drop(dropsFine)));
+      await vi.advanceTimersByTimeAsync(40_000);
+      first.harness.resolvePendingWait(drop(dropsFine), 0);
+      await waitUntil(() => first.harness.pendingWaitResolvers.has(drop(hangs)));
+      // The second drop gets what is left of the budget, not its own 300 s.
+      await vi.advanceTimersByTimeAsync(SITE_DELETE_SCHEMA_DROP_BUDGET_MS - 40_000);
+      // The delete is over once the budget has run out, not after the 300 s the second drop would still have.
+      await waitUntil(() => settled).catch(() => undefined);
+      expect(settled).toBe(true);
+      await done;
+      expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBeLessThan(120_000);
+      expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS).toBeLessThanOrEqual(BACKUP_RESTORE_UNDO_TIMEOUT_MS);
+
+      // Two drops ran, once each. The one that ended on the limit was killed and counts as failed; the others were
+      // not tried, and every staging volume went with the site.
+      expect(first.harness.createdSequence).toEqual([drop(dropsFine), drop(hangs)]);
+      expect(first.harness.killCalls).toEqual([drop(hangs)]);
+      for (const jobId of [dropsFine, hangs, gateOff, leftover]) {
+        expect(first.harness.liveVolumes.has(`hp_bk_${jobId}`)).toBe(false);
+      }
+      expect(await readRestoreNote(first.restoresDir, dropsFine)).toBeNull();
+      expect(await readRestoreNote(first.restoresDir, hangs)).toMatchObject({
+        stage: "ended",
+        state: "failed",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      expect(await readRestoreNote(first.restoresDir, gateOff)).toMatchObject({
+        stage: "switched",
+        state: "succeeded",
+        siteDeleted: true,
+      });
+      expect(await readRestoreNote(first.restoresDir, leftover)).toMatchObject({
+        stage: "ended",
+        failure: "undo_incomplete",
+        siteDeleted: true,
+      });
+      const logged = errSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes("restore_schema_drop_failed"))
+        .map((l) => JSON.parse(l) as { jobId: string; exitCode?: number });
+      expect(logged.map((l) => l.jobId)).toEqual([hangs, gateOff, leftover]);
+      expect(logged[0]!.exitCode).toBe(124);
+      // Nothing holds the site: the delete goes on past the marked notes.
+      expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
+
+      // The next start drops what the delete did not, each once.
+      const second = await setupRestoreRunner({ tmpDir: first.tmpDir, keyContent: null, dbRootContent: null });
+      await second.runner.settleRestores();
+      expect(second.harness.createdSequence).toEqual([drop(hangs), drop(gateOff), drop(leftover)]);
+      for (const jobId of [hangs, gateOff, leftover]) {
+        expect(await readRestoreNote(second.restoresDir, jobId)).toBeNull();
+      }
+    } finally {
+      // A drop that still holds is ended, so no write reaches the folder after the test removes it.
+      const until = performance.now() + 2_500;
+      while (done !== null && !settled && performance.now() < until) {
+        for (const name of [...(held?.harness.pendingWaitResolvers.keys() ?? [])]) held?.harness.resolvePendingWait(name, 0);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await done?.catch(() => undefined);
+      errSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("maps RESTORE_EXIT_INVALID_OBJECT_NAME in prepare and switch and logs only allowlisted objectKind and database", async () => {

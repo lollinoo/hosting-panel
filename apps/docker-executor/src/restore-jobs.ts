@@ -47,6 +47,12 @@ export const BACKUP_RESTORE_LOCK_WAIT_S = 5 as const;
 export const BACKUP_RESTORE_SETTLE_START_MS = 150_000 as const;
 export const BACKUP_ARCHIVE_TIMEOUT_MS = 7_200_000 as const;
 export const BACKUP_ARCHIVE_TTL_MS = 3_600_000 as const;
+/**
+ * One budget for all the schema drops of a site delete (#261). The API gives up on the purge call after 120 s, and that
+ * call still stops the site's job containers and removes its networks, volumes and routes after the drops. Each drop also
+ * spends a container create, start and clean-up beyond its own limit. Half of the call is left for the rest.
+ */
+export const SITE_DELETE_SCHEMA_DROP_BUDGET_MS = 60_000 as const;
 
 export const RESTORE_JOB_ID_PATTERN = /^op_[0-9a-f]{32}$/;
 export const RESTORE_SNAPSHOT_ID_PATTERN = /^[0-9a-f]{64}$/;

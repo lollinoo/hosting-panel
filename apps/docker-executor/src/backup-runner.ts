@@ -60,6 +60,7 @@ import {
   BACKUP_RESTORE_UNDO_TIMEOUT_MS,
   RESTORE_EXIT_INVALID_OBJECT_NAME,
   RESTORE_JOB_ID_PATTERN,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
   RestoreEarlierUnsettledError,
   isGateOffNote,
   isUndoIncompleteNote,
@@ -1594,9 +1595,13 @@ export class BackupRunner {
 
   /**
    * Drops the temporary schemas of one restore in a container that mounts no volume (#261). `ok` only on exit 0;
-   * `exitCode` is set when the container ran. A type without a database has no schema to drop. It never throws.
+   * `exitCode` is set when the container ran (124 when it ended on `timeoutMs`). A type without a database has no schema
+   * to drop. It never throws.
    */
-  private async dropRestoreSchemas(note: RestoreNote): Promise<{ readonly ok: boolean; readonly exitCode?: number }> {
+  private async dropRestoreSchemas(
+    note: RestoreNote,
+    timeoutMs: number = BACKUP_RESTORE_UNDO_TIMEOUT_MS,
+  ): Promise<{ readonly ok: boolean; readonly exitCode?: number }> {
     const createdRefs: string[] = [];
     const secretInstanceIds: string[] = [];
     try {
@@ -1615,7 +1620,7 @@ export class BackupRunner {
           secretFileEnv: dbSecret.secretFileEnv,
         }),
         createdRefs,
-        BACKUP_RESTORE_UNDO_TIMEOUT_MS,
+        timeoutMs,
       );
       if (outcome.kind !== "exited") return { ok: false };
       return outcome.exitCode === 0 ? { ok: true } : { ok: false, exitCode: outcome.exitCode };
@@ -3676,12 +3681,19 @@ export class BackupRunner {
       await this.removeArchiveFiles(archiveJobId);
     }
 
+    // The purge call is given up on after 120 s, so the drops share one budget; once it is spent the notes left are marked
+    // without a drop (#261).
+    const dropsEndAtMs = this.nowMs() + SITE_DELETE_SCHEMA_DROP_BUDGET_MS;
     for (const note of siteNotes) {
       await this.deleteStagingVolume(`hp_bk_${note.jobId}`);
       if (isGateOffNote(note) || isUndoIncompleteNote(note)) {
         // Its schemas are the only record of the site's data left in the shared database. When the drop fails, the delete
         // goes on and the note stays, marked, for the next start to retry (#261, #264).
-        const dropped = await this.dropRestoreSchemas(note);
+        const leftMs = dropsEndAtMs - this.nowMs();
+        const dropped =
+          leftMs > 0
+            ? await this.dropRestoreSchemas(note, Math.min(BACKUP_RESTORE_UNDO_TIMEOUT_MS, leftMs))
+            : { ok: false };
         if (!dropped.ok) {
           this.logRunnerError("restore_schema_drop_failed", {
             jobId: note.jobId,
