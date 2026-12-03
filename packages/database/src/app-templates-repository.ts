@@ -146,8 +146,9 @@ export async function addAppTemplateVersion(
 }
 
 /**
- * Own tx: template FOR UPDATE; ARCHIVED; INVALID_DEFAULT when defaultVersionId is not a version of it. A new slug: BUILT_IN
- * for a built-in template (its slug is the one the seed looks for), SLUG_TAKEN for a built-in's slug or a clash.
+ * Own tx: template FOR UPDATE; ARCHIVED unless the slug is the only change (an archived template stays archived and
+ * disabled; its slug may be the one a built-in needs); INVALID_DEFAULT when defaultVersionId is not a version of it. A new
+ * slug: BUILT_IN for a built-in template (its slug is the one the seed looks for), SLUG_TAKEN for a built-in's slug or a clash.
  */
 export async function updateAppTemplate(
   db: HostingPanelDatabase,
@@ -163,7 +164,12 @@ export async function updateAppTemplate(
 ): Promise<{ readonly template: AppTemplateRow; readonly changes: readonly { field: string; from: unknown; to: unknown }[] }> {
   return db.transaction(async (tx) => {
     const template = await lockTemplate(tx, input.templateId);
-    assertNotArchived(template);
+    const fields = ["slug", "name", "description", "category", "enabled", "defaultVersionId"] as const;
+    const changes = fields
+      .filter((field) => input[field] !== undefined && input[field] !== template[field])
+      .map((field) => ({ field, from: template[field], to: input[field] }));
+    const onlySlug = changes.length === 1 && changes[0]!.field === "slug";
+    if (!onlySlug) assertNotArchived(template); // the slug alone may change on an archived template
     if (input.slug !== undefined && input.slug !== template.slug) {
       if (template.builtIn) throw new AppTemplateRepositoryError("BUILT_IN", "A built-in application template keeps its slug.");
       assertSlugNotReserved(input.slug);
@@ -174,10 +180,6 @@ export async function updateAppTemplate(
     if (input.enabled && !(input.defaultVersionId ?? template.defaultVersionId)) {
       throw new AppTemplateRepositoryError("INVALID_DEFAULT", "A template without a default version cannot be enabled.");
     }
-    const fields = ["slug", "name", "description", "category", "enabled", "defaultVersionId"] as const;
-    const changes = fields
-      .filter((field) => input[field] !== undefined && input[field] !== template[field])
-      .map((field) => ({ field, from: template[field], to: input[field] }));
     if (changes.length === 0) return { template, changes };
     try {
       const [updated] = await tx

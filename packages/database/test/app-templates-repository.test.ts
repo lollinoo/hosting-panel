@@ -127,7 +127,7 @@ describe("@hosting-panel/database - app templates repository", () => {
     expect(other.slug).toBe(template.slug);
   });
 
-  it("refuses a slug another template holds, a slug a built-in uses, and any slug of a built-in or archived template", async () => {
+  it("refuses a slug another template holds, a slug a built-in uses, and any slug of a built-in template", async () => {
     const { template } = await fresh();
     const { template: holder } = await fresh();
     const slugOf = async (id: string) => (await getAppTemplate(db(), id))?.slug;
@@ -142,10 +142,37 @@ describe("@hosting-panel/database - app templates repository", () => {
     expect(await codeOf(updateAppTemplate(db(), { templateId: "atpl_keep_slug", slug: "kept-no-more" }))).toBe("BUILT_IN");
     expect(await slugOf("atpl_keep_slug")).toBe("keep-slug");
     expect((await updateAppTemplate(db(), { templateId: "atpl_keep_slug", slug: "keep-slug", name: "Still renamable" })).template.name).toBe("Still renamable");
+  });
 
-    const { template: archived } = await fresh();
+  it("lets an archived template change its slug and nothing else, with the same slug rules, and keeps it archived and disabled", async () => {
+    const { template: archived } = await fresh("Archived");
+    await updateAppTemplate(db(), { templateId: archived.id, enabled: true });
     await archiveAppTemplate(db(), archived.id);
-    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free" }))).toBe("ARCHIVED");
+    const { template: holder } = await fresh("Holder");
+    const stored = async () => (await getAppTemplate(db(), archived.id))!;
+
+    // Anything but the slug keeps the refusal, alone or with a slug that would pass; nothing is half applied.
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, name: "Late" }))).toBe("ARCHIVED");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free", name: "Late" }))).toBe("ARCHIVED");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free", enabled: true }))).toBe("ARCHIVED");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free", category: "other", description: "d" }))).toBe("ARCHIVED");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, defaultVersionId: "atv_missing" }))).toBe("ARCHIVED");
+    expect(await stored()).toMatchObject({ slug: archived.slug, name: "Archived", enabled: false });
+
+    // The slug rules are those of a live template: a clash, a built-in's slug.
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: holder.slug }))).toBe("SLUG_TAKEN");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "postgresql" }))).toBe("SLUG_TAKEN");
+    expect((await stored()).slug).toBe(archived.slug);
+
+    // A field the request repeats unchanged does not count; the old slug is free afterwards.
+    const { template: renamed, changes } = await updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free", name: "Archived" });
+    expect(changes).toEqual([{ field: "slug", from: archived.slug, to: "archived-free" }]);
+    expect(renamed).toMatchObject({ slug: "archived-free", name: "Archived", enabled: false });
+    expect(renamed.archivedAt).toBeInstanceOf(Date);
+    expect(await stored()).toMatchObject({ slug: "archived-free", enabled: false });
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, name: "Still late" }))).toBe("ARCHIVED");
+    const taker = await createAppTemplate(db(), { slug: archived.slug, name: "Takes it", description: null, category: "web", firstVersion: version("# t\n"), createdBy: null });
+    expect(taker.template.slug).toBe(archived.slug);
   });
 
   it("numbers added versions and does not store the latest source and hash twice", async () => {
