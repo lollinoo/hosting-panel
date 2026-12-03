@@ -1078,7 +1078,7 @@ approval.
       first range read) hold ids only. An archive in the executor's folder is
       `/var/lib/hosting-panel/backups/archives/<operationId>.tar`; never copy or delete it by hand (the executor removes it when it
       expires), and the job container of the preparation is `hp_bk_<operationId>_tar` (procedure 9 lists leftovers).
-    - **Downgrade.** The migration `0038` adds five empty columns to `app_stack_backups`; an older release ignores
+    - **Downgrade.** The migration `0039` adds five empty columns to `app_stack_backups`; an older release ignores
       them and no gate is added: an archive is transient.
 12. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping, no destination
     per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,

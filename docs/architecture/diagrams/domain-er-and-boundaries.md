@@ -668,7 +668,7 @@ erDiagram
         text restore_status "running, succeeded, failed o NULL"
         boolean incomplete_data "ha copiato dati lasciati a metà da un ripristino fallito"
         boolean left_incomplete "pre_restore: il suo ripristino ha lasciato i dati a metà"
-        text archive_operation_id "il download: l'operazione che prepara il tar (0038)"
+        text archive_operation_id "il download: l'operazione che prepara il tar (0039)"
         text archive_status "preparing, ready, failed o NULL"
         text archive_problem "classe stabile o NULL"
         timestamptz archive_ready_until "fine dell'ora in cui il tar resta sull'esecutore"
@@ -692,7 +692,7 @@ Note di lettura:
 - Una copia punta alla sua destinazione con `RESTRICT`: una destinazione che conserva copie di applicazioni non si cancella.
 - `left_incomplete` ha senso solo sulle righe `pre_restore`, `incomplete_data` su tutte (K5): finché l'ultima operazione dell'applicazione che decide (un ripristino non annullato o un'altra azione riuscita; mai un backup o una pulizia) è un ripristino il cui backup di sicurezza ha `left_incomplete`, la più recente di dati interi non è mai rimossa (K7) e la pagina la indica per tornare indietro.
 - `snapshot_id` non esce mai dal database verso un DTO, una riga di audit o un payload dell'outbox.
-- Le cinque colonne `archive_*` (`0038`, K13) descrivono il tar che l'amministratore scarica: sono tutte `NULL` quando nessun tar è stato chiesto, e il tar è transitorio (l'esecutore lo toglie dopo un'ora e a ogni riavvio). `archive_target_id` ha `ON DELETE SET NULL`: una destinazione tolta non blocca nulla.
+- Le cinque colonne `archive_*` (`0039`, K13) descrivono il tar che l'amministratore scarica: sono tutte `NULL` quando nessun tar è stato chiesto, e il tar è transitorio (l'esecutore lo toglie dopo un'ora e a ogni riavvio). `archive_target_id` ha `ON DELETE SET NULL`: una destinazione tolta non blocca nulla.
 
 ### 2.5 Estensione ADR-0039: collegamenti fra un database e un'applicazione
 
@@ -922,6 +922,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0038 (`0038_app_stack_component_writable_size.sql`, `ADR-0036` §4, issue #47, additiva)**:
   - Colonne nulle `app_stack_components.writable_bytes BIGINT` (con `CHECK (writable_bytes IS NULL OR writable_bytes >= 0)`) e `writable_observed_at TIMESTAMPTZ`: l'ultima dimensione dello strato scrivibile del container di un componente, come l'ha misurata il Docker Engine, e quando. `NULL` vale «non misurato» o «l'Engine non l'ha saputo dire». Le legge l'amministratore (avviso `app_writable_layer_large`); il cliente non le vede mai.
   - Nessun backfill: le righe esistenti restano `NULL` finché l'osservatore non le misura. La release precedente, dopo un rollback automatico, inserisce e aggiorna righe senza nominare le colonne e non le tocca.
-- **Versione 0038 (`0038_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
+- **Versione 0039 (`0039_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
   - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
   - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.

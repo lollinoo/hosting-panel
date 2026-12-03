@@ -7,7 +7,7 @@ import { resolveMigrationsDirectory } from "../src/index.js";
 // The tar archive of a backup of an application (ADR-0038 K13, migration 0038): five nullable columns, nothing else.
 // Additive: the previous release never names them and keeps writing backups without them.
 const dir = resolveMigrationsDirectory();
-const M0038 = "0038_app_stack_backup_archive.sql";
+const M0039 = "0039_app_stack_backup_archive.sql";
 const files = readdirSync(dir)
   .filter((file) => file.endsWith(".sql"))
   .sort();
@@ -47,7 +47,7 @@ const refused = async (sql: string): Promise<string | null> => {
 beforeAll(async () => {
   pg = new PGlite();
   for (const file of files) {
-    if (file >= M0038) break;
+    if (file >= M0039) break;
     await pg.exec(read(file));
   }
   await pg.exec(SEED);
@@ -58,11 +58,11 @@ afterAll(async () => {
   await pg.close();
 });
 
-describe("0038 the archive of a backup of an application", () => {
+describe("0039 the archive of a backup of an application", () => {
   it("is the last migration of the set and adds five columns to one table and nothing else", async () => {
-    expect(files.at(-1)).toBe(M0038);
+    expect(files.at(-1)).toBe(M0039);
     const before = await columns();
-    await pg.exec(read(M0038));
+    await pg.exec(read(M0039));
     const after = await columns();
     const names = (list: typeof after) => new Set(list.map((c) => `${String(c.table_name)}.${String(c.column_name)}`));
     const added = [...names(after)].filter((c) => !names(before).has(c)).sort();
@@ -83,7 +83,7 @@ describe("0038 the archive of a backup of an application", () => {
 
   it("runs again unchanged and keeps every backup, with no archive", async () => {
     const before = await columns();
-    await pg.exec(read(M0038));
+    await pg.exec(read(M0039));
     expect(await columns()).toEqual(before);
     expect(
       await rows(
