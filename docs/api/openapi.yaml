@@ -15962,8 +15962,11 @@ components:
 
     AppStackLinkConnectionDto:
       type: object
-      description: Where a connected application reaches the database. It works only from a connected application.
-      required: [host, port]
+      description: >-
+        Where a connected application reaches the database, and the names to type into it. It works only from a connected
+        application. The password is never part of it: it is the one the customer set when installing the database.
+      additionalProperties: false
+      required: [host, port, database, user]
       properties:
         host:
           type: string
@@ -15971,6 +15974,20 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
+        database:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The name of the database inside the server, from the plain environment of the installed plan (`MARIADB_DATABASE`
+            or `POSTGRES_DB`). `null` for a store with no such name, such as Valkey.
+        user:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The user name to connect with, from the plain environment of the installed plan (`MARIADB_USER` or
+            `POSTGRES_USER`). `null` for a store with no user, such as Valkey.
 
     AppStackLinkDto:
       type: object

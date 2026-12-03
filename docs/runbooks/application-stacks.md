@@ -981,8 +981,18 @@ approval.
    others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
    be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
-   The page of the database (section «Collegamento») shows the address and the port to type into the application.
-   The panel copies no address, user or password from one to the other: the customer does.
+   The page of the database (section «Collegamento») shows what to type into the application: the address, the port,
+   the database name and the user name, the last two each with a «Copia» button (the page of an application shows the
+   same values under each database it uses). The password is not on the page: it is the one the customer set when
+   installing the database, and the panel cannot show it again. The two names come from the plain environment of the
+   installed plan (`MARIADB_DATABASE` and `MARIADB_USER`, or `POSTGRES_DB` and `POSTGRES_USER`); «Archivio Valkey» has
+   neither, so its page shows the address and the port only, and Valkey has no password (ADR-0039 D4). The panel
+   copies no address, name or password from one application to the other: the customer does. The `connection` of the
+   links answer has exactly `host`, `port`, `database` and `user` (`docs/api/openapi.yaml`), and the two names are
+   text, never a secret. A customer who lost the password of a database
+   cannot read it back: it is replaced only by installing a new database (a value replaced on an installed database
+   changes nothing, ADR-0039 D4), and the panel offers a suggested password, shown once beside the field of the install
+   form and of a database not installed yet.
 3. **What a link is on the server.** The executor attaches the database's container to the private network of the
    application, under the name `stk-<…>` (the database's id with `-` in place of `_`). Nothing else changes: no
    container is restarted or recreated, no port is published, the proxy is not involved. What Docker has (read-only):
