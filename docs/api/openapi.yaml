@@ -12058,12 +12058,18 @@ components:
           enum: [25, 465, 587, 2525]
         username:
           type: string
+          minLength: 1
           maxLength: 256
+          pattern: '^[^\s:\x00-\x1f\x7f]+$'
+          description: 1 to 256 characters with no space, no `:` and no control character (a tab or a line break included)
         password:
           type: string
           minLength: 1
           maxLength: 256
-          description: Write-only; omit to keep the stored password
+          pattern: '^[^\s\0](?:[^\r\n\0]*[^\s\0])?$'
+          description: >-
+            Write-only; omit to keep the stored password. 1 to 256 characters with no line break and no NUL, and no
+            space at either end
         senderDomain:
           type: string
 
@@ -12421,25 +12427,42 @@ components:
               default: false
             endpoint:
               type: string
-              pattern: "^https?:\\/\\/[A-Za-z0-9.-]+(:\\d{1,5})?$"
+              maxLength: 255
+              pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+              description: >-
+                `http://` or `https://`, then a host name of dot-separated labels (letters, digits, `-`) or an IPv6 address in
+                square brackets, and an optional port; at most 255 characters. The pattern does not say what the API also
+                refuses with 400 `VALIDATION_ERROR`: a port outside 1 to 65535, an IPv6 address that is not valid, and a
+                loopback host (`localhost`, a name ending in `.localhost`, `0.0.0.0`, an address of `127.0.0.0/8` in any form
+                the URL parser reads, such as `127.1`, `2130706433` or `0x7f.0.0.1`, `[::]`, `[::1]` and their IPv4-mapped forms).
             region:
               type: string
               pattern: "^[a-z0-9-]{1,64}$"
             bucket:
               type: string
-              pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+              pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+              description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
             prefix:
               type: string
               default: ""
+              maxLength: 255
+              pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+              description: >-
+                Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+                at most 255 characters
             accessKeyId:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
             secretAccessKey:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
               writeOnly: true
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         - type: object
           additionalProperties: false
           required: [kind, name]
@@ -12486,19 +12509,36 @@ components:
           const: true
         endpoint:
           type: string
+          maxLength: 255
+          pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+          description: The same rule as on create, loopback hosts and ports outside 1 to 65535 included
         region:
           type: string
+          pattern: "^[a-z0-9-]{1,64}$"
         bucket:
           type: string
+          pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
         prefix:
           type: string
+          maxLength: 255
+          pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+          description: >-
+            Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+            at most 255 characters
         accessKeyId:
           type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         secretAccessKey:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
 
     AdminBackupTarget:
       type: object
