@@ -2459,6 +2459,7 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          description: "Missing `site.update` on this site, or a body with `tlsVersionId` and missing `site.certificates.manage` on it (`PERMISSION_DENIED`)"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -2586,11 +2587,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.read` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.read`
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [TLS Certificates]
@@ -2668,11 +2669,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site; the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.read` on this site (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.read`
           $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [TLS Certificates]
@@ -2843,7 +2844,7 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (needed only when the request sets or changes `tlsVersionId`); the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
+            Missing `site.certificates.manage` on this site, in both modes (`acme` and `manual`); the organization's other sites a change reaches need it too (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
@@ -2860,7 +2861,7 @@ paths:
     get:
       tags: [TLS Certificates]
       operationId: adminListTlsCertificates
-      summary: List the imported certificates of the site's organization
+      summary: List the imported certificates of the site's organization (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
       responses:
@@ -2880,16 +2881,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [TLS Certificates]
       operationId: adminImportTlsCertificate
-      summary: "Import a certificate (PEM): validated, stored as a pending version"
+      summary: "Import a certificate (PEM): validated, stored as a pending version (server administrator only)"
       description: >-
         The key is validated (matches the certificate, not encrypted), the chain is checked against the trusted
         root list, and the certificate must cover at least one DNS name and stay valid for 24 hours. Nothing is served
@@ -2922,11 +2923,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -2941,7 +2942,7 @@ paths:
     get:
       tags: [TLS Certificates]
       operationId: adminGetTlsCertificate
-      summary: Read one imported certificate
+      summary: Read one imported certificate (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/CertificateIdParam"
@@ -2960,16 +2961,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [TLS Certificates]
       operationId: adminDeleteTlsCertificate
-      summary: Delete an imported certificate and its versions
+      summary: Delete an imported certificate and its versions (server administrator only)
       description: >-
         `409 CERTIFICATE_IN_USE` while a domain uses a version, a version is applying or active, or an operation
         names one. The key material is removed with the rows.
@@ -2983,11 +2984,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -2996,7 +2997,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminAddTlsCertificateVersion
-      summary: Add a new version (renewal) to an imported certificate
+      summary: Add a new version (renewal) to an imported certificate (server administrator only)
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -3024,11 +3025,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -3043,7 +3044,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminActivateTlsVersion
-      summary: Serve a version on domains
+      summary: Serve a version on domains (server administrator only)
       description: >-
         Without `domainIds` every domain of the organization, on any site, that uses another version of the same
         certificate moves to this version (a renewal: a certificate shared by several sites rotates in one request);
@@ -3085,11 +3086,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
@@ -3102,7 +3103,7 @@ paths:
     post:
       tags: [TLS Certificates]
       operationId: adminSetDomainTls
-      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version"
+      summary: "Choose the certificate of a domain: automatic (ACME) or an imported version (server administrator only)"
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -3130,11 +3131,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           description: >-
-            Missing `site.certificates.manage` on this site (needed only when the request sets or changes `tlsVersionId`) (`PERMISSION_DENIED`)
+            Not a server administrator (`PERMISSION_DENIED`)
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: >-
-            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`); this is checked before `site.certificates.manage`
+            Site, certificate, version or domain not found, or it belongs to another organization (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
