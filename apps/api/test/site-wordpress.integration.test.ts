@@ -486,18 +486,30 @@ describe("WordPress tools: the outbox lane, recovery and the routes", () => {
     expect(theme.status).toBe(202);
   });
 
+  it("GET says on the server's clock whether the stored check is stale: 12 hours, a future stamp is fresh (issue #316)", async () => {
+    const stale = async (checkedAt: Date) => {
+      await seedState({ ...STATE, checkedAt: checkedAt.toISOString() });
+      return (await call("GET", wp(), a.token)).body.data.stale;
+    };
+    const HOUR = 3_600_000;
+    expect(await stale(new Date(Date.now() - 13 * HOUR))).toBe(true);
+    expect(await stale(new Date(Date.now() - 11 * HOUR))).toBe(false);
+    expect(await stale(new Date(Date.now() - 60_000))).toBe(false);
+    expect(await stale(new Date(Date.now() + 5 * HOUR))).toBe(false);
+  });
+
   it("GET answers the empty tab, then the stored state, the running operation and the backups flag", async () => {
     const empty = await call("GET", wp(), a.token);
     expect(empty).toEqual({
       status: 200,
-      body: { data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null } },
+      body: { data: { backupsConfigured: false, state: null, runningOperation: null, lastUpdate: null, stale: true } },
     });
 
     await seedState();
     await saveSiteWordpressLastUpdate(dbClient.db, { organizationId: a.orgId, siteId: a.siteId, lastUpdate: LAST_UPDATE });
     await configureBackups();
     const stored = await call("GET", wp(), a.token);
-    expect(stored.body.data).toEqual({ backupsConfigured: true, state: STATE, runningOperation: null, lastUpdate: LAST_UPDATE });
+    expect(stored.body.data).toEqual({ backupsConfigured: true, state: STATE, runningOperation: null, lastUpdate: LAST_UPDATE, stale: true });
 
     const refresh = await call("POST", `${wp()}/refresh`, a.token, {});
     const running = await call("GET", wp(), a.token);

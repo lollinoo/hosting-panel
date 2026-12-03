@@ -290,7 +290,10 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
           setPollStopped(true);
           return;
         }
-        const parsed = res.ok ? SiteWordpressDtoSchema.safeParse(((await res.json()) as { data?: unknown })?.data) : null;
+        // `stale` is read once, from the first load; an older API (during an update) sends none, so it may be missing here.
+        const parsed = res.ok
+          ? SiteWordpressDtoSchema.partial({ stale: true }).safeParse(((await res.json()) as { data?: unknown })?.data)
+          : null;
         if (cancelled) return;
         if (parsed?.success) {
           const next = parsed.data;
@@ -298,7 +301,7 @@ export function SiteWordpress({ basePath, initial, csrfToken }: { basePath: stri
             if ((next.state?.checkedAt ?? null) === inspectFromRef.current) setNotice("checkFailed");
             inspectFromRef.current = undefined;
           }
-          setData(next);
+          setData({ ...next, stale: next.stale ?? true });
           if (next.runningOperation === null) return;
         }
       } catch {
