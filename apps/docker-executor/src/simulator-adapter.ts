@@ -330,6 +330,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     this.appStackTasks = new SimulatedAppStackTasks({
       findComponent: (req) => this.appStacks.findAppStackComponent(req),
       assertEngineAvailable: () => this.assertEngineAvailable(),
+      // The engine and the tasks of one application exclude each other, as in the real adapter (ADR-0042).
+      engineBusy: (stackId) => this.appStacks.isChanging(stackId),
     });
     this.appStacks = new SimulatedAppStacks({
       secretsRootDir: this.secretsRootDir,
@@ -338,6 +340,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       assertEngineAvailable: () => this.assertEngineAvailable(),
       onComponentGone: (stackId, componentKey) => this.terminals.endAppStack(stackId, componentKey, "container_gone"),
       holdBackupLane: (stackId) => this.backupState.holdAppStackLane(stackId),
+      taskRunning: (stackId) => this.appStackTasks.isRunning(stackId),
     });
   }
 

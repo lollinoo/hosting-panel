@@ -1681,4 +1681,43 @@ describe("tasks in the simulator", () => {
     tasks.forgetAppStackTaskRuns();
     expect(await sim.getAppStackTaskRun(readOf(5))).toEqual({ state: "unknown" });
   });
+
+  it("refuses every change of the containers while a run goes, as the executor does (#324)", async () => {
+    const sim = await deployed();
+    sim.appStackTasks.failNextAppStackTaskStep("run", "ambiguous_running");
+    await refusal(sim.runAppStackTask(run(1)));
+    const asked = sim.appStacks.appStackCalls.length;
+    const mutations = sim.appStacks.appStackMutations.length;
+    const changes: Array<() => Promise<unknown>> = [
+      () => sim.createAppStackComponents({ plan }),
+      () => sim.startAppStackComponent({ plan, componentKey: "web", secretFileContents: [] }),
+      () => sim.restartAppStackComponent({ plan, componentKey: "web", secretFileContents: [] }),
+      () => sim.stopAppStack(ids),
+      () => sim.removeAppStack({ ...ids, removeVolumes: false }),
+      () => sim.removeAppStackComponents({ plan, componentKeys: ["worker"] }),
+    ];
+    for (const change of changes) {
+      const err = await refusal(change());
+      expect([err.reason, err.code, err.message]).toEqual(["STACK_BUSY", "RESOURCE_LOCKED", "A task of this application stack is running"]);
+    }
+    expect(sim.appStacks.appStackCalls).toHaveLength(asked + changes.length);
+    expect(sim.appStacks.appStackMutations).toHaveLength(mutations);
+    // The routes are not a change of the containers, and another application is not held back.
+    await expect(sim.unpublishAppStackRoutes(ids)).resolves.toMatchObject({ routeCount: 0 });
+    // Once the run ended, the same stop goes through.
+    sim.appStackTasks.settleAppStackTaskRun(RUN(1));
+    const stopped = await sim.stopAppStack(ids);
+    expect(stopped.components.map((c) => c.outcome)).toEqual(["stopped", "stopped"]);
+  });
+
+  it("refuses a run while the application is being changed, as the executor does (#324)", async () => {
+    const sim = await deployed();
+    const stopping = sim.stopAppStack(ids);
+    const err = await refusal(sim.runAppStackTask(run(1)));
+    expect([err.reason, err.code, err.message]).toEqual(["STACK_BUSY", "RESOURCE_LOCKED", "The application is being changed"]);
+    await stopping;
+    expect(sim.appStackTasks.appStackTaskCalls.map((c) => c.runId)).toEqual([RUN(1)]);
+    // Nothing of the refused run is remembered: the same run may start once the change ended.
+    expect(await sim.getAppStackTaskRun(readOf(1))).toEqual({ state: "unknown" });
+  });
 });
