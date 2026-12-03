@@ -312,6 +312,8 @@ class Parser {
   private readonly path: Path = [];
   private readonly index = new Map<string, { key: number; value: number }>();
   private readonly anchors = new Map<string, Anchor>();
+  /** The names of the anchors whose value is being read: from the `&` until the value is complete. */
+  private readonly open = new Set<string>();
   private aliasUses = 0;
   private nodes = 0;
   private depth = 0;
@@ -595,6 +597,9 @@ class Parser {
     if (name === "" || name.length > ANCHOR_NAME_MAX || !isEnd(text[end])) {
       this.fail("ANCHOR", this.off(row, col), `an anchor name is 1 to ${ANCHOR_NAME_MAX} letters, digits, '_', '-' or '.'`);
     }
+    // A name that is open names the value this one is a part of: a second anchor of it would take its place for the aliases inside.
+    if (this.open.has(name)) this.fail("ANCHOR", this.off(row, col), `the value with the anchor "${name}" is not complete: an anchor of the same name cannot stand inside it`);
+    this.open.add(name);
     let next = end;
     while (isWs(text[next])) next++;
     return { name, col: next };
@@ -608,9 +613,14 @@ class Parser {
     return this.inline(row, col);
   }
 
-  /** An anchor is known once the value it names is complete: an alias inside that value cannot name it, so there is no cycle. */
+  /**
+   * An anchor is known once the value it names is complete: an alias inside that value cannot name it, so there is no cycle.
+   * Until then its name is open (see `properties`), whether or not a complete anchor had the name before.
+   */
   private register(name: string | null, item: Item): void {
-    if (name !== null) this.anchors.set(name, { value: item.value, weight: weightOf(item.value), height: heightOf(item.value) });
+    if (name === null) return;
+    this.open.delete(name);
+    this.anchors.set(name, { value: item.value, weight: weightOf(item.value), height: heightOf(item.value) });
   }
 
   /**
@@ -625,6 +635,8 @@ class Parser {
     if (name === "" || name.length > ANCHOR_NAME_MAX) {
       this.fail("ALIAS", at, `an alias is '*' and the name of an anchor: 1 to ${ANCHOR_NAME_MAX} letters, digits, '_', '-' or '.'`);
     }
+    // An open name is the value this alias is in, even when an earlier, complete anchor has the name: a copy of it would be a cycle (or the wrong value).
+    if (this.open.has(name)) this.fail("ALIAS", at, `no value with the anchor "${name}" is complete before this alias: this alias is inside it`);
     const anchor = this.anchors.get(name);
     if (anchor === undefined) this.fail("ALIAS", at, `no value with the anchor "${name}" is complete before this alias`);
     if (++this.aliasUses > COMPOSE_YAML_MAX_ALIAS_USES) {

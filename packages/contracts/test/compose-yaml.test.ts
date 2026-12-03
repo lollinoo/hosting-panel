@@ -171,6 +171,19 @@ describe("anchors and aliases", () => {
     expect(ok("a: &x 1\nb: *x\nc: &x 2\nd: *x\n")).toEqual({ a: 1, b: 1, c: 2, d: 2 });
   });
 
+  it("let a complete anchor be defined again, whatever the value: the later definition wins for the aliases after it", () => {
+    expect(ok("a: &x\n  b: 1\nc: &x 2\nd: *x\n")).toEqual({ a: { b: 1 }, c: 2, d: 2 });
+    expect(ok("a: &x 1\nb: &x [3]\nc: *x\nd: &x {e: 4}\nf: *x\n")).toEqual({ a: 1, b: [3], c: [3], d: { e: 4 }, f: { e: 4 } });
+    expect(ok("a: &x 1\nb: &y\n  c: *x\nd: &x 2\ne: *x\nf: *y\n")).toEqual({ a: 1, b: { c: 1 }, d: 2, e: 2, f: { c: 1 } });
+  });
+
+  it("keeps an anchor of a name open only while its value is read: the name is free for the next one, even inside a sibling", () => {
+    // The outer x closes at the end of its value, so a sibling after it may use the name, and its alias reads the new one.
+    expect(ok("a: &x\n  b: 1\nc:\n  d: &x 2\n  e: *x\nf: *x\n")).toEqual({ a: { b: 1 }, c: { d: 2, e: 2 }, f: 2 });
+    // An anchor of another name inside the open one is fine, and an alias to it, too.
+    expect(ok("a: &x\n  b: &y 1\n  c: *y\nd: *x\n")).toEqual({ a: { b: 1, c: 1 }, d: { b: 1, c: 1 } });
+  });
+
   it("treat a comment after an alias or an anchor as a comment", () => {
     expect(ok("a: &x 1 # one\nb: *x # again\nc: &y # block next\n  d: 1\n")).toEqual({ a: 1, b: 1, c: { d: 1 } });
   });
@@ -188,6 +201,14 @@ describe("anchors and aliases", () => {
     ["an alias inside the node of its own anchor", "a: &x\n  b: *x\n", "ALIAS 2:6"],
     ["an alias inside the flow collection of its own anchor", "a: &x [1, *x]\n", "ALIAS 1:11"],
     ["an alias in a mapping that is a part of its own anchor", "a: &x\n  b:\n    c: *x\n", "ALIAS 3:8"],
+    // The name of an anchor that is still open is not the name of the one before it: the value that is being read cannot hold it.
+    ["an alias of an open anchor whose name an earlier, complete anchor has", "a: &x 1\nb: &x\n  c: *x\n", "ALIAS 3:6"],
+    ["an alias of an open anchor in a flow collection, with an earlier anchor of the name", "a: &x 1\nb: &x [1, *x]\n", "ALIAS 2:11"],
+    ["an alias of an open anchor, deeper, with an earlier anchor of the name", "a: &x 1\nb: &x\n  c:\n    - *x\n", "ALIAS 4:7"],
+    ["an alias of an open anchor in a merge key, with an earlier anchor of the name", "a: &x {k: 1}\nb: &x\n  <<: *x\n", "ALIAS 3:7"],
+    ["an anchor that names an open one, inside its value", "a: &x\n  b: &x 1\nc: *x\n", "ANCHOR 2:6"],
+    ["an anchor that names an open one, in a list inside its value", "a: &x\n  - &x 1\n", "ANCHOR 2:5"],
+    ["an anchor that names an open one, deeper, with an earlier anchor of the name", "a: &x 1\nb: &x\n  c:\n    d: &x 2\n", "ANCHOR 4:8"],
     ["an anchor with no name", "a: &\n  b: 1\n", "ANCHOR 1:4"],
     ["an anchor name with another character", "a: &x@y 1\n", "ANCHOR 1:4"],
     ["an anchor name over 64 characters", `a: &${"n".repeat(65)} 1\n`, "ANCHOR 1:4"],

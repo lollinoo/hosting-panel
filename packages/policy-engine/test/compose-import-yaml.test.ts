@@ -97,6 +97,16 @@ describe("anchors, aliases and merge keys", () => {
   it.each([
     ["an alias whose anchor is not written", file("services:", ...serviceLines("web"), "  worker: *base"), "ALIAS"],
     ["an alias to an anchor that is not complete yet", file("services:", "  web: &base", `    image: ${IMAGE}`, "    labels: *base"), "ALIAS"],
+    [
+      "an alias inside the value of an anchor of its own name, when an earlier anchor has the name",
+      file("x-a: &base", "  K: v", "services:", "  web: &base", `    image: ${IMAGE}`, "    labels: *base"),
+      "ALIAS",
+    ],
+    [
+      "an anchor inside the value of an anchor of its own name",
+      file("x-a: &base", "  K: &base v", "services:", ...serviceLines("web")),
+      "ANCHOR",
+    ],
     ["a merge of a text", web("environment:", "  <<: text"), "MERGE_KEY"],
     ["a merge of a list with a text in it", file("x-a: &a", "  K: v", "services:", ...serviceLines("web", "environment:", "  <<: [*a, text]")), "MERGE_KEY"],
     ["a tag", web("command: !reset []"), "TAG"],
