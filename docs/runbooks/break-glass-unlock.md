@@ -40,6 +40,11 @@ action did is not known. The lock of the resource is free afterwards. The events
 they are; the worker skips an event whose operation is no longer waiting, so a pass after the unlock sends nothing and
 leaves the settled state alone.
 
+An unlock while a call is still running leaves that call to finish on its own: the unlock does not stop it, and it may
+change the site or the host after the command returned. What the pass that sent the call writes afterwards is dropped,
+because the operation has ended: it does not replace the last update or the last import the unlock wrote, and it adds no
+second end row to the audit log. Check the state of the site after the call can have finished, not only after the unlock.
+
 ## What it writes to the resource, and what to check
 
 | Operation kinds | What the unlock writes | What you check |
