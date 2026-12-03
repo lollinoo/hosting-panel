@@ -15,6 +15,7 @@ import type {
   SiteDetailDto,
   SiteDomainsDto,
   OperationDto,
+  OperationKind,
   MeDto,
   AdminUserDto,
   AdminSitesListDto,
@@ -179,9 +180,21 @@ export async function fetchServerOrgMembers(orgId: string): Promise<MemberDto[]>
   return orEmpty(await serverGet<MemberDto[]>(`v1/organizations/${orgId}/members`));
 }
 
+/** What to read of the operations: only these resources and kinds (none given = all), the newest `limit` of them. */
+export interface OperationsFilter {
+  resourceIds?: readonly string[];
+  kinds?: readonly OperationKind[];
+  limit?: number;
+}
+
 /** null = the operations could not be loaded (not "nothing happened"). */
-export async function fetchServerOrgOperations(orgId: string): Promise<OperationDto[] | null> {
-  return orNull(await serverGet<OperationDto[]>(`v1/organizations/${orgId}/operations`));
+export async function fetchServerOrgOperations(orgId: string, filter: OperationsFilter = {}): Promise<OperationDto[] | null> {
+  const query = new URLSearchParams();
+  for (const id of filter.resourceIds ?? []) query.append("resourceId", id);
+  for (const kind of filter.kinds ?? []) query.append("kind", kind);
+  if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+  const suffix = query.size > 0 ? `?${query}` : "";
+  return orNull(await serverGet<OperationDto[]>(`v1/organizations/${orgId}/operations${suffix}`));
 }
 
 export async function fetchServerOrgSecrets(

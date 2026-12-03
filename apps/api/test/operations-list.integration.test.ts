@@ -154,4 +154,94 @@ describe("the operations list of an organisation reads one page from the databas
     expect(last.body.data.map((op: Json) => op.id)).toEqual(expected.slice(297, 300));
     expect(last.body.page).toEqual({ nextCursor: null, hasMore: false });
   });
+
+  // Issue #337: a site's overview asks for its own operations, which sixty newer backups of the same site must not push out.
+  describe("the filters by resource and by kind", () => {
+    const SITE = "site_filtered";
+    const base = Date.parse("2027-01-10T10:00:00.000Z");
+    const at = (n: number) => new Date(base + n * 1_000);
+    const row = (id: string, kind: "site.deploy" | "site.backups.create" | "service.restart", resourceId: string, n: number) => ({
+      id,
+      organizationId: orgId,
+      kind,
+      status: "succeeded" as const,
+      resourceType: "site" as const,
+      resourceId,
+      submittedAt: at(n),
+    });
+    const ids = (res: { body: Json }) => (res.body.data as Json[]).map((op) => op.id as string);
+    const list = (query: string) => call("GET", `/v1/organizations/${orgId}/operations?${query}`);
+
+    beforeAll(async () => {
+      await dbClient.db.insert(operations).values([
+        row("op_f_deploy", "site.deploy", SITE, 0),
+        row("op_f_other_site", "site.deploy", "site_other", 1),
+        row("op_f_restart", "service.restart", SITE, 2),
+        ...Array.from({ length: 60 }, (_, i) => row(`op_f_backup_${String(i).padStart(2, "0")}`, "site.backups.create", SITE, 10 + i)),
+      ]);
+    });
+
+    it("returns the deploy that sixty newer backups of the same site would push out of a page, and counts only the filtered rows", async () => {
+      const plain = await list(`resourceId=${SITE}&limit=5`);
+      expect(plain.body.meta.total).toBe(62);
+      expect(ids(plain)).not.toContain("op_f_deploy");
+      const res = await list(`kind=site.deploy&resourceId=${SITE}&limit=5`);
+      expect(res.status).toBe(200);
+      expect(ids(res)).toEqual(["op_f_deploy"]);
+      expect(res.body.meta.total).toBe(1);
+      expect(res.body.page).toEqual({ nextCursor: null, hasMore: false });
+      expect(res.body.data[0].steps).toEqual([]);
+    });
+
+    it("repeats: any of the kinds, any of the resources; one value alone is a list of one", async () => {
+      const kinds = await list(`kind=site.deploy&kind=service.restart&resourceId=${SITE}`);
+      expect(ids(kinds)).toEqual(["op_f_restart", "op_f_deploy"]);
+      expect(kinds.body.meta.total).toBe(2);
+      const resources = await list(`kind=site.deploy&resourceId=${SITE}&resourceId=site_other`);
+      expect(ids(resources)).toEqual(["op_f_other_site", "op_f_deploy"]);
+      const kindOnly = await list("kind=site.deploy");
+      expect(ids(kindOnly)).toEqual(["op_f_other_site", "op_f_deploy"]);
+      expect(kindOnly.body.meta.total).toBe(2);
+      // The same value twice is the same condition.
+      expect(ids(await list(`kind=site.deploy&kind=site.deploy&resourceId=${SITE}&resourceId=${SITE}`))).toEqual(["op_f_deploy"]);
+    });
+
+    it("pages by the filtered rows: the total, the next cursor and the cursor's own row all use the filter", async () => {
+      const first = await list(`kind=site.backups.create&resourceId=${SITE}&limit=25`);
+      expect(first.body.meta.total).toBe(60);
+      expect(first.body.data).toHaveLength(25);
+      expect(first.body.page).toEqual({ nextCursor: first.body.data[24].id, hasMore: true });
+      const last = await list(`kind=site.backups.create&resourceId=${SITE}&limit=25&cursor=${ids(await list(`kind=site.backups.create&resourceId=${SITE}&limit=50`))[49]}`);
+      expect(ids(last)).toEqual(Array.from({ length: 10 }, (_, i) => `op_f_backup_${String(9 - i).padStart(2, "0")}`));
+      expect(last.body.page).toEqual({ nextCursor: null, hasMore: false });
+      // A cursor on a row the filter leaves out is an unknown cursor, an empty page.
+      const unknown = await list(`kind=site.backups.create&resourceId=${SITE}&cursor=op_f_deploy`);
+      expect(unknown.body.data).toEqual([]);
+      expect(unknown.body.page).toEqual({ nextCursor: null, hasMore: false });
+    });
+
+    it("answers a value that is not an id or a kind, or more than 100 values, with 400 VALIDATION_ERROR", async () => {
+      const hundred = (name: string, value: string) => Array.from({ length: 100 }, () => `${name}=${value}`).join("&");
+      expect((await list(`${hundred("resourceId", SITE)}&kind=site.deploy`)).status).toBe(200);
+      expect((await list(hundred("kind", "site.deploy"))).status).toBe(200);
+      for (const query of [
+        `${hundred("resourceId", SITE)}&resourceId=${SITE}`,
+        `${hundred("kind", "site.deploy")}&kind=site.deploy`,
+        "kind=site.nope",
+        "kind=",
+        "kind=SITE.DEPLOY",
+        "resourceId=",
+        "resourceId=a%20b",
+        "resourceId=a%27%3B--",
+        `resourceId=${"x".repeat(129)}`,
+        "resourceId=_x",
+      ]) {
+        const res = await list(query);
+        expect(res.status, query.slice(0, 40)).toBe(400);
+        expect(res.body.error.code, query.slice(0, 40)).toBe("VALIDATION_ERROR");
+      }
+      const bad = await list("kind=site.nope");
+      expect(bad.body.error.details?.[0]?.field).toBe("kind");
+    });
+  });
 });

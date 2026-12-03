@@ -2207,9 +2207,43 @@ paths:
         is deleted, a grant or a denial on it decides nothing more, so its operations and those of
         its services are read only with the permission for the whole organization. What the
         caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
-        an unknown cursor.
+        an unknown cursor. The optional `resourceId` and `kind` filters narrow that same list and
+        never widen it: the page, `meta.total` and the cursor's row all use the readable rule and the
+        filters together, so naming a resource the caller may not read returns none of its operations,
+        and a cursor naming a row the filters leave out is an unknown cursor.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
+        - in: query
+          name: resourceId
+          description: >-
+            Only operations about one of these resources (a site, a service, a domain, an application,
+            a host). Repeat the parameter for more than one value. At most 100 values, each an id of up
+            to 128 letters, digits, `_` or `-`; more, or any other value, is refused
+            (`VALIDATION_ERROR`). The whole request line also counts against the server's header size
+            limit (16 KiB, Node's default), so how many values fit depends on their length: 100 ids of
+            128 characters do not, and a request past that limit is refused with `431` before the route
+            reads it.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+        - in: query
+          name: kind
+          description: >-
+            Only operations of one of these kinds. Repeat the parameter for more than one value. At most
+            100 values, each a kind of `OperationDto`; more, or any other value, is refused
+            (`VALIDATION_ERROR`).
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              $ref: "#/components/schemas/OperationDto/properties/kind"
         - $ref: "#/components/parameters/CursorQuery"
         - $ref: "#/components/parameters/LimitQuery"
       responses:
@@ -2232,6 +2266,9 @@ paths:
                     $ref: "#/components/schemas/ReadMeta"
                   page:
                     $ref: "#/components/schemas/CursorPage"
+        "400":
+          description: "`VALIDATION_ERROR`: a `limit` outside 1–100, more than 100 `resourceId` or `kind` values, a `resourceId` that is not an id or a `kind` that is not a kind of operation"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
