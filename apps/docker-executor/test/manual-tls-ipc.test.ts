@@ -305,7 +305,11 @@ interface Rig {
 const isRoot = process.getuid?.() === 0;
 const MANIFEST_NAME = "hp-manual-certificates.yml";
 
-async function rig(options: { panelHostname?: string; proxyName?: string } = {}): Promise<Rig> {
+/**
+ * `probeDeadlineMs`: a publish that must be served gets 3 s, room for the recovery, the reads and the serve on a loaded
+ * runner; a test whose probe must fail passes a short one, since it waits the whole deadline.
+ */
+async function rig(options: { panelHostname?: string; proxyName?: string; probeDeadlineMs?: number } = {}): Promise<Rig> {
   const proxy = options.proxyName ?? "hp_ingress_proxy";
   const root = await mkdtemp(path.join(os.tmpdir(), "manual-tls-ipc-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -359,7 +363,7 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
     ingressHttpsPort: httpsPort,
     pullMissingImages: false,
     ...(options.proxyName ? { ingressProxyContainerName: options.proxyName } : {}),
-    manualTlsProbe: { deadlineMs: 1_200, intervalMs: 20 },
+    manualTlsProbe: { deadlineMs: options.probeDeadlineMs ?? 3_000, intervalMs: 20 },
     ...(options.panelHostname
       ? { panel: { hostname: options.panelHostname, ipv4: "192.0.2.1", acmeEmail: null, acmeStaging: false, acmeCaServer: null, acmeCaCertFile: null, upstreamPort: 3000 } }
       : {}),
@@ -417,7 +421,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("a certificate that is not served is reverted: manifest removed, state verified with the last good set", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const m = material(["shop.test"]);
     await r.adapter.manualTls(put(m)); // the stand-in proxy keeps serving its default certificate
     const result = await r.adapter.manualTls({
@@ -523,7 +527,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("cold path: a probe that fails after the eviction restores acme.json and restarts the proxy once more", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const acme = issueCert({ dns: ["shop.test"] });
     const original = acmeStore({ main: "shop.test", pem: acme.pem });
     await writeFile(r.acmePath, original, { mode: 0o600 });
@@ -569,7 +573,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("cold path: a failed restore after a failed probe still starts the proxy again", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const acme = issueCert({ dns: ["shop.test"] });
     await writeFile(r.acmePath, acmeStore({ main: "shop.test", pem: acme.pem }), { mode: 0o600 });
     const m = material(["shop.test"]);
