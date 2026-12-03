@@ -2,10 +2,18 @@
 // says which night the application was last dealt with and, when that night skipped it, why. Nothing here names a
 // destination, a path or a snapshot.
 import { APP_STACK_RESOURCE_TYPE, type AppStackBackupSkipReason, type AppStackStatus } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import type { DatabaseExecutor } from "./client.js";
 import { ACTIVE_OPERATION_LOCK_STATUSES } from "./operations-repository.js";
-import { appStackBackupSchedules, appStackBackups, appStacks, backupPolicies, operations, organizations } from "./schema.js";
+import {
+  appStackBackupSchedules,
+  appStackBackups,
+  appStacks,
+  auditEvents,
+  backupPolicies,
+  operations,
+  organizations,
+} from "./schema.js";
 
 export interface AppStackBackupScheduleState {
   readonly enabled: boolean;
@@ -196,4 +204,57 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
     });
   }
   return alerts;
+}
+
+/** The idempotency key of an application's backup on a run day: the same night never queues it twice. */
+export function appStackNightlyBackupKey(stackId: string, runDay: string): string {
+  return `app-backup:${stackId}:${runDay}`;
+}
+
+export interface AppStackNightlyTally {
+  /** Backups the night queued. */
+  readonly queued: number;
+  /** Switched-on applications the night did not save, and why. */
+  readonly skipped: number;
+  readonly reasons: Partial<Record<AppStackBackupSkipReason, number>>;
+}
+
+/**
+ * What the night of `runDay` did, read from the rows (never kept apart), so a phase that a restart cut in two still
+ * counts all of it. An application switched off since has no skip left to count.
+ */
+export async function tallyAppStackNightlyRun(db: DatabaseExecutor, runDay: string): Promise<AppStackNightlyTally> {
+  const [queued] = await db
+    .select({ n: count() })
+    .from(operations)
+    .where(
+      and(
+        eq(operations.resourceType, APP_STACK_RESOURCE_TYPE),
+        eq(operations.kind, "stack.backup"),
+        like(operations.idempotencyKey, appStackNightlyBackupKey("%", runDay)),
+      ),
+    );
+  const skips = await db
+    .select({ reason: appStackBackupSchedules.lastSkip, n: count() })
+    .from(appStackBackupSchedules)
+    .where(and(eq(appStackBackupSchedules.enabled, true), eq(appStackBackupSchedules.lastRunOn, runDay), isNotNull(appStackBackupSchedules.lastSkip)))
+    .groupBy(appStackBackupSchedules.lastSkip);
+  const reasons: Partial<Record<AppStackBackupSkipReason, number>> = {};
+  let skipped = 0;
+  for (const row of skips) {
+    if (row.reason === null) continue;
+    reasons[row.reason] = row.n;
+    skipped += row.n;
+  }
+  return { queued: queued?.n ?? 0, skipped, reasons };
+}
+
+/** Whether the record of the applications' night (`backups.app_nightly_run`) is already written for `runDay`. */
+export async function hasAppStackNightlySummary(db: DatabaseExecutor, runDay: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: auditEvents.id })
+    .from(auditEvents)
+    .where(and(eq(auditEvents.action, "backups.app_nightly_run"), sql`${auditEvents.details} ->> 'date' = ${runDay}`))
+    .limit(1);
+  return row !== undefined;
 }

@@ -3,7 +3,9 @@ import { APP_STACK_BACKUP_ACTIONS_PER_HOUR, APP_STACK_STATUSES, appStackSchedule
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   AppStackRepositoryError,
+  appendAuditEvent,
   appStackBackupSchedules,
+  appStackNightlyBackupKey,
   appStackBackups,
   appStacks,
   backupPolicies,
@@ -14,8 +16,10 @@ import {
   enqueueAppStackBackupTransactional,
   eq,
   getAppStackBackupSchedule,
+  getNightlyRunState,
   getPolicy,
   hasActiveAppStackBackupOperation,
+  hasAppStackNightlySummary,
   hostAllocations,
   hosts,
   listAppStackBackupAlerts,
@@ -32,6 +36,7 @@ import {
   settleAppStackBackupAggregate,
   settleAppStackBackupCopy,
   sql,
+  tallyAppStackNightlyRun,
   updateAppTemplate,
   users,
   type AppStackBackupWriteResult,
@@ -310,6 +315,14 @@ describe("@hosting-panel/database — application backups every night", () => {
   });
 
   describe("the applications due on a night", () => {
+    it("reads the run state of the sites with no lock: the run day, and whether a run is still going", async () => {
+      await setRunDay(DAY);
+      expect(await getNightlyRunState(db())).toMatchObject({ lastNightlyRunOn: DAY, nightlyRunStartedAt: null });
+      await setRunDay(null);
+      expect(await getNightlyRunState(db())).toMatchObject({ lastNightlyRunOn: null });
+      await setRunDay(DAY);
+    });
+
     it("lists the switched-on ones that the night has not handled, in id order, after a cursor", async () => {
       const stacks = [await installed(), await installed(), await installed(), await installed({ org: ORG_B })];
       for (const stack of stacks) await enable(stack);
@@ -349,6 +362,59 @@ describe("@hosting-panel/database — application backups every night", () => {
       await enable(stack, false);
       expect(await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-06", skip: null })).toBe(false);
       expect(await getAppStackBackupSchedule(db(), stack.id)).toMatchObject({ lastRunOn: "2026-12-05" });
+    });
+  });
+
+  describe("what a night did", () => {
+    it("names the key of a stack's backup on a night, once", () => {
+      expect(appStackNightlyBackupKey("stk_one", DAY)).toBe(`app-backup:stk_one:${DAY}`);
+    });
+
+    it("counts the backups the night queued and the applications it skipped, by reason, for that night alone", async () => {
+      const [queuedOne, queuedTwo, noSpace, degraded, other, offNow] = [
+        await installed(),
+        await installed(),
+        await installed(),
+        await installed(),
+        await installed(),
+        await installed(),
+      ];
+      for (const stack of [queuedOne, queuedTwo, noSpace, degraded, other, offNow]) await enable(stack);
+      const before = await tallyAppStackNightlyRun(db(), "2026-12-20");
+      for (const stack of [queuedOne, queuedTwo]) {
+        const written = await scheduled(stack, { idempotencyKey: appStackNightlyBackupKey(stack.id, "2026-12-20") });
+        await finish(written, "succeeded", stack);
+        await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-20", skip: null });
+      }
+      await markAppStackBackupSchedule(db(), { stackId: noSpace.id, runDay: "2026-12-20", skip: "no_space" });
+      await markAppStackBackupSchedule(db(), { stackId: degraded.id, runDay: "2026-12-20", skip: "degraded" });
+      await markAppStackBackupSchedule(db(), { stackId: other.id, runDay: "2026-12-19", skip: "degraded" });
+      await markAppStackBackupSchedule(db(), { stackId: offNow.id, runDay: "2026-12-20", skip: "failed" });
+      await enable(offNow, false);
+      // A backup made by hand the same day is not the night's.
+      await request(await installed(), { idempotencyKey: "ss-by-hand-20" });
+
+      const after = await tallyAppStackNightlyRun(db(), "2026-12-20");
+      expect(after.queued - before.queued).toBe(2);
+      expect(after.skipped - before.skipped).toBe(2);
+      expect((after.reasons.no_space ?? 0) - (before.reasons.no_space ?? 0)).toBe(1);
+      expect((after.reasons.degraded ?? 0) - (before.reasons.degraded ?? 0)).toBe(1);
+      expect(after.reasons.failed ?? 0).toBe(before.reasons.failed ?? 0);
+    });
+
+    it("says whether the night already has its record", async () => {
+      expect(await hasAppStackNightlySummary(db(), "2026-12-21")).toBe(false);
+      await appendAuditEvent(db(), {
+        actorId: null,
+        actorType: "system",
+        organizationId: null,
+        action: "backups.app_nightly_run",
+        targetType: "backups",
+        targetId: null,
+        details: { date: "2026-12-21", queued: 0, skipped: 1, reasons: { no_space: 1 } },
+      });
+      expect(await hasAppStackNightlySummary(db(), "2026-12-21")).toBe(true);
+      expect(await hasAppStackNightlySummary(db(), "2026-12-22")).toBe(false);
     });
   });
 
