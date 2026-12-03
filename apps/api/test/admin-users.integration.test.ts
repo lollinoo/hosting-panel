@@ -245,13 +245,15 @@ describe("admin user management API", () => {
     await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
   };
 
-  it("the refusal of a used address says that a lost temporary password is reset from the command line (#339)", async () => {
+  it("the refusal of a used address says that a lost temporary password or second-factor key is reset from the command line (#339)", async () => {
     const dup = await createAdmin({ email: "ADMIN@x.it", name: "Dup" });
     const { error } = (await dup.json()) as { error: { code: string; message: string } };
     expect(error.code).toBe("VALIDATION_ERROR");
     expect(error.message).toContain("already exists");
     expect(error.message).toContain("command line");
     expect(error.message).toContain("hp-accounts reset-password");
+    // A create answer that was lost also lost the second-factor key, and reset-password does not enrol a new one.
+    expect(error.message).toContain("hp-accounts reset-totp");
   });
 
   it("the account and its audit row are written together: a row that cannot be written leaves no account (#339)", async () => {

@@ -40,9 +40,9 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 
 const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
-// An administrator's password is reset only from the CLI: the refusal of a used address is the way to the command when the temporary one was lost.
+// An administrator's password and second-factor key are reset only from the CLI: the refusal of a used address is the way to the commands when the answer of a create was lost (it carried both).
 const ADMIN_EXISTS =
-  "A user with this email already exists. If its temporary password was lost, reset it from the server command line: hp-accounts reset-password.";
+  "A user with this email already exists. If its temporary password or second-factor key was lost, reset it from the server command line: hp-accounts reset-password or hp-accounts reset-totp.";
 const StatusBody = z.object({ status: z.enum(["active", "disabled"]) });
 
 const toDto = (u: typeof users.$inferSelect): AdminUserDto => ({
