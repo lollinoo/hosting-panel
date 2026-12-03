@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, format } from "@/i18n";
+import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { startMailRelayPolling } from "@/lib/mail-relay-poll";
 
@@ -106,7 +107,7 @@ export function MailRelayForm({
         setNotice(t.saved);
         return;
       }
-      const code: string = json?.error?.code ?? "";
+      const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
       const details: { field?: string; message?: string }[] = json?.error?.details ?? [];
       const known = code === "VALIDATION_ERROR" ? details.filter((d) => d.message && fieldText(d.message)) : [];
       if (known.length) {
@@ -139,7 +140,7 @@ export function MailRelayForm({
         setPort(587);
         setTestResult(null);
       } else {
-        setError(errorMessage(m, json?.error?.code ?? ""));
+        setError(errorMessage(m, refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason)));
       }
     } catch {
       setError(m.errors.generic);
@@ -159,7 +160,7 @@ export function MailRelayForm({
       const { res, json } = await call("POST", `${BASE}/test`, { to: sentTo });
       if (res.ok && json?.data) setTestResult({ ...json.data, to: sentTo });
       else {
-        const code: string = json?.error?.code ?? "";
+        const code: string = refusalCode(json?.error?.code, json?.error?.details?.[0]?.reason);
         const key = (json?.error?.details ?? []).map((d: { message?: string }) => d.message).find((k: string | undefined) => k && fieldText(k));
         // A timed-out send may still have gone out: say so instead of "failed".
         setTestError(code === "OPERATION_AMBIGUOUS" ? t.testAmbiguous : (code === "VALIDATION_ERROR" && key && fieldText(key)) || errorMessage(m, code));

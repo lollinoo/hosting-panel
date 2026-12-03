@@ -521,6 +521,40 @@ describe("tasks of an application (ADR-0042)", () => {
     expect(taskCalls(stackId)).toHaveLength(3);
   });
 
+  it("keeps a time that waits when the same schedule is saved again, and writes an audit row only for a change", async () => {
+    // The passes below count what they queue: no other schedule is left, before or after.
+    await h.dbClient.db.delete(appStackTaskSchedules);
+    const stackId = await running();
+    expect((await setSchedule(stackId, "save", { frequency: "hourly" })).status).toBe(200);
+    const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
+    const at = (minutes: number) => new Date(slot + minutes * 60_000);
+    const waiting = { at: at(0).toISOString(), reason: "busy", pending: true };
+
+    // The time comes while the application is being changed: it is noted as waiting.
+    const restart = await h.call(h.a.token, "POST", `${base(stackId)}/restart`, {}, idem());
+    expect(restart.status, restart.raw).toBe(202);
+    expect(await scheduler.tick(at(0))).toEqual({ queued: 0, refused: 1, skipped: 0 });
+    expect((await list(stackId)).body.data.tasks[0].skipped).toEqual(waiting);
+
+    // Someone saves the schedule that is stored: the answer is the same list, the time still waits, nothing is audited.
+    const again = await setSchedule(stackId, "save", { frequency: "hourly" });
+    expect(again.status, again.raw).toBe(200);
+    expect(again.body.data.tasks[0]).toMatchObject({ schedule: { frequency: "hourly" }, skipped: waiting });
+    expect(await audits("app.task.schedule", stackId)).toHaveLength(1);
+
+    // The application is free again: a pass inside the 30 minutes queues the time that was owed.
+    for (let round = 0; round < 10 && (await stackRow(stackId)).status !== "running"; round += 1) await worker.processPendingOnce();
+    expect(await scheduler.tick(at(5))).toEqual({ queued: 1, refused: 0, skipped: 0 });
+    await worker.processPendingOnce();
+    expect((await runRows(stackId)).map((r) => [r.trigger, r.status, r.slotAt?.getTime()])).toEqual([["schedule", "succeeded", slot]]);
+    expect((await list(stackId)).body.data.tasks[0].skipped).toBeNull();
+
+    // A real change is still audited.
+    expect((await setSchedule(stackId, "save", { frequency: "daily", hourUtc: 3 })).status).toBe(200);
+    expect(await audits("app.task.schedule", stackId)).toHaveLength(2);
+    await h.dbClient.db.delete(appStackTaskSchedules);
+  });
+
   describe("after the clock of the server ran ahead", () => {
     // The passes below count what they queue: no other schedule is left, before or after.
     const noSchedules = (): Promise<unknown> => h.dbClient.db.delete(appStackTaskSchedules);

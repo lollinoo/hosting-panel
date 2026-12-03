@@ -2,7 +2,7 @@ import { ImportTlsCertificateRequestSchema } from "@hosting-panel/contracts";
 import { type SiteCtx, forwardSiteCall } from "@/lib/bff-files";
 
 // Strict contract check at the BFF: PFX, passwords and unknown keys never reach the API (ADR-0031).
-const isImportBody = (b: unknown) => ImportTlsCertificateRequestSchema.safeParse(b).success;
+const isImportBody = (b: unknown) => ImportTlsCertificateRequestSchema.safeParse(b);
 
 export const GET = (req: Request, ctx: SiteCtx) =>
   forwardSiteCall(req, ctx, "tls-certificates", "GET", { timeoutMs: 8_000 });

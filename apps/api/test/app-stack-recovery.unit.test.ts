@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   ApprovedStackPlanSchema,
+  StoredStackPlanSchema,
   type AppStackOperationKind,
   type AppStackPlanComponent,
   type AppStackStepKey,
@@ -42,7 +43,7 @@ import {
 } from "@hosting-panel/database";
 import { isStackExecutor, Phase1DisabledDockerExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
-import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
+import { computeAppStackComponentHash, computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
@@ -504,6 +505,47 @@ describe("recoverAppStackOperation (RT4)", () => {
     });
     expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
     expect(fake.stack(stackId).routes).toHaveLength(1);
+  });
+
+  // Issue #248: the applied revision is only compared with what the executor shows; nothing of it is sent, so it is read
+  // as stored. An application deployed before the rule of issue #135, whose plan holds the mark of a platform feature,
+  // is judged by what it runs, not failed because the plan would be refused today.
+  it("(8i) #248: an upgrade in doubt at pull, the applied revision holding the mark of a platform feature: settled as with a clean one", async () => {
+    const { stackId, rev } = await running();
+    const [row] = await db().select().from(appStackRevisions).where(eq(appStackRevisions.id, rev.revisionId));
+    const marked = structuredClone(row!.plan) as unknown as { components: { key: string; environment: { name: string; value: string }[] }[]; planHash: string };
+    marked.components.find((c) => c.key === "web")!.environment.push({ name: "NOTE", value: "kept HP_TASK_RUN=srun_1" });
+    marked.planHash = computeAppStackPlanHash(marked as never);
+    expect(ApprovedStackPlanSchema.safeParse(marked).success).toBe(false);
+    const storedPlan = StoredStackPlanSchema.safeParse(marked);
+    expect(storedPlan.success).toBe(true);
+    // The release that deployed it kept the plan so, and the containers carry the hashes of that plan.
+    await db().execute(sql`ALTER TABLE app_stack_revisions DISABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    try {
+      await db().update(appStackRevisions).set({ plan: marked, planHash: marked.planHash }).where(eq(appStackRevisions.id, rev.revisionId));
+    } finally {
+      await db().execute(sql`ALTER TABLE app_stack_revisions ENABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+    }
+    for (const [key, value] of fake.stack(stackId).components) {
+      fake.stack(stackId).components.set(key, { ...value, componentHash: computeAppStackComponentHash(storedPlan.data!, key) });
+    }
+    const routesHash = (await stackOf(stackId)).appliedRoutesHash;
+    const v2 = revision(stackId, [CACHE, { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] }]);
+    const upgrade = await enqueue(stackId, "stack.upgrade", v2);
+    fake.failNext("pullAppStackImage", "ambiguous");
+    await parked(upgrade);
+
+    expect(await recover(upgrade)).toBe("settled");
+
+    expect(trace()).toEqual(["getAppStackStatus"]);
+    await expectInterrupted(upgrade);
+    expect(await stackOf(stackId)).toMatchObject({
+      status: "running",
+      appliedRevisionId: rev.revisionId,
+      desiredRevisionId: rev.revisionId,
+      appliedRoutesHash: routesHash,
+    });
+    expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
   });
 
   it("(8b) an upgrade in doubt at create keeps its target even while the previous revision is what shows: it may be creating", async () => {

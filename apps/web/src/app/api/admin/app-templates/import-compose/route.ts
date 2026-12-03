@@ -6,5 +6,5 @@ import { forwardToUpstream } from "@/lib/bff-proxy";
 export const POST = (req: Request) =>
   forwardToUpstream(req, "v1/admin/app-templates/import-compose", "POST", undefined, {
     timeoutMs: 60_000,
-    body: (b) => ImportComposeInputSchema.safeParse(b).success,
+    body: (b) => ImportComposeInputSchema.safeParse(b),
   });

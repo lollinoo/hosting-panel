@@ -77,7 +77,7 @@ export class ManagedSitesController {
     @Param("siteId") siteId: string,
   ): Promise<{ data: ManagedSiteDto }> {
     const auth = await this.authzService.authenticateRequest(req);
-    const site = await this.sitesService.get(siteId, orgId);
+    const site = await this.sitesService.get(siteId, orgId, { withPhpVersions: true });
     await this.authzService.requireOrgPermission(auth, req, {
       organizationId: orgId,
       permission: "site.read",

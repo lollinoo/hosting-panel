@@ -20,6 +20,7 @@ import {
   type DockerContainerInspectPayload,
   BACKUPS_TEST_TIMEOUT_MS,
   BackupRunner,
+  BACKUPS_SITE_IDLE_TIMEOUT_MS,
   BACKUPS_TIMEOUT_MS,
   DEFAULT_BACKUP_KEY_FILE,
   DEFAULT_BACKUP_WORK_DIR,
@@ -1447,8 +1448,12 @@ describe("purge site", () => {
     expect(mockDaemon.deletedVolumes).not.toContain(`hp_bk_${jobBUndo}`);
     expect(mockDaemon.deletedVolumes).not.toContain("hp_vol_B");
     expect(await readRestoreNote(restoresDir, jobAPending)).toBeNull();
-    expect(await readRestoreNote(restoresDir, jobAUndo)).toBeNull();
+    // An undo_incomplete leftover keeps the site's schemas in the shared database: its note goes only once they are dropped
+    // (#261, #264). This daemon has no database image, so the drop fails and the note stays, marked for the next start.
+    // restore-runner.test.ts covers a drop that succeeds.
+    expect(await readRestoreNote(restoresDir, jobAUndo)).toMatchObject({ jobId: jobAUndo, siteDeleted: true });
     expect(await readRestoreNote(restoresDir, jobBUndo)).not.toBeNull();
+    expect((await readRestoreNote(restoresDir, jobBUndo))?.siteDeleted).toBeUndefined();
     expect(await readdir(dynamic)).toEqual(["site_B.yml"]);
   });
 });
@@ -2424,6 +2429,26 @@ describe("backups shared base and IPC", () => {
     expect(dropErr).toBeInstanceOf(ExecutorIpcClientError);
     expect((dropErr as ExecutorIpcClientError).code).toBe("OPERATION_AMBIGUOUS");
     expect(hits).toBe(1);
+  });
+
+  // Issue #250: the web tier answers a site delete after 8 s. A site-idle check that waits the shared 30 s budget
+  // outlives it: the browser sees a gateway error while the API still waits on the executor.
+  it("SignedDockerExecutorIpcClient bounds the site-idle check below the 8 s the web tier waits, and no other action", async () => {
+    const WEB_TIER_WAIT_MS = 8_000;
+    const { client } = await serve(new InMemoryDockerSimulatorAdapter());
+    const timeouts: Array<number | undefined> = [];
+    vi.spyOn(http, "request").mockImplementation(((opts: http.RequestOptions) => {
+      timeouts.push(opts.timeout);
+      throw new Error("stop");
+    }) as never);
+    await client.backups({ action: "siteIdle", siteId: "site_1" }).catch(() => undefined);
+    await client.backups({ action: "status", jobId: validJobId }).catch(() => undefined);
+
+    expect(timeouts).toHaveLength(2);
+    expect(timeouts[0]).toBeLessThan(WEB_TIER_WAIT_MS);
+    expect(timeouts[0]).toBe(BACKUPS_SITE_IDLE_TIMEOUT_MS);
+    expect(timeouts[1]).toBe(BACKUPS_TIMEOUT_MS);
+    expect(BACKUPS_SITE_IDLE_TIMEOUT_MS).toBe(5_000);
   });
 
   it("wires default backup key file, simulator adapter state, unknown status, and RESTIC_IMAGE prewarm", async () => {

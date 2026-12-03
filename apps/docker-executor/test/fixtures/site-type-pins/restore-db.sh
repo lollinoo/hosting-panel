@@ -306,5 +306,13 @@ finish)
   drop_temp_schemas || exit 97
   rm -rf "$R" || exit 97
   sync "$W" || exit 97 ;;
+cleanup)
+  wait_db
+  drop_temp_schemas || exit 97
+  rm -rf "$R" || exit 97
+  sync "$W" || exit 97 ;;
+drop)
+  wait_db
+  drop_temp_schemas || exit 97 ;;
 *) exit 1 ;;
 esac

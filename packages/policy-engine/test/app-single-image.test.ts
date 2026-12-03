@@ -162,6 +162,28 @@ describe("the one-image form writes sources the server accepts", () => {
     expect(JSON.stringify(compiled.plan)).not.toMatch(/docker\.sock|privileged|capAdd|hostPath/i);
   });
 
+  it("a setting named like a typed word (TRUE, NULL, FALSE_FILE): the server accepts the source and reads the names as text", () => {
+    const built = buildAppSingleImageTemplate(
+      {
+        ...base,
+        settings: [
+          { kind: "customer", name: "TRUE", label: "Switch", default: "x" },
+          { kind: "fixed", name: "NULL", value: "y" },
+          { kind: "private", name: "FALSE_FILE", label: "Key", required: true },
+        ],
+      },
+      ALLOWLIST,
+    );
+    if (!built.ok) throw new Error(JSON.stringify(built.problems));
+    const result = validateAppTemplateSource(built.source, options);
+    if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.errors)}\n${built.source}`);
+    expect(result.spec.parameters.map((p) => [p.key, p.type])).toEqual([
+      ["true", "string"],
+      ["false", "secret"],
+    ]);
+    expect(result.spec.services[0]!.environment.map((e) => e.name)).toEqual(["TRUE", "NULL", "FALSE_FILE"]);
+  });
+
   it("leaves to the server what only the server judges: its issue comes back with a line of the written source", () => {
     const cases: Array<[AppSingleImageSetting, string]> = [
       [{ kind: "fixed", name: "DB_PASSWORD", value: "x" }, "ENV_NAME_SECRET_LIKE"],

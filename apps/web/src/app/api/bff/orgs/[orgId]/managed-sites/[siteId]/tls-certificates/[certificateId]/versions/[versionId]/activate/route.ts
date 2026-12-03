@@ -1,7 +1,7 @@
 import { ActivateTlsVersionRequestSchema } from "@hosting-panel/contracts";
 import { type SiteCtx, forwardSiteCall } from "@/lib/bff-files";
 
-const isActivateBody = (b: unknown) => ActivateTlsVersionRequestSchema.safeParse(b).success;
+const isActivateBody = (b: unknown) => ActivateTlsVersionRequestSchema.safeParse(b);
 
 export const POST = async (req: Request, ctx: SiteCtx) => {
   const { certificateId, versionId } = await ctx.params;

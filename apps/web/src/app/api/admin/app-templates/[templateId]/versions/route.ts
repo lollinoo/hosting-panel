@@ -5,6 +5,6 @@ export async function POST(req: Request, context: { params: Promise<{ templateId
   const { templateId } = await context.params;
   return await forwardIdempotent(req, { templateId }, `v1/admin/app-templates/${templateId}/versions`, "POST", {
     timeoutMs: 20_000,
-    body: (b) => AddAppTemplateVersionInputSchema.safeParse(b).success,
+    body: (b) => AddAppTemplateVersionInputSchema.safeParse(b),
   });
 }

@@ -451,8 +451,10 @@ describe("QA: GET /v1/organizations/:orgId/managed-sites never leaks and never l
       expect(res.status).toBe(200);
       expect(Object.keys(res.body)).toEqual(["data"]);
       expect(res.body.data).toHaveLength(2);
+      // `phpVersions` (issue #274) belongs to the answer for one site: a list would read one template version per row.
+      const listed = Object.keys(ManagedSiteDtoSchema.shape).filter((key) => key !== "phpVersions");
       for (const row of res.body.data as Json[]) {
-        expect(Object.keys(row).sort()).toEqual(Object.keys(ManagedSiteDtoSchema.shape).sort());
+        expect(Object.keys(row).sort()).toEqual([...listed].sort());
         expect(ManagedSiteDtoSchema.strict().safeParse(row).success).toBe(true);
       }
       const { siteDatabases } = await import("@hosting-panel/database");

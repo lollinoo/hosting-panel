@@ -41,7 +41,12 @@ import { validatedSpec } from "./app-stack-compile.js";
 import { appStackDomainDto, assignedAddressDetails } from "./app-stack-dto.js";
 import { mapAppStackError } from "./app-stack-errors.js";
 import { AppStackObserverService } from "./app-stack-observer.service.js";
-import { appStackAddressRemovable, appStackOptionsApply, appStackRoutesFollowAddresses } from "./app-stack-runtime-policy.js";
+import {
+  APP_STACK_ANSWER_WAIT_MS,
+  appStackAddressRemovable,
+  appStackOptionsApply,
+  appStackRoutesFollowAddresses,
+} from "./app-stack-runtime-policy.js";
 import { apr1Verifier } from "./apr1.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
 
@@ -268,10 +273,25 @@ export class AppStackDomainsService {
     }
   }
 
-  /** Best effort: the change is committed and the observer's loop retries. */
-  async #reconcile(stack: AppStackRow, forceDnsIds: readonly string[] = [], optionsChanged = false, routesQueued = false): Promise<void> {
+  /**
+   * Best effort: the change is committed and the observer's loop retries. The answer waits for the pass at most
+   * APP_STACK_ANSWER_WAIT_MS, as the links do: a pass can wait behind others and then for the server for much longer than
+   * the web tier waits for an answer. The pass goes on after that, its errors stay here, and the timer is cleared as soon
+   * as the pass ends and never keeps the process alive.
+   */
+  #reconcile(stack: AppStackRow, forceDnsIds: readonly string[] = [], optionsChanged = false, routesQueued = false): Promise<void> {
+    if (!this.observer) return Promise.resolve();
     const opts = { forceDnsIds, ...(optionsChanged ? { optionsChanged } : {}), ...(routesQueued ? { routesQueued } : {}) };
-    await this.observer?.reconcileStack(stack.organizationId, stack.id, new Date(), opts).catch(() => undefined);
+    const pass = this.observer.reconcileStack(stack.organizationId, stack.id, new Date(), opts);
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, APP_STACK_ANSWER_WAIT_MS);
+      timer.unref();
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      pass.then(done, done);
+    });
   }
 }
 

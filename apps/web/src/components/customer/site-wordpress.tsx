@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { errorMessage, format, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import { formatDate } from "@/lib/file-browser";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
@@ -58,6 +59,9 @@ export function wordpressErrorText(
   const details = err && Array.isArray(err.details) ? err.details : [];
   const reasons = details.flatMap((d) => (isRecord(d) && typeof d.reason === "string" ? [d.reason] : []));
 
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever else the refusal says.
+  const firstReason = isRecord(details[0]) && typeof details[0].reason === "string" ? details[0].reason : undefined;
+  if (refusalCode(typeof err?.code === "string" ? err.code : undefined, firstReason) === CSRF_STALE_CODE) return errorMessage(m, CSRF_STALE_CODE);
   if (status === 401) return m.site.files.errors.UNAUTHENTICATED;
   if (status === 403 && code === "ORGANIZATION_SUSPENDED") return t.errors.suspended;
   if (status === 403) return errorMessage(m, "PERMISSION_DENIED");
@@ -78,6 +82,9 @@ export function wordpressErrorText(
   } else if (uncertain) {
     return t.errors.uncertain;
   }
+  // The import's actions (pick, delete, start) answer this when the server cannot reach the site's files: the text of
+  // the file manager. A reset never gets here for a 503 (it returned above), and its unknown outcome is deliberate.
+  if (status === 503 && code === "DOCKER_ENGINE_UNAVAILABLE") return m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE;
   if (status >= 500) return errorMessage(m, "INTERNAL_ERROR");
   return code ? errorMessage(m, code) : m.errors.generic;
 }

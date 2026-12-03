@@ -305,6 +305,95 @@ describe("depends_on", () => {
   it("refuses 'depends_on' that is neither a list nor a mapping", () => {
     expectRefused(run(stack("depends_on: db")), "refused VALUE_INVALID services.web.depends_on");
   });
+
+  describe("a job that runs once", () => {
+    const job = (...lines: string[]): string =>
+      file("services:", ...serviceLines("web", IMAGE, "depends_on:", ...lines), ...serviceLines("migrate", IMAGE), ...serviceLines("db", "postgres:17"));
+    const MESSAGE =
+      "This service waits for a job that runs once: in a template the job is a component that is started again each time it exits. Delete the job and this dependency, or turn the job into a task of the template.";
+
+    it("refuses 'service_completed_successfully', at the entry of the job, with no draft", () => {
+      const result = run(job("  migrate:", "    condition: service_completed_successfully"));
+      expectRefused(result, "refused DEPENDS_ON_ONE_TIME_JOB services.web.depends_on.migrate");
+      expect(messageOf(result, "DEPENDS_ON_ONE_TIME_JOB")).toBe(MESSAGE);
+    });
+
+    it("keeps the note about the other conditions of the same 'depends_on'", () => {
+      const result = run(job("  db:", "    condition: service_healthy", "  migrate:", "    condition: service_completed_successfully"));
+      expectRefused(result, "refused DEPENDS_ON_ONE_TIME_JOB services.web.depends_on.migrate");
+      expect(notes(result).filter((note) => note.includes("DEPENDS"))).toEqual([
+        "refused DEPENDS_ON_ONE_TIME_JOB services.web.depends_on.migrate",
+        "dropped DEPENDS_ON_CONDITION_DROPPED services.web.depends_on",
+      ]);
+    });
+
+    it.each(["service_started", "service_healthy"])("keeps '%s' as a dropped condition", (condition) => {
+      const result = run(job("  migrate:", `    condition: ${condition}`));
+      expect(serviceOf(result).dependsOn).toEqual(["migrate"]);
+      expect(notes(result).filter((note) => note.includes("DEPENDS"))).toEqual(["dropped DEPENDS_ON_CONDITION_DROPPED services.web.depends_on"]);
+    });
+  });
+});
+
+describe("a service that Compose starts only when asked", () => {
+  const MESSAGE = "Compose starts this service only when asked: a template starts every service. Delete the service, or delete the key to keep it.";
+  const LEVELS = COMPOSE_IMPORT_KEY_LEVELS;
+
+  it.each([
+    ["a profile in a flow list", ["profiles: [debug]"], "services.web.profiles"],
+    ["a profile in a block list", ["profiles:", "  - debug", "  - gpu"], "services.web.profiles"],
+    ["a scale of 0", ["scale: 0"], "services.web.scale"],
+    ["a quoted scale of 0", ['scale: "0"'], "services.web.scale"],
+    ["0 replicas", ["deploy:", "  replicas: 0"], "services.web.deploy.replicas"],
+    ["0 replicas beside the limits", ["deploy:", "  replicas: 0", "  resources:", "    limits:", "      memory: 64M"], "services.web.deploy.replicas"],
+  ] as const)("refuses %s, at the key, with no draft", (_name, lines, path) => {
+    const result = run(web(...lines));
+    expectRefused(result, `refused SERVICE_NOT_STARTED ${path}`);
+    expect(messageOf(result, "SERVICE_NOT_STARTED")).toBe(MESSAGE);
+  });
+
+  it.each([
+    ["an empty list of profiles", ["profiles: []"], "services.web.profiles"],
+    ["a scale of 1", ["scale: 1"], "services.web.scale"],
+    ["a scale of 3", ["scale: 3"], "services.web.scale"],
+    ["1 replica", ["deploy:", "  replicas: 1"], "services.web.deploy.replicas"],
+  ] as const)("keeps %s as a dropped key, with today's note", (_name, lines, path) => {
+    const result = run(web(...lines));
+    specOf(result);
+    expect(notes(result)).toContain(`dropped KEY_DROPPED ${path}`);
+    expect(refusals(result)).toEqual([]);
+    expect(messageOf(result, "KEY_DROPPED")).toBe(`'${path.split(".").at(-1)}' has no equivalent in a template: it is dropped.`);
+  });
+
+  it("names the service that is not started and leaves the others alone", () => {
+    const compose = file("services:", ...serviceLines("web", IMAGE), ...serviceLines("adminer", "adminer:5", "profiles:", "  - debug"), ...serviceLines("db", "postgres:17", "scale: 1"));
+    const result = run(compose);
+    expectRefused(result, "refused SERVICE_NOT_STARTED services.adminer.profiles");
+    expect(notes(result)).toContain("dropped KEY_DROPPED services.db.scale");
+  });
+
+  it("refuses each key of a service that has several", () => {
+    expectRefused(
+      run(web("profiles: [debug]", "scale: 0", "deploy:", "  replicas: 0")),
+      "refused SERVICE_NOT_STARTED services.web.profiles",
+      "refused SERVICE_NOT_STARTED services.web.scale",
+      "refused SERVICE_NOT_STARTED services.web.deploy.replicas",
+    );
+  });
+
+  it("does not repeat the value of the key", () => {
+    const result = run(web("profiles: [very-private-profile]"));
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("very-private-profile");
+  });
+
+  it("reads these keys itself: they are on no list of dropped keys", () => {
+    expect(LEVELS.service.dropped).not.toContain("profiles");
+    expect(LEVELS.service.dropped).not.toContain("scale");
+    expect(LEVELS.deploy.dropped).not.toContain("replicas");
+    expect(LEVELS.service.read).toEqual(expect.arrayContaining(["profiles", "scale"]));
+    expect(LEVELS.deploy.read).toContain("replicas");
+  });
 });
 
 describe("healthcheck", () => {

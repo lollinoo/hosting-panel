@@ -28,6 +28,7 @@ import { ImportReport, type ComposeImportNote } from "./compose-import-report.js
 import { convertHealthcheck, convertLimits, readComposeHealthcheck } from "./compose-import-runtime.js";
 import {
   VolumeBook,
+  checkServiceStarts,
   convertCommand,
   convertDependsOn,
   convertImage,
@@ -185,6 +186,7 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
     } else if (!isMapping(raw)) report.refused("DOCUMENT_INVALID", path, "A service is a mapping.");
     else {
       checkComposeKeys(report, raw, path, "service");
+      checkServiceStarts(report, raw, path);
       services.push({ name, path, raw, environment: readComposeEnvironment(report, own(raw, "environment"), [...path, "environment"]) });
     }
   }

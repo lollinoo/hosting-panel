@@ -16,6 +16,6 @@ export async function POST(req: Request, context: Ctx) {
   const { siteId } = await context.params;
   return forwardIdempotent(req, { siteId }, `v1/admin/sites/${siteId}/tls-certificates`, "POST", {
     timeoutMs: 30_000,
-    body: (b) => ImportTlsCertificateRequestSchema.safeParse(b).success,
+    body: (b) => ImportTlsCertificateRequestSchema.safeParse(b),
   });
 }

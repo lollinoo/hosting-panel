@@ -329,6 +329,17 @@ describe("ADR-0038 docs and the application backups check", () => {
     expect(read(".agents/brain/decisions.md")).toContain("ADR-0038");
   });
 
+  it("issue #269: the runbook and the ADR say that the data of a linked database are not in an application's backup", () => {
+    const adr = read("docs/architecture/adr/0038-application-backups.md");
+    const k1 = adr.slice(adr.indexOf("### K1"), adr.indexOf("### K2"));
+    expect(k1).toMatch(/non contiene i dati dei database che l'applicazione usa/i);
+    expect(k1).toContain("ADR-0039");
+    const runbook = read("docs/runbooks/application-stacks.md");
+    const step3 = runbook.slice(runbook.indexOf("3. **What a backup does.**"), runbook.indexOf("4. **Read the result.**"));
+    expect(step3).toMatch(/data of a database the application uses[^.]*are not in it either/);
+    expect(step3).toContain("ADR-0039");
+  });
+
   it("the application backups check is registered and machine-safe", () => {
     const file = "infra/linux/accept-app-stack-backups.mjs";
     const script = read(file);

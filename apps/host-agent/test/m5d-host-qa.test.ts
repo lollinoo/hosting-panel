@@ -837,8 +837,8 @@ describe("P7 the dedicated ruleset", () => {
       "ip daddr 169.254.0.0/16 udp dport 53 accept", "ip daddr 169.254.0.0/16 tcp dport 53 accept", ...METADATA_DROPS,
     ]);
     const block = /\n(?: {2}# [^\n]*\n)+ {2}chain forward \{\n[\s\S]*?\n {2}\}\n/.exec(text)![0];
-    // The file before host.1 (pinned in cycle 14): prerouting, input, output and the sets are byte for byte the same.
-    expect(createHash("sha256").update(text.replace(block, "")).digest("hex")).toBe("80c56bc1101e13b8e858fd0cf5f26bb74684f637050656bd0ef8372284011651");
+    // The file without the forward chain (pinned in cycle 14, repinned for the DHCPv6 reply line of #285): the rest is byte for byte the same.
+    expect(createHash("sha256").update(text.replace(block, "")).digest("hex")).toBe("713b226a3d4a4faf1472b71606ee30f4c675470979bcecfb284ce2e5ecc31182");
   });
 
   // A blocked address still reaches tcp 22 (accepted before the drops so the operator cannot lock out SSH),

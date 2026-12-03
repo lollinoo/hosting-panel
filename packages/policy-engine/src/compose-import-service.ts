@@ -16,7 +16,7 @@ import {
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { isImageLookup, isMapping, isPort, own, type Mapping } from "./compose-import-document.js";
-import { checkComposeKeys } from "./compose-import-keys.js";
+import { checkComposeKeys, droppedKeyMessage } from "./compose-import-keys.js";
 import type { ParameterRegistry, VariableCensus } from "./compose-import-parameters.js";
 import { clip, type ImportReport } from "./compose-import-report.js";
 import { commandOption, hidesUrlPassword, holdsUrlPassword, isPlainSetting, looksSecretName, unreadableAddress } from "./compose-import-secrets.js";
@@ -307,7 +307,31 @@ export function readExpose(report: ImportReport, raw: unknown, path: TemplatePat
   return ports;
 }
 
-/** The services to start first. The conditions of the map form are dropped. */
+/** Whether a 'scale' or 'replicas' of a file is zero: a number, or the text of one. */
+const isZero = (value: unknown): boolean => value === 0 || (typeof value === "string" && /^0+$/.test(value.trim()));
+
+/**
+ * Compose starts a service with 'profiles', 'scale: 0' or 'deploy.replicas: 0' only when asked. A template starts every
+ * service, so such a file is refused: dropping the key would run the service in every installation. Any other value of
+ * these keys is dropped, as the importer drops a key it has no word for.
+ */
+export function checkServiceStarts(report: ImportReport, service: Mapping, path: TemplatePath): void {
+  const deploy = own(service, "deploy");
+  const keys: readonly (readonly [Mapping, TemplatePath, string, (value: unknown) => boolean])[] = [
+    [service, path, "profiles", (value) => Array.isArray(value) && value.length > 0],
+    [service, path, "scale", isZero],
+    ...(isMapping(deploy) ? [[deploy, [...path, "deploy"], "replicas", isZero] as const] : []),
+  ];
+  for (const [mapping, parent, key, notStarted] of keys) {
+    if (!Object.hasOwn(mapping, key)) continue;
+    const at = [...parent, key];
+    if (notStarted(mapping[key])) {
+      report.refused("SERVICE_NOT_STARTED", at, "Compose starts this service only when asked: a template starts every service. Delete the service, or delete the key to keep it.");
+    } else report.dropped("KEY_DROPPED", at, droppedKeyMessage(key));
+  }
+}
+
+/** The services to start first. The conditions of the map form are dropped, except the wait for a job that runs once. */
 export function convertDependsOn(report: ImportReport, raw: unknown, path: TemplatePath, self: string, services: readonly string[]): string[] {
   if (raw === undefined || raw === null) return [];
   const list = Array.isArray(raw);
@@ -326,6 +350,14 @@ export function convertDependsOn(report: ImportReport, raw: unknown, path: Templ
         continue;
       }
       checkComposeKeys(report, condition, at, "dependency");
+      if (own(condition, "condition") === "service_completed_successfully") {
+        report.refused(
+          "DEPENDS_ON_ONE_TIME_JOB",
+          at,
+          "This service waits for a job that runs once: in a template the job is a component that is started again each time it exits. Delete the job and this dependency, or turn the job into a task of the template.",
+        );
+        continue;
+      }
       conditions ||= Object.keys(condition).length > 0;
       if (own(condition, "required") === false) {
         report.changed("DEPENDS_ON_OPTIONAL_KEPT", at, "'required: false' is not kept: in the draft the service always starts after this one, and does not start without it.");

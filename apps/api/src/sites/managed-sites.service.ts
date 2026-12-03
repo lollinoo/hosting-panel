@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import {
+  appStackDisplayText,
   BackupSiteIdleSchema,
   BUILT_IN_VERSION_BY_MODULE,
   PHP_VERSION_PARAMETER_KEY,
@@ -92,6 +93,7 @@ import {
   assertTemplateUsable,
   loadTemplateForCreate,
   resolveCreateParameters,
+  sitePhpVersions,
   storedEntries,
   withoutOldAdminDefaults,
   type TemplateAudience,
@@ -371,9 +373,14 @@ export class ManagedSitesService {
     }
   }
 
+  /**
+   * One site. `withPhpVersions` adds the versions its PHP change accepts (issue #274), which costs one read of its
+   * template version: the answer to the site page asks for it, the callers that only authorize an action do not.
+   */
   public async get(
     siteId: string,
     organizationId: string,
+    options: { readonly withPhpVersions?: boolean } = {},
   ): Promise<ManagedSiteDto> {
     const site = await this.#loadSite(siteId, organizationId);
     const [primary] = await this.dbClient.db
@@ -381,6 +388,7 @@ export class ManagedSitesService {
       .from(domains)
       .where(and(eq(domains.siteId, site.id), eq(domains.isPrimary, true)))
       .limit(1);
+    const phpVersions = options.withPhpVersions ? await sitePhpVersions(this.dbClient.db, site) : undefined;
     return {
       id: site.id,
       organizationId: site.organizationId,
@@ -391,6 +399,7 @@ export class ManagedSitesService {
       phpVersion: site.phpVersion,
       siteType: siteTypeKeyOf(site.siteType),
       primaryDomain: primary?.hostname ?? null,
+      ...(phpVersions ? { phpVersions } : {}),
       createdAt: site.createdAt.toISOString(),
       updatedAt: site.updatedAt.toISOString(),
     };
@@ -762,7 +771,8 @@ export class ManagedSitesService {
     const read = async (): Promise<SiteLogLineDto[]> => {
       try {
         const lines = await this.executor.getServiceLogs(svc.id, tail);
-        return lines.map((l) => ({ at: l.at, stream: l.stream, text: l.text }));
+        // The site's own code writes these lines: no control or direction character reaches either reader (ADR 0026).
+        return lines.map((l) => ({ at: l.at, stream: l.stream, text: appStackDisplayText(l.text) }));
       } catch (err) {
         const code = (err as { code?: string } | null)?.code;
         // NOT_FOUND here is the site's container gone, not the site: never "does not exist".
