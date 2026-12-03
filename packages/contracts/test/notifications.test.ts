@@ -68,6 +68,15 @@ const ALERTS: AdminAlertDto[] = [
     kind: "app_writable_layer_large", severity: "critical", subject: "stk_1:web", since: null,
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: AT },
   },
+  { kind: "app_stack_down", severity: "critical", subject: "stk_1", since: AT, details: { stackId: "stk_1", stackName: "Shop", organizationName: "Acme", status: "failed" } },
+  {
+    kind: "app_certificate_expiring", severity: "warning", subject: "stk_1:blog.example.test", since: null,
+    details: { stackId: "stk_1", stackName: "Shop", hostname: "blog.example.test", expiresAt: EXPIRY, problem: null },
+  },
+  {
+    kind: "app_certificate_not_issued", severity: "warning", subject: "stk_1:blog.example.test", since: null,
+    details: { stackId: "stk_1", stackName: "Shop", hostname: "blog.example.test", problem: null },
+  },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>
@@ -87,6 +96,7 @@ describe("notification groups and audiences", () => {
     expect(CUSTOMER_NOTIFICATION_KINDS).toEqual([
       "site_container_down", "backup_failed", "backup_partial", "restore_undo_incomplete",
       "certificate_expiring", "certificate_not_issued", "manual_certificate_expiring",
+      "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
     ]);
     expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer).toEqual(["availability", "backups", "certificates"]);
     expect(NOTIFICATION_GROUPS_OF_AUDIENCE.server).toEqual(NOTIFICATION_GROUPS);
@@ -99,6 +109,16 @@ describe("notification groups and audiences", () => {
     }
     for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_backup_failed", "app_writable_layer_large"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
+    }
+  });
+
+  it("tell a customer of an application that is down or whose certificate fails, in the groups of the site's alerts (issue #356)", () => {
+    expect(NOTIFICATION_GROUP_OF.app_stack_down).toBe("availability");
+    expect(NOTIFICATION_GROUP_OF.app_certificate_expiring).toBe("certificates");
+    expect(NOTIFICATION_GROUP_OF.app_certificate_not_issued).toBe("certificates");
+    for (const kind of ["app_stack_down", "app_certificate_expiring", "app_certificate_not_issued"] as const) {
+      expect(audienceHearsKind("server", kind), kind).toBe(true);
+      expect(audienceHearsKind("customer", kind), kind).toBe(true);
     }
   });
 
@@ -149,6 +169,13 @@ describe("notification events", () => {
       id: ID, kind: "app_writable_layer_large", state: "opened", severity: "critical",
       site: null, host: null, name: "Shop / web", component: null, disks: null, percent: null, date: null, operation: null,
     });
+    // The application, its address and its day of expiry: the status and the ids stay out.
+    expect(eventOf("app_stack_down")).toEqual({
+      id: ID, kind: "app_stack_down", state: "opened", severity: "critical",
+      site: null, host: null, name: "Shop", component: null, disks: null, percent: null, date: null, operation: null,
+    });
+    expect(eventOf("app_certificate_expiring")).toMatchObject({ site: null, name: "Shop", host: "blog.example.test", date: EXPIRY });
+    expect(eventOf("app_certificate_not_issued")).toMatchObject({ site: null, name: "Shop", host: "blog.example.test", date: null });
     // Nothing of a backup destination or of an operation's id reaches an event.
     expect(JSON.stringify(ALERTS.map((a) => notificationEventFromAlert(a, ID, "opened")))).not.toMatch(/bkt_|bkp_|op_\d|crt_1|site_1/);
   });
@@ -246,6 +273,14 @@ describe("notification texts", () => {
     expect(notificationLine("it", "server", eventOf("app_writable_layer_large", "closed"))).toBe("Livello scrivibile di un container di un'applicazione troppo grande: Shop / web");
     expect(notificationLine("en", "server", eventOf("app_backup_failed"))).toBe("Nightly backup of an application failed: Storage");
     expect(notificationLine("it", "server", eventOf("app_backup_failed"))).toBe("Backup notturno di un'applicazione non riuscito: Storage");
+    expect(notificationLine("it", "server", eventOf("app_stack_down"))).toBe("[critico] Applicazione non in funzione: Shop");
+    expect(notificationLine("en", "server", eventOf("app_stack_down", "closed"))).toBe("Application not working: Shop");
+    expect(notificationLine("en", "server", eventOf("app_certificate_expiring"))).toBe(
+      "Certificate of an application about to expire and not renewed yet: blog.example.test, application Shop (expires on 1 December 2026)",
+    );
+    expect(notificationLine("it", "server", eventOf("app_certificate_not_issued"))).toBe(
+      "Certificato di un'applicazione non emesso: blog.example.test, applicazione Shop",
+    );
     expect(notificationLine("it", "server", eventOf("panel_backup_failed"))).toBe("Backup del pannello non riuscito");
     expect(notificationLine("it", "server", eventOf("panel_backup_without_target"))).toBe("Copia del pannello senza una destinazione di backup utilizzabile");
     expect(notificationLine("en", "server", eventOf("panel_backup_without_target"))).toBe("Panel copy without a usable backup destination");
@@ -255,6 +290,11 @@ describe("notification texts", () => {
     expect(notificationLine("it", "customer", eventOf("site_container_down"))).toBe("Sito non in funzione: Shop");
     expect(notificationLine("it", "customer", eventOf("certificate_expiring"))).toBe("Certificato in scadenza: shop.example.test, sito Shop (scade il 1 dicembre 2026)");
     expect(notificationLine("en", "customer", eventOf("backup_partial"))).toBe("Backup only partly done: Shop");
+    expect(notificationLine("it", "customer", eventOf("app_stack_down"))).toBe("Applicazione non in funzione: Shop");
+    expect(notificationLine("en", "customer", eventOf("app_certificate_not_issued"))).toBe("Certificate not issued yet: blog.example.test, application Shop");
+    expect(notificationLine("it", "customer", eventOf("app_certificate_expiring"))).toBe(
+      "Certificato in scadenza: blog.example.test, applicazione Shop (scade il 1 dicembre 2026)",
+    );
     for (const locale of NOTIFICATION_LOCALES) {
       for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
         for (const state of ["opened", "closed"] as const) {

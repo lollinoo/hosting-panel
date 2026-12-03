@@ -30,6 +30,7 @@ interface Words {
   readonly subjectClosed: readonly [one: string, many: string];
   readonly subjectClosedAfterOpened: readonly [one: string, many: string];
   readonly siteOf: string;
+  readonly appOf: string;
   readonly on: string;
   readonly expires: string;
   readonly validUntil: string;
@@ -53,6 +54,7 @@ const IT: Words = {
   subjectClosed: ["{n} avviso non più aperto", "{n} avvisi non più aperti"],
   subjectClosedAfterOpened: ["{n} non più aperto", "{n} non più aperti"],
   siteOf: "sito {site}",
+  appOf: "applicazione {app}",
   on: "{what} su {site}",
   expires: "scade il {date}",
   validUntil: "valido fino al {date}",
@@ -78,6 +80,9 @@ const IT: Words = {
     operation_unknown: "Operazione in uno stato indeterminato",
     operation_stuck: "Operazione ferma",
     app_writable_layer_large: "Livello scrivibile di un container di un'applicazione troppo grande",
+    app_stack_down: "Applicazione non in funzione",
+    app_certificate_expiring: "Certificato di un'applicazione in scadenza e non ancora rinnovato",
+    app_certificate_not_issued: "Certificato di un'applicazione non emesso",
   },
   customer: {
     site_container_down: "Sito non in funzione",
@@ -87,6 +92,9 @@ const IT: Words = {
     certificate_expiring: "Certificato in scadenza",
     certificate_not_issued: "Certificato non ancora emesso",
     manual_certificate_expiring: "Certificato in scadenza",
+    app_stack_down: "Applicazione non in funzione",
+    app_certificate_expiring: "Certificato in scadenza",
+    app_certificate_not_issued: "Certificato non ancora emesso",
   },
   components: {
     api: "API (hp-api)", web: "Pannello web (hp-web)", database: "Database del pannello (PostgreSQL)",
@@ -110,6 +118,7 @@ const EN: Words = {
   subjectClosed: ["{n} alert no longer open", "{n} alerts no longer open"],
   subjectClosedAfterOpened: ["{n} no longer open", "{n} no longer open"],
   siteOf: "site {site}",
+  appOf: "application {app}",
   on: "{what} on {site}",
   expires: "expires on {date}",
   validUntil: "valid until {date}",
@@ -135,6 +144,9 @@ const EN: Words = {
     operation_unknown: "Operation in an undetermined state",
     operation_stuck: "Operation stuck",
     app_writable_layer_large: "Writable layer of an application container too large",
+    app_stack_down: "Application not working",
+    app_certificate_expiring: "Certificate of an application about to expire and not renewed yet",
+    app_certificate_not_issued: "Certificate of an application not issued",
   },
   customer: {
     site_container_down: "Site not running",
@@ -144,6 +156,9 @@ const EN: Words = {
     certificate_expiring: "Certificate about to expire",
     certificate_not_issued: "Certificate not issued yet",
     manual_certificate_expiring: "Certificate about to expire",
+    app_stack_down: "Application not working",
+    app_certificate_expiring: "Certificate about to expire",
+    app_certificate_not_issued: "Certificate not issued yet",
   },
   components: {
     api: "API (hp-api)", web: "Web panel (hp-web)", database: "Panel database (PostgreSQL)",
@@ -181,9 +196,13 @@ function about(w: Words, e: NotificationEvent): string | null {
       return e.host !== null && e.site !== null ? `${e.host}, ${fill(w.siteOf, { site: e.site })}` : (e.host ?? e.site);
     case "panel_certificate_expiring":
       return e.host;
+    case "app_certificate_expiring":
+    case "app_certificate_not_issued":
+      return e.host !== null && e.name !== null ? `${e.host}, ${fill(w.appOf, { app: e.name })}` : (e.host ?? e.name);
     case "manual_certificate_expiring":
     case "app_writable_layer_large":
     case "app_backup_failed":
+    case "app_stack_down":
       return e.name;
     case "component_down":
       return e.component ? w.components[e.component] : null;
@@ -205,6 +224,7 @@ function fact(w: Words, locale: NotificationLocale, e: NotificationEvent): strin
     case "disk_high":
       return e.percent === null ? null : fill(w.full, { percent: e.percent });
     case "certificate_expiring":
+    case "app_certificate_expiring":
     case "panel_certificate_expiring": {
       const d = day(locale, e.date);
       return d === null ? null : fill(w.expires, { date: d });
