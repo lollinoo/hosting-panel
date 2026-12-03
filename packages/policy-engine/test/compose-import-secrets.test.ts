@@ -140,23 +140,42 @@ describe("a setting under a name that looks like a secret's", () => {
   const DROPPED = "dropped ENV_SETTING_DROPPED";
 
   it("keeps a switch or a whole number, declared plain, and says so", () => {
-    const result = run(web("environment:", '  MARIADB_RANDOM_ROOT_PASSWORD: "yes"', "  PASSWORD_MIN_LENGTH: 8", "  MYSQL_ALLOW_EMPTY_PASSWORD: false"));
+    const result = run(web("environment:", '  PASSWORD_AUTH_ENABLED: "yes"', "  PASSWORD_MIN_LENGTH: 8", "  TOKEN_REFRESH_ENABLED: false"));
     expect(environmentOf(result)).toEqual([
-      { name: "MARIADB_RANDOM_ROOT_PASSWORD", value: "yes" },
+      { name: "PASSWORD_AUTH_ENABLED", value: "yes" },
       { name: "PASSWORD_MIN_LENGTH", value: "8" },
-      { name: "MYSQL_ALLOW_EMPTY_PASSWORD", value: "false" },
+      { name: "TOKEN_REFRESH_ENABLED", value: "false" },
     ]);
     expect(keysOf(result)).toEqual([]);
     expect(result.ok && result.source.match(/^ {8}plain: true$/gm)).toHaveLength(3);
-    expect(result.ok && result.source).toContain('      - name: "MARIADB_RANDOM_ROOT_PASSWORD"\n        value: "yes"\n        plain: true\n');
+    expect(result.ok && result.source).toContain('      - name: "PASSWORD_AUTH_ENABLED"\n        value: "yes"\n        plain: true\n');
     expect(secretNotes(result)).toEqual([
-      `${KEPT} services.web.environment.MARIADB_RANDOM_ROOT_PASSWORD`,
+      `${KEPT} services.web.environment.PASSWORD_AUTH_ENABLED`,
       `${KEPT} services.web.environment.PASSWORD_MIN_LENGTH`,
-      `${KEPT} services.web.environment.MYSQL_ALLOW_EMPTY_PASSWORD`,
+      `${KEPT} services.web.environment.TOKEN_REFRESH_ENABLED`,
     ]);
     expect(messagesOf(result, "ENV_SETTING_KEPT")[0]).toBe(
-      "The name of MARIADB_RANDOM_ROOT_PASSWORD looks like a secret's and its value is plainly a setting (a switch or a whole number): it is kept as written and declared 'plain: true'. Check that it is no secret.",
+      "The name of PASSWORD_AUTH_ENABLED looks like a secret's and its value is plainly a setting (a switch or a whole number): it is kept as written and declared 'plain: true'. Check that it is no secret.",
     );
+  });
+
+  // A switch is read as a number is: under a name whose last word is a secret word (DB_PASSWORD) it can be the password itself.
+  it.each(["yes", "true", "on", "1", "0"])("drops the switch %s under a name that ends in a secret word, and keeps it under one that does not", (value) => {
+    const result = run(
+      web("environment:", `  MARIADB_RANDOM_ROOT_PASSWORD: "${value}"`, `  DB_PASSWORD: "${value}"`, `  API_KEY: "${value}"`, `  PASSWORD_AUTH_ENABLED: "${value}"`),
+    );
+    expect(environmentOf(result)).toEqual([{ name: "PASSWORD_AUTH_ENABLED", value }]);
+    expect(keysOf(result)).toEqual([]);
+    expect(secretNotes(result)).toEqual([
+      `${DROPPED} services.web.environment.MARIADB_RANDOM_ROOT_PASSWORD`,
+      `${DROPPED} services.web.environment.DB_PASSWORD`,
+      `${DROPPED} services.web.environment.API_KEY`,
+      `${KEPT} services.web.environment.PASSWORD_AUTH_ENABLED`,
+    ]);
+    expect(messagesOf(result, "ENV_SETTING_DROPPED")[1]).toBe(
+      "The name of DB_PASSWORD ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.",
+    );
+    expect(result.ok && result.source.match(/^ {8}plain: true$/gm)).toHaveLength(1);
   });
 
   it("keeps a name that does not look like a secret to the template check without the declaration", () => {

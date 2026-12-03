@@ -16,6 +16,7 @@ import { describeSecret, type DraftParameter, type ParameterRegistry, type Varia
 import type { ImportReport } from "./compose-import-report.js";
 import {
   checkByHand,
+  endsInSecretWord,
   hidesUrlPassword,
   holdsUrlPassword,
   isPlainSetting,
@@ -238,6 +239,15 @@ export function convertComposeEnvironment(
     if (reserved && isSetting(entry)) {
       // Only a literal in the closed form stays: a variable would make a parameter, and a path or a unit is not one the template check accepts as plain.
       const literal = literalOf(entry);
+      // A switch is read as a number is: under a name that ends in a secret word it can be the secret itself.
+      if (literal !== null && isClosedSetting(literal) && endsInSecretWord(name)) {
+        report.dropped(
+          "ENV_SETTING_DROPPED",
+          entry.path,
+          `The name of ${name} ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.`,
+        );
+        continue;
+      }
       if (literal !== null && isClosedSetting(literal)) {
         out.push({ name, value: literal, plain: true });
         report.changed(

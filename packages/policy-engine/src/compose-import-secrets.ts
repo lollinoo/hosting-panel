@@ -29,6 +29,9 @@ export function looksSecretName(name: string): boolean {
   return all.some(isSecretWord) || isSecretLastWord(all.at(-1));
 }
 
+/** True when the last word of the name is a secret's (DB_PASSWORD, API_KEY): a value under it can be the secret itself. */
+export const endsInSecretWord = (name: string): boolean => isSecretLastWord(words(name).at(-1));
+
 const SWITCH = /^(?:true|false|yes|no|on|off|enabled?|disabled?|[01])$/i;
 /** A count, a size or a duration: 8, 3600, 0.5, 15m, 100ms. */
 const AMOUNT = /^[0-9]{1,9}(?:\.[0-9]{1,6})?[A-Za-z]{0,2}$/;
@@ -41,7 +44,7 @@ const ABSOLUTE_PATH = /^\/[A-Za-z0-9._/-]{0,255}$/;
  */
 export function isPlainSetting(name: string, value: string): boolean {
   if (SWITCH.test(value) || ABSOLUTE_PATH.test(value)) return true;
-  return AMOUNT.test(value) && !isSecretLastWord(words(name).at(-1));
+  return AMOUNT.test(value) && !endsInSecretWord(name);
 }
 
 /** Stands for one variable in the text a pattern reads: like the placeholder of a parameter, it is part of a word. */

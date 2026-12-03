@@ -271,7 +271,7 @@ describe("environment", () => {
     const result = run(
       web(
         "environment:",
-        '  MYSQL_ALLOW_EMPTY_PASSWORD: "no"',
+        '  PASSWORD_LOGIN_ENABLED: "no"',
         "  PASSWORD_MIN_LENGTH: 8",
         "  SSH_KEY: /data/key",
         "  API_TOKEN_TTL: 30m",
@@ -282,14 +282,14 @@ describe("environment", () => {
     );
     expect(specOf(result).parameters).toEqual([]);
     expect(serviceOf(result).environment).toEqual([
-      { name: "MYSQL_ALLOW_EMPTY_PASSWORD", value: "no" },
+      { name: "PASSWORD_LOGIN_ENABLED", value: "no" },
       { name: "PASSWORD_MIN_LENGTH", value: "8" },
       { name: "ACCESS_TOKEN_EXPIRE_MINUTES", value: "30" },
       { name: "SESSION_COOKIE_NAME", value: "sid" },
       { name: "BYPASS_MODE", value: "on" },
     ]);
     expect(notes(result).filter((note) => note.includes(".environment"))).toEqual([
-      "changed ENV_SETTING_KEPT services.web.environment.MYSQL_ALLOW_EMPTY_PASSWORD",
+      "changed ENV_SETTING_KEPT services.web.environment.PASSWORD_LOGIN_ENABLED",
       "changed ENV_SETTING_KEPT services.web.environment.PASSWORD_MIN_LENGTH",
       "dropped ENV_SETTING_DROPPED services.web.environment.SSH_KEY",
       "dropped ENV_SETTING_DROPPED services.web.environment.API_TOKEN_TTL",
