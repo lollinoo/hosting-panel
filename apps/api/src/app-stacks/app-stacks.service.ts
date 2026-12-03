@@ -208,9 +208,18 @@ function statusLocked(status: string): ControlPlaneError {
   return appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: status }, false);
 }
 
+/** How many answers of today's template check are kept, one per template version looked at: the oldest goes when it is full. */
+const TEMPLATE_CHECKS_KEPT = 500;
+
 /** Customer application stacks (ADR-0035): validation and compile before the request transaction, never Docker in it. */
 @Injectable()
 export class AppStacksService {
+  /**
+   * Whether today's template check accepts a template version, by version id. A stored version never changes (the trigger of
+   * migration 0025) and the validation options are fixed for the life of the process, so one answer is kept for each.
+   */
+  readonly #templateChecks = new Map<string, boolean>();
+
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
@@ -475,19 +484,29 @@ export class AppStacksService {
     // The way back is an earlier revision that ran (never an attempt that failed) and whose plan is not the current one.
     // It must also be one the way back accepts: today's whole rule (a plan stored with the mark of a platform feature is
     // refused as `revision_unusable`) and today's allowlist, read as #rollbackCandidate reads them, so the button is never
-    // one that the review refuses (issue #246).
+    // one that the review refuses (issue #246); and a template version today's checks accept (issue #271). It is the newest
+    // that passes all of them.
     const ranIds = new Set(ran.map((d) => d.revisionId));
     const restorable = (plan: unknown): boolean => {
       const parsed = ApprovedStackPlanSchema.safeParse(plan);
       return parsed.success && appStackPlanImageProblems(parsed.data, this.validation.allowlist ?? APP_IMAGE_ALLOWLIST).length === 0;
     };
-    const previous = desired
-      ? revisions.find(
-          (r) =>
-            r.revisionNumber < desired.revision.revisionNumber && r.planHash !== desired.revision.planHash && ranIds.has(r.id) && restorable(r.plan),
-        )
-      : undefined;
-    const previousVersion = previous ? await this.#version(stack, previous.templateVersionId) : null;
+    let previous: AppStackRevisionRow | undefined;
+    let previousVersion: AppTemplateVersionRow | null = null;
+    if (desired) {
+      for (const r of revisions) {
+        if (r.revisionNumber >= desired.revision.revisionNumber || r.planHash === desired.revision.planHash || !ranIds.has(r.id) || !restorable(r.plan)) {
+          continue;
+        }
+        // A version this process already refused is skipped without a read, so the reads stay at most one per version.
+        if (this.#templateChecks.get(r.templateVersionId) === false) continue;
+        const candidate = await this.#version(stack, r.templateVersionId);
+        if (!this.#templateAccepts(candidate)) continue;
+        previous = r;
+        previousVersion = candidate;
+        break;
+      }
+    }
     // What runs is the applied revision: after a change that failed once create had started, not the desired one.
     const applied = stack.appliedRevisionId !== stack.desiredRevisionId ? revisions.find((r) => r.id === stack.appliedRevisionId) : undefined;
     const installed = applied
@@ -942,6 +961,19 @@ export class AppStacksService {
     const version = await getAppTemplateVersion(this.dbClient.db, { templateId: stack.templateId, versionId });
     if (!version) throw damaged("The stored application is damaged.");
     return version;
+  }
+
+  /**
+   * Today's template check on the source of a version, run once for each version (`#templateChecks`); never throws. Only the
+   * page asks it, to offer a way back the review will accept: a request (`#rollbackCandidate`) always runs the check itself.
+   */
+  #templateAccepts(version: AppTemplateVersionRow): boolean {
+    const kept = this.#templateChecks.get(version.id);
+    if (kept !== undefined) return kept;
+    const accepted = validateAppTemplateSource(version.source, this.validation).ok;
+    if (this.#templateChecks.size >= TEMPLATE_CHECKS_KEPT) this.#templateChecks.delete(this.#templateChecks.keys().next().value!);
+    this.#templateChecks.set(version.id, accepted);
+    return accepted;
   }
 
   /** The version the page offers as the upgrade: the default of an enabled template, newer than the installed one; none for a draft. */

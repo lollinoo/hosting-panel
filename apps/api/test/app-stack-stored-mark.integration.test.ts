@@ -1,8 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, type AppImageAllowlistEntry } from "@hosting-panel/contracts";
-import { and, appStackComponents, appStackDeployments, appStackParameters, appStackRevisions, appStacks, asc, eq, resourceQuotas, sql } from "@hosting-panel/database";
+import {
+  and,
+  appStackComponents,
+  appStackDeployments,
+  appStackParameters,
+  appStackRevisions,
+  appStacks,
+  appTemplateVersions,
+  asc,
+  eq,
+  resourceQuotas,
+  sql,
+} from "@hosting-panel/database";
 import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
 
@@ -11,6 +23,19 @@ import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "
 // hold one, and so may the plan that was made from it. The page of that application, its health and a redeploy with a
 // new value must still work (they only show the plan, or compare it with the new one); the doors that run the
 // application or reach the executor (a start, a restart, the way back to that revision) stay shut on today's rule.
+
+// The sources the template check was asked about, to count how often a page read runs it (issue #271).
+const checked = vi.hoisted(() => ({ sources: [] as string[] }));
+vi.mock("@hosting-panel/policy-engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hosting-panel/policy-engine")>();
+  return {
+    ...actual,
+    validateAppTemplateSource: (...args: Parameters<typeof actual.validateAppTemplateSource>) => {
+      checked.sources.push(args[0]);
+      return actual.validateAppTemplateSource(...args);
+    },
+  };
+});
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Reply = Awaited<ReturnType<AppStackHarness["call"]>>;
@@ -23,6 +48,9 @@ const CLEAN = "hello";
 const NEW_VALUE = "welcome";
 const MARKS = ["HP_TASK_RUN=srun_1", "HP_TERMINAL_SESSION=term_1"] as const;
 const REFUSED_SETTING = { field: "parameters.greeting", reason: "STACK_PARAMETER_INVALID" };
+/** A version stored before the address rule grew: an environment value that holds credentials in an address, which today's template check refuses. */
+const REFUSED_SOURCE = SOURCE.replace('value: "${greeting}"', 'value: "smtp://me@example.org:password@mail:587"');
+const TEMPLATE_INVALID = { field: "templateVersionId", reason: "STACK_TEMPLATE_INVALID" };
 
 function expectRefusal(res: Reply, status: number, code: string, detail?: Json): void {
   expect(res.status, res.raw).toBe(status);
@@ -268,5 +296,84 @@ describe("an application whose stored setting holds the mark of a platform featu
     } finally {
       allowlist.splice(0, allowlist.length, ...saved);
     }
+  });
+
+  // Issue #271: the page offers a way back only when the review accepts it, and the review also checks the template
+  // version of the revision with today's rules, which a version stored before a rule grew may no longer pass.
+  describe("the way back the page offers is one the review accepts", () => {
+    let storedVersions = 1;
+
+    /**
+     * A stored template version never changes, and the rule that refuses this one came after it was stored: the version is
+     * stored as a release before the rule left it (a copy of the clean one whose source holds credentials in an address),
+     * and the revision is pointed at it with the trigger that keeps revisions immutable off for that one write.
+     */
+    async function ranFromRefusedVersion(revisionId: string): Promise<void> {
+      const db = h.dbClient.db;
+      const [clean] = await db.select().from(appTemplateVersions).where(eq(appTemplateVersions.id, versionId));
+      storedVersions += 1;
+      const refusedId = `atv_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+      await db.insert(appTemplateVersions).values({ ...clean!, id: refusedId, versionNumber: storedVersions, source: REFUSED_SOURCE });
+      await db.execute(sql`ALTER TABLE app_stack_revisions DISABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+      try {
+        await db.update(appStackRevisions).set({ templateVersionId: refusedId }).where(eq(appStackRevisions.id, revisionId));
+      } finally {
+        await db.execute(sql`ALTER TABLE app_stack_revisions ENABLE TRIGGER trg_prevent_app_stack_revisions_mutation`);
+      }
+    }
+
+    const wayBack = async (stackId: string): Promise<Json | null> => {
+      const page = await get(`/${stackId}`);
+      expect(page.status, page.raw).toBe(200);
+      return page.body.data.rollback as Json | null;
+    };
+    async function deployedWith(stackId: string, value: string): Promise<void> {
+      expect((await post(`/${stackId}/deploy`, { parameters: greeting(value) })).status).toBe(202);
+      await untilRunning(stackId);
+    }
+    /** Revisions 1 (clean version), 2 (the refused version, once pointed at it) and 3 (current), all of which ran. */
+    async function threeRevisions(): Promise<{ stackId: string; first: string; second: string }> {
+      const stackId = await installed();
+      await deployedWith(stackId, NEW_VALUE);
+      await deployedWith(stackId, "welcome again");
+      const [first, second, third] = await revisions(stackId);
+      expect(third).toBeDefined();
+      return { stackId, first: first!.id, second: second!.id };
+    }
+
+    it("offers no way back when the only earlier revision ran from a version today's checks refuse", async () => {
+      const stackId = await installed();
+      const [first] = await revisions(stackId);
+      await deployedWith(stackId, NEW_VALUE);
+      // A clean earlier revision is offered, with the number of its version.
+      expect(await wayBack(stackId)).toEqual({ revisionId: first!.id, revisionNumber: 1, templateVersionNumber: 1 });
+
+      await ranFromRefusedVersion(first!.id);
+      // The review refuses that revision for its version, so the page does not offer it.
+      expectRefusal(await post(`/${stackId}/plan`, { revisionId: first!.id }), 400, "VALIDATION_ERROR", TEMPLATE_INVALID);
+      expect(await wayBack(stackId)).toBeNull();
+    });
+
+    it("offers the older revision the review accepts, not the newer one it refuses", async () => {
+      const { stackId, first, second } = await threeRevisions();
+      await ranFromRefusedVersion(second);
+
+      expect(await wayBack(stackId)).toEqual({ revisionId: first, revisionNumber: 1, templateVersionNumber: 1 });
+      // What the page offers the review accepts, and what it passed over the review refuses.
+      expect((await post(`/${stackId}/plan`, { revisionId: first })).status).toBe(200);
+      expectRefusal(await post(`/${stackId}/plan`, { revisionId: second }), 400, "VALIDATION_ERROR", TEMPLATE_INVALID);
+    });
+
+    it("runs the template check once for a version, however many times the page is read", async () => {
+      const { stackId, second } = await threeRevisions();
+      await ranFromRefusedVersion(second);
+
+      const runs = () => checked.sources.filter((source) => source === REFUSED_SOURCE).length;
+      const before = runs();
+      expect((await get(`/${stackId}`)).status).toBe(200);
+      expect(runs() - before).toBe(1);
+      for (let read = 0; read < 3; read += 1) expect((await get(`/${stackId}`)).status).toBe(200);
+      expect(runs() - before).toBe(1);
+    });
   });
 });
