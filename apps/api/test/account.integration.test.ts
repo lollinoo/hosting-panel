@@ -384,7 +384,7 @@ describe("self-service account API", () => {
 
   /** An enable with a right code that loses the race: another tab switches 2FA on after this request read the account and before it saves. */
   async function enableThatLosesTheRace(token: string, secret: string): Promise<Response> {
-    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<number> };
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
     const reserve = proto.reserveTotp;
     const lost = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
       await dbClient.db
@@ -483,12 +483,35 @@ describe("self-service account API", () => {
     await dbClient.db.update(users).set({ totpFailedCount: 2 }).where(eq(users.id, "usr_a"));
     // pglite runs one statement at a time: the other request's 5th wrong code is written by hand, right after this reserve.
     const lock = new Date(Date.now() + 15 * 60_000);
-    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<number> };
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
     const reserve = proto.reserveTotp;
     const parallel = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
       const reserved = await reserve.apply(this, args);
       await dbClient.db.update(users).set({ totpFailedCount: 5, lockedUntil: lock }).where(eq(users.id, "usr_a"));
       return reserved;
+    });
+    try {
+      expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);
+    } finally {
+      parallel.mockRestore();
+    }
+    const row = await userRow("usr_a");
+    expect(row.totpFailedCount).toBe(0);
+    expect(row.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("a right code as the 5th try leaves a password lock that started after the account was read and before the reserve", async () => {
+    await seed("usr_a");
+    const a = await loginToken("usr_a");
+    const secret = await startSetup(a);
+    await dbClient.db.update(users).set({ totpFailedCount: 4 }).where(eq(users.id, "usr_a"));
+    // The 5th wrong password of another request lands after this request read the account (no lock then) and before its reserve.
+    const lock = new Date(Date.now() + 10 * 60_000);
+    const proto = AccountController.prototype as unknown as { reserveTotp: (...args: unknown[]) => Promise<unknown> };
+    const reserve = proto.reserveTotp;
+    const parallel = vi.spyOn(proto, "reserveTotp").mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      await dbClient.db.update(users).set({ lockedUntil: lock }).where(eq(users.id, "usr_a"));
+      return reserve.apply(this, args);
     });
     try {
       expect((await call(a, "POST", "/v1/me/totp/enable", { code: codeNow(secret) })).status).toBe(204);

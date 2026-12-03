@@ -22,8 +22,21 @@ import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import { AdminTerminalService } from "../src/terminal/admin-terminal.service.js";
 
-// A hook that runs once, right before the next save of a used code: where a parallel request's write is made by hand.
+// Hooks that run once, right before the next reserve of a try and the next save of a used code: where a parallel request's write is made by hand.
 const beforeSave = vi.hoisted(() => ({ run: null as (() => Promise<void>) | null }));
+const beforeReserve = vi.hoisted(() => ({ run: null as (() => Promise<void>) | null }));
+vi.mock("../src/auth/attempt-limits.js", async (load) => {
+  const actual = await load<typeof import("../src/auth/attempt-limits.js")>();
+  return {
+    ...actual,
+    reserveTotpAttempt: async (...args: Parameters<typeof actual.reserveTotpAttempt>) => {
+      const run = beforeReserve.run;
+      beforeReserve.run = null;
+      await run?.();
+      return actual.reserveTotpAttempt(...args);
+    },
+  };
+});
 vi.mock("../src/auth/totp-secret.js", async (load) => {
   const actual = await load<typeof import("../src/auth/totp-secret.js")>();
   return {
@@ -192,6 +205,7 @@ describe("administrator terminal routes", () => {
 
   afterEach(async () => {
     beforeSave.run = null;
+    beforeReserve.run = null;
     vi.restoreAllMocks();
     await app.close();
     await dbClient.close();
@@ -313,6 +327,20 @@ describe("administrator terminal routes", () => {
     const lock = new Date(Date.now() + 15 * 60_000);
     beforeSave.run = async () => {
       await dbClient.db.update(users).set({ totpFailedCount: 5, lockedUntil: lock }).where(eq(users.id, adminId));
+    };
+    expect((await call(openPath(), { code })).status).toBe(201);
+    const after = await adminRow();
+    expect(after.totpFailedCount).toBe(0);
+    expect(after.lockedUntil?.getTime()).toBe(lock.getTime());
+  });
+
+  it("a right code as the 5th try leaves a password lock that started after the account was read and before the reserve", async () => {
+    await dbClient.db.update(users).set({ totpFailedCount: 4 }).where(eq(users.id, adminId));
+    const code = await freshCode();
+    // The 5th wrong password of another request lands after this request read the account (no lock then) and before its reserve.
+    const lock = new Date(Date.now() + 10 * 60_000);
+    beforeReserve.run = async () => {
+      await dbClient.db.update(users).set({ lockedUntil: lock }).where(eq(users.id, adminId));
     };
     expect((await call(openPath(), { code })).status).toBe(201);
     const after = await adminRow();

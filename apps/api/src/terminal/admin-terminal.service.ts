@@ -365,7 +365,7 @@ export class AdminTerminalService {
     const checked = checkUserTotp(user, parsed.data.code, Date.now(), this.config.secretsMasterKey);
     if (!checked.ok) throw await deny("code_wrong", invalidCode());
     // A right code gives back its own try; if that was the 5th, the lock it set goes too, and the lock the account had before stays.
-    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields(reserved, user.lockedUntil)))) throw await deny("code_used", invalidCode());
+    if (!(await saveTotpStep(db, user.id, checked.step, rightCodeFields(reserved)))) throw await deny("code_used", invalidCode());
     return user.id;
   }
 

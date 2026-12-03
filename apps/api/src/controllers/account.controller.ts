@@ -8,7 +8,7 @@ import {
   type AuthenticatedRequestContext,
 } from "../auth/authz-context.service.js";
 import { OidcService } from "../auth/oidc.service.js";
-import { reservePasswordAttempt, reserveTotpAttempt, rightCodeFields } from "../auth/attempt-limits.js";
+import { reservePasswordAttempt, reserveTotpAttempt, rightCodeFields, type TotpReservation } from "../auth/attempt-limits.js";
 import {
   assertPasswordGateOpen,
   assertPasswordPolicy,
@@ -128,7 +128,7 @@ export class AccountController {
     const result = checkUserTotp(user, body.code, Date.now(), this.config.secretsMasterKey);
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
-    const rightCode = rightCodeFields(reserved, user.lockedUntil);
+    const rightCode = rightCodeFields(reserved);
     const extra = { totpEnabledAt: new Date(), ...rightCode };
     if (!result.ok) {
       return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
@@ -205,7 +205,7 @@ export class AccountController {
     if (!(await reservePasswordAttempt(this.dbClient.db, userId))) await this.locked(auth, req, action);
   }
 
-  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string): Promise<number> {
+  private async reserveTotp(auth: AuthenticatedRequestContext, req: FastifyRequest, action: string, userId: string): Promise<TotpReservation> {
     return (await reserveTotpAttempt(this.dbClient.db, userId)) ?? (await this.locked(auth, req, action));
   }
 
