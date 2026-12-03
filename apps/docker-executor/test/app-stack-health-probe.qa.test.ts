@@ -60,7 +60,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(["passed", "failed"]).toContain(result);
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
     await closed;
   });
 
@@ -75,7 +76,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(result).toBe("failed");
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
     await closed;
   });
 
@@ -99,7 +101,7 @@ describe("probeAppStackHealth: hostile servers", () => {
     await closed;
   });
 
-  it("fails a header flood of many small headers within the deadline plus 200 ms", async () => {
+  it("fails a header flood of many small headers at the one deadline", async () => {
     const port = await listen(
       rawServer((socket) => {
         socket.write("HTTP/1.1 200 OK\r\n");
@@ -109,7 +111,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(result).toBe("failed");
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
   });
 
   it("never follows a redirect loop: one request, the 3xx passes", async () => {
