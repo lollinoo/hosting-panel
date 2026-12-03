@@ -30,6 +30,7 @@ import {
   type StatusView,
 } from "@/lib/backup-copies";
 import { formatDate, formatSize } from "@/lib/file-browser";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 
 const DAY_MS = 86_400_000;
 const QUOTA_FALLBACK_WINDOW_MS = 60 * 60_000;
@@ -330,22 +331,28 @@ async function postBackupEndpoint(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  /** The page's kept keys and this action's name in them: a 5xx or a lost reply keeps the key, so a retry replays. */
+  keys?: KeptKeys;
+  keyName: string;
 }): Promise<Response | null> {
   if (opts.inFlightRef.current) return null;
   opts.inFlightRef.current = true;
   const fetchImpl = opts.fetchImpl ?? fetch;
   const makeKey = opts.makeIdempotencyKey ?? defaultIdempotencyKey;
+  const payload = JSON.stringify(opts.body);
 
   try {
-    return await fetchImpl(opts.url, {
+    const res = await fetchImpl(opts.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-csrf-token": opts.csrfToken,
-        "Idempotency-Key": makeKey(),
+        "Idempotency-Key": opts.keys ? keyFor(opts.keys, opts.keyName, payload) : makeKey(),
       },
-      body: JSON.stringify(opts.body),
+      body: payload,
     });
+    if (opts.keys) settleKey(opts.keys, opts.keyName, res.status);
+    return res;
   } finally {
     opts.inFlightRef.current = false;
   }
@@ -358,6 +365,7 @@ export async function triggerSiteBackup(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: opts.basePath,
@@ -366,6 +374,8 @@ export async function triggerSiteBackup(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    keyName: "backup",
   });
 }
 
@@ -380,6 +390,7 @@ export async function triggerRestoreBackup(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: `${opts.basePath}/${encodeURIComponent(opts.backupId)}/restore`,
@@ -388,6 +399,9 @@ export async function triggerRestoreBackup(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    // One key per backup: another backup is another request, a changed copy replaces the key.
+    keyName: `restore:${opts.backupId}`,
   });
 }
 
@@ -401,6 +415,7 @@ export async function triggerPrepareDownload(opts: {
   inFlightRef: { current: boolean };
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
 }): Promise<Response | null> {
   return postBackupEndpoint({
     url: `${opts.basePath}/${encodeURIComponent(opts.backupId)}/download`,
@@ -409,6 +424,8 @@ export async function triggerPrepareDownload(opts: {
     inFlightRef: opts.inFlightRef,
     fetchImpl: opts.fetchImpl,
     makeIdempotencyKey: opts.makeIdempotencyKey,
+    keys: opts.keys,
+    keyName: `download:${opts.backupId}`,
   });
 }
 
@@ -468,6 +485,7 @@ export async function submitSiteBackup(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -489,6 +507,7 @@ export async function submitRestoreBackup(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -509,6 +528,7 @@ export async function submitPrepareDownload(opts: {
   messages: Messages;
   fetchImpl?: typeof fetch;
   makeIdempotencyKey?: () => string;
+  keys?: KeptKeys;
   locale?: string;
 }): Promise<SiteBackupTriggerOutcome> {
   return submitBackupAction({
@@ -762,6 +782,7 @@ export function SiteBackups({
   const [downloadSource, setDownloadSource] = useState<Record<string, string>>({});
   const inFlightRef = useRef(false);
   const latestDataRef = useRef<SiteBackupsDto>(initial);
+  const keys = useRef<KeptKeys>({});
 
   useEffect(() => {
     latestDataRef.current = data;
@@ -832,6 +853,7 @@ export function SiteBackups({
         basePath,
         csrfToken,
         inFlightRef,
+        keys: keys.current,
         messages: m,
         locale,
       });
@@ -864,6 +886,7 @@ export function SiteBackups({
         targetId,
         csrfToken,
         inFlightRef,
+        keys: keys.current,
         messages: m,
         locale,
       });
@@ -891,6 +914,7 @@ export function SiteBackups({
       targetId,
       csrfToken,
       inFlightRef,
+      keys: keys.current,
       messages: m,
       locale,
     });

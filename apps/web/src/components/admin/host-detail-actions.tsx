@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
+import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { useMessages } from "@/i18n/provider";
 import {
   ShieldAlert,
@@ -44,13 +45,6 @@ function refusalMessage(m: Messages, error: RefusedAnswer, fallback: string): st
   return error?.message || fallback;
 }
 
-function makeHostIdempotencyKey(prefix: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
 export function HostDetailActions({
   hostId,
   csrfToken,
@@ -59,6 +53,8 @@ export function HostDetailActions({
   const m = useMessages();
   const t = m.admin.actions;
   const [loadingMode, setLoadingMode] = React.useState(false);
+  // One key per action, kept after a 5xx or a lost reply so a retry replays; an answer of 2xx or 4xx ends it.
+  const keys = React.useRef<KeptKeys>({});
   const [loadingActionKey, setLoadingActionKey] = React.useState<string | null>(null);
 
   const [modeResult, setModeResult] = React.useState<{
@@ -127,18 +123,20 @@ export function HostDetailActions({
     setActionFeedback(null);
 
     try {
+      const sentBody = JSON.stringify({
+        action,
+        reason: format(t.maintReason, { action }),
+      });
       const res = await fetch(`/api/bff/hosts/${hostId}/maintenance`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
-          "Idempotency-Key": makeHostIdempotencyKey(`maint-${action}`),
+          "Idempotency-Key": keyFor(keys.current, `maint:${action}`, sentBody),
         },
-        body: JSON.stringify({
-          action,
-          reason: format(t.maintReason, { action }),
-        }),
+        body: sentBody,
       });
+      settleKey(keys.current, `maint:${action}`, res.status);
 
       const payload = (await res.json()) as {
         data?: { operationId?: string; status?: OperationStatus };
@@ -181,18 +179,20 @@ export function HostDetailActions({
     setActionFeedback(null);
 
     try {
+      const sentBody = JSON.stringify({
+        policyRef,
+        reason: format(t.secReason, { policy: policyRef }),
+      });
       const res = await fetch(`/api/bff/hosts/${hostId}/security`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken,
-          "Idempotency-Key": makeHostIdempotencyKey(`sec-${policyRef}`),
+          "Idempotency-Key": keyFor(keys.current, `sec:${policyRef}`, sentBody),
         },
-        body: JSON.stringify({
-          policyRef,
-          reason: format(t.secReason, { policy: policyRef }),
-        }),
+        body: sentBody,
       });
+      settleKey(keys.current, `sec:${policyRef}`, res.status);
 
       const payload = (await res.json()) as {
         data?: { operationId?: string; status?: OperationStatus };
