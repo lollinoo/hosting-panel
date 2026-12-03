@@ -498,6 +498,8 @@ export class AppStacksService {
         if (r.revisionNumber >= desired.revision.revisionNumber || r.planHash === desired.revision.planHash || !ranIds.has(r.id) || !restorable(r.plan)) {
           continue;
         }
+        // A version this process already refused is skipped without a read, so the reads stay at most one per version.
+        if (this.#templateChecks.get(r.templateVersionId) === false) continue;
         const candidate = await this.#version(stack, r.templateVersionId);
         if (!this.#templateAccepts(candidate)) continue;
         previous = r;
