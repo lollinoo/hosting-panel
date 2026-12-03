@@ -5,6 +5,7 @@ import {
   type OperationKind,
 } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   and,
   auditEvents,
   createDatabaseClient,
@@ -35,7 +36,6 @@ import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
-import { WORDPRESS_IMPORT_UNLOCK_REFUSED } from "../src/runtime/operation-unlock-settle.js";
 import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import { SITE_WORDPRESS_INSPECT_STEPS, SITE_WORDPRESS_UPDATE_STEPS, SiteWordpressApplier } from "../src/sites/site-wordpress-applier.js";
 import { SITE_WORDPRESS_IMPORT_STEPS, SiteWordpressImportApplier } from "../src/sites/site-wordpress-import-applier.js";
@@ -736,7 +736,7 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
   });
 
   // ---- point 10: an operation that stays unknown keeps the lock until the break-glass unlock ----
-  it("an import left unknown refuses the site's other heavy actions, and the break-glass unlock refuses to close it (issue #201)", async () => {
+  it("an import left unknown refuses the site's other heavy actions until the break-glass unlock closes it with the recovery's own writes (issue #201)", async () => {
     await configureBackups();
     const opId = await crash(a, arms["switch"]!);
     sim.failNextJob("db.import", 1);
@@ -748,14 +748,20 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     ]) {
       expect([res.status, res.body.error?.code]).toEqual([409, "RESOURCE_LOCKED"]);
     }
-    // Its files, its tables and the lock that closes the site are the import's: the unlock closes it for no one.
-    const before = await opRow(opId);
-    await expect(runBreakGlassUnlock({ dbClient, operationId: opId, reason: "qa test unlock" })).rejects.toMatchObject({
-      code: "NOT_SUPPORTED",
-      message: WORDPRESS_IMPORT_UNLOCK_REFUSED,
-    });
-    expect(await opRow(opId)).toEqual(before);
-    expect((await refresh(a)).status).toBe(409);
+    expect(await lastImport(a)).toBeNull();
+
+    await runBreakGlassUnlock({ dbClient, operationId: opId, reason: "qa test unlock" });
+
+    expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
+    // As the give-up of the recovery: the open steps closed, lastImport says it is not confirmed, one end audit row.
+    expect(Object.values(await stepsOf(opId))).not.toContain("unknown");
+    expect(Object.values(await stepsOf(opId))).not.toContain("pending");
+    expect(await lastImport(a)).toMatchObject({ operationId: opId, outcome: "unconfirmed", reason: "other" });
+    expect(await ended(opId)).toHaveLength(1);
+    expect((await refresh(a)).body.error?.code).not.toBe("RESOURCE_LOCKED");
+    // A later pass has nothing left to settle and sends nothing.
+    expect((await pass()).calls).toEqual([]);
+    expect(await ended(opId)).toHaveLength(1);
   });
 
   // ---- point 1 ----

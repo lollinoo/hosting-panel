@@ -996,7 +996,7 @@ describe("nightly panel copy (panel.backups.create)", () => {
 
         expect((await panelOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
         expect(await unconfirmed(opId)).toEqual([]);
-        // The unlock settled the copies as the closing does (issue #201); the dump file is the boot sweep's to remove.
+        // The unlock settled the copies as the closing does (issue #201); its dump file is not part of the transaction: the CLI removes it after the commit, and this call does not.
         expect((await panelCopies(opId)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
         expect(await panelAudits()).toEqual([]);
         expect(await dumpFiles()).toEqual([`${opId}.dump`]);
