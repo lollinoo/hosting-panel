@@ -48,6 +48,7 @@ import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
   APP_STACK_HEALTH_BUDGET_MS,
+  APP_STACK_HEALTH_POLL_MS,
   APP_STACK_NO_ADDRESS_TEXT,
   APP_STACK_ROUTES_KEY_PREFIX,
   APP_STACK_STEP_DONE_TEXT,
@@ -2061,6 +2062,138 @@ describe("AppStackRuntime (RT3)", () => {
       expect(trace()).toEqual(["getAppStackStatus", "unpublishAppStackRoutes"]);
       expect(fake.stack(stackId).routes).toEqual([]);
       expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRoutesHash: null });
+    });
+  });
+
+  describe("a helper that never gets ready does not leave the website unstarted (#300)", () => {
+    // The plan order is queue, consumer, web: `consumer` waits for `queue`, `web` waits for nothing.
+    const QUEUE = component("queue", {
+      image: MEMCACHED,
+      expose: [11211],
+      healthcheck: { kind: "tcp", port: 11211, intervalSeconds: 10, timeoutSeconds: 3 },
+    });
+    const CONSUMER = component("consumer", { dependsOn: ["queue"] });
+    const SITE = [QUEUE, CONSUMER, component("web")];
+    const started = () => trace().filter((c) => /^(start|restart)AppStackComponent:/.test(c));
+    // The reads of the waiting loop and of the health step that follows it, so the last one finds the queue healthy.
+    const readsOfTheBudget = APP_STACK_HEALTH_BUDGET_MS / APP_STACK_HEALTH_POLL_MS + 1;
+
+    it("an install starts the website, leaves the consumer stopped and ends degraded, within one budget", async () => {
+      const { stackId, write } = await create(SITE);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expect(await run(write)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect(trace().filter((c) => c === "publishAppStackRoutes")).toHaveLength(1);
+      expect(clock.elapsed()).toBeGreaterThanOrEqual(APP_STACK_HEALTH_BUDGET_MS);
+      expect(clock.elapsed()).toBeLessThan(APP_STACK_HEALTH_BUDGET_MS + 10_000);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect((await opOf(write.operation!.id)).status).toBe("succeeded");
+      expect((await stepsOf(write))["start"]).toEqual(["succeeded", APP_STACK_START_INCOMPLETE_TEXT]);
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", web: "healthy" });
+    });
+
+    it("a start after a stop does the same", async () => {
+      const { stackId } = await running(SITE);
+      expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
+      fake.calls.length = 0;
+      fake.holdUnhealthy("queue");
+      const start = await enqueue(stackId, "stack.start");
+
+      expect(await run(start)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(start)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", web: "healthy" });
+    });
+
+    it("a restart restarts the website, not the consumer", async () => {
+      const { stackId } = await running(SITE);
+      fake.holdUnhealthy("queue");
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      expect(started()).toEqual(["restartAppStackComponent:queue", "restartAppStackComponent:web"]);
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+    });
+
+    it("a restart that skipped the consumer is not clean even when everything reads healthy at the end", async () => {
+      const { stackId } = await running(SITE);
+      // The queue gets ready one read after the budget: the consumer, still on its old process, reads healthy too.
+      fake.holdUnhealthy("queue", readsOfTheBudget);
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      expect(started()).toEqual(["restartAppStackComponent:queue", "restartAppStackComponent:web"]);
+      expect(await healthOf(stackId)).toEqual({ queue: "healthy", consumer: "healthy", web: "healthy" });
+      expect((await stackOf(stackId)).status).toBe("degraded");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: "STACK_HEALTH_TIMEOUT" });
+      expect((await stepsOf(restart))["start"]).toEqual(["succeeded", APP_STACK_START_INCOMPLETE_TEXT]);
+    });
+
+    it("a helper that gets ready in time still starts its consumer, once it is ready", async () => {
+      const { stackId, write } = await create(SITE);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue", 2);
+
+      expect(await run(write)).toBeUndefined();
+
+      // The website does not wait for the queue; the consumer starts on the first reading that finds the queue ready.
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web", "startAppStackComponent:consumer"]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+      expect(await healthOf(stackId)).toEqual({ queue: "healthy", consumer: "healthy", web: "healthy" });
+    });
+
+    it("a chain behind the helper stays stopped with the consumer", async () => {
+      const tail = component("worker", { dependsOn: ["consumer"] });
+      const { stackId, write } = await create([QUEUE, CONSUMER, tail, component("web")]);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expect(await run(write)).toBeUndefined();
+
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
+      expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", worker: "stopped", web: "healthy" });
+      expect((await stackOf(stackId)).status).toBe("degraded");
+    });
+
+    it("a restart of a chain restarts each component after its dependency, though the old one reads healthy", async () => {
+      const tail = component("worker", { dependsOn: ["consumer"] });
+      const { stackId } = await running([QUEUE, CONSUMER, tail, component("web")]);
+      fake.calls.length = 0;
+      fake.holdUnhealthy("queue", 2);
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      // The worker's dependency, the consumer, reads healthy from its old process while it waits for the queue.
+      expect(started()).toEqual([
+        "restartAppStackComponent:queue",
+        "restartAppStackComponent:web",
+        "restartAppStackComponent:consumer",
+        "restartAppStackComponent:worker",
+      ]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: null });
+    });
+
+    it("a website behind the helper stays stopped and the install ends failed, as in A15", async () => {
+      const { stackId, write } = await create([QUEUE, component("web", { dependsOn: ["queue"] })]);
+      await addDomain(stackId);
+      fake.holdUnhealthy("queue");
+
+      expectFailure(await run(write), "STACK_HEALTH_TIMEOUT");
+
+      expect(started()).toEqual(["startAppStackComponent:queue"]);
+      expect((await stackOf(stackId)).status).toBe("failed");
     });
   });
 
