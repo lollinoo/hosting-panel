@@ -279,13 +279,13 @@ describe("update.sh downgrade gate (features in use)", () => {
     // Turning the switch off does not lift it: the copies already made stay, and the text says how they go.
     for (const t of [
       "turning the switch off alone does not lift this",
-      "wait until the nightly backups already made age out",
-      "those of a live application only once newer backups replace them",
+      "those of a live application never age out (it keeps its newest ones)",
       "delete the application (its nightly backups age out once the retention period is over)",
       "--allow-feature-loss",
     ]) {
       expect(r.err).toContain(t);
     }
+    expect(r.err).not.toContain("wait until the nightly backups");
     for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks"]) {
       expect(r.err).not.toContain(t);
     }

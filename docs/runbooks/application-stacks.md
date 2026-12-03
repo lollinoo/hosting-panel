@@ -945,9 +945,10 @@ approval.
       `app-backup-schedule` and a switch is on for an application that is not deleted, or a backup of the nightly kind
       exists: an older release never saves an application at night and counts that kind as a backup before an update.
       Turning the switches off is not enough: the nightly backups already made keep the gate shut, switch on or off, and
-      go only with the clean-up (as for any backup of an application, step 7). The ways out are to wait until they age
-      out (those of a live application only once newer backups replace them), to delete the application (its nightly
-      backups age out once the retention period is over), or to force it with `--allow-feature-loss`. The migration
+      go only with the clean-up (as for any backup of an application, step 7). Those of a live application never age
+      out: it keeps its newest good backups, and the manual and safety ones take at most 6 of those places. So the ways
+      out are to delete the application (its nightly backups age out once the retention period is over) or to force it
+      with `--allow-feature-loss`. The migration
       `0036` is additive, so the automatic rollback of a failed update stays ungated.
     - **Limits.** There is no quota for the nightly backups: an application with the switch on is saved every night, and
       the copies of every application count on the destination. The estimate of the space in the administrator's backup
