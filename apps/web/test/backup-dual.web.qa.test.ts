@@ -1,6 +1,6 @@
 // QA (independent) for the M4 web surface of HCP-SPEC-004: two destinations per policy, the `partial` status and the
 // `backup_partial` alert without colour in IT and EN, the same-server warning, the customer "Both" choice, no
-// `.zip.age` anywhere while the encrypted export is refused (BLOCKED #4), and the download BFF bounds.
+// `.zip.age` anywhere while the encrypted export is refused (owner decision #101), and the download BFF bounds.
 // Complements the engineers' tests (admin-backup-targets, site-backup-targets) and the M3 QA file; no duplicates.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
@@ -550,7 +550,7 @@ describe("customer chooser: Both", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// .zip.age is never offered while the encrypted export is refused (BLOCKED #4)
+// .zip.age is never offered while the encrypted export is refused (owner decision #101)
 // ---------------------------------------------------------------------------------------------
 
 function filesUnder(dir: string, out: string[] = []): string[] {

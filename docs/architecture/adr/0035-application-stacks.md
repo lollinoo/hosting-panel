@@ -102,7 +102,7 @@ La sorgente deve portare il digest: `[registro/]repository[:tag]@sha256:<64 esad
 
 Le tre immagini Alpine contengono componenti GPL-2.0-only non modificati (busybox, apk-tools). Il pannello non le ridistribuisce: le scarica l'esecutore al momento del deploy. Il digest si verifica con `docker buildx imagetools inspect <repo>:<tag>` (è il digest dell'indice multi-architettura).
 
-Escluse, con il motivo: `busybox` (nessun modello iniziale ne ha bisogno, e in qualunque posizione dell'argv è comunque rifiutato), `redis` 7.4 e 8.x (RSALv2, SSPLv1, AGPLv3: licenza non pulita), `rustfs/rustfs` (1–2 GB di memoria indicati a monte), `caddy`, `traefik/whoami` e `alpine` (tag mobili, nessun vantaggio). Righe, digest e licenze vanno approvati dal proprietario (BLOCKED.md #4).
+Escluse, con il motivo: `busybox` (nessun modello iniziale ne ha bisogno, e in qualunque posizione dell'argv è comunque rifiutato), `redis` 7.4 e 8.x (RSALv2, SSPLv1, AGPLv3: licenza non pulita), `rustfs/rustfs` (1–2 GB di memoria indicati a monte), `caddy`, `traefik/whoami` e `alpine` (tag mobili, nessun vantaggio). Righe, digest e licenze vanno approvati dal proprietario.
 
 ### 2.6 Segreti
 
@@ -161,7 +161,7 @@ Una cartella che un'immagine dichiara (`Config.Volumes`, cioè `VOLUME`) darebbe
 
 ### 2.12 Il catalogo iniziale
 
-Due modelli originali, scritti da zero, arrivano nel codice (`packages/contracts/src/app-templates/built-in.ts`, `APP_BUILT_IN_TEMPLATES`) e sono inseriti a ogni avvio dell'API da `ensureBuiltInAppTemplates`, chiamata in `apps/api/src/create-app.ts` subito dopo `ensureWordpressTemplate`. Il passo li valida e ne calcola l'hash al momento della chiamata (`packages/database/src/app-templates-built-in.ts`); un modello incorporato non valido è un errore di codice che il suo test ferma prima del merge. Le righe nascono `built_in = true` e **`enabled = false`**: sono bozze, perché solo l'amministratore pubblica (§3.4 della specifica) e perché le immagini aspettano la conferma del proprietario (BLOCKED.md #4). Un secondo avvio non cambia nulla e non sovrascrive ciò che l'amministratore ha cambiato; un cambio futuro di un modello incorporato sarà una versione nuova, mai una modifica della versione 1. Questo passo sostituisce la semina prevista dal progetto del runtime (decisione del capo).
+Due modelli originali, scritti da zero, arrivano nel codice (`packages/contracts/src/app-templates/built-in.ts`, `APP_BUILT_IN_TEMPLATES`) e sono inseriti a ogni avvio dell'API da `ensureBuiltInAppTemplates`, chiamata in `apps/api/src/create-app.ts` subito dopo `ensureWordpressTemplate`. Il passo li valida e ne calcola l'hash al momento della chiamata (`packages/database/src/app-templates-built-in.ts`); un modello incorporato non valido è un errore di codice che il suo test ferma prima del merge. Le righe nascono `built_in = true` e **`enabled = false`**: sono bozze, perché solo l'amministratore pubblica (§3.4 della specifica) e perché le immagini aspettano la conferma del proprietario. Un secondo avvio non cambia nulla e non sovrascrive ciò che l'amministratore ha cambiato; un cambio futuro di un modello incorporato sarà una versione nuova, mai una modifica della versione 1. Questo passo sostituisce la semina prevista dal progetto del runtime (decisione del capo).
 
 **Sito HTTP con cache** (`atpl_http_cache`, versione `atv_http_cache_1`, slug `http-cache`, categoria `web`).
 Descrizione: «Un sito web leggero che risponde in HTTP, con accanto una cache in memoria raggiungibile soltanto dagli altri componenti con il nome cache:11211. La cache non conserva dati.» In inglese, solo nel codice e nella documentazione: «A lightweight website answering over HTTP, with an in-memory cache next to it that only the other components can reach, at cache:11211. The cache keeps no data.»
@@ -297,14 +297,14 @@ Perché è sicuro: i due componenti girano come `999:1000` (la riga dell'allowli
 
 ### 2.15 Decisioni D1–D12: approvate dal proprietario
 
-Le dodici decisioni del §24 della specifica, proposte e assunte da questa esecuzione per costruire, sono state **approvate dal proprietario il 2026-11-22** dopo la dimostrazione (gate W0, BLOCKED.md #1, chiuso per D1–D12 e per questo ADR).
+Le dodici decisioni del §24 della specifica, proposte e assunte da questa esecuzione per costruire, sono state **approvate dal proprietario il 2026-11-22** dopo la dimostrazione (gate W0, chiuso per D1–D12 e per questo ADR).
 
 | D | Proposta della specifica | Come l'esecuzione l'ha assunta | Stato |
 |---|---|---|---|
 | D1 | `app_templates` separati da `site_templates` | dieci tabelle `app_*` nella migrazione `0025` | approvata dal proprietario (2026-11-22) |
 | D2 | solo l'amministratore modifica i modelli | route `/v1/admin/app-templates` con `requireServerAdmin` | approvata dal proprietario (2026-11-22) |
 | D3 | al più 8 componenti per stack | `APP_TEMPLATE_LIMITS.services = 8`, ricontrollato dall'esecutore | approvata dal proprietario (2026-11-22) |
-| D4 | immagini approvate e fissate a digest | digest obbligatorio e allowlist di codice di tre righe (§2.5) | approvata dal proprietario (2026-11-22); l'allowlist e i digest restano da confermare (§8.1, BLOCKED.md #4); `ADR-0039` (`PROPOSTO`) aggiunge le righe `mariadb` e `postgres` |
+| D4 | immagini approvate e fissate a digest | digest obbligatorio e allowlist di codice di tre righe (§2.5) | approvata dal proprietario (2026-11-22); l'allowlist e i digest restano da confermare (§8.1); `ADR-0039` (`PROPOSTO`) aggiunge le righe `mariadb` e `postgres` |
 | D5 | parametri `secret` sempre come file | `X_FILE` e file in sola lettura; nessun segreto nell'ambiente | approvata dal proprietario (2026-11-22) |
 | D6 | backup degli stack non supportato | `NOT_SUPPORTED`; nessun flag | approvata dal proprietario (2026-11-22); sostituita da `ADR-0038` (`PROPOSTO`) |
 | D7 | porte TCP/UDP dietro un gate | `stackPublicPortsAvailable = false`; `x-hp-ports` rifiutato | approvata dal proprietario (2026-11-22) |
@@ -460,7 +460,7 @@ La tabella unisce le divergenze dei sette documenti di architettura dello sciame
 | DX13 | §3.10 isolamento dal piano di controllo | nessun filtro d'uscita nell'esecutore: rete privata `Internal`, rete edge solo per i componenti HTTP, nftables dell'host per il metadata; una prova a livello di pacchetto richiede root (saltata nelle esecuzioni non root) | la base nftables è congelata (L20) |
 | DX14 | §16 e §17 i log non contengono segreti | i log dei componenti si mascherano per valore esatto (almeno 6 caratteri) finché esistono i file dei segreti (senza, la lettura è rifiutata: `ADR-0041` §4), prima del taglio delle righe a 2000 caratteri, e anche un pezzo di valore all'inizio o alla fine di una riga (tagli di riga, di frame e del limite di lettura), con un solo passaggio lineare (Aho-Corasick) su tutti i valori; i frame in cui Docker divide una riga si riuniscono come byte prima della decodifica e del mascheramento, e la riga tagliata dal limite di lettura si scarta (limite noto 28) | l'uscita del programma non è sotto il controllo della piattaforma |
 | DA1 | §21 catalogo iniziale «descrizione in IT/EN» | la descrizione italiana sta in `app_templates.description`; quella inglese solo in `APP_BUILT_IN_TEMPLATES[].descriptionEn` e nella documentazione | una sola colonna di descrizione; i testi dei modelli sono dati dell'amministratore |
-| DA2, LR | §3.5 allowlist «a livello codice/config» | solo codice (`APP_IMAGE_ALLOWLIST`, tre righe; nessuna `busybox`), nessun file di configurazione né schermata; lo script del motore (M3) usa una propria allowlist attraverso il punto d'iniezione dei test | nessuna configurazione nuova; ogni riga è una decisione del proprietario (BLOCKED.md #4) |
+| DA2, LR | §3.5 allowlist «a livello codice/config» | solo codice (`APP_IMAGE_ALLOWLIST`, tre righe; nessuna `busybox`), nessun file di configurazione né schermata; lo script del motore (M3) usa una propria allowlist attraverso il punto d'iniezione dei test | nessuna configurazione nuova; ogni riga è una decisione del proprietario |
 | DA3 | §19 script `accept-app-stack-*.mjs` «con … cert snapshots» | l'istantanea dei certificati copre la radice d'ingresso temporanea dello script; la directory d'ingresso dal vivo non si legge | installazione dal vivo su questa macchina |
 | DA4 | §19 A11 «sensori reali», A14 «route HTTPS», B6 | provati qui la forma delle reti e le porte rifiutate; la lettura nft riservata a root è stata saltata in ogni esecuzione (nessun root); il blocco del metadata dal vivo, l'emissione ACME su un hostname reale e il riavvio restano al proprietario (`B6` è `PENDING (owner: …)`, le altre sono parti del proprietario di righe `PASS`) | nessun servizio metadata, nessun DNS pubblico, macchina condivisa |
 | DA5 | §19 script «attraverso l'adattatore di produzione» | gli script chiamano l'adattatore di produzione `DockerEngineSocketAdapter` nel proprio processo, passo per passo come farebbe l'API, non attraverso l'API e l'IPC firmata | IPC e API sono provate dai test d'integrazione; l'adattatore è l'unico codice che parla con Docker |
@@ -540,7 +540,7 @@ Ogni file di test si esegue da solo (`corepack pnpm exec vitest run <file> --max
 
 ### 8.1 Da approvare dal proprietario
 
-- **Gate W0**: l'allowlist e i digest delle tre immagini (§2.5, BLOCKED.md #4); le decisioni D1–D12 e questo ADR sono approvati (2026-11-22), e il proprietario ha confermato un solo ramo e una sola PR (#37, BLOCKED.md #3).
+- **Gate W0**: l'allowlist e i digest delle tre immagini (§2.5); le decisioni D1–D12 e questo ADR sono approvati (2026-11-22), e il proprietario ha confermato un solo ramo e una sola PR (#37).
 - **Gate W6**: accendere `applicationTemplatesAvailable` e `applicationStacksAvailable` su `linux-systemd`; l'accettazione sulle VM del proprietario con un'organizzazione reale; la prova del riavvio (B6); il passo `host-nft-metadata-drop-on-stack-net` eseguito da root (`HP_ACCEPT_ROOT_CASES=1`) e il blocco del metadata su una VM cloud (A11); l'emissione ACME su un hostname reale di uno stack (A14, B3); un `hp-update` fra due release reali (A20); il merge.
 
 ### 8.2 Seguiti registrati

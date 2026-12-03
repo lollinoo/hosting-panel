@@ -344,7 +344,7 @@ export class SiteRestoreService {
     idempotencyKey: string,
     input: PrepareDownloadInput = {},
   ): Promise<SiteBackupAcceptedDto> {
-    // BLOCKED.md #4: no age tool yet. Refuse first: nothing is read, queued or audited, the recipient is never kept.
+    // Owner decision #101: no age tool yet. Refuse first: nothing is read, queued or audited, the recipient is never kept.
     if (input.format === "zip.age" && !isEncryptedBackupExportAvailable(this.config.runtimeBackend)) {
       throw new ControlPlaneError("NOT_SUPPORTED", "Encrypted backup export is not available.");
     }

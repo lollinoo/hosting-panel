@@ -294,7 +294,7 @@ export function isLocalBackupTargetsAvailable(runtimeBackend: RuntimeBackend): b
   return runtimeBackend === "linux-systemd";
 }
 
-/** Encrypted backup export: designed, not built (BLOCKED.md #4). */
+/** Encrypted backup export: designed, not built (an owner decision, issue #101). */
 export function isEncryptedBackupExportAvailable(_runtimeBackend: RuntimeBackend): boolean {
   return false;
 }

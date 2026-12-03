@@ -35,15 +35,23 @@ what the code does.
   - **written as a limit:** not changed; a document says what a person cannot rely on and what to
     do instead.
   - **open:** not changed. Only medium and low findings are open, each with its reason.
+  - **no longer applies:** read again against the code, the finding does not hold: the code or a
+    test already did what it asks when the audit was written, or a later change removed what it
+    was about. The row names what holds instead.
+- **A file that was never committed.** Earlier texts of this report, of ADRs 0021, 0025, 0031, 0032
+  and 0035, of the acceptance reports HCP-SPEC-004 and HCP-SPEC-005, of the runbook on TLS and backup
+  targets and of a few code comments pointed to a file `BLOCKED.md` for what waits for the owner.
+  That file was never committed. What needs a real server, a browser or an owner decision is in the
+  owner checklist, issue #101, and the pointers now name it or say the text they stood for.
 
 ### Counts
 
-| Weight | Found | Repaired | Written as a limit | Open |
-|---|---|---|---|---|
-| critical | 2 | 2 | 0 | 0 |
-| high | 9 | 9 | 0 | 0 |
-| medium | 24 | 23 | 1 | 0 |
-| low | 82 | 21 | 4 | 57 |
+| Weight | Found | Repaired | Written as a limit | Open | No longer applies |
+|---|---|---|---|---|---|
+| critical | 2 | 2 | 0 | 0 | 0 |
+| high | 9 | 9 | 0 | 0 | 0 |
+| medium | 24 | 23 | 1 | 0 | 0 |
+| low | 82 | 22 | 5 | 54 | 1 |
 
 How the rows are counted:
 
@@ -57,8 +65,10 @@ How the rows are counted:
 - The findings of the repair phase, of the two reviews of the repairs and of the last read are
   not in this table. They have their own sections, with their own counts.
 - The low rows L54 to L82 were added after the review of the documents: every row of the ten
-  auditors' tables that the auditor marked "true today" and that had no line here. They are taken
-  as the auditor wrote them; this report did not read each one again in the code.
+  auditors' tables that the auditor marked "true today" and that had no line here. They were taken
+  as the auditor wrote them. A reviewer then read every open low row against the code of `563eaa0`
+  (2026-11-24, issue #103), and each was read once more against the main branch at `13de5874`
+  (2026-12-03); the State column of the low table says what those reads found.
 - Not counted: what an auditor marked "unconfirmed", and what an auditor found to be an accepted
   ADR limit.
 
@@ -103,7 +113,7 @@ How the rows are counted:
      and a real account with the right password is served (`apps/api/test/login.integration.test.ts`,
      "with the gate held by sign-ins of unknown addresses, a real account with the right password is
      served"). Against a flood made with real accounts whose passwords are known it holds up to
-     about 17 such accounts, because every password check of an account (sign-in, password change,
+     about 18 such accounts, because every password check of an account (sign-in, password change,
      second-factor removal) runs one at a time (LR-M1 below). Only an API caller (`POST /v1/auth/login` with `totpCode`) can pass a lock
      with the password and the code; the panel's sign-in form cannot. `hp-break-glass
      emergency-token` prints an API token that the sign-in form does not take: it is not a way
@@ -119,8 +129,7 @@ How the rows are counted:
   - `sudo hp-accounts unlock --email <address>` unlocks the old account. A visitor who still knows
     its address can lock it again.
 - **State:** written as a limit (ADR 0025 limit 19, README "Recupero accessi"). No code changed.
-- **The owner may overrule this rating.** The run's `BLOCKED.md` row 14 (a) holds the question for
-  the owner.
+- **The owner may overrule this rating.** It is the owner's call.
 
 ## Medium findings
 
@@ -156,94 +165,104 @@ How the rows are counted:
 An open low row has one reason unless it says another: R207 §5 keeps low findings open in the
 last cycle unless a repair item names them.
 
+Note (2026-12-03): every row marked open below was read again against the code of `13de5874`, and
+each still held there except the ones named next; its State says what holds, in one sentence.
+Three rows moved since the first read of 2026-11-24: L71 is written as a limit, because the
+refusal is deliberate and the script says so; L80 is repaired, because a test asserted the dry-run
+line already when the audit was written; and L7 is repaired by #283, which came with the merge of
+#279 (`d1eb4dd8`). The other changes of state since the audit (L6, L34, L43, L45, L46, L49 and
+L75) came with the repairs of #114 to #120, and are named in their rows. After the merge of #279
+the rows whose files it changed were read once more (L10, L16, L38, L47, L48, L50, L52, L55 to
+L60, L62, L67, L68, L73, L74, L81 and L82): only L7, L16, L47 and L52 needed new words.
+
 | id | Where | What could happen | Auditor | State |
 |---|---|---|---|---|
 | L1 | `apps/api/src/auth/login.service.ts` | After 5 wrong tries, sign-in answers 423 for an existing account and 401 for an unknown one, so it tells them apart. | `aud-access` | **repaired** (#9). An address with no account counts its wrong tries in memory with the same threshold and window, so six wrong sign-ins give 401 five times and then 423 for both. Test: `apps/api/test/login.integration.test.ts`, "six wrong sign-ins give the same answers for an existing account and for an unknown address". The counter is bounded and empties on a restart (ADR 0025 limit 22). |
-| L2 | `resolveSecretsMasterKey` (`apps/api/src`) | An import cycle. | `aud-access` | **open.** |
-| L3 | the audit table | A user or organisation with audit rows can never be deleted; nothing removes audit rows. | `aud-access` | **open.** R207 §5 names it. Removing audit rows is a retention policy nobody has decided. |
-| L4 | `apps/api/src/controllers/admin-health.controller.ts` | Restarting the shared database from Health is not refused while a restore runs. | `aud-backups` | **open.** |
+| L2 | `resolveSecretsMasterKey` (`apps/api/src`) | An import cycle. | `aud-access` | **open.** `cli/accounts.ts` takes `resolveSecretsMasterKey` from `create-app.ts`, which loads the module that loads `accounts.ts` again; the function is used only when it is called, so nothing fails today. |
+| L3 | the audit table | A user or organisation with audit rows can never be deleted; nothing removes audit rows. | `aud-access` | **open.** R207 §5 names it. Removing audit rows is a retention policy nobody has decided, and no route deletes a user or an organisation today. |
+| L4 | `apps/api/src/controllers/admin-health.controller.ts` | Restarting the shared database from Health is not refused while a restore runs. | `aud-backups` | **open.** Neither the restart route nor `panel-restart.ts` looks for a running `site.backups.restore`; only an administrator can ask, and the restore then fails or is undone. |
 | L5 | `apps/api/src/sites/managed-sites.service.ts`, the log read | A log read that timed out showed the executor's own sentence to the customer. | `aud-console` | **repaired** (`orgs.4`). Test: `apps/api/test/managed-sites.integration.test.ts`, "logs keep what the executor said away from the customer on a time-out". |
 | L6 | backups of a site without a known type | The item `backup_failed` lasts for ever for such a site. | `aud-console` | **repaired** (#120). `listAdminBackupStatus` in `packages/database/src/backups-repository.ts`, the list the health alerts read, keeps only the sites of a type that can be backed up (`SITE_TYPE_KEYS`, the filter of the nightly pick), so such a site raises no `backup_failed`, `backup_partial` or `restore_undo_incomplete`, and its old failed rows no longer count. Tests: `apps/api/test/admin-health.integration.test.ts`, "raises no backup alert for a site of no known type, which no later backup can clear"; `packages/database/test/backups-repository.test.ts`, "leaves a site without a known site type out of the admin status list, with its failed attempt and failed restore". |
-| L7 | logs to the Logs page | Control and text-direction characters reach the page. | `aud-console` | **open.** |
-| L8 | the import undo | With a deleted plan file the undo says "put back" while the imported files stay. | `aud-data` | **open.** Needs a file deleted by hand on the server. |
+| L7 | logs to the Logs page | Control and text-direction characters reach the page. | `aud-console` | **repaired** (#283, merged in #279). The API takes the C0 and C1 controls, the direction controls (U+202A to U+202E, U+2066 to U+2069) and unpaired surrogates out of a log line before it leaves: `appStackDisplayText` for the lines of a site (`apps/api/src/sites/managed-sites.service.ts`) and of a panel container (`apps/api/src/controllers/admin-logs.controller.ts`), `appStackDisplayValue` for the host journal. The tab stays, and so do the line breaks of one journal message. The readers of the executor and the host agent are unchanged. Tests: `apps/api/test/managed-sites.integration.test.ts`, "a log line reaches the customer and the administrator without control or direction characters (#283)"; `apps/api/test/admin-logs.integration.test.ts`, "a panel container's log line reaches the administrator without control or direction characters (#283)"; `apps/api/test/admin-host-services.integration.test.ts`, "logs/hp-api shows no control, direction or unpaired surrogate character, keeps a joiner, a tab and the line breaks of one message (#283)". |
+| L8 | the import undo | With a deleted plan file the undo says "put back" while the imported files stay. | `aud-data` | **open.** A missing plan file reads as an empty plan, so the undo ends complete while the imported files stay; it needs a file deleted by hand on the server. |
 | L9 | phpMyAdmin uploads | The real panel cuts uploads at 300 s, in the web server and in the proxy (the proxy cut at 60 s before #117); the proof turned the web server's limit off. | `aud-data` | **written as a limit**: ADR 0028 limit 31. The proxy now reads a request for up to 300 s on both entry points; a request still being read after that is cut. Test: `apps/docker-executor/test/traefik-routes.test.ts`, "both entry points read a request for up to 300 s and keep the proxy's other time limits". |
-| L10 | `docs/api/openapi.yaml` | No test of the repository parses the file (R201 5). | `aud-docs` | **open.** The infra-layout case added in the documents phase compares the operation kinds and error codes; a full parse is not in the repository. |
+| L10 | `docs/api/openapi.yaml` | No test of the repository parses the file (R201 5). | `aud-docs` | **open.** The infra-layout case compares the operation kinds and error codes, and `apps/api/test/openapi-routes.test.ts` scans the file line by line; no test parses it, and a parser is a new dependency, which is the owner's call. |
 | L11 | `docs/api/openapi.yaml`, `CreateManagedSiteInput` | `includeWww` missing. | `aud-docs` | **repaired** in the documents phase (`docs-truth`). |
 | L12 | `apps/api/test/infra-layout.test.ts` | No test ties the README capability table to the flags. | `aud-docs` | **repaired** in the documents phase: case "m6b the capability table of the README agrees with the flags". |
 | L13 | `infra/linux/accept-m6-site-type.mjs` | No acceptance report records a run of it (E6). | `aud-docs` | **repaired** (in the documents). The run of 2026-11-17 on the final tree is recorded in `docs/security/step-6-acceptance-report.md`, section "M6b": 15 checks passed, 0 failed, 1 skipped (the real SFTP login of a type whose files belong to group 1000, ADR 0029 limit 5). |
 | L14 | `docs/security/step-6-acceptance-report.md`, opening | The opening sentence was stale. | `aud-docs` | **repaired** in the documents phase. |
-| L15 | `docs/security/step-4-acceptance-report.md`, `docs/security/step-2b-*.md` | They describe the machines they ran on (a client build string, lab addresses). | `aud-docs` | **open.** Outside the files of this documents phase; no secret is in them. |
-| L16 | `README.md`, `HARNESS.md`, `.agents/brain/state.md`, `pnpm-workspace.yaml` | Stale counts and lists; an unused `bullmq` catalog entry. | `aud-docs` | **open** for this report: the documents phase (`docs-truth`) owns these files; this report did not check each line. |
+| L15 | `docs/security/step-4-acceptance-report.md`, `docs/security/step-2b-*.md` | They describe the machines they ran on (a client build string, lab addresses). | `aud-docs` | **open.** `step-2b-acceptance-report.md` shows private lab addresses and `step-4-acceptance-report.md` shows the build strings of the machines; no secret is in them. |
+| L16 | `README.md`, `HARNESS.md`, `.agents/brain/state.md`, `pnpm-workspace.yaml` | Stale counts and lists; an unused `bullmq` catalog entry. | `aud-docs` | **open.** The `bullmq` entry of `pnpm-workspace.yaml` is still there and no package uses it, while the two counts of `README.md` were made true on 2026-12-03 (the migrations, "0001..0022" at line 88, now 0001..0034; the ADR range, "ADR 0001..0032" at two places, now 0001..0043); the rest of "stale counts and lists" names no line and was not found (`HARNESS.md` lists the migrations up to 0034, which is current). |
 | L17 | `.agents/brain/decisions.md` item 12; ADR 0029 line 21 (E1); ADR 0029 limit 19 | A wrong sentence about `releaseImages`; "thirteen reads" that cannot be counted; line numbers that drifted. | `aud-docs` | **repaired** in the documents phase for ADR 0029 (no count, file names instead of line numbers). `decisions.md` belongs to `docs-truth`. |
 | L18 | `apps/api/test/site-type-boundary.test.ts` (D2) | The allow entry for `file-browser.ts` matched with `includes`. | `aud-docs` | **repaired** (`orgs.5`). Test: "the allow line of file-browser.ts covers that exact line only (R206 addendum 2)". |
 | L19 | ADR 0029 line 137 (D3) | It said the boundary scan needs no work for a new type. | `aud-docs` | **repaired** in the documents phase (ADR 0029 §7). |
-| L20 | the proxy container | No memory limit and no read-only root. | `aud-exec` | **open.** |
-| L21 | the shipped executor | It starts the simulator under production settings. | `aud-exec` | **open.** |
-| L22 | the simulator | Its purge and restart differ from the real executor. | `aud-exec` | **open.** Tests only. |
-| L23 | the certificate status | One bad certificate entry makes the whole status unreadable. | `aud-exec` | **open.** |
-| L24 | the file manager, recursive delete | No depth limit; it can stop half-way. | `aud-files` | **open.** |
-| L25 | file names and paths | Text-direction characters are allowed. | `aud-files` | **open.** |
-| L26 | unfinished uploads | Their hidden files are swept only when a helper is created. | `aud-files` | **open.** |
-| L27 | unzip | An unzip killed at its time limit leaves half the files, and a retry is refused. | `aud-files` | **open.** |
-| L28 | `apps/api/src/sites/site-sftp.service.ts` | The SFTP page of a site without a known type still reads the server's SFTP status. | `aud-files` | **open.** |
-| L29 | `infra/linux/accept-m6-site-type.mjs`, `sftp-real-login` | The step can only skip. | `aud-files` | **open.** |
+| L20 | the proxy container | No memory limit and no read-only root. | `aud-exec` | **open.** The proxy container has `PidsLimit` and `CapDrop ALL`, but no `Memory` limit and no read-only root file system. |
+| L21 | the shipped executor | It starts the simulator under production settings. | `aud-exec` | **open.** `main.ts` starts the simulator for `HP_EXECUTOR_BACKEND=simulator` and never reads `NODE_ENV`; changing the unit's environment needs root. Same family as L33. |
+| L22 | the simulator | Its purge and restart differ from the real executor. | `aud-exec` | **open.** Tests only: `purgeSite` of the simulator deletes running services, and the real adapter refuses with `RESOURCE_LOCKED`. |
+| L23 | the certificate status | One bad certificate entry makes the whole status unreadable. | `aud-exec` | **open.** One entry whose leaf does not parse makes `acme-status.ts` answer `readable: false` for the whole store; only Traefik writes the store. |
+| L24 | the file manager, recursive delete | No depth limit; it can stop half-way. | `aud-files` | **open.** `hp_rm_tree` recurses with no depth bound and the delete works in place; it harms only the customer's own site. |
+| L25 | file names and paths | Text-direction characters are allowed. | `aud-files` | **open.** The check of file names and paths refuses only C0 controls and DEL, so the direction controls pass; own files only. |
+| L26 | unfinished uploads | Their hidden files are swept only when a helper is created. | `aud-files` | **open.** The sweep (`fireSweep`) runs only after a helper is created, so leftovers wait for the next use of the file manager. |
+| L27 | unzip | An unzip killed at its time limit leaves half the files, and a retry is refused. | `aud-files` | **open.** The extraction runs in place and undoes only an error it catches, so a kill leaves the files and a retry refuses each existing one with `ALREADY_EXISTS`; own site only. |
+| L28 | `apps/api/src/sites/site-sftp.service.ts` | The SFTP page of a site without a known type still reads the server's SFTP status. | `aud-files` | **open.** `get()` reads the SFTP status without checking the site type; it reads only the port and the host-key fingerprint. |
+| L29 | `infra/linux/accept-m6-site-type.mjs`, `sftp-real-login` | The step can only skip. | `aud-files` | **open.** The step passes when the login works and skips otherwise, and `hpsftp` is fixed at gid 33, so a type with another gid is always refused; test only, and no shipped type uses another gid. |
 | L30 | `apps/docker-executor/test/site-files-helper.test.ts` | The case `stale_stopped` was not seeded with its binds. | `aud-files` | **repaired** (`exec.5`). |
 | L31 | ADR 0028 limit 16 | It said 120 s; the code gives up after 60 s. | `aud-host` | **repaired** in the documents phase (ADR 0028 limit 16). |
-| L32 | the release archive | It ships source maps and the build machine's absolute path. | `aud-host` | **open.** |
-| L33 | the release archive, the host agent | The demo seed and the agent simulator ship; the agent does not refuse the simulator in production. | `aud-host` | **open.** |
+| L32 | the release archive | It ships source maps and the build machine's absolute path. | `aud-host` | **open.** `sourceMap` and `declarationMap` are on and `build-release.mjs` copies every `dist` whole, so the maps ship; the repository is public and the maps hold no secret. |
+| L33 | the release archive, the host agent | The demo seed and the agent simulator ship; the agent does not refuse the simulator in production. | `aud-host` | **open.** `seed.ts` ships in `dist`. The API refuses `HP_SEED_DEMO` in production, but `apps/host-agent/src/main.ts` accepts `local-simulator` with no `NODE_ENV` check; changing the unit's environment needs root. Same family as L21. |
 | L34 | `infra/linux/install.sh`, `infra/linux/bootstrap-dedicated.sh` | `apt-get` does not wait for the package-manager lock. | `aud-host` | **repaired** (#118). Every `apt-get update`, `install` and `remove` of the two scripts goes through `apt_get` in `infra/linux/lib/os.sh`, which passes `-o DPkg::Lock::Timeout=300`. That option does not cover the lock of the package lists, so an `update` that fails with that lock's own message ("Could not get lock" or "Unable to lock directory") is tried again every 5 s until 300 s have passed in all; any other failure of it ends at once, and the exit code is apt's. `add_apt_repo` says the update failed when it did, and keeps "no package" for an update that worked. Tests with a fake `apt-get` first on `PATH`, in `infra/linux/os-lib.test.ts`: "waits for the dpkg lock on every call and tries an update again while the package lists are busy", "does not try an update again for a failure that is not the lock, and returns apt's exit code", "gives up when the package lists stay busy for five minutes, and says so", "gives install and remove the lock wait, one try, apt's output untouched and apt's exit code", "go through apt_get: neither script holds a bare apt-get update, install or remove", and the three cases of `add_apt_repo`. Not done: a run on a fresh server with `unattended-upgrades` holding the lock. `hp-os-refresh.service` is not part of this row (#224). |
-| L35 | the installer tests | They check only part of the OS package list. | `aud-host` | **open.** |
+| L35 | the installer tests | They check only part of the OS package list. | `aud-host` | **open.** `install.test.ts` pins only `curl`, `tar`, `unattended-upgrades` and `libatomic1` of `HP_OS_PACKAGES`; taking `nftables`, `openssl` or `iproute2` out of the list passes every test. |
 | L36 | `infra/linux/bootstrap-dedicated.sh` | After an update from the Updates page, the "base firewall rules changed" line goes only to the journal, and no test checks it. | `aud-host` | **written as a limit**: ADR 0028 limit 27. No test was added. |
-| L37 | PostgreSQL | `listen_addresses` is never set; no test checks that it listens only locally. | `aud-host` | **open.** |
-| L38 | `infra/linux/update.sh` | Its refusal of test overrides under root has no test. | `aud-host` | **open.** |
-| L39 | `apps/api/src/sites/site-domains-applier.ts` | The `wordpressUrl` audit key is not pinned by a test. | `aud-runtime` | **open.** |
-| L40 | `packages/database/src/client.ts` | The migration runner takes no advisory lock. | `aud-runtime` | **open.** |
+| L37 | PostgreSQL | `listen_addresses` is never set; no test checks that it listens only locally. | `aud-host` | **open.** `listen_addresses` is set nowhere; the server relies on the distribution's default (local only) and the firewall. |
+| L38 | `infra/linux/update.sh` | Its refusal of test overrides under root has no test. | `aud-host` | **open.** The refusal is in `update.sh`. The only test, "refuses HP_FEATURES_CMD as root" in `infra/linux/update.test.ts`, returns at once unless the run is root, so it asserts nothing in CI, and it covers `HP_FEATURES_CMD` only. |
+| L39 | `apps/api/src/sites/site-domains-applier.ts` | The `wordpressUrl` audit key is not pinned by a test. | `aud-runtime` | **open.** `site-domains-applier.ts` writes `details.wordpressUrl`; the tests only count the audit rows. |
+| L40 | `packages/database/src/client.ts` | The migration runner takes no advisory lock. | `aud-runtime` | **open.** `client.ts` migrates with no `pg_advisory_lock`; if `hp-accounts` and an API start run at once, one fails on the duplicate `schema_migrations` row and rolls back. |
 | L41 | `apps/docker-executor/src/docker-engine-adapter.ts` (R192 3) | Stop, then Restart, breaks `secretRefs`. | `aud-runtime` | **repaired** (#7). Restart sends the secrets and the executor writes the files again before Docker restarts the container. Tests: `apps/docker-executor/test/service-secrets-reboot.test.ts`, "stop, then restart, writes the secret files again (L41)"; `apps/api/test/service-restart-secrets.integration.test.ts`. ADR 0027 limit 24. |
 | L42 | `apps/api/src/runtime/outbox-worker.service.ts`, the ambiguous branch | The engine's sentence is stored in public answers. | `aud-runtime` | **repaired** (#119) for the operations of a site, a service and an application (a lock that starts with `site:`, `svc:` or `stack:`). When such an operation ends as not known, its running steps and its `error_message` hold one fixed sentence, `APP_STACK_UNCERTAIN_TEXT` ("The result of this action is being checked."); the cleaned text of the error stays in the `operation.ambiguous` audit row and in the `last_error` of the outbox event, which a customer does not read. Not changed: the operations of a host (`host:`) and of the panel (`panel:`) keep the cleaned text of the error in their steps and `error_message`; nor what recovery writes later. A host's operations (maintenance and security) are filed under the platform's own organization, never a customer's (#232), so a customer's members do not read them; rows written before that stay in the customer's organization. Tests: `apps/api/test/app-stack-tasks.integration.test.ts`, "a run whose outcome is unknown shows its member one fixed sentence, and keeps the executor's own words for the administrator"; `apps/api/test/managed-sites.integration.test.ts`, "a stop whose answer is lost shows the site's member one fixed sentence, and keeps the executor's words in the audit row"; `apps/api/test/operation-recovery.unit.test.ts`, "a host operation whose answer is lost keeps the cleaned error text, as before". |
 | L43 | `createService` (`initialDomain`) | The generic service's first domain is not normalised or checked against hosts. | `aud-runtime` | **repaired** (#116). The route that takes `initialDomain` is `createSite` in `apps/api/src/controllers/organizations.controller.ts`: it now asks `platform.users.manage` after `site.create`, as `createService` does; `CreateSiteInputSchema.initialDomain` is `SiteDomainSchema`, the typed route's normalisation, and the handler calls `assertNewSiteAddressesFree` (`apps/api/src/sites/managed-sites.service.ts`), the typed route's check against other sites and the servers, with its `409 DOMAIN_CONFLICT`; a refusal inside the transaction (an application's address, which the database trigger refuses, or a manual certificate that captures it) goes through `newSiteError`, the typed route's mapping. `site.create` is a support visit's permission, but the route refuses a visit (`refuseSupportVisit` of `requireOrgPermission` in `apps/api/src/auth/authz-context.service.ts`): an administrator on an open visit gets `createService`'s `403` and its `SUPPORT_ACCESS_PERMISSION_DENIED` row (ADR 0029 §2). Tests: `apps/api/test/admin-only-routes.integration.test.ts`, "stores an administrator's first domain of a site the way the typed route writes it (L43)" and "refuses an administrator's first domain the typed route refuses, with the typed route's error, and stores nothing (L43)" and "refuses an administrator's first domain that is an application's address with the typed route's 409, not a 500 (L43)", and the cases of "a site" in `describe("generic service routes and invitations are for the server administrator only")`. |
 | L44 | `#refuseManagedSite` (E9) | An unknown `site_type` is handled as a generic service. | `aud-runtime` | **written as a limit**: ADR 0029 §2 says it is the rule ("Un sito senza tipo noto non è gestito"). |
 | L45 | `apps/web/next.config.mjs` | No HSTS, `nosniff` or `Referrer-Policy` headers. | `aud-web` | **repaired** (#115). `headers()` in `apps/web/next.config.mjs` sends `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin` with the frame headers on every path but `/phpmyadmin/`, whose pages and relay pages send them already, and `Strict-Transport-Security: max-age=15552000` on every path, without `includeSubDomains` or `preload`; a browser ignores it over plain HTTP or on an IP address. The proxy's own answers do not carry the three headers: its redirect from port 80 and its `502` / `504` pages when the web server does not answer. Tests: `apps/web/test/next-config.test.ts`, "sends nosniff, a same-origin referrer and HSTS without includeSubDomains on pages and /api/ (L45)" and "leaves phpMyAdmin's own nosniff and referrer headers alone and adds only HSTS there (L45)". |
 | L46 | the web server's sign-in route | No Origin check; `text/plain` is accepted. | `aud-web` | **repaired** (#114). The routes without a session (sign-in with its second step, sign-out, password reset request and confirmation) refuse a missing or foreign `Origin` with `403 PERMISSION_DENIED` (`validateOrigin` in `apps/web/src/lib/bff-guard.ts`, the check the CSRF guard uses), and `readBoundedJsonBody` refuses a body not sent as `application/json` with `415` before it reads it. Tests: `apps/web/test/bff.integration.test.ts`, "17. sign-in and sign-out refuse a foreign Origin, a missing Origin and a body not sent as JSON before the upstream (L46)"; `apps/web/test/password-reset.test.ts`, "request: …" and "confirm: a foreign Origin, a missing Origin and a body not sent as JSON are refused before the upstream (L46)"; `apps/web/test/bff-body-bounds.test.ts`, "web.6: a JSON body is read only when it comes as application/json (L46)"; `apps/web/test/bff-guard.test.ts`, "validateOrigin". |
-| L47 | `bff-guard.ts` (R172.1) | The CSRF and Origin refusals share `PERMISSION_DENIED`. | `aud-web` | **open.** |
-| L48 | `packages/contracts/src/resources.ts`, the redaction patterns | `secretAccessKey`, `newPassword`, `currentPassword`, `smtpPassword` and `totpSecret` are not matched. | `aud-web` | **open.** R207 §5: no path was found that stores one; a wider pattern can make a shipped answer throw. |
+| L47 | `bff-guard.ts` (R172.1) | The CSRF and Origin refusals share `PERMISSION_DENIED`. | `aud-web` | **open.** The Origin and CSRF refusals of `bff-guard.ts` still share `PERMISSION_DENIED` and differ in the message; only a CSRF token that is the session's no more carries `reason: csrf_token_stale` in `details` (`c18b8194`), which the pages read since #249 and #256 (`apps/web/src/lib/csrf-stale.ts`). |
+| L48 | `packages/contracts/src/resources.ts`, the redaction patterns | `newPassword`, `currentPassword`, `smtpPassword` and `totpSecret` are not matched (`secretAccessKey` was not either at the audit; it is since `24fa697a`). | `aud-web` | **open.** Partly repaired: `secretAccessKey` and `secret_access_key` are matched since `24fa697a`; the four names left are not. R207 §5: no path was found that stores one; a wider pattern can make a shipped answer throw. |
 | L49 | `apps/web/src/components/customer/site-tabs.tsx` | Tabs on a site without a type. | `aud-web` | **repaired** (#116). `SiteTabs` takes `managed`, and the site layout (`apps/web/src/app/sites/[siteId]/layout.tsx`) passes false for a site with no known type, which then shows only the overview tab: the other tabs are hidden (ADR 0029 §2). Test: `apps/web/test/site-types.test.ts`, "a site without a type gets only the overview tab and no header button, and keeps its visit link (L49)". |
-| L50 | `operation-timeline.tsx`, `site-progress.tsx` | Polling ignores a hidden tab and stacks requests. | `aud-web` | **open.** |
+| L50 | `operation-timeline.tsx`, `site-progress.tsx` | Polling ignores a hidden tab and stacks requests. | `aud-web` | **open.** `site-progress.tsx` polls every 2 seconds and `operation-timeline.tsx` every second, with no check for a request still in flight and none for a hidden tab. |
 | L51 | `apps/web/test/ui-copy.test.ts` | The vocabulary test missed `common`, `errors` and the Italian words. | `aud-web` | **repaired** (`web.5`). Test: "reads every catalog section but the administrator's (a new section must be classified), and knows the Italian words". |
-| L52 | four web tests | They reach into React internals. | `aud-web` | **open.** |
+| L52 | the web tests (four at the audit, 29 files now) | They reach into React internals. | `aud-web` | **open.** It grew: 29 web test files read `__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE`, and they break on a React upgrade. |
 | L53 | the web server and the proxy | Node's request time limit of 300 s, and the proxy's read time limit, 60 s until #117 and now 300 s on both entry points. | `aud-web` | **written as a limit**: ADR 0028 limit 31. The proxy now reads a request for up to 300 s on both entry points; a request still being read after that is cut. Test: `apps/docker-executor/test/traefik-routes.test.ts`, "both entry points read a request for up to 300 s and keep the proxy's other time limits". |
-| L54 | `admin-audit.controller.ts`, old audit rows | Rows written before the repairs may hold fragments of a database password; no tool removes them. Whether any exist was not settled. | `aud-access` | **open.** |
-| L55 | `backup-runner.ts` (about line 2660), `backup-jobs.ts` (about line 26) | A backup that waits 24 hours for the database and then sees the executor restart ends as interrupted. | `aud-backups` | **open.** |
-| L56 | the real-Docker restore script | It does not assert `restore_invalid_object_name`. | `aud-backups` | **open.** |
-| L57 | `restore-jobs.ts` (about line 355) | When the header and the import both fail, the import's error is the one reported. | `aud-backups` | **open.** |
-| L58 | `restore-jobs.ts` (about line 1014) | A failed note write leaves a `.tmp` file. | `aud-backups` | **open.** |
-| L59 | restore notes | No test for a failed note delete (`restore_note_remove_failed`). | `aud-backups` | **open.** |
-| L60 | the settle worker | Its second write has no test. | `aud-backups` | **open.** |
-| L61 | `panel-fetch.ts` (about line 105) | SIGHUP is not handled. | `aud-backups` | **open.** |
-| L62 | `backup-runner.ts` (about line 573) | No log line when the forced removal of the fetch container fails. | `aud-backups` | **open.** |
-| L63 | `restore-panel.sh` (about line 165) | The output of `psql` and `pg_restore` reaches root's terminal. | `aud-backups` | **open.** |
-| L64 | `restore-panel.sh` | A copy restored on another server changes its role's password (it needs `backup.key`). | `aud-backups` | **open.** |
-| L65 | `restore-panel.sh` (about line 154) | A "y" typed early answers the question. | `aud-backups` | **open.** |
-| L66 | `restore-panel.sh` (about line 140) | Step 3 runs as root. | `aud-backups` | **open.** |
-| L67 | `backup-runner.ts` (about line 1495) | K3a: two creates at once can race. | `aud-backups` | **open.** |
-| L68 | restore notes | K3c: a flagged note past its lifetime leaves an empty volume. | `aud-backups` | **open.** |
-| L69 | the key setup | K4: the key is placed before the marker; a rerun repairs it. | `aud-backups` | **open.** |
-| L70 | the nightly tick | No test that a settled stuck backup frees the nightly tick. | `aud-backups` | **open.** |
-| L71 | `restore-panel.sh`, step 1 | An IPv6 literal or query options in `DATABASE_URL` are not read. | `aud-backups` | **open.** |
-| L72 | the systemd units | No `NoExecPaths` hardening. | `aud-backups`, `aud-host` | **open.** |
-| L73 | `backup-runner.ts` (about line 902) | restic exits 0 with a summary that cannot be read. | `aud-backups` | **open.** |
-| L74 | `backup-runner.ts` (about line 2497), `panel-jobs.ts` (about line 40) | If `_pdrop` fails after an upload that exits 3, the newest panel copy can be incomplete, and `--latest 1` picks it. | `aud-backups` | **open.** |
-| L75 | `backups-repository.ts` (about line 770) | The administrator's list shows a site with no known type; a run on it answers 404. | `aud-backups` | **repaired** (#120). The list no longer shows such a site (same change as L6), so the page offers no run for it. The run itself already answered 404 on both routes (`ownerOf` in `apps/api/src/sites/managed-sites.service.ts`, and the type check of the customer route); `SiteBackupsService.create` now also refuses such a site, with `422 NOT_SUPPORTED` and the reason `site_type_not_backed_up`, before it writes a row, starts an operation or counts against the hourly limit. Tests: `apps/api/test/site-type-seams.test.ts`, "the lists leave the row out or show it as they show a generic service's site"; `apps/api/test/site-backups.integration.test.ts`, "refuses a backup of a site of no known type before anything is written: 422 NOT_SUPPORTED, no row, no operation, no charge". |
-| L76 | `site-databases.ts` (about line 400) | A stop between CREATE and GRANT leaves an account without rights until the next sign-on. | `aud-data` | **open.** |
-| L77 | `docker-engine-adapter.ts` (about line 1826) | A recreated `hp_mariadb` is joined to `hp_pma_net` again only at the next sign-on. | `aud-data` | **open.** |
-| L78 | `ipc-schemas.ts` | An executor older than the API is not detected; no version check. | `aud-data` | **open.** |
-| L79 | the terminal | Its opening lock was never tested on a real PostgreSQL. | `aud-console` | **open.** |
-| L80 | `bootstrap-dedicated.sh` (about line 144) | No test asserts the dry-run line of the refreshed rules file. | `aud-host` | **open.** |
-| L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** |
-| L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** |
+| L54 | `admin-audit.controller.ts`, old audit rows | Rows written before the repairs may hold fragments of a database password; no tool removes them. Whether any exist was not settled. | `aud-access` | **open.** Not settled whether any such row exists: it needs a read of `audit_events.details` on a server installed before the repairs. The controller returns `details` as stored, with no redaction on read, and the table forbids deleting rows; the repair that does not depend on the answer is to redact `details` when it is read. `redactSensitiveValue` alone does not do it: it masks by key name, a PEM block and a `Bearer` token, so a piece of SQL inside `outputTail` passes; the read needs patterns for the quoted statement. Tracked in #304. |
+| L55 | `backup-runner.ts` (about line 2660), `backup-jobs.ts` (about line 26) | A backup that waits 24 hours for the database and then sees the executor restart ends as interrupted. | `aud-backups` | **open.** The executor keeps the status of a backup job in memory for 24 hours (`BACKUP_STATUS_TTL_MS`) and writes no note for it, so a restart loses it; the API then settles the unknown job as interrupted, though the copy finished. |
+| L56 | the real-Docker restore script | It does not assert `restore_invalid_object_name`. | `aud-backups` | **open.** No `infra/linux/accept-*.mjs` names `restore_invalid_object_name`; only `restore-runner.test.ts` does. |
+| L57 | `restore-jobs.ts` (about line 355) | When the header and the import both fail, the import's error is the one reported. | `aud-backups` | **open.** The import pipe ends with `RESTORE_EXIT_DB_IMPORT_FAILED` before the `strip_bad` check is read. |
+| L58 | `restore-jobs.ts` (about line 1014) | A failed note write leaves a `.tmp` file. | `aud-backups` | **open.** `writeRestoreNote` never removes its `.tmp` file when the write, the sync or the rename fails, and nothing sweeps `*.tmp` from the restores folder. Same family as L59 and L60. |
+| L59 | restore notes | No test for a failed note delete (`restore_note_remove_failed`). | `aud-backups` | **open.** The executor logs `restore_note_remove_failed`, and no test names it. |
+| L60 | the settle worker | Its second write has no test. | `aud-backups` | **open.** The second write of `writeEndedRestoreNote` (after the delete) has a test on the run path, "writes the ended note once more after the delete, so the result outlives a restart (R125)", but none on the settle path, whose cases make every ended write fail. |
+| L61 | `panel-fetch.ts` (about line 105) | SIGHUP is not handled. | `aud-backups` | **open.** `panel-fetch.ts` handles SIGINT and SIGTERM only; if the SSH connection drops during `hp-restore-panel`, the fetch ends without its clean-up. |
+| L62 | `backup-runner.ts` (about line 573) | No log line when the forced removal of the fetch container fails. | `aud-backups` | **open.** `cleanupContainersAndSecrets` records a container it could not remove but logs nothing about it, and `fetchPanelCopy` discards what it returns. |
+| L63 | `restore-panel.sh` (about line 165) | The output of `psql` and `pg_restore` reaches root's terminal. | `aud-backups` | **open.** The output of `pg_restore` and `psql` reaches root's terminal unfiltered, and only the site count is filtered; a crafted copy needs `backup.key`. Same cause as L64 and L66. |
+| L64 | `restore-panel.sh` | A copy restored on another server changes its role's password (it needs `backup.key`). | `aud-backups` | **open.** The script loads the copy as `hosting_panel`, not as a superuser, so a crafted dump can still run `ALTER ROLE CURRENT_USER PASSWORD`; it needs `backup.key`. |
+| L65 | `restore-panel.sh` (about line 154) | A "y" typed early answers the question. | `aud-backups` | **open.** `read -rp` runs with no flush of what was typed during the fetch. |
+| L66 | `restore-panel.sh` (about line 140) | Step 3 runs as root. | `aud-backups` | **open.** Step 3 runs `pg_restore` as root on a dump the script treats as untrusted only in part; it needs `backup.key`. |
+| L67 | `backup-runner.ts` (about line 1495) | K3a: two creates at once can race. | `aud-backups` | **open.** Not settled: the row names no scenario beyond "two creates". Every job takes its site's lane before it starts, so two jobs of one site cannot run in one executor, and `createSiteVolume` treats an existing volume (200) like a new one (201); the text of K3a of the audit is not in the repository. |
+| L68 | restore notes | K3c: a flagged note past its lifetime leaves an empty volume. | `aud-backups` | **open.** `removeCreatedVolume` does not retry (R122), and `settleRestores` prunes an ended note older than 24 hours with its flag, so a failed removal leaves an empty volume. Read in the code; no failing input was traced. |
+| L69 | the key setup | K4: the key is placed before the marker; a rerun repairs it. | `aud-backups` | **open.** The script places the old `secrets-master.key` before it writes the marker; a stop between the two leaves the fresh panel with a foreign key until the rerun repairs it. |
+| L70 | the nightly tick | No test that a settled stuck backup frees the nightly tick. | `aud-backups` | **open.** No test in `apps/api/test` shows that a settled stuck backup frees the nightly tick. |
+| L71 | `restore-panel.sh`, step 1 | An IPv6 literal or query options in `DATABASE_URL` are not read. | `aud-backups` | **written as a limit**: the refusal is deliberate. `restore-panel.sh` accepts only `postgresql://hosting_panel:<password>@127.0.0.1:5432/hosting_panel`, the form `install.sh` writes (ADR 0022 §6, step 1), and refuses any other, an IPv6 literal or query options included, with a message that says so. |
+| L72 | the systemd units | No `NoExecPaths` hardening. | `aud-backups`, `aud-host` | **open.** No unit in `infra/systemd` sets `NoExecPaths`. |
+| L73 | `backup-runner.ts` (about line 902) | restic exits 0 with a summary that cannot be read. | `aud-backups` | **open.** A site backup with exit 0 and an unreadable summary is recorded as failed `other`; the snapshot restic made stays in the repository, unknown to the panel. |
+| L74 | `backup-runner.ts` (about line 2497), `panel-jobs.ts` (about line 40) | If `_pdrop` fails after an upload that exits 3, the newest panel copy can be incomplete, and `--latest 1` picks it. | `aud-backups` | **open.** The drop of an incomplete panel snapshot is best effort (its result is not checked and it is not retried), and the fetch takes `--latest 1` with no completeness check; it needs exit 3 and a failed drop, and the next nightly copy replaces it. |
+| L75 | `backups-repository.ts` (about line 770) | The administrator's list shows a site with no known type; a run on it is accepted and then fails `NOT_FOUND`. | `aud-backups` | **repaired** (#120). The list no longer shows such a site (same change as L6), so the page offers no run for it. Before #120 an administrator's run on such a site was accepted with `202` and then failed `NOT_FOUND` in the applier (`apps/api/src/backups/site-backups-applier.ts`); `SiteBackupsService.create` now refuses such a site, with `422 NOT_SUPPORTED` and the reason `site_type_not_backed_up`, before it writes a row, starts an operation or counts against the hourly limit. Tests: `apps/api/test/site-type-seams.test.ts`, "the lists leave the row out or show it as they show a generic service's site"; `apps/api/test/site-backups.integration.test.ts`, "refuses a backup of a site of no known type before anything is written: 422 NOT_SUPPORTED, no row, no operation, no charge". |
+| L76 | `site-databases.ts` (about line 400) | A stop between CREATE and GRANT leaves an account without rights until the next sign-on. | `aud-data` | **open.** The sign-on script runs `CREATE USER` and then the `GRANT` lines, each committed on its own, so a stop between them leaves an account without rights until the next sign-on runs the script again. |
+| L77 | `docker-engine-adapter.ts` (about line 1826) | A recreated `hp_mariadb` is joined to `hp_pma_net` again only at the next sign-on. | `aud-data` | **open.** A recreated `hp_mariadb` rejoins only the `site_internal` networks, not `hp_pma_net`; `ensurePhpMyAdmin` joins it again at the next sign-on, so a user never sees it. |
+| L78 | `ipc-schemas.ts` | An executor older than the API is not detected; no version check. | `aud-data` | **open.** The health answers of the executor and the host agent carry a `version` string that the API only records, and no IPC message carries a protocol version; the API and the executor ship in one release. |
+| L79 | the terminal | Its opening lock was never tested on a real PostgreSQL. | `aud-console` | **open.** `admin-terminal.service.ts` reads the site lock outside any transaction; the API tests run on PGlite, and the two terminal acceptance scripts use no PostgreSQL. |
+| L80 | `bootstrap-dedicated.sh` (about line 144) | No test asserts the dry-run line of the refreshed rules file. | `aud-host` | **no longer applies**: a test already asserted it before the audit was written, so nothing was changed. `apps/host-agent/test/host-job-units.test.ts`, "the bootstrap dry run names the eight files, the directory, the boot copy and the enable line", expects `/etc/nftables.d/hosting-panel.nft` in the dry-run output (commit `09b4de87`, 2026-11-17). It checks the path, not the words "only if it exists". |
+| L81 | `install.test.ts` | Port 3000 is asserted in the install case only. | `aud-host` | **open.** `3000` appears in `infra/linux/install.test.ts` and nowhere in `update.test.ts`. |
+| L82 | E4 install and update dry-run tests | They skip without cgroups v2 or Docker. | `aud-host` | **open.** Both files skip those cases without cgroup v2 or Docker (`skipIf(!hasHost)`); a CI runner has both, so they run there. |
 
-Low rows: 82. Repaired 21 (in the code with a test: L1, L5, L6, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51,
-L75; in the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 4 (L9, L36, L44, L53). Open: 57 (L2 to
-L53 less the twenty-three others above, and L54 to L82 less L75).
+Low rows: 82. Repaired 22 (in the code with a test: L1, L5, L6, L7, L18, L30, L34, L41, L42, L43, L45, L46, L49, L51,
+L75; in the documents: L11, L12, L13, L14, L17, L19, L31). Written as a limit: 5 (L9, L36, L44, L53, L71). Open: 54
+(L2 to L53 less the twenty-four others above, and L54 to L82 less L71, L75 and L80). No longer applies: 1 (L80).
 
 ## Findings the lead judged not a defect
 
@@ -336,7 +355,7 @@ lead's ruling at the start of the documents phase), each in ADR 0025:
 |---|---|---|
 | ADR 0025 limit 22 | Signs of whether an address has an account (the 423 sign is repaired: L1); on a locked account with the second factor a sign-in with a code still runs a check, and a full gate answers `429` only to real accounts. | **written as a limit.** |
 | ADR 0025 limit 23 | During a flood a mistyped address gets "wrong e-mail or password" at once. | **written as a limit.** |
-| ADR 0025 limit 24 | A flood made of many real addresses is bounded by each account's counters and one password check at a time per account (sign-in, password change, second-factor removal); about 18 accounts with known passwords fill the gate; no limit per visitor (`BLOCKED.md` row 16). | **written as a limit.** |
+| ADR 0025 limit 24 | A flood made of many real addresses is bounded by each account's counters and one password check at a time per account (sign-in, password change, second-factor removal); about 18 accounts with known passwords fill the gate; no limit per visitor, which is the repair and is not built. | **written as a limit.** |
 | ADR 0025 limit 25 | Parallel confirmations of one live reset token each run a hash. | **written as a limit.** |
 | ADR 0025 limit 26 | The token of an account disabled or made an administrator stays live until it expires. | **written as a limit.** |
 | ADR 0025 limit 27 | The share of 4 counts every check in the gate. | **written as a limit.** |
@@ -347,7 +366,8 @@ These are 6 low rows, all written as a limit.
 
 Two reviewers read the last repairs (`a.1` to `a.8`, `d.1` to `d.3`) and the documents written
 after them. No engineer worked after them. The sentences marked "repaired (the sentence)" were
-corrected by the lead as the reviewer proposed, and no reviewer read them afterwards.
+corrected by the lead as the reviewer proposed. A reviewer read the seven low ones (LR-L1 to LR-L7)
+afterwards, on 2026-11-24; what that read found is under the table.
 
 | id | Weight | What | State |
 |---|---|---|---|
@@ -361,6 +381,23 @@ corrected by the lead as the reviewer proposed, and no reviewer read them afterw
 | LR-L7 | low | The administrator's two `undo_incomplete` sentences said an undo failed after a failed password step, where none runs. | **repaired** (the sentences, in both catalogs and in the alert table of ADR 0026). |
 
 Last read: 8 rows. Medium 1, repaired. Low 7, all repaired.
+
+Read on 2026-11-24 (issue #103, against the code of `563eaa0`): the reviewer found all seven low
+sentences true.
+
+- LR-L1: both catalogs name `hp-accounts reset-password` and `reset-totp`, and both commands exist.
+  `hp-break-glass` appears only for `unlock`.
+- LR-L2: the "H1" block agrees with the README on the emergency token, and row DM1 agrees with
+  ADR 0025 limit 19, the sign-in code and the sign-in form. The one mismatch (about 17 accounts in
+  the "H1" block, about 18 in LR-M1 and ADR 0025 limit 24) was aligned on 2026-12-03: both readings
+  fit the 2 checks running and 16 waiting.
+- LR-L3: row "R207 add. 4 C" names two tests that would have failed before `d.1`.
+- LR-L4: row CR-L10 exists, and ADR 0021 §4 states that limit.
+- LR-L5: true against the code (row CR-L6 matches the `catch` of `managed-sites.service.ts`); whether
+  it is the finding the reviewer meant cannot be read from the repository.
+- LR-L6: the README matches the tests of `admin-only-routes.integration.test.ts` and ADR 0025.
+- LR-L7: after a failed password step the restore settles `undo_incomplete` with no undo, and the
+  sentences of both catalogs and of the alert table of ADR 0026 now say only "not put back".
 
 Not confirmed by the last read, and by nobody since: that the owner of a generic service made on
 0.5.0 can still start it (README "Dalla 0.5.0", ADR 0029 limit 20; read in the code, no test),

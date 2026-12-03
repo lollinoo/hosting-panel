@@ -13,10 +13,10 @@ It does not say the feature is ready: the owner gates below are open.
   `applicationStacksAvailable`, `stackPublicPortsAvailable` and `gitBuildsAvailable` were `false` on
   every backend. Since `ADR-0036` (§2.10) the first two are `true` on `linux-systemd`. The live
   acceptance on the owner's VMs, the reboot test (`B6`) and the other checks under «What stays with the
-  owner» are still open (BLOCKED.md #2).
-- **Gate W0.** The owner approved decisions D1–D12 and `ADR-0035` on 2026-11-22 (BLOCKED.md #1) and
-  kept one branch and one PR (#37, BLOCKED.md #3); the image allowlist and the three seed digests still
-  wait for the owner (BLOCKED.md #4).
+  owner» are still open (owner checklist #101).
+- **Gate W0.** The owner approved decisions D1–D12 and `ADR-0035` on 2026-11-22 and
+  kept one branch and one PR (#37); the image allowlist and the three seed digests still wait for the
+  owner (this point is not in the checklist #101).
 - **Security review: 0 critical, 0 high and 0 medium open; two mediums repaired after the last round
   and not re-reviewed.** The independent review found no critical and no high defect; the one high of
   the code reviews (organisation ids, S5-H1) is repaired. The third and last review round closed both
@@ -44,7 +44,7 @@ It does not say the feature is ready: the owner gates below are open.
 | `FAIL` | A run failed. None at the time of writing. |
 | `SKIPPED` | The step exists and did not run, with its reason. |
 | `PENDING (owner: …)` | Only the owner can run it. The action is written in the row. |
-| `BLOCKED (BLOCKED.md #n)` | An approval is needed first. |
+| `BLOCKED (owner decision #101)` | An owner decision is needed first; the open decisions are in issue #101. |
 
 A `PASS` row can still list an "Owner part": a further proof that only the owner can give. It does
 not change the verdict of what is proven. There is no partial verdict: what is not proven is written
@@ -155,8 +155,8 @@ its engineer's report.
 - **A real update** between two releases with `hp-update` (`A20`).
 - **A live acceptance with a real customer organisation** on a server where
   `applicationTemplatesAvailable` and `applicationStacksAvailable` are on (`linux-systemd`, `ADR-0036`
-  §2.10; BLOCKED.md #2).
-- **Approvals:** the image allowlist and the three digests above (BLOCKED.md #4). D1–D12, `ADR-0035`
+  §2.10; owner checklist #101).
+- **Approvals:** the image allowlist and the three digests above (this point is not in the checklist #101). D1–D12, `ADR-0035`
   and the PR shape were approved on 2026-11-22.
 
 ## Known limits behind a PASS
