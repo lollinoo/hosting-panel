@@ -112,6 +112,7 @@ import {
   resolveRequestId,
 } from "../common/control-plane.error.js";
 import { peekBody } from "../common/deferred-body-error.js";
+import { parseOperationListFilter } from "../common/operation-list-filter.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { assertNewSiteAddressesFree, newSiteError, shownSiteStatus, stoppedSiteIds } from "../sites/managed-sites.service.js";
 import { sitePhpVersions } from "../sites/site-template-runtime.js";
@@ -1606,10 +1607,17 @@ export class OrganizationsController {
     });
 
     const { cursor, limit } = parsePaginationQuery(rawQuery);
+    const filter = parseOperationListFilter(rawQuery);
     // Which operations the caller reads (issue #198, ADR-0025): the rule of each type of resource, in one condition used by
     // the rows, the total and the cursor's row, so the three agree. A cursor naming a row the caller does not read is an
-    // unknown cursor, an empty page.
-    const readable = await readableOperations(this.dbClient.db, this.authzService, auth, orgId);
+    // unknown cursor, an empty page. The filters by resource and by kind (issue #337) narrow that same condition, never
+    // widen it: the caller who names a resource they do not read gets none of its rows, and the cursor must be a row of the
+    // filtered list.
+    const readable = and(
+      await readableOperations(this.dbClient.db, this.authzService, auth, orgId),
+      filter.resourceIds.length > 0 ? inArray(operations.resourceId, [...filter.resourceIds]) : undefined,
+      filter.kinds.length > 0 ? inArray(operations.kind, [...filter.kinds]) : undefined,
+    );
     const [{ total } = { total: 0 }] = await this.dbClient.db
       .select({ total: sql<number>`count(*)::int` })
       .from(operations)
