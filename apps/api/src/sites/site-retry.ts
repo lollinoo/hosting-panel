@@ -32,8 +32,8 @@ export interface SiteRetryCheck {
 
 /**
  * The one rule of Try again, for the retry action and for the administrator's list, so the list offers it only where the
- * action would accept it (#341, #346). One read of the operations for any number of sites; a site whose owner change is
- * the retry to offer adds two small reads, for its requested owner.
+ * action would accept it (#341, #346). One read of the operations for any number of sites, and at most two more reads in
+ * all for the requested owners of the sites whose owner change is the retry to offer.
  */
 export async function siteRetryChecks(
   db: DatabaseExecutor,

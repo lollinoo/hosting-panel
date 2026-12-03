@@ -916,8 +916,8 @@ export const AdminSiteDtoSchema = SiteSummaryDtoSchema.extend({
   // null: not a managed site (made through the generic service routes)
   template: AdminSiteTemplateRefDtoSchema.nullable(),
   // Whether Try again would be accepted for this site now, with no delete asked: its latest owner change failed and
-  // is at least as new as its setup (the owner change is then finished, if its requested owner can still be chosen), or
-  // its stored status is degraded and its last provision failed. The list shown status can say degraded for a site
+  // is at least as new as its setup (the owner change is then finished, if its requested owner can still be chosen);
+  // otherwise, its stored status is degraded and its last provision failed. The list shown status can say degraded for a site
   // that only stopped running, which has nothing to retry. Absent from an older API: a degraded site is then offered
   // Try again, as before (#341, #346).
   retryable: z.boolean().optional(),
