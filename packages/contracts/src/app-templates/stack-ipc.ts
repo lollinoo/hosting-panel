@@ -11,6 +11,7 @@ import {
   AppTemplateParameterKeySchema,
 } from "./limits.js";
 import { ApprovedStackPlanSchema } from "./plan.js";
+import { AppStackRegistryAuthSchema } from "./registry-logins.js";
 import { AppEntityIdSchema, AppForeignIdSchema } from "./stack-ids.js";
 import { MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
 import { AppStackHostRouteSchema } from "./stack-routing.js";
@@ -107,9 +108,14 @@ export const AppStackCreateIpcRequestSchema = z
   .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional() })
   .strict();
 export type AppStackCreateIpcRequest = z.infer<typeof AppStackCreateIpcRequestSchema>;
-/** Tag to digest for the Compose importer: "[registry/]repository[:tag]", no digest, no credentials. */
+/** Tag to digest for the Compose importer and for the test of a registry login: "[registry/]repository[:tag]", no digest,
+ *  no credentials in the name. `registryAuth` is the login of that image's registry host (ADR-0036 §8.12), sent only when
+ *  the administrator has stored one; the executor refuses one whose host is not the image's. */
 export const AppStackImageResolveIpcRequestSchema = z
-  .object({ image: z.string().min(1).max(APP_STACK_IMAGE_LOOKUP_MAX_LENGTH).regex(APP_STACK_IMAGE_LOOKUP_PATTERN) })
+  .object({
+    image: z.string().min(1).max(APP_STACK_IMAGE_LOOKUP_MAX_LENGTH).regex(APP_STACK_IMAGE_LOOKUP_PATTERN),
+    registryAuth: AppStackRegistryAuthSchema.optional(),
+  })
   .strict();
 export type AppStackImageResolveIpcRequest = z.infer<typeof AppStackImageResolveIpcRequestSchema>;
 export const AppStackImageResolveIpcResultSchema = z
@@ -120,8 +126,10 @@ export const AppStackImageResolveIpcResultSchema = z
   })
   .strict();
 export type AppStackImageResolveIpcResult = z.infer<typeof AppStackImageResolveIpcResultSchema>;
+/** pull. `registryAuth` is the login of the image's registry host, sent only when the administrator has stored one. It is
+ *  transient like `secretFileContents`: never persisted, logged or echoed, and it never joins the plan. */
 export const AppStackPullIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, image: z.string().regex(APP_STACK_PLAN_IMAGE_PATTERN) })
+  .object({ plan: ApprovedStackPlanSchema, image: z.string().regex(APP_STACK_PLAN_IMAGE_PATTERN), registryAuth: AppStackRegistryAuthSchema.optional() })
   .strict();
 export type AppStackPullIpcRequest = z.infer<typeof AppStackPullIpcRequestSchema>;
 /** start, restart. */
