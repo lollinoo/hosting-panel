@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { errorMessage, type Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
+import { followOperation } from "@/lib/follow-operation";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { useMessages } from "@/i18n/provider";
 
@@ -31,7 +32,8 @@ export function SiteProgress({
   const m = useMessages();
   const router = useRouter();
   const [op, setOp] = useState<Progress | null>(initial);
-  const [pollFailed, setPollFailed] = useState(false);
+  // What the card says about reading the setup: nothing, that it keeps trying, or that it has stopped (issue #329).
+  const [pollNote, setPollNote] = useState<"retrying" | "signedOut" | "stopped" | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const opId = op?.id;
@@ -42,25 +44,19 @@ export function SiteProgress({
 
   useEffect(() => {
     if (!opId || done) return;
-    let stop = false;
-    const tick = async () => {
-      try {
-        const res = await fetch(`/api/bff/orgs/${orgId}/operations/${opId}`, { cache: "no-store" });
-        const body = await res.json().catch(() => null);
-        if (stop) return;
-        if (res.ok && body?.data) {
-          setOp(body.data);
-          setPollFailed(false);
-        } else setPollFailed(true);
-      } catch {
-        if (!stop) setPollFailed(true);
-      }
-    };
-    const timer = setInterval(tick, 2000);
-    return () => {
-      stop = true;
-      clearInterval(timer);
-    };
+    setPollNote(null);
+    return followOperation({
+      url: `/api/bff/orgs/${orgId}/operations/${opId}`,
+      intervalMs: 2000,
+      immediate: false,
+      onOperation: (next) => {
+        setOp(next);
+        setPollNote(null);
+      },
+      onTrouble: () => setPollNote("retrying"),
+      // A refused read is refused again: it stops, and the card says why instead of saying it keeps trying.
+      onRefused: (status) => setPollNote(status === 401 ? "signedOut" : "stopped"),
+    });
   }, [orgId, opId, done]);
 
   // Once the setup succeeded the page re-renders as a normal site.
@@ -117,9 +113,9 @@ export function SiteProgress({
             );
           })}
         </ol>
-        {pollFailed && !done && (
+        {pollNote && !done && (
           <p role="status" className="text-xs text-muted-foreground">
-            {m.site.progress.pollError}
+            {pollNote === "retrying" ? m.site.progress.pollError : pollNote === "signedOut" ? m.errors.UNAUTHENTICATED : m.site.progress.pollStopped}
           </p>
         )}
         {failed && (

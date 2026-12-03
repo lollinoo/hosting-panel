@@ -10,6 +10,7 @@ import {
 } from "@hosting-panel/contracts";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
@@ -93,62 +94,29 @@ export function OperationTimeline({
   const [pollError, setPollError] = React.useState<string | null>(null);
   const refreshedForIdRef = React.useRef<string | null>(null);
 
+  const signedOut = m.errors.UNAUTHENTICATED;
+
   React.useEffect(() => {
-    let active = true;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-
-    const fetchOperation = async () => {
-      try {
-        const res = await fetch(pollUrl, {
-          method: "GET",
-          headers: { Accept: "application/json" },
-          cache: "no-store",
-        });
-
-        const payload = (await res.json()) as {
-          data?: OperationDto;
-          error?: { message?: string };
-        };
-
-        if (!active) return;
-
-        if (!res.ok || !payload.data) {
-          setPollError(payload.error?.message || t.pollFailed);
-          return;
-        }
-
+    setPollError(null);
+    // Every text shown for a read that went wrong is the page's own, never the web server's message (issue #329).
+    return followOperation({
+      url: pollUrl,
+      intervalMs: 1000,
+      immediate: true,
+      limitMs: OPERATION_FOLLOW_LIMIT_MS,
+      onOperation: (nextOp) => {
         setPollError(null);
-        const nextOp = payload.data;
         setOperation(nextOp);
-
-        if (isTerminalOperationStatus(nextOp.status)) {
-          if (intervalId !== null) {
-            clearInterval(intervalId);
-            intervalId = null;
-          }
-          if (refreshedForIdRef.current !== nextOp.id) {
-            refreshedForIdRef.current = nextOp.id;
-            router.refresh();
-          }
+        if (isTerminalOperationStatus(nextOp.status) && refreshedForIdRef.current !== nextOp.id) {
+          refreshedForIdRef.current = nextOp.id;
+          router.refresh();
         }
-      } catch {
-        if (!active) return;
-        setPollError(t.pollOffline);
-      }
-    };
-
-    void fetchOperation();
-    intervalId = setInterval(() => {
-      void fetchOperation();
-    }, 1000);
-
-    return () => {
-      active = false;
-      if (intervalId !== null) {
-        clearInterval(intervalId);
-      }
-    };
-  }, [pollUrl, operationId, router, t]);
+      },
+      onTrouble: (kind) => setPollError(kind === "offline" ? t.pollOffline : t.pollFailed),
+      onRefused: (status) => setPollError(status === 401 ? signedOut : t.pollFailed),
+      onGiveUp: () => setPollError(t.slow),
+    });
+  }, [pollUrl, operationId, router, t, signedOut]);
 
   const currentStatus: OperationStatus = operation?.status ?? initialStatus;
   const isTerminal = isTerminalOperationStatus(currentStatus);
