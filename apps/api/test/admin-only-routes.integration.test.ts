@@ -10,6 +10,7 @@ import {
   eq,
   membershipRoles,
   memberships,
+  quotaReservations,
   serviceInstances,
   sites,
   stackRevisions,
@@ -62,6 +63,7 @@ describe("generic service routes and invitations are for the server administrato
     users: await countOf(app.dbClient.db.select().from(users)),
     sites: await countOf(app.dbClient.db.select().from(sites)),
     domains: await countOf(app.dbClient.db.select().from(domains)),
+    reservations: await countOf(app.dbClient.db.select().from(quotaReservations)),
   });
   const rowsOf = (userId: string) => app.dbClient.db.select().from(auditEvents).where(eq(auditEvents.actorId, userId));
   const deniedRows = async (userId: string) =>
@@ -137,7 +139,7 @@ describe("generic service routes and invitations are for the server administrato
     }
   }
 
-  // The three routes with a valid body, and the key of each one's organisation check.
+  // The routes with a valid body, and the key of each one's organisation check.
   const routes: Array<[string, string, string, unknown]> = [
     ["a service", "service.create", `/sites/${SITE}/services`, {
       serviceTemplateId: DEMO_IDS.templates.nodejs,
@@ -147,6 +149,8 @@ describe("generic service routes and invitations are for the server administrato
     ["a revision", "service.configuration.manage", `/services/${SERVICE}/revisions`, { declarativeConfig: { WP_DEBUG: "false" } }],
     ["an invitation", "organization.members.manage", "/invitations", { email: "visit-member@example.test", role: "customer_collaborator" }],
     ["a site", "site.create", "/sites", SITE_BODY],
+    // A reservation asks for nothing the visit does not already allow, and still it is the server administrator's alone (ADR 0029 §2).
+    ["a quota reservation", "site.create", "/quotas/reservations", { services: 1, idempotencyKey: "qres_admin_only" }],
   ];
 
   /** Calls the route and returns the answer with the actor's new audit rows. */

@@ -682,7 +682,12 @@ export class OrganizationsController {
       permission: requiredPerm,
       targetType: "quota_reservation",
       targetId: null,
+      // A visit carries site.create for the typed route; this route answers a visit as createSite does.
+      refuseSupportVisit: true,
     });
+    // A generic route (ADR 0029 §2): it is the server administrator's, as createSite and createService are. The panel's own
+    // limits do not use reservations, and a customer's key would share one namespace with every other customer's.
+    await this.authzService.requirePlatformPermission(auth, req, "platform.users.manage", "quota_reservation", null);
 
     const headers = req.headers as Record<string, string | string[] | undefined>;
     const fallbackKey = resolveOptionalIdempotencyKey(headers, "qres");
