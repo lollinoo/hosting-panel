@@ -109,6 +109,12 @@ const backupFailed = (siteId: string, siteName = `Site ${siteId}`): AdminAlertDt
 const siteDown = (siteId: string, siteName: string): AdminAlertDto => ({
   kind: "site_container_down", severity: "critical", subject: siteId, since: null, details: { siteId, siteName, observed: "stopped" },
 });
+const largeLayer = (severity: "warning" | "critical", stackName = "Shop", componentKey = "web"): AdminAlertDto => ({
+  kind: "app_writable_layer_large", severity, subject: `stk_1:${componentKey}`, since: null,
+  details: {
+    stackId: "stk_1", stackName, componentKey, writableBytes: (severity === "warning" ? 3 : 9) * 1024 ** 3, observedAt: T0.toISOString(),
+  },
+});
 const manualCertificate = (severity: "warning" | "critical"): AdminAlertDto => ({
   kind: "manual_certificate_expiring", severity, subject: "cert_1", since: null,
   details: { siteId: null, siteName: null, certificateId: "cert_1", certificateName: "Wildcard", notAfter: at(60 * 24 * 5).toISOString(), tier: severity },
@@ -389,6 +395,35 @@ describe("notifications (ADR-0040)", () => {
         [["opened", "critical"]],
         [["opened", "critical"]],
       ]);
+    });
+
+    it("tells the administrator of a large writable layer by the application and its component, again when it grows past the critical size, and never a customer", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      await adminWebhook();
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      seen.alerts = [largeLayer("warning")];
+      await tick(at(0));
+      await tick(at(2));
+      seen.alerts = [largeLayer("critical")];
+      await tick(at(4));
+      seen.alerts = [];
+      await tick(at(6));
+
+      expect(outbound.to(CUSTOMER_HOOK)).toEqual([]);
+      const server = outbound.to(ADMIN_HOOK);
+      expect(server.map((c) => (c.body["events"] as NotificationEvent[]).map((e) => [e.kind, e.state, e.severity, e.name, e.site]))).toEqual([
+        [["app_writable_layer_large", "opened", "warning", "Shop / web", null]],
+        [["app_writable_layer_large", "opened", "critical", "Shop / web", null]],
+        [["app_writable_layer_large", "closed", "critical", "Shop / web", null]],
+      ]);
+      const first = NotificationWebhookBodySchema.parse(server[0]!.body);
+      expect(first.audience).toBe("server");
+      expect(first.text).toContain("Shop / web");
+      expect(first.text).toContain("https://panel.example.test/admin/health");
+      // The size of the layer is the administrator's reading of the alerts list, not of the message.
+      expect(server[0]!.raw).not.toContain("stk_1");
+      expect(server[0]!.raw).not.toContain(String(3 * 1024 ** 3));
     });
 
     it("tells a customer's channel only of that customer's sites, and only the kinds a customer hears", async () => {

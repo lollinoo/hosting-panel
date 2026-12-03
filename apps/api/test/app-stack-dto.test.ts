@@ -89,6 +89,8 @@ const component = (
   componentKey,
   health,
   healthObservedAt,
+  writableBytes: null,
+  writableObservedAt: null,
   bodyCurrent,
   appliedRevisionId: REVISION,
   createdAt: NOW,
@@ -284,6 +286,15 @@ describe("appStackDetailDto", () => {
     ]);
     expect(dto.components[1]?.healthObservedAt).toBe(FRESH.toISOString());
     expect(dto).toMatchObject({ status: "running", revisionNumber: 3, componentCount: 2, unhealthyCount: 0, cpuMilli: 1500 });
+    expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+  });
+
+  it("shows the customer no size: the writable layer of a container is for the administrators (issue #47)", () => {
+    const measured = (key: string) => ({ ...component(key, "healthy", FRESH), writableBytes: 9 * 1024 ** 3, writableObservedAt: FRESH });
+    const input = deployed([measured("app"), measured("cache")]);
+    const dto = appStackDetailDto(input);
+    expect(JSON.stringify(dto)).not.toMatch(/writable|9663676416/i);
+    expect(JSON.stringify(appStackDetailDto(deployed([component("app", "healthy", FRESH), component("cache", "healthy", FRESH)])))).toBe(JSON.stringify(dto));
     expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
   });
 

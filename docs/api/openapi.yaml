@@ -17313,7 +17313,8 @@ components:
       description: >-
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
         `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
-        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`. `details` has a fixed shape per
+        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
+        which is `warning` above 2 GiB and `critical` above 8 GiB. `details` has a fixed shape per
         `kind` (listed under `details`) and no other field.
       properties:
         severity:
@@ -17328,7 +17329,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large]
         details:
           type: object
           description: >-
@@ -17349,7 +17350,8 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`.
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
+            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -17550,6 +17552,23 @@ components:
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
                 reason: { type: string, enum: [failed, no_space] }
+            - title: app_writable_layer_large
+              type: object
+              description: >-
+                The last measured size of the writable layer of one `standard` container of a live application is above
+                2 GiB (`warning`) or above 8 GiB (`critical`). `subject` is `<stackId>:<componentKey>`, `since` is null,
+                and `observedAt` is when the size was measured. Administrators only: a customer never sees it. The panel
+                only measures and tells: it stops nothing. The alert stays while the size is above 2 GiB, also when the
+                application is stopped (nothing measures it then), and ends when a measure is at or below 2 GiB or the
+                component or the application is gone
+              additionalProperties: false
+              required: [stackId, stackName, componentKey, writableBytes, observedAt]
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                componentKey: { type: string }
+                writableBytes: { type: integer, minimum: 0 }
+                observedAt: { type: string, format: date-time }
 
     EncryptedSecretMetadataDto:
       type: object

@@ -44,6 +44,7 @@ import {
   listAppStacks,
   listAppStacksByStatus,
   listAppStackVolumes,
+  listLargeAppStackWritableLayers,
   markAppStackLinkRemoving,
   newAppEntityId,
   operations,
@@ -51,6 +52,7 @@ import {
   organizations,
   platformInstallations,
   recordAppStackComponentHealthTransactional,
+  recordAppStackComponentWritableTransactional,
   removeAppStackDomainTransactional,
   repairOrphanedAppStackStatusesTransactional,
   resourceQuotas,
@@ -59,6 +61,7 @@ import {
   setAppStackVolumeStatusTransactional,
   sql,
   takeBackAppStacksOfPanelRestoreTransactional,
+  touchAppStackComponentWritableObservedTransactional,
   transitionAppStackTransactional,
   updateAppStackDeploymentTransactional,
   updateAppTemplate,
@@ -1343,6 +1346,66 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
       ["cache", "starting", at(6).toISOString()],
       ["web", "healthy", at(6).toISOString()],
     ]);
+  });
+
+  it("records the size of the writable layer, a failed read moves the time only, and a measure never replaces a newer one (issue #47)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 11, 3, 10, minutes));
+    const stored = async () =>
+      (await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.writableBytes, c.writableObservedAt?.toISOString() ?? null]);
+    expect(await stored()).toEqual([["cache", null, null], ["web", null, null]]);
+
+    await recordAppStackComponentWritableTransactional(db(), {
+      ...scope,
+      observedAt: at(5),
+      components: [{ componentKey: "web", writableBytes: 9_663_676_416 }, { componentKey: "cache", writableBytes: null }, { componentKey: "ghost", writableBytes: 1 }],
+    });
+    expect(await stored()).toEqual([["cache", null, at(5).toISOString()], ["web", 9_663_676_416, at(5).toISOString()]]);
+
+    // A read that failed keeps what was known and only says it was tried.
+    await touchAppStackComponentWritableObservedTransactional(db(), { ...scope, observedAt: at(20), componentKeys: ["web", "cache", "ghost"] });
+    expect(await stored()).toEqual([["cache", null, at(20).toISOString()], ["web", 9_663_676_416, at(20).toISOString()]]);
+
+    // A measure taken before a newer one was stored is not written after it; the same time is not older.
+    await recordAppStackComponentWritableTransactional(db(), { ...scope, observedAt: at(10), components: [{ componentKey: "web", writableBytes: 1 }] });
+    await touchAppStackComponentWritableObservedTransactional(db(), { ...scope, observedAt: at(10), componentKeys: ["web"] });
+    expect(await stored()).toEqual([["cache", null, at(20).toISOString()], ["web", 9_663_676_416, at(20).toISOString()]]);
+    await recordAppStackComponentWritableTransactional(db(), { ...scope, observedAt: at(20), components: [{ componentKey: "web", writableBytes: 7 }] });
+    expect(await stored()).toEqual([["cache", null, at(20).toISOString()], ["web", 7, at(20).toISOString()]]);
+
+    // Health is not touched, and a measure of another application's component changes nothing here.
+    expect((await listAppStackComponents(db(), scope)).map((c) => [c.health, c.healthObservedAt])).toEqual([["unknown", null], ["unknown", null]]);
+    await recordAppStackComponentWritableTransactional(db(), { organizationId: orgB, stackId: stack.id, observedAt: at(30), components: [{ componentKey: "web", writableBytes: 99 }] });
+    expect(await stored()).toEqual([["cache", null, at(20).toISOString()], ["web", 7, at(20).toISOString()]]);
+  });
+
+  it("lists the components whose layer is above the limit, of live applications only, with the name of the application (issue #47)", async () => {
+    const one = await create();
+    const two = await create();
+    const gone = await create();
+    const at = new Date(Date.UTC(2026, 11, 3, 11, 0));
+    const record = (stackId: string, organizationId: string, web: number | null, cache: number | null) =>
+      recordAppStackComponentWritableTransactional(db(), {
+        organizationId,
+        stackId,
+        observedAt: at,
+        components: [{ componentKey: "web", writableBytes: web }, { componentKey: "cache", writableBytes: cache }],
+      });
+    const LIMIT = 2 * 1024 ** 3;
+    await record(one.stack.id, orgA, LIMIT + 1, LIMIT);
+    await record(two.stack.id, orgA, null, 8 * 1024 ** 3);
+    await record(gone.stack.id, orgA, 9 * 1024 ** 3, null);
+    await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, gone.stack.id));
+    const mine = (await listLargeAppStackWritableLayers(db(), { aboveBytes: LIMIT })).filter((row) =>
+      [one.stack.id, two.stack.id, gone.stack.id].includes(row.stackId),
+    );
+    expect(mine).toEqual([
+      { stackId: one.stack.id, stackName: one.stack.name, componentKey: "web", writableBytes: LIMIT + 1, observedAt: at },
+      { stackId: two.stack.id, stackName: two.stack.name, componentKey: "cache", writableBytes: 8 * 1024 ** 3, observedAt: at },
+    ].sort((a, b) => (a.stackId + a.componentKey).localeCompare(b.stackId + b.componentKey)));
+    // The limit itself is not above it.
+    expect((await listLargeAppStackWritableLayers(db(), { aboveBytes: 8 * 1024 ** 3 })).some((row) => row.stackId === two.stack.id)).toBe(false);
   });
 
   /**

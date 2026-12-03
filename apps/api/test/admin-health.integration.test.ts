@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  APP_WRITABLE_CRITICAL_BYTES,
+  APP_WRITABLE_WARN_BYTES,
   AdminAlertDtoSchema,
   AdminHealthDtoSchema,
   PANEL_COMPONENTS,
@@ -8,6 +10,10 @@ import {
   SITE_RESTART_QUIET_MS,
 } from "@hosting-panel/contracts";
 import {
+  appStackComponents,
+  appStacks,
+  appTemplates,
+  appTemplateVersions,
   archiveBackupTarget,
   auditEvents,
   backupSettings,
@@ -16,12 +22,15 @@ import {
   eq,
   getPolicy,
   hostAgentHeartbeats,
+  hostAllocations,
   hosts,
   insertLocalTarget,
   insertPanelBackupCopies,
   insertS3Target,
   observedStates,
   operations,
+  organizations,
+  platformInstallations,
   recordTargetTest,
   setPolicyTargets,
   setSitePolicy,
@@ -823,6 +832,104 @@ describe("admin health and alerts", () => {
       // The last look at the container is older than the threshold.
       await dbClient.db.update(observedStates).set({ observedAt: new Date(Date.now() - 60 * MIN) }).where(eq(observedStates.serviceInstanceId, serviceId));
       expect((await observe()).unseen.has(key)).toBe(true);
+    });
+  });
+
+  describe("a large writable layer of an application (issue #47)", () => {
+    const GIB = 1024 ** 3;
+    const MEASURED_AT = new Date("2026-12-03T10:00:00.000Z");
+    let seeded = 0;
+
+    /** An application of a customer with one standard component per key, each with the size last measured (null = none). */
+    async function application(
+      sizes: Readonly<Record<string, number | null>>,
+      change: Partial<typeof appStacks.$inferInsert> = {},
+    ): Promise<{ stackId: string; name: string }> {
+      seeded += 1;
+      const n = String(seeded);
+      const db = dbClient.db;
+      const [installation] = await db.select({ id: platformInstallations.id }).from(platformInstallations).limit(1);
+      const orgId = `org_wl_${n}`;
+      await db.insert(organizations).values({ id: orgId, platformInstallationId: installation!.id, name: `Customer ${n}`, slug: `wl-${n}` });
+      await db.insert(hostAllocations).values({ id: `alloc_wl_${n}`, hostId, organizationId: orgId, status: "active" });
+      await db.insert(appTemplates).values({ id: `atpl_wl_${n}`, slug: `wl-${n}`, name: "Notes", category: "web" });
+      await db.insert(appTemplateVersions).values({
+        id: `atv_wl_${n}`, templateId: `atpl_wl_${n}`, versionNumber: 1, source: "x", specVersion: 1, compiledSchema: {}, specHash: "a".repeat(64),
+      });
+      const stackId = `stk_wl_${n}`;
+      const name = `Shop ${n}`;
+      await db.insert(appStacks).values({
+        id: stackId, organizationId: orgId, hostAllocationId: `alloc_wl_${n}`, templateId: `atpl_wl_${n}`, templateVersionId: `atv_wl_${n}`,
+        name, status: "running", ...change,
+      });
+      for (const [componentKey, writableBytes] of Object.entries(sizes)) {
+        await db.insert(appStackComponents).values({
+          stackId, organizationId: orgId, componentKey, health: "healthy",
+          writableBytes, writableObservedAt: writableBytes === null ? null : MEASURED_AT,
+        });
+      }
+      return { stackId, name };
+    }
+    const large = async () => (await both()).alerts.filter((a) => a.kind === "app_writable_layer_large");
+
+    it("raises a warning above 2 GiB and a critical above 8 GiB, and nothing at or below the limit", async () => {
+      await start();
+      expect([APP_WRITABLE_WARN_BYTES, APP_WRITABLE_CRITICAL_BYTES]).toEqual([2 * GIB, 8 * GIB]);
+      const app = await application({ at: 2 * GIB, over: 2 * GIB + 1, edge: 8 * GIB, huge: 8 * GIB + 1, none: null, tiny: 5 });
+
+      const alerts = await large();
+
+      expect(alerts.map((a) => [a.subject, a.severity])).toEqual([
+        [`${app.stackId}:huge`, "critical"],
+        [`${app.stackId}:edge`, "warning"],
+        [`${app.stackId}:over`, "warning"],
+      ]);
+      expect(alerts[0]).toEqual({
+        kind: "app_writable_layer_large",
+        severity: "critical",
+        subject: `${app.stackId}:huge`,
+        since: null,
+        details: { stackId: app.stackId, stackName: app.name, componentKey: "huge", writableBytes: 8 * GIB + 1, observedAt: MEASURED_AT.toISOString() },
+      });
+      // Critical first, as every kind: the open alert list is what the administrator reads.
+      expect((await both()).alerts[0]!.kind).toBe("app_writable_layer_large");
+    });
+
+    it("is gone when the layer is measured at or below the limit, when its size is unknown, or when the component or the application is gone", async () => {
+      await start();
+      const app = await application({ web: 3 * GIB, cache: 9 * GIB });
+      expect((await large()).map((a) => a.subject).sort()).toEqual([`${app.stackId}:cache`, `${app.stackId}:web`]);
+
+      await dbClient.db.update(appStackComponents).set({ writableBytes: 2 * GIB }).where(eq(appStackComponents.componentKey, "web"));
+      expect((await large()).map((a) => a.subject)).toEqual([`${app.stackId}:cache`]);
+
+      await dbClient.db.update(appStackComponents).set({ writableBytes: null }).where(eq(appStackComponents.componentKey, "cache"));
+      expect(await large()).toEqual([]);
+
+      await dbClient.db.update(appStackComponents).set({ writableBytes: 9 * GIB }).where(eq(appStackComponents.componentKey, "cache"));
+      expect(await large()).toHaveLength(1);
+      await dbClient.db.delete(appStackComponents).where(eq(appStackComponents.componentKey, "cache"));
+      expect(await large()).toEqual([]);
+
+      const other = await application({ web: 5 * GIB });
+      expect((await large()).map((a) => a.subject)).toEqual([`${other.stackId}:web`]);
+      await dbClient.db.update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, other.stackId));
+      expect(await large()).toEqual([]);
+    });
+
+    it("stays while the application is stopped: nothing measures it, and only freeing the layer or deleting the application ends it", async () => {
+      await start();
+      const app = await application({ web: 4 * GIB }, { status: "stopped" });
+      expect((await large()).map((a) => a.subject)).toEqual([`${app.stackId}:web`]);
+    });
+
+    it("is read from stored rows: the executor is not asked, and the customer's routes carry no size", async () => {
+      await start();
+      await application({ web: 4 * GIB });
+      executorCalls.length = 0;
+      const mine = await call("GET", "/v1/admin/alerts", adminToken);
+      expect(mine.status).toBe(200);
+      expect(executorCalls).toEqual([]);
     });
   });
 

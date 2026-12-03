@@ -77,6 +77,7 @@ const IT: Words = {
     restore_stuck: "Ripristino non ancora finito",
     operation_unknown: "Operazione in uno stato indeterminato",
     operation_stuck: "Operazione ferma",
+    app_writable_layer_large: "Livello scrivibile di un container di un'applicazione troppo grande",
   },
   customer: {
     site_container_down: "Sito non in funzione",
@@ -133,6 +134,7 @@ const EN: Words = {
     restore_stuck: "Restore not finished yet",
     operation_unknown: "Operation in an undetermined state",
     operation_stuck: "Operation stuck",
+    app_writable_layer_large: "Writable layer of an application container too large",
   },
   customer: {
     site_container_down: "Site not running",
@@ -180,6 +182,7 @@ function about(w: Words, e: NotificationEvent): string | null {
     case "panel_certificate_expiring":
       return e.host;
     case "manual_certificate_expiring":
+    case "app_writable_layer_large":
     case "app_backup_failed":
       return e.name;
     case "component_down":

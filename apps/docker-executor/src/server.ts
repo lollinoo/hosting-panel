@@ -864,6 +864,14 @@ export class DockerExecutorIpcServer {
           this.parseAppStackValue(AppStackRefIpcRequestSchema, { stackId, organizationId: param("organizationId") }, "status"),
         );
     }
+    const sizes = /^\/v1\/app-stacks\/([^/]+)\/writable-sizes$/.exec(pathname);
+    if (sizes?.[1] !== undefined) {
+      const stackId = segment(sizes[1]);
+      return (s) =>
+        s.getAppStackWritableSizes(
+          this.parseAppStackValue(AppStackRefIpcRequestSchema, { stackId, organizationId: param("organizationId") }, "writable-sizes"),
+        );
+    }
     const logs = /^\/v1\/app-stacks\/([^/]+)\/components\/([^/]+)\/logs$/.exec(pathname);
     if (logs?.[1] !== undefined && logs[2] !== undefined) {
       const stackId = segment(logs[1]);

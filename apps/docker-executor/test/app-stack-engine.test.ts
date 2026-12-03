@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AppStackStatusIpcResultSchema, type AppStackRouteWire, type ApprovedStackPlan } from "@hosting-panel/contracts";
+import { AppStackStatusIpcResultSchema, AppStackWritableSizesIpcResultSchema, type AppStackRouteWire, type ApprovedStackPlan } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1537,6 +1537,67 @@ describe("getAppStackStatus (5.16)", () => {
     const h = await setup();
     await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
     await expect(h.engine.getAppStackStatus(REF)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+  });
+});
+
+describe("getAppStackWritableSizes (issue #47)", () => {
+  const LIST = `GET /containers/json?all=true&size=true&filters=${enc(JSON.stringify({ label: [`${APP_STACK_LABELS.stackId}=${ID}`] }))}`;
+  const sizes = (h: Harness) => h.engine.getAppStackWritableSizes(REF);
+
+  it("asks the Engine once, for the containers of this application only, with their sizes", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = 3_000_000_000;
+    await sizes(h);
+    expect(h.fake.log).toEqual([LIST]);
+    expect(h.probe).not.toHaveBeenCalled();
+  });
+
+  it("maps SizeRw to the component key, a zero to 0 and an absent size to null, by key", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WORKER)!.sizeRw = 0;
+    await expect(sizes(h)).resolves.toEqual({ components: [{ componentKey: "web", writableBytes: null }, { componentKey: "worker", writableBytes: 0 }] });
+    h.fake.containers.get(WEB)!.sizeRw = 2_147_483_649;
+    const result = await sizes(h);
+    expect(result.components).toEqual([{ componentKey: "web", writableBytes: 2_147_483_649 }, { componentKey: "worker", writableBytes: 0 }]);
+    expect(AppStackWritableSizesIpcResultSchema.parse(result)).toEqual(result);
+  });
+
+  it.each([[-1], [1.5], ["10"], [null], [Number.MAX_SAFE_INTEGER + 2]])("a size the Engine could not compute (%s) is null", async (size) => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = size;
+    expect((await sizes(h)).components[0]).toEqual({ componentKey: "web", writableBytes: null });
+  });
+
+  it("drops a container that carries the label and is not own, and every other application's", async () => {
+    const h = await setup();
+    await deployed(h);
+    await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
+    await foreignContainer(h, "other", { [APP_STACK_LABELS.stackId]: "stk_fedcba9876543210" });
+    h.fake.containers.get("lookalike")!.sizeRw = 9_000_000_000;
+    h.fake.containers.get("other")!.sizeRw = 9_000_000_000;
+    h.fake.containers.get(WEB)!.sizeRw = 5;
+    await expect(sizes(h)).resolves.toEqual({ components: [{ componentKey: "web", writableBytes: 5 }, { componentKey: "worker", writableBytes: null }] });
+  });
+
+  it("returns no container id, and only reads", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = 7;
+    const result = await sizes(h);
+    expect(Object.keys(result)).toEqual(["components"]);
+    for (const component of result.components) expect(Object.keys(component).sort()).toEqual(["componentKey", "writableBytes"]);
+    for (const container of h.fake.containers.values()) expect(JSON.stringify(result)).not.toContain(container.Id);
+    expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
+  });
+
+  it("an application with no container has no component, and an Engine that refuses the list is an error", async () => {
+    const h = await setup();
+    await expect(sizes(h)).resolves.toEqual({ components: [] });
+    h.fake.failNext(/^GET \/containers\/json/, 500);
+    await expect(sizes(h)).rejects.toBeDefined();
   });
 });
 

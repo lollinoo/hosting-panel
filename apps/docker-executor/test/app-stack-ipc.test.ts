@@ -18,6 +18,7 @@ import {
   APP_STACK_REMOVE_TIMEOUT_MS,
   APP_STACK_RESOLVE_TIMEOUT_MS,
   APP_STACK_ROUTES_TIMEOUT_MS,
+  APP_STACK_SIZES_TIMEOUT_MS,
   APP_STACK_STATUS_TIMEOUT_MS,
   APP_STACK_STOP_TIMEOUT_MS,
   AppStackExecutorError,
@@ -91,6 +92,7 @@ const RESULTS = {
     volumes: ["data"],
     routes: { published: true, hostnames: ["shop.example.org"] },
   },
+  getAppStackWritableSizes: { components: [{ componentKey: "web", writableBytes: 3_000_000_000 }, { componentKey: "worker", writableBytes: null }] },
   getAppStackComponentLogs: [{ at, stream: "stdout", text: "ready" }],
   resolveAppStackImage: { image: lookup, digest: `sha256:${"9".repeat(64)}` },
 } as const;
@@ -196,6 +198,7 @@ const CALLS: ReadonlyArray<{ method: StackMethod; request: unknown; call: (c: Cl
   },
   { method: "syncAppStackLinks", request: links, call: (c) => c.syncAppStackLinks(links) },
   { method: "getAppStackStatus", request: ref, call: (c) => c.getAppStackStatus(ref) },
+  { method: "getAppStackWritableSizes", request: ref, call: (c) => c.getAppStackWritableSizes(ref) },
   {
     method: "getAppStackComponentLogs",
     request: { ...ref, componentKey: "web", tail: 50 },
@@ -270,6 +273,7 @@ describe("application stack IPC routes", () => {
       ["POST", "/v1/app-stacks/deploy"],
       ["GET", "/v1/app-stacks/pull"],
       ["POST", `/v1/app-stacks/${plan.stackId}/status`],
+      ["POST", `/v1/app-stacks/${plan.stackId}/writable-sizes`],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs/more`],
     ] as const) {
       const res = await raw(socketPath, method, path, method === "POST" ? { body: {} } : {});
@@ -392,6 +396,9 @@ describe("application stack IPC routes", () => {
     for (const path of [
       `/v1/app-stacks/${id}/status?organizationId=${org}&organizationId=${org}`,
       `/v1/app-stacks/${id}/status`,
+      `/v1/app-stacks/${id}/writable-sizes?organizationId=${org}&organizationId=${org}`,
+      `/v1/app-stacks/${id}/writable-sizes`,
+      `/v1/app-stacks/BAD%2Fid/writable-sizes?organizationId=${org}`,
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}&tail=5&tail=5`,
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}&organizationId=${org}&tail=5`,
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}&tail=1.5`,
@@ -405,6 +412,7 @@ describe("application stack IPC routes", () => {
       expect(res.json.error?.details, path).toEqual([]);
     }
     expect(fns.getAppStackStatus).not.toHaveBeenCalled();
+    expect(fns.getAppStackWritableSizes).not.toHaveBeenCalled();
     expect(fns.getAppStackComponentLogs).not.toHaveBeenCalled();
   });
 
@@ -466,7 +474,7 @@ describe("application stack IPC routes", () => {
     expect(JSON.stringify({ message: err.message, details: err.details })).not.toContain(CANARY);
   });
 
-  it("client budgets equal the design and the three reads are GET", async () => {
+  it("client budgets equal the design and the four reads are GET", async () => {
     expect({
       APP_STACK_PULL_TIMEOUT_MS,
       APP_STACK_PREPARE_TIMEOUT_MS,
@@ -477,6 +485,7 @@ describe("application stack IPC routes", () => {
       APP_STACK_REMOVE_TIMEOUT_MS,
       APP_STACK_LINKS_TIMEOUT_MS,
       APP_STACK_STATUS_TIMEOUT_MS,
+      APP_STACK_SIZES_TIMEOUT_MS,
       APP_STACK_LOGS_TIMEOUT_MS,
       APP_STACK_RESOLVE_TIMEOUT_MS,
     }).toEqual({
@@ -489,6 +498,7 @@ describe("application stack IPC routes", () => {
       APP_STACK_REMOVE_TIMEOUT_MS: 180_000,
       APP_STACK_LINKS_TIMEOUT_MS: 60_000,
       APP_STACK_STATUS_TIMEOUT_MS: 60_000,
+      APP_STACK_SIZES_TIMEOUT_MS: 60_000,
       APP_STACK_LOGS_TIMEOUT_MS: 35_000,
       APP_STACK_RESOLVE_TIMEOUT_MS: 40_000,
     });
@@ -513,6 +523,7 @@ describe("application stack IPC routes", () => {
       ["POST", "/v1/app-stacks/remove-components", 180_000],
       ["POST", "/v1/app-stacks/links", 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/status?${q}`, 60_000],
+      ["GET", `/v1/app-stacks/${plan.stackId}/writable-sizes?${q}`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs?${q}&tail=50`, 35_000],
       ["GET", lookupPath, 40_000],
     ]);
@@ -599,7 +610,7 @@ describe("application stack IPC routes", () => {
     const stackJob = { ...ref, jobId: "op_0123456789abcdef01234567-apply" };
     // The closed list (ADR-0035, ADR-0038, ADR-0042): calls whose request, once sent, may have changed the server.
     const CHANGES: ReadonlyArray<readonly [string, (c: Client) => Promise<unknown>]> = [
-      ...CALLS.filter(({ method }) => !["syncAppStackLinks", "getAppStackStatus", "getAppStackComponentLogs", "resolveAppStackImage"].includes(method)).map(
+      ...CALLS.filter(({ method }) => !["syncAppStackLinks", "getAppStackStatus", "getAppStackWritableSizes", "getAppStackComponentLogs", "resolveAppStackImage"].includes(method)).map(
         ({ method, call }) => [method, call] as const,
       ),
       [
@@ -650,6 +661,7 @@ describe("application stack IPC routes", () => {
     it("leaves every other call as it was: reads, links, other backup actions, sites", async () => {
       const others: ReadonlyArray<readonly [string, (c: Client) => Promise<unknown>]> = [
         ["getAppStackStatus", (c) => c.getAppStackStatus(ref)],
+        ["getAppStackWritableSizes", (c) => c.getAppStackWritableSizes(ref)],
         ["getAppStackTaskRun", (c) => c.getAppStackTaskRun({ ...ref, runId: "srun_0123456789abcdef01234567" })],
         ["syncAppStackLinks", (c) => c.syncAppStackLinks(links)],
         ["backups status", (c) => c.backups({ action: "status", jobId: stackJob.jobId } as never)],
