@@ -188,6 +188,8 @@ describe("every administrator route refuses a customer before it does anything",
     const [host] = await dbClient.db.select().from(hosts).limit(1);
     params = {
       orgId,
+      // DELETE /v1/admin/customer-account/:organizationId (#14): refused before it reads the id, so the real one is safe.
+      organizationId: orgId,
       siteId: siteRes.body.data.siteId as string,
       userId: admin.userId,
       domainId: `dom_${randomUUID()}`,
