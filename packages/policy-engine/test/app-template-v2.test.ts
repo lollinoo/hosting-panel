@@ -580,6 +580,18 @@ describe("a v1 source never gains a v2 power", () => {
       "KEY_UNKNOWN",
       "services.web.environment[0].plain",
     ],
+    [
+      "a health check by a command",
+      [[web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready"], intervalSeconds: 15, timeoutSeconds: 3 }]],
+      "HEALTH_KIND_INVALID",
+      "services.web.healthcheck.kind",
+    ],
+    [
+      "the command of a health check",
+      [[web("healthcheck"), { kind: "tcp", port: 80, command: ["/usr/local/bin/ready"], intervalSeconds: 15, timeoutSeconds: 3 }]],
+      "KEY_UNKNOWN",
+      "services.web.healthcheck.command",
+    ],
   ])("refuses %s", (_name, edits, code, path) => {
     expect(v1Errors(asV1(...edits))).toContainEqual(expect.objectContaining({ path, code, reason: APP_TEMPLATE_ISSUE_REASON[code] }));
   });
@@ -599,6 +611,87 @@ describe("a v1 source never gains a v2 power", () => {
       expect(errors.map((issue) => issue.code)).toContain("HEADER_VERSION_UNSUPPORTED");
       expect(errors).toContainEqual(expect.objectContaining({ path: "services.web.x-hp-profile", code: "KEY_UNKNOWN" }));
     }
+  });
+});
+
+describe("a v2 service checks its health by a command (ADR-0036 section 2.12)", () => {
+  const COMMAND = ["/usr/local/bin/ready", "--quick"];
+  const exec = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
+    kind: "exec",
+    command: COMMAND,
+    intervalSeconds: 15,
+    timeoutSeconds: 3,
+    ...change,
+  });
+  const check = (...edits: Edit[]): unknown => build([web("healthcheck"), exec()], ...edits);
+  const healthOf = (spec: AppTemplateSpec, key: string) => spec.services.find((service) => service.key === key)?.healthcheck;
+
+  it("is accepted, and the spec keeps the command and the timing", () => {
+    const spec = specOf(check());
+    expect(healthOf(spec, "web")).toEqual({ kind: "exec", command: COMMAND, intervalSeconds: 15, timeoutSeconds: 3 });
+    expect(AppTemplateSpecSchema.safeParse(spec).success).toBe(true);
+    expect(validateAppTemplateSource(edit(SOURCE, "      kind: tcp\n      port: 80\n", "      kind: exec\n      command:\n        - /usr/local/bin/ready\n        - --quick\n")).ok).toBe(true);
+  });
+
+  it("takes the default timing and holds no port", () => {
+    const spec = specOf(check([web("healthcheck", "intervalSeconds"), REMOVE], [web("healthcheck", "timeoutSeconds"), REMOVE]));
+    expect(healthOf(spec, "web")).toEqual({ kind: "exec", command: COMMAND, intervalSeconds: 10, timeoutSeconds: 3 });
+  });
+
+  it("satisfies the rule that an ingress target has a health check", () => {
+    expect(specOf(check()).ingress).toEqual([{ service: "web", port: 80 }]);
+  });
+
+  it("keeps a tcp check on another service", () => {
+    const spec = specOf(check([["services", "db", "healthcheck"], { kind: "tcp", port: 5432, intervalSeconds: 15, timeoutSeconds: 3 }]));
+    expect(healthOf(spec, "db")).toMatchObject({ kind: "tcp", port: 5432 });
+    expect(healthOf(spec, "web")).toMatchObject({ kind: "exec" });
+  });
+
+  it.each<Row>([
+    ["a shell as the executable", check([web("healthcheck", "command"), ["/bin/sh", "-c", "true"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[0]"],
+    ["a launcher as the executable", check([web("healthcheck", "command"), ["env", "ready"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[0]"],
+    ["a shell as a later item", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "bash"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[1]"],
+    ["a parameter placeholder", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "${site_title}"]]), "TASK_COMMAND_PLACEHOLDER", "services.web.healthcheck.command[1]"],
+    ["a secret placeholder", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "${db_password}"]]), "TASK_COMMAND_PLACEHOLDER", "services.web.healthcheck.command[1]"],
+    ["65 items", check([web("healthcheck", "command"), Array.from({ length: 65 }, (_, index) => `a${index}`)]), "ARGV_TOO_MANY", "services.web.healthcheck.command"],
+    ["an item of 1025 characters", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "x".repeat(1025)]]), "ARGV_ITEM_INVALID", "services.web.healthcheck.command[1]"],
+    ["the mark of a platform process", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "HP_TASK_RUN=hchk_1"]]), "ARGV_ITEM_INVALID", "services.web.healthcheck.command[1]"],
+    ["an empty list", check([web("healthcheck", "command"), []]), "ARGV_EMPTY", "services.web.healthcheck.command"],
+    ["no command", check([web("healthcheck", "command"), REMOVE]), "ARGV_EMPTY", "services.web.healthcheck"],
+    ["a port", check([web("healthcheck", "port"), 80]), "HEALTH_PORT_NOT_EXPOSED", "services.web.healthcheck.port"],
+    ["a path", check([web("healthcheck", "path"), "/health"]), "HEALTH_PATH_NOT_ALLOWED", "services.web.healthcheck.path"],
+    ["a timeout above its interval", check([web("healthcheck", "timeoutSeconds"), 20]), "HEALTH_TIMEOUT_INVALID", "services.web.healthcheck.timeoutSeconds"],
+    ["a timeout above 30 seconds", check([web("healthcheck", "intervalSeconds"), 300], [web("healthcheck", "timeoutSeconds"), 31]), "HEALTH_TIMEOUT_INVALID", "services.web.healthcheck.timeoutSeconds"],
+    ["an interval below 5 seconds", check([web("healthcheck", "intervalSeconds"), 4], [web("healthcheck", "timeoutSeconds"), 3]), "HEALTH_INTERVAL_INVALID", "services.web.healthcheck.intervalSeconds"],
+    ["a command on a tcp check", build([web("healthcheck", "command"), COMMAND]), "KEY_UNSUPPORTED", "services.web.healthcheck.command"],
+    ["a shell form in a Compose key", check([web("healthcheck", "test"), ["CMD", "true"]]), "KEY_UNSUPPORTED", "services.web.healthcheck.test"],
+  ])("refuses %s", (_name, document, code, path) => {
+    refused(document, code, path);
+  });
+});
+
+describe("compiling a command health check", () => {
+  const SOURCE_EXEC = edit(SOURCE, "      kind: tcp\n      port: 80\n", "      kind: exec\n      command:\n        - /usr/local/bin/ready\n        - --quick\n");
+
+  it("gives the plan the kind and the timing and never the command", () => {
+    const plan = planOf({ source: SOURCE_EXEC });
+    expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(true);
+    expect(verifyAppStackPlanHash(plan)).toBe(true);
+    expect(componentOf(plan, "web").healthcheck).toEqual({ kind: "exec", intervalSeconds: 15, timeoutSeconds: 3 });
+    expect(canonicalAppStackJson(plan)).not.toContain("/usr/local/bin/ready");
+    expect(findUnsafeDockerInputFields(plan)).toEqual([]);
+  });
+
+  it("changes neither the plan nor the component hash when only the command changes: the container does not carry it", () => {
+    const first = planOf({ source: SOURCE_EXEC });
+    const other = planOf({ source: edit(SOURCE_EXEC, "--quick", "--thorough") });
+    expect(other.planHash).toBe(first.planHash);
+    expect(computeAppStackComponentHash(other, "web")).toBe(computeAppStackComponentHash(first, "web"));
+  });
+
+  it("changes the component hash with the kind of the check", () => {
+    expect(computeAppStackComponentHash(planOf({ source: SOURCE_EXEC }), "web")).not.toBe(computeAppStackComponentHash(planOf(), "web"));
   });
 });
 

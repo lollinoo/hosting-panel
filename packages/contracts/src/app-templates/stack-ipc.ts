@@ -14,7 +14,7 @@ import { ApprovedStackPlanSchema } from "./plan.js";
 import { AppEntityIdSchema, AppForeignIdSchema } from "./stack-ids.js";
 import { MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
 import { AppStackHostRouteSchema } from "./stack-routing.js";
-import { APP_STACK_PROCESS_MARK_PATTERN } from "./text.js";
+import { APP_STACK_PROCESS_MARK_PATTERN, appStackTaskArgvProblem } from "./text.js";
 
 /** Chars of one secret file (= setAppStackSecretTransactional bound). */
 export const APP_STACK_SECRET_CONTENT_MAX_CHARS = 16_384;
@@ -129,9 +129,39 @@ export const AppStackComponentIpcRequestSchema = z
   .object({ plan: ApprovedStackPlanSchema, componentKey: AppStackKeySchema, secretFileContents: AppStackSecretFileContentsSchema })
   .strict();
 export type AppStackComponentIpcRequest = z.infer<typeof AppStackComponentIpcRequestSchema>;
-/** unpublish, status. */
+/** unpublish. */
 export const AppStackRefIpcRequestSchema = z.object({ stackId: AppEntityIdSchema, organizationId: AppForeignIdSchema }).strict();
 export type AppStackRefIpcRequest = z.infer<typeof AppStackRefIpcRequestSchema>;
+/**
+ * The command of one component that checks its health by one (ADR-0036 section 2.12), as the API reads it from the
+ * validated template version of the installed revision. It carries the component, the arguments exactly as they are run
+ * (the rule of the command of a task: the executor checks them again) and the interval, which the executor keeps: at
+ * most one run per container at a time, none sooner than the interval after the last one started. The timeout stays
+ * in the label of the container.
+ */
+export const AppStackHealthCommandSchema = z
+  .object({
+    componentKey: AppStackKeySchema,
+    command: z
+      .array(z.string())
+      .max(APP_TEMPLATE_LIMITS.argvItems)
+      .refine((argv) => appStackTaskArgvProblem(argv) === null),
+    intervalSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.healthIntervalMin).max(APP_TEMPLATE_LIMITS.healthIntervalMax),
+  })
+  .strict();
+export type AppStackHealthCommand = z.infer<typeof AppStackHealthCommandSchema>;
+/**
+ * status: a read, sent as a POST for it carries the commands (no read of the stack has a body). Without
+ * `healthCommands` it is the request of an application that checks by no command.
+ */
+export const AppStackStatusIpcRequestSchema = AppStackRefIpcRequestSchema.extend({
+  healthCommands: z
+    .array(AppStackHealthCommandSchema)
+    .max(APP_TEMPLATE_LIMITS.services)
+    .refine((commands) => new Set(commands.map((command) => command.componentKey)).size === commands.length, "Duplicate component key")
+    .optional(),
+}).strict();
+export type AppStackStatusIpcRequest = z.infer<typeof AppStackStatusIpcRequestSchema>;
 /** The keys of the applied plan's components in plan order. A hint for the order of a stop or a remove only: it never
  *  selects what is touched, and a key that names no container is ignored. */
 const AppStackOrderSchema = z

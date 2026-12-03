@@ -320,6 +320,6 @@ export const AppStackComponentHealthDtoSchema = z.object({
   health: AppStackComponentHealthSchema, // effective
   observedAt: IsoDateTimeSchema.nullable(),
   stale: z.boolean(), // the stored observation is older than APP_STACK_HEALTH_STALE_AFTER_MS
-  source: z.enum(["tcp", "http", "running_state"]), // the plan's healthcheck kind; running_state when it declares none
+  source: z.enum(["tcp", "http", "exec", "running_state"]), // the plan's healthcheck kind; running_state when it declares none
 });
 export type AppStackComponentHealthDto = z.infer<typeof AppStackComponentHealthDtoSchema>;

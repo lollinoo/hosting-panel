@@ -24,10 +24,12 @@ import {
   sortAppTemplateIssues,
   toAppStackPreview,
   type AppImageAllowlistEntry,
+  type AppStackHealthcheckV2,
   type AppStackPlanComponentV1,
   type AppStackPlanComponentV2,
   type AppStackPlanSecretEnvEntry,
   type AppStackPreview,
+  type AppTemplateHealthcheck,
   type AppTemplateIssue,
   type AppTemplateIssueCode,
   type AppTemplateParameterEntry,
@@ -71,6 +73,13 @@ type PlanTail = Pick<ApprovedStackPlan, "volumes" | "ingress">;
 type PlanBody =
   | (PlanTail & { readonly schemaVersion: typeof APP_STACK_PLAN_SCHEMA_VERSION; readonly components: AppStackPlanComponentV1[] })
   | (PlanTail & { readonly schemaVersion: typeof APP_STACK_PLAN_SCHEMA_VERSION_2; readonly components: AppStackPlanComponentV2[] });
+/**
+ * What the plan holds of a health check. A check by a command keeps its kind and its timing: the command stays in the
+ * template version and the API sends it with the status read (ADR-0036 section 2.12), so the plan, its hash and the
+ * hash of the component move only with the kind and the timing.
+ */
+const planHealthcheck = (health: AppTemplateHealthcheck | null): AppStackHealthcheckV2 | null =>
+  health?.kind === "exec" ? { kind: "exec", intervalSeconds: health.intervalSeconds, timeoutSeconds: health.timeoutSeconds } : health;
 type SecretEnvPiece = AppStackPlanSecretEnvEntry["pieces"][number];
 type Refusal = { readonly ok: false; readonly issues: AppTemplateIssue[] };
 type PlanResult = { readonly ok: true; readonly plan: ApprovedStackPlan } | Refusal;
@@ -229,7 +238,7 @@ function compileBody(
       expose: [...service.expose].sort((a, b) => a - b),
       dependsOn: [...service.dependsOn].sort(compare),
       volumes: [...service.volumes].sort((a, b) => compare(a.containerPath, b.containerPath)),
-      healthcheck: service.healthcheck,
+      healthcheck: planHealthcheck(service.healthcheck),
       profile: appTemplateServiceProfile(service),
       secretEnvironment: secretEnvironment.sort((a, b) => compare(a.name, b.name)),
     });
@@ -244,7 +253,12 @@ function compileBody(
     return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION_2, components, ...tail } };
   }
   // A version 1 component has exactly its eleven keys: the two v2 keys never reach a v1 plan or its hash.
-  const v1 = components.map(({ profile: _profile, secretEnvironment: _secretEnvironment, ...component }): AppStackPlanComponentV1 => component);
+  const v1: AppStackPlanComponentV1[] = [];
+  for (const { profile: _profile, secretEnvironment: _secretEnvironment, ...component } of components) {
+    // A check by a command is a v2 power: the validator never lets one into a v1 spec.
+    if (component.healthcheck?.kind === "exec") return internal();
+    v1.push({ ...component, healthcheck: component.healthcheck });
+  }
   return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION, components: v1, ...tail } };
 }
 

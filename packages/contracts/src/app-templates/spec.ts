@@ -22,9 +22,13 @@ import {
 } from "./limits.js";
 import { appTemplateStoredValueProblem, appTemplateValueProblem } from "./parameters.js";
 import {
+  AppStackHealthTiming,
   AppStackHealthcheckSchema,
+  AppStackHttpHealthcheckSchema,
+  AppStackTcpHealthcheckSchema,
   appStackContainerPathProblem,
   appStackEnvValueNameProblem,
+  appStackHealthTimingOrdered,
   appStackSecretEnvNameProblem,
   appStackSecretEnvironmentNameProblem,
   appStackStoredTaskArgvProblem,
@@ -179,11 +183,38 @@ export const AppTemplateServiceSchema = z
     limits: AppStackResourcesSchema,
   })
   .strict();
-/** v2: the service also names its run profile (YAML key `x-hp-profile`; absent = "strict"). */
-export const AppTemplateServiceV2Schema = AppTemplateServiceSchema.extend({ profile: z.enum(APP_STACK_RUN_PROFILES) }).strict();
+/**
+ * The health check of a service of the second format: the first format's two kinds, and a check by a command
+ * (ADR-0036 section 2.12). The command is run as it is written (no placeholder, "$$" already "$"), under the rule of the
+ * command of a task, which the stored reading applies to a text stored before the scanner of url-credentials.ts.
+ */
+const specHealthcheckV2For = (reading: Reading) =>
+  z
+    .discriminatedUnion("kind", [
+      AppStackTcpHealthcheckSchema,
+      AppStackHttpHealthcheckSchema,
+      z
+        .object({
+          kind: z.literal("exec"),
+          command: z
+            .array(z.string())
+            .refine((argv) => (reading === "whole" ? appStackTaskArgvProblem(argv) : appStackStoredTaskArgvProblem(argv)) === null),
+          ...AppStackHealthTiming,
+        })
+        .strict(),
+    ])
+    .refine(appStackHealthTimingOrdered, { path: ["timeoutSeconds"] });
+
+/** v2: the service also names its run profile (YAML key `x-hp-profile`; absent = "strict"), and may check its health by a command. */
+const serviceV2For = (reading: Reading) =>
+  AppTemplateServiceSchema.extend({ healthcheck: specHealthcheckV2For(reading).nullable(), profile: z.enum(APP_STACK_RUN_PROFILES) }).strict();
+export const AppTemplateServiceV2Schema = serviceV2For("whole");
 export type AppTemplateServiceV1 = z.infer<typeof AppTemplateServiceSchema>;
 export type AppTemplateServiceV2 = z.infer<typeof AppTemplateServiceV2Schema>;
 export type AppTemplateService = AppTemplateServiceV1 | AppTemplateServiceV2;
+
+/** The health check of a service of either format. */
+export type AppTemplateHealthcheck = NonNullable<AppTemplateService["healthcheck"]>;
 
 export function appTemplateServiceProfile(service: AppTemplateService): AppStackRunProfile {
   return "profile" in service ? service.profile : APP_STACK_DEFAULT_RUN_PROFILE;
@@ -257,7 +288,7 @@ function appTemplateSpecRefine(spec: SpecShape, ctx: z.RefinementCtx): void {
         if (!secretKeys.has(entry.secretParameter)) refuse(at("environment", e, "secretParameter"), "Not a secret parameter");
       }
     });
-    if (service.healthcheck && !service.expose.includes(service.healthcheck.port)) {
+    if (service.healthcheck && service.healthcheck.kind !== "exec" && !service.expose.includes(service.healthcheck.port)) {
       refuse(at("healthcheck", "port"), "The health check port is not exposed");
     }
   });
@@ -286,6 +317,7 @@ const SpecHead = {
   /** "" when the source has none. */
   description: z.string().max(APP_TEMPLATE_LIMITS.stackDescription).refine(noControlCharacter),
 };
+const STORED_SERVICE_V2 = serviceV2For("stored");
 /**
  * Every schema that reads a default or the command of a task, built from this one definition for a reading and nothing
  * else of them differs (ADR-0036 §8.4). Not exported: the results below are what a caller takes.
@@ -359,7 +391,7 @@ function specSchemasFor(reading: Reading) {
       schemaVersion: z.literal(APP_TEMPLATE_SPEC_VERSION_2),
       ...SpecHead,
       parameters: z.array(parameterV2).max(APP_TEMPLATE_LIMITS.parameters),
-      services: z.array(AppTemplateServiceV2Schema).min(1).max(APP_TEMPLATE_LIMITS.services),
+      services: z.array(reading === "whole" ? AppTemplateServiceV2Schema : STORED_SERVICE_V2).min(1).max(APP_TEMPLATE_LIMITS.services),
       ...tail,
     })
     .strict();

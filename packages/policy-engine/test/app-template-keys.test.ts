@@ -134,7 +134,16 @@ describe("APP_TEMPLATE_KEY_LEVELS_V2", () => {
   it("adds exactly four keys to the v1 table and removes none", () => {
     for (const level of LEVELS) {
       const added = APP_TEMPLATE_KEY_LEVELS_V2[level].allowed.filter((key) => !APP_TEMPLATE_KEY_LEVELS[level].allowed.includes(key));
-      const expected = level === "parameter" ? ["generate"] : level === "service" ? ["x-hp-profile"] : level === "environmentEntry" ? ["plain"] : [];
+      const expected =
+        level === "parameter"
+          ? ["generate"]
+          : level === "service"
+            ? ["x-hp-profile"]
+            : level === "environmentEntry"
+              ? ["plain"]
+              : level === "healthcheck"
+                ? ["command"]
+                : [];
       expect(added, level).toEqual(expected);
       expect(APP_TEMPLATE_KEY_LEVELS_V2[level].allowed.slice(0, APP_TEMPLATE_KEY_LEVELS[level].allowed.length)).toEqual(
         APP_TEMPLATE_KEY_LEVELS[level].allowed,
@@ -170,6 +179,8 @@ describe("appTemplateKeyVerdict with a version", () => {
     expect(appTemplateKeyVerdict("service", "x-hp-profile", 1)).toBe("KEY_UNKNOWN");
     expect(appTemplateKeyVerdict("generate", "kind", 1)).toBe("KEY_UNKNOWN");
     expect(appTemplateKeyVerdict("generate", "length")).toBe("KEY_UNKNOWN");
+    expect(appTemplateKeyVerdict("healthcheck", "command")).toBe("KEY_UNKNOWN");
+    expect(appTemplateKeyVerdict("healthcheck", "command", 1)).toBe("KEY_UNKNOWN");
   });
 
   it("allows the four v2 keys in a v2 source only", () => {
@@ -181,6 +192,7 @@ describe("appTemplateKeyVerdict with a version", () => {
     }
     expect(appTemplateKeyVerdict("parameter", "generate", 2)).toBeNull();
     expect(appTemplateKeyVerdict("service", "x-hp-profile", 2)).toBeNull();
+    expect(appTemplateKeyVerdict("healthcheck", "command", 2)).toBeNull();
     expect(appTemplateKeyVerdict("generate", "kind", 2)).toBeNull();
     expect(appTemplateKeyVerdict("generate", "length", 2)).toBeNull();
     expect(appTemplateKeyVerdict("generate", "charset", 2)).toBe("KEY_UNKNOWN");
