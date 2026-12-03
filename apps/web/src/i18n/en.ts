@@ -2705,6 +2705,23 @@ export const en: Messages = {
         notReady: "The site isn't ready yet: try again when its setup has finished.",
       },
     },
+    customerRemoval: {
+      action: "Remove customer",
+      actionAria: "Remove customer {name}",
+      title: "Remove customer {name}?",
+      body: "This removes {name} from the server: its people can no longer sign in, and the server can take a new customer. The activity log stays, and so do the backups of its deleted sites and applications, until their own retention ends. This cannot be undone.",
+      typeName: "Type {name} to confirm",
+      confirm: "Remove customer",
+      removing: "Removing…",
+      cancel: "Cancel",
+      gone: "This customer was already removed. Reload the page.",
+      blocked: {
+        has_sites: "This customer still has sites. Delete the sites first, then remove the customer.",
+        has_applications: "This customer still has multi-service applications. Delete the applications first, then remove the customer.",
+        has_certificates: "This customer still has certificates. Delete the certificates first, then remove the customer.",
+        operation_open: "An operation of this customer is still running or waiting. Wait until it ends, then remove the customer.",
+      },
+    },
     users: {
       title: "Users",
       subtitle: "Platform accounts: the administrators and the customer.",

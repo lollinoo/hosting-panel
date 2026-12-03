@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Patch, Post, Req } from "@nestjs/common";
 import {
   CreateAdministratorInputSchema,
   CreateCustomerAccountInputSchema,
+  DeleteCustomerInputSchema,
   PLATFORM_OPS_ORG_ID,
   UpdateOrganizationAppStackLimitInputSchema,
   UpdateOrganizationResourceLimitsInputSchema,
@@ -19,6 +20,7 @@ import {
   asc,
   eq,
   hosts,
+  isNull,
   membershipRoles,
   memberships,
   organizations,
@@ -36,8 +38,9 @@ import { OidcService } from "../auth/oidc.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
 import { generateTemporaryPassword, hashPassword } from "../auth/password.js";
 import { insertServerAdmin, resetUserPassword, resetUserTotp } from "../cli/accounts.js";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { ControlPlaneError, requireIdempotencyKey } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
+import { removeCustomerTransactional } from "./customer-removal.js";
 
 const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
 // An administrator's password and second-factor key are reset only from the CLI: the refusal of a used address is the way to the commands when the answer of a create was lost (it carried both).
@@ -45,7 +48,9 @@ const ADMIN_EXISTS =
   "A user with this email already exists. If its temporary password or second-factor key was lost, reset it from the server command line: hp-accounts reset-password or hp-accounts reset-totp.";
 const StatusBody = z.object({ status: z.enum(["active", "disabled"]) });
 
-const toDto = (u: typeof users.$inferSelect): AdminUserDto => ({
+const headersOf = (req: FastifyRequest) => req.headers as Record<string, string | string[] | undefined>;
+
+const toDto = (u: typeof users.$inferSelect, organizationId?: string | null): AdminUserDto => ({
   id: u.id,
   email: u.email,
   name: u.name,
@@ -55,6 +60,8 @@ const toDto = (u: typeof users.$inferSelect): AdminUserDto => ({
   mustChangePassword: u.mustChangePassword,
   lockedUntil: u.lockedUntil ? u.lockedUntil.toISOString() : null,
   createdAt: u.createdAt.toISOString(),
+  // Only the list knows it: the answer of a status change leaves it out.
+  ...(organizationId === undefined ? {} : { organizationId }),
 });
 
 @Controller("v1/admin")
@@ -80,7 +87,16 @@ export class AdminUsersController {
   public async listUsers(@Req() req: FastifyRequest): Promise<{ data: AdminUserDto[] }> {
     await this.#guard(req, null);
     const rows = await this.dbClient.db.select().from(users).orderBy(asc(users.createdAt));
-    return { data: rows.map(toDto) };
+    // The customer a person belongs to: null for a server administrator and for a person whose customer was removed.
+    const held = await this.dbClient.db
+      .select({ userId: memberships.userId, organizationId: memberships.organizationId })
+      .from(memberships)
+      .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+      .where(isNull(organizations.deletedAt))
+      .orderBy(asc(memberships.createdAt));
+    const customerOf = new Map<string, string>();
+    for (const m of held) if (!customerOf.has(m.userId)) customerOf.set(m.userId, m.organizationId);
+    return { data: rows.map((u) => toDto(u, u.platformRole === "infrastructure_admin" ? null : (customerOf.get(u.id) ?? null))) };
   }
 
   @Post("customer-account")
@@ -149,6 +165,42 @@ export class AdminUsersController {
       details: { ownerEmail: body.ownerEmail },
     });
     return { data: { organizationId, userId, temporaryPassword } };
+  }
+
+  /**
+   * Removes a customer: its way in, its quota and its server slot go, in one transaction with the audit row; the row of the
+   * organization stays, marked, with the audit log. Refused while it owns a site, an application, a certificate or has an
+   * open operation. Nothing is sent to the executor.
+   */
+  @Delete("customer-account/:organizationId")
+  public async removeCustomerAccount(
+    @Req() req: FastifyRequest,
+    @Param("organizationId") organizationId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: { organizationId: string } }> {
+    const auth = await requireServerAdmin(this.authz, req, organizationId, "organization");
+    requireIdempotencyKey(headersOf(req));
+    const { confirmName } = DeleteCustomerInputSchema.parse(raw ?? {});
+    await this.dbClient.db.transaction(async (tx) => {
+      const removed = await removeCustomerTransactional(tx as unknown as HostingPanelDatabase, { organizationId, confirmName });
+      await this.authz.recordAudit(
+        auth,
+        req,
+        {
+          organizationId,
+          action: "admin.customer.delete",
+          targetType: "organization",
+          targetId: organizationId,
+          details: {
+            organizationName: removed.organizationName,
+            removedMembers: removed.memberUserIds.length,
+            disabledUsers: removed.disabledUserIds.length,
+          },
+        },
+        tx,
+      );
+    });
+    return { data: { organizationId } };
   }
 
   @Patch("organizations/:orgId/site-limit")

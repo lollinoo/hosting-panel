@@ -403,7 +403,13 @@ export class TlsCertificatesService {
   async #withOrganizationLock<T>(organizationId: string, work: (tx: DatabaseClient["db"]) => Promise<T>): Promise<T> {
     try {
       return await this.dbClient.db.transaction(async (tx) => {
-        await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).for("no key update");
+        const [org] = await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)))
+          .for("no key update");
+        // A customer removed while this import waited for the lock: nothing is stored under it.
+        if (!org) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
         return work(tx as unknown as DatabaseClient["db"]);
       });
     } catch (err) {

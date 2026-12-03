@@ -35,9 +35,12 @@ import {
   eq,
   hostAllocations,
   hosts,
+  inArray,
+  isNull,
   listHostAgentHeartbeats,
   operationSteps,
   operations,
+  organizations,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
@@ -689,6 +692,7 @@ export class HostsController {
     const rows = await this.dbClient.db
       .select()
       .from(hostAllocations)
+      .where(this.ofLiveCustomers())
       .orderBy(asc(hostAllocations.createdAt));
 
     const dtoList = rows.map(mapAllocationToDto);
@@ -733,7 +737,7 @@ export class HostsController {
     const rows = await this.dbClient.db
       .select()
       .from(hostAllocations)
-      .where(eq(hostAllocations.hostId, hostId))
+      .where(and(eq(hostAllocations.hostId, hostId), this.ofLiveCustomers()))
       .orderBy(asc(hostAllocations.createdAt));
 
     const dtoList = rows.map(mapAllocationToDto);
@@ -780,6 +784,14 @@ export class HostsController {
     });
 
     return { data: mapAllocationToDto(result.allocation) };
+  }
+
+  /** A removed customer is not on the server any more: the released slot its kept application points at is not listed. */
+  private ofLiveCustomers() {
+    return inArray(
+      hostAllocations.organizationId,
+      this.dbClient.db.select({ id: organizations.id }).from(organizations).where(isNull(organizations.deletedAt)),
+    );
   }
 
   /**

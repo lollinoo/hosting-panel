@@ -2732,6 +2732,23 @@ export const it = {
         notReady: "Il sito non è ancora pronto: riprova quando la configurazione è finita.",
       },
     },
+    customerRemoval: {
+      action: "Rimuovi il cliente",
+      actionAria: "Rimuovi il cliente {name}",
+      title: "Rimuovere il cliente {name}?",
+      body: "Stai per togliere {name} dal server: le sue persone non potranno più accedere e il server potrà accogliere un nuovo cliente. Il registro delle attività resta, e restano anche i backup dei suoi siti e delle sue applicazioni eliminati, fino alla scadenza della loro conservazione. L'operazione non si può annullare.",
+      typeName: "Scrivi {name} per confermare",
+      confirm: "Rimuovi il cliente",
+      removing: "Rimozione…",
+      cancel: "Annulla",
+      gone: "Questo cliente è già stato rimosso. Ricarica la pagina.",
+      blocked: {
+        has_sites: "Questo cliente ha ancora dei siti. Elimina prima i siti, poi rimuovi il cliente.",
+        has_applications: "Questo cliente ha ancora delle applicazioni multi-servizio. Elimina prima le applicazioni, poi rimuovi il cliente.",
+        has_certificates: "Questo cliente ha ancora dei certificati. Elimina prima i certificati, poi rimuovi il cliente.",
+        operation_open: "Un'operazione di questo cliente è ancora in corso o in attesa. Aspetta che finisca, poi rimuovi il cliente.",
+      },
+    },
     users: {
       title: "Utenti",
       subtitle: "Account della piattaforma: gli amministratori e il cliente.",

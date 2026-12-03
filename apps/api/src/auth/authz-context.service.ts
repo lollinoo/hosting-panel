@@ -14,10 +14,12 @@ import {
   type PresetRoleName,
 } from "@hosting-panel/contracts";
 import {
+  and,
   appendAuditEvent,
   eq,
   hostingAdminScopes,
   inArray,
+  isNotNull,
   membershipRoles,
   memberships,
   organizations,
@@ -392,6 +394,17 @@ export class AuthzContextService {
         "NOT_FOUND",
         "Requested organization or resource was not found.",
       );
+    }
+
+    // Allowed without a membership of the customer (a server administrator, a support visit): a customer that was removed
+    // is not found, whoever asks. A member of a live customer holds a membership, and the removal deleted every one.
+    if (!auth.principal.memberships.some((m) => m.organizationId === input.organizationId)) {
+      const [removed] = await this.dbClient.db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.organizationId), isNotNull(organizations.deletedAt)))
+        .limit(1);
+      if (removed) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
     }
 
     raiseDeferredBodyError(req);
