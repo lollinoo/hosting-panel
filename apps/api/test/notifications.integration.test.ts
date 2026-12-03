@@ -652,6 +652,46 @@ describe("notifications (ADR-0040)", () => {
       expect((await deliveries()).map((d) => [d.status, d.attempts, d.problem])).toEqual([["failed", 1, "channel_changed"]]);
     });
 
+    it("a message stamped while the clock ran ahead goes out at the next pass once the clock is set right (issue #317)", async () => {
+      await start();
+      await adminWebhook();
+      seen.alerts = [disk()];
+      outbound.answer = { problem: "server_error", httpStatus: 503 };
+      // The clock is three hours ahead: the alert is told, its first send fails, and the retry is stamped ahead too.
+      await tick(at(180));
+      await tick(at(182));
+      const state = async () => (await deliveries()).map((d) => [d.status, d.attempts, d.createdAt.toISOString(), d.nextAttemptAt?.toISOString() ?? null]);
+      expect(await state()).toEqual([["pending", 1, at(182).toISOString(), at(184).toISOString()]]);
+
+      // The clock is set right: the message goes out at the next pass, not three hours later.
+      outbound.answer = { problem: null, httpStatus: 200 };
+      await tick(at(2));
+      expect(outbound.calls).toHaveLength(2);
+      expect(outbound.calls[1]!.body["id"]).toBe(outbound.calls[0]!.body["id"]);
+      expect((await deliveries()).map((d) => [d.status, d.attempts])).toEqual([["sent", 2]]);
+    });
+
+    it("a message stamped ahead counts its retries and its hour from the clock set right (issue #317)", async () => {
+      await start();
+      await adminWebhook();
+      seen.alerts = [disk()];
+      outbound.answer = { problem: "server_error", httpStatus: 503 };
+      await tick(at(180));
+      await tick(at(182));
+      await tick(at(2));
+      const state = async () => (await deliveries()).map((d) => [d.status, d.attempts, d.problem, d.createdAt.toISOString(), d.nextAttemptAt?.toISOString() ?? null]);
+      // Born at the pass that found the clock right, so the next try is two minutes after it.
+      expect(await state()).toEqual([["pending", 2, "server_error", at(2).toISOString(), at(4).toISOString()]]);
+      await tick(at(3));
+      expect(outbound.calls).toHaveLength(2);
+      await tick(at(4));
+      expect(await state()).toEqual([["pending", 3, "server_error", at(2).toISOString(), at(12).toISOString()]]);
+      // Still waiting an hour after that birth (not an hour after the stamp), it is not delivered.
+      await tick(at(63));
+      expect((await deliveries()).map((d) => [d.status, d.problem])).toEqual([["failed", "expired"]]);
+      expect(outbound.calls).toHaveLength(3);
+    });
+
     it("tries a message again after two, ten and thirty minutes, then it is not delivered", async () => {
       await start();
       await adminWebhook();
@@ -1089,6 +1129,21 @@ describe("notifications (ADR-0040)", () => {
       vi.setSystemTime(Date.now() + 31_000);
       await call("POST", `${ADMIN_BASE}/channels/telegram/test`, adminToken);
       expect(outbound.calls.at(-1)).toMatchObject({ url: `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, body: { chat_id: "@hosting_alerts" } });
+    });
+
+    it("a test stamped while the clock ran ahead does not hold back the next one (issue #317)", async () => {
+      await start();
+      await adminWebhook({ enabled: false });
+      const first = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect(first.status).toBe(200);
+      // The clock was three hours ahead when it was sent.
+      await dbClient.db.update(notificationChannels).set({ lastTestedAt: new Date(Date.now() + 3 * 60 * MIN) });
+      const next = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect([next.status, next.body.data]).toEqual([200, { outcome: "sent", problem: null, httpStatus: 200 }]);
+      expect(outbound.calls).toHaveLength(2);
+      // The thirty seconds count from this test.
+      const soon = await call("POST", `${ADMIN_BASE}/channels/webhook/test`, adminToken);
+      expect([soon.status, soon.body.error?.code]).toEqual([429, "RATE_LIMITED"]);
     });
 
     it("sends the test message at once, says whether it went, keeps its outcome, and not more than one every thirty seconds", async () => {

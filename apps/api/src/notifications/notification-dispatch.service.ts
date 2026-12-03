@@ -148,7 +148,9 @@ export class NotificationDispatchService {
         await recordNotificationDelivery(db, delivery.id, { status: "sent", httpStatus: result.httpStatus }, now);
         continue;
       }
-      const nextAttemptAt = NOTIFICATION_RETRY_AFTER_MS.map((ms) => new Date(delivery.createdAt.getTime() + ms)).find((at) => at > now);
+      // A message stamped later than now (the clock ran ahead, then was set right) counts its retries from now.
+      const bornAt = Math.min(delivery.createdAt.getTime(), now.getTime());
+      const nextAttemptAt = NOTIFICATION_RETRY_AFTER_MS.map((ms) => new Date(bornAt + ms)).find((at) => at > now);
       await recordNotificationDelivery(
         db,
         delivery.id,

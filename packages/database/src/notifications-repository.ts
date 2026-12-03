@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import type {
   AlertKind,
   AlertSeverity,
@@ -210,7 +210,10 @@ export async function deleteNotificationChannel(
   return rows.length > 0;
 }
 
-/** True when a test message may go now: one every `everyMs` for a channel, taken in one statement. */
+/**
+ * True when a test message may go now: one every `everyMs` for a channel, taken in one statement. A last test stamped
+ * later than `now` (the clock ran ahead and was set right) does not count: it is read as now, never as a wait.
+ */
 export async function claimNotificationChannelTest(tx: DatabaseExecutor, channelId: string, now: Date, everyMs: number): Promise<boolean> {
   const rows = await tx
     .update(notificationChannels)
@@ -218,7 +221,11 @@ export async function claimNotificationChannelTest(tx: DatabaseExecutor, channel
     .where(
       and(
         eq(notificationChannels.id, channelId),
-        or(isNull(notificationChannels.lastTestedAt), lte(notificationChannels.lastTestedAt, new Date(now.getTime() - everyMs))),
+        or(
+          isNull(notificationChannels.lastTestedAt),
+          lte(notificationChannels.lastTestedAt, new Date(now.getTime() - everyMs)),
+          gt(notificationChannels.lastTestedAt, now),
+        ),
       ),
     )
     .returning({ id: notificationChannels.id });
@@ -356,7 +363,10 @@ export async function createNotificationDelivery(tx: DatabaseExecutor, input: Ne
   return toDelivery(row);
 }
 
-/** The waiting messages whose attempt is due, oldest first, each with its channel as it is now. */
+/**
+ * The waiting messages whose attempt is due, oldest first, each with its channel as it is now. A message born later
+ * than `now` (the clock ran ahead and was set right) is due now: its time is read as now, not waited for.
+ */
 export async function listDueNotificationDeliveries(
   db: DatabaseExecutor,
   now: Date,
@@ -366,8 +376,13 @@ export async function listDueNotificationDeliveries(
     .select({ delivery: notificationDeliveries, channel: notificationChannels })
     .from(notificationDeliveries)
     .innerJoin(notificationChannels, eq(notificationChannels.id, notificationDeliveries.channelId))
-    .where(and(eq(notificationDeliveries.status, "pending"), lte(notificationDeliveries.nextAttemptAt, now)))
-    .orderBy(asc(notificationDeliveries.nextAttemptAt), asc(notificationDeliveries.id))
+    .where(
+      and(
+        eq(notificationDeliveries.status, "pending"),
+        or(lte(notificationDeliveries.nextAttemptAt, now), gt(notificationDeliveries.createdAt, now)),
+      ),
+    )
+    .orderBy(asc(sql`LEAST(${notificationDeliveries.nextAttemptAt}, ${now.toISOString()}::timestamptz)`), asc(notificationDeliveries.id))
     .limit(limit);
   return rows.map((row) => ({ delivery: toDelivery(row.delivery), channel: toChannel(row.channel) }));
 }
@@ -402,7 +417,14 @@ export async function recordNotificationDelivery(
   const attempted = { attempts: sql`${notificationDeliveries.attempts} + 1` };
   const change =
     outcome.status === "retry"
-      ? { ...attempted, problem: outcome.problem, httpStatus: outcome.httpStatus, nextAttemptAt: outcome.nextAttemptAt }
+      ? {
+          ...attempted,
+          problem: outcome.problem,
+          httpStatus: outcome.httpStatus,
+          nextAttemptAt: outcome.nextAttemptAt,
+          // The retries and the give-up time count from the birth; one stamped later than now counts from now.
+          createdAt: sql`LEAST(${notificationDeliveries.createdAt}, ${now.toISOString()}::timestamptz)`,
+        }
       : outcome.status === "dropped"
         ? { status: "failed" as const, problem: outcome.problem, httpStatus: null, nextAttemptAt: null, finishedAt: now }
         : {
