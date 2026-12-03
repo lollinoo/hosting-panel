@@ -341,6 +341,12 @@ export async function getAppStackBackupByOperation(db: DatabaseExecutor, operati
   return row ?? null;
 }
 
+/** The backup whose archive an operation prepares (the download operation's own row; null once another archive took its place). */
+export async function getAppStackBackupByArchiveOperation(db: DatabaseExecutor, operationId: string): Promise<AppStackBackupRow | null> {
+  const [row] = await db.select().from(appStackBackups).where(eq(appStackBackups.archiveOperationId, operationId));
+  return row ?? null;
+}
+
 /** Newest first. */
 export async function listAppStackBackups(
   db: DatabaseExecutor,

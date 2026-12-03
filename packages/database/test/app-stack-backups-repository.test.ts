@@ -33,6 +33,7 @@ import {
   eq,
   failRunningAppStackBackupCopies,
   getAppStackBackup,
+  getAppStackBackupByArchiveOperation,
   getAppStackBackupByOperation,
   getAppStackIncompleteDataMark,
   getAppStackRestoreSource,
@@ -1231,6 +1232,20 @@ describe("@hosting-panel/database — application backups", () => {
       const written = await download(stack, good.backup.id);
       await settleAppStackArchive(db(), written.operation.id, { status: "failed", readyUntil: new Date(), problem: "no_space" });
       expect(await backupOf(good.backup.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "no_space", archiveReadyUntil: null });
+    });
+
+    it("finds the backup an archive operation prepares, and none once another archive took its place", async () => {
+      const stack = await installed();
+      const first = await goodBackup(stack);
+      const second = await goodBackup(stack);
+      const one = await download(stack, first.backup.id);
+      expect((await getAppStackBackupByArchiveOperation(db(), one.operation.id))?.id).toBe(first.backup.id);
+      expect(await getAppStackBackupByArchiveOperation(db(), "op_unknown")).toBeNull();
+
+      await end(one.operation.id);
+      const two = await download(stack, second.backup.id);
+      expect((await getAppStackBackupByArchiveOperation(db(), two.operation.id))?.id).toBe(second.backup.id);
+      expect(await getAppStackBackupByArchiveOperation(db(), one.operation.id)).toBeNull();
     });
 
     it("forgets an archive only for the operation that made it", async () => {
