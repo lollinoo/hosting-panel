@@ -789,6 +789,15 @@ describe("10. the customer's side did not change, except Change version", () => 
       }
     });
 
+    it("says the site is being deleted when its delete was asked, in both languages (#322)", async () => {
+      const deleting = err("RESOURCE_LOCKED", [{ field: "siteId", message: "m", reason: "delete_requested" }]);
+      for (const m of [en, itMsgs]) {
+        const got = await refused(m, 409, deleting);
+        expect(got).toEqual({ tone: "error", text: m.site.manage.deleteRequested });
+        expect(got!.text).not.toBe(errorMessage(m, "RESOURCE_LOCKED"));
+      }
+    });
+
     it("leaves every other refusal with the text it had", async () => {
       for (const m of [en, itMsgs]) {
         for (const [status, body, code] of [

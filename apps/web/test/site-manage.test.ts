@@ -17,7 +17,7 @@ import { GET as getLogs } from "@/app/api/bff/orgs/[orgId]/managed-sites/[siteId
 import { SITE_TABS } from "@/components/customer/site-tabs";
 import { DeleteSiteForm } from "@/components/customer/delete-site-dialog";
 import { Dialog } from "@/components/ui/dialog";
-import { deleteErrorMessage } from "@/lib/site-delete";
+import { deleteErrorMessage, siteChangeErrorMessage } from "@/lib/site-delete";
 import { renewKeyAfter, showSetupProgress } from "@/lib/site-setup";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -113,6 +113,18 @@ describe("site management UI", () => {
     expect(deleteErrorMessage(itMsgs, "RESOURCE_LOCKED", "backup_running")).toBe(itMsgs.site.delete.backupRunning);
     expect(itMsgs.site.delete.restoreSettling).not.toBe(en.site.delete.restoreSettling);
     expect(itMsgs.site.delete.backupRunning).not.toBe(en.site.delete.backupRunning);
+  });
+
+  it("a change of a site whose delete was asked says the site is being deleted, in both languages (#322)", () => {
+    expect(en.site.manage.deleteRequested).toBe("This site is being deleted, so it cannot be changed. Delete it again to finish.");
+    expect(itMsgs.site.manage.deleteRequested).not.toBe(en.site.manage.deleteRequested);
+    for (const m of [en, itMsgs]) {
+      expect(siteChangeErrorMessage(m, "RESOURCE_LOCKED", "delete_requested")).toBe(m.site.manage.deleteRequested);
+      // Every other refusal keeps the text of its code.
+      expect(siteChangeErrorMessage(m, "RESOURCE_LOCKED")).toBe(m.errors.RESOURCE_LOCKED);
+      expect(siteChangeErrorMessage(m, "RESOURCE_LOCKED", "not_ready")).toBe(m.errors.RESOURCE_LOCKED);
+      expect(siteChangeErrorMessage(m, "VALIDATION_ERROR", "delete_requested")).toBe(m.errors.VALIDATION_ERROR);
+    }
   });
 
   it("a delete the panel could not check says nothing was deleted, not the generic error (#221)", () => {

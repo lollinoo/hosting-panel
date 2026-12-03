@@ -14,3 +14,13 @@ export function deleteErrorMessage(m: Messages, code: string, reason?: string): 
   if (code === "DOCKER_ENGINE_UNAVAILABLE") return m.site.delete.unavailable;
   return errorMessage(m, code);
 }
+
+/**
+ * What a refused change of a site says. A site whose delete was asked is not changed, even when the delete failed halfway
+ * (409 `delete_requested`, #322): that gets its own words instead of "another change is running". Any other refusal keeps
+ * the text of its code.
+ */
+export function siteChangeErrorMessage(m: Messages, code: string, reason?: string): string {
+  if (code === "RESOURCE_LOCKED" && reason === "delete_requested") return m.site.manage.deleteRequested;
+  return errorMessage(m, code);
+}

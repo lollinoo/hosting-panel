@@ -530,6 +530,24 @@ describe("administrator's restore of a site where nothing may exist", () => {
     expect(busy.body.error.code).toBe("RESOURCE_LOCKED");
   });
 
+  it("answers 409 delete_requested for a site whose delete failed halfway, and queues nothing (#322)", async () => {
+    await seedBackup();
+    await dbClient.db.insert(operations).values({
+      id: `op_delete_${randomUUID().slice(0, 8)}`,
+      organizationId: orgId,
+      kind: "site.delete",
+      status: "failed",
+      resourceType: "site",
+      resourceId: siteId,
+    });
+
+    const refused = await adminRestore({ confirmName: SITE.name });
+
+    expect([refused.status, refused.body.error.code, refused.body.error.details?.[0]?.reason]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    expect(await dbClient.db.select().from(operations)).toHaveLength(1);
+    expect(await newAudits()).toHaveLength(0);
+  });
+
   it("a replay without backupId answers the first operation even after a newer copy exists", async () => {
     const older = await seedBackup(new Date(Date.now() - 60_000));
     const key = randomUUID();

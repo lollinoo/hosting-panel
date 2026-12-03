@@ -838,6 +838,24 @@ function createRepoError(message: string, code: ErrorCode): Error {
   return err;
 }
 
+/**
+ * Refuses an outbox payload that carries a plaintext secret key, a forbidden internal reference or a PEM block, naming
+ * the paths and never the values. The enqueue runs it, and so does every later write that adds to a payload.
+ */
+export function assertOutboxPayloadSafe(payload: Record<string, unknown>): void {
+  const violations = [
+    ...findPlaintextSecretKeys(payload),
+    ...findForbiddenPublicDtoKeys(payload),
+    ...findPemValues(payload),
+  ];
+  if (violations.length > 0) {
+    throw createRepoError(
+      `Outbox payload must never contain secrets or forbidden internal keys (${violations.join(", ")})`,
+      "VALIDATION_ERROR",
+    );
+  }
+}
+
 function extractPgUniqueConstraintText(err: unknown): string | null {
   const top = err as {
     code?: string;
@@ -969,19 +987,7 @@ export async function enqueueOperationTransactional(
       resourceId: input.resourceId,
     };
 
-    const secretViolations = findPlaintextSecretKeys(outboxPayload);
-    const forbiddenViolations = findForbiddenPublicDtoKeys(outboxPayload);
-    const pemViolations = findPemValues(outboxPayload);
-    if (secretViolations.length > 0 || forbiddenViolations.length > 0 || pemViolations.length > 0) {
-      throw createRepoError(
-        `Outbox payload must never contain secrets or forbidden internal keys (${[
-          ...secretViolations,
-          ...forbiddenViolations,
-          ...pemViolations,
-        ].join(", ")})`,
-        "VALIDATION_ERROR",
-      );
-    }
+    assertOutboxPayloadSafe(outboxPayload);
 
     let operation;
     try {

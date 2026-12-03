@@ -157,6 +157,10 @@ export class SiteProvisioner {
     };
 
     try {
+      // A site whose delete ever started is not built again, even when the delete failed halfway (R195 1.2, #322).
+      if (await latestSiteOperation(db, { siteId, kind: "site.delete" })) {
+        throw new ControlPlaneError("NOT_FOUND", `Site '${siteId}' was asked to be deleted`);
+      }
       const [site] = await db
         .select()
         .from(sites)
@@ -393,6 +397,10 @@ export class SiteProvisioner {
     try {
       const [site] = await db.select().from(sites).where(eq(sites.id, siteId)).limit(1);
       if (!site) throw new ControlPlaneError("NOT_FOUND", `Site '${siteId}' not found`);
+      // A site whose delete ever started is neither moved nor rebuilt, even when the delete failed halfway (R195 1.2, #322).
+      if (await latestSiteOperation(db, { siteId, kind: "site.delete" })) {
+        throw new ControlPlaneError("NOT_FOUND", `Site '${siteId}' was asked to be deleted`);
+      }
       const from = site.organizationId;
       owner = from;
 

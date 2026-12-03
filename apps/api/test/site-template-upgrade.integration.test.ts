@@ -9,14 +9,15 @@ import {
   createDatabaseClient,
   desc,
   eq,
+  operations,
   serviceInstances,
   siteTemplateVersions,
   sites,
   stackRevisions,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ExecutorCodedError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -256,6 +257,100 @@ describe("move a site to a newer template version", () => {
     expect([archived.status, archived.body.error.code, reason(archived)?.reason]).toEqual([409, "RESOURCE_LOCKED", "template_archived"]);
     expect((await revisions(siteId)).length).toBe(before);
     expect(await auditRows("admin.site.template_version")).toHaveLength(0);
+  });
+
+  it("refuses a site whose delete failed halfway, and builds nothing (#322)", async () => {
+    const { template, siteId } = await customSite();
+    const v2 = await addVersion(template.id, customSource({ debug: "1" }));
+    vi.spyOn(sim, "purgeSite").mockRejectedValueOnce(new ExecutorCodedError("engine unreachable", "DOCKER_ENGINE_UNAVAILABLE"));
+    const del = await call(admin, "DELETE", `/v1/admin/sites/${siteId}`, { confirmName: SITE.name });
+    expect(del.status, del.raw).toBe(202);
+    await run();
+    const [svc] = await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.siteId, siteId));
+    expect(sim.getSimulatedContainerInspect(svc!.id)).toBeNull();
+    const before = { revisions: (await revisions(siteId)).length, row: await siteRow(siteId), deploys: sim.deployedSpecs.length };
+
+    const res = await upgrade(siteId, v2.id);
+
+    expect([res.status, res.body.error.code, res.body.error.details?.[0]?.reason]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    await run();
+    expect((await revisions(siteId)).length).toBe(before.revisions);
+    expect(await siteRow(siteId)).toEqual(before.row);
+    expect(sim.deployedSpecs.length).toBe(before.deploys);
+    expect(sim.getSimulatedContainerInspect(svc!.id)).toBeNull();
+    expect(await auditRows("admin.site.template_version")).toHaveLength(0);
+  });
+
+  // Issue #319: the move writes the new version, the settings and the revision before its deploy runs; a deploy that
+  // fails for sure, with the old container still there, puts them back, and the same move is accepted again.
+  describe("a move whose deploy fails", () => {
+    const statusOf = async (operationId: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, operationId)))[0]!.status;
+    const currentRevisionId = async (siteId: string) =>
+      (await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.siteId, siteId)))[0]!.currentRevisionId;
+    const settings = async (siteId: string) => {
+      const { templateVersionId, templateParameters, phpVersion } = await siteRow(siteId);
+      return { templateVersionId, templateParameters, phpVersion, current: await currentRevisionId(siteId) };
+    };
+
+    it("puts the version, the settings and the current revision back, and accepts the same move again", async () => {
+      const { template, siteId } = await customSite();
+      const v2 = await addVersion(template.id, withoutAdminNote(customSource({ debug: "1", memory: "2048M" })));
+      const before = await settings(siteId);
+      expect(before.templateParameters).toEqual([{ key: "admin_note", value: "hello" }, { key: "upload_limit", value: "64M" }]);
+      sim.failNextDeploy();
+
+      const res = await upgrade(siteId, v2.id);
+      expect(res.status, res.raw).toBe(202);
+      expect((await settings(siteId)).templateVersionId).toBe(v2.id);
+      await run();
+
+      expect(await statusOf(res.body.data.operationId as string)).toBe("failed");
+      expect(await settings(siteId)).toEqual(before);
+      expect(await revisions(siteId)).toHaveLength(2);
+
+      const again = await upgrade(siteId, v2.id);
+      expect(again.status, again.raw).toBe(202);
+      await run();
+      expect(await statusOf(again.body.data.operationId as string)).toBe("succeeded");
+      const done = await settings(siteId);
+      expect(done.templateVersionId).toBe(v2.id);
+      expect(done.templateParameters).toEqual([{ key: "upload_limit", value: "64M" }]);
+      expect(done.current).toBe((await revisions(siteId))[0]!.id);
+    });
+
+    it("keeps the move as written when the executor had already removed the old container", async () => {
+      const { template, siteId } = await customSite();
+      const v2 = await addVersion(template.id, withoutAdminNote(customSource({ debug: "1" })));
+      const [svc] = await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.siteId, siteId));
+      vi.spyOn(sim, "deployService").mockImplementationOnce(async () => {
+        await sim.deleteService(svc!.id);
+        throw new ExecutorCodedError("The container name is held", "RESOURCE_LOCKED");
+      });
+
+      const res = await upgrade(siteId, v2.id);
+      await run();
+
+      expect(await statusOf(res.body.data.operationId as string)).toBe("failed");
+      const kept = await settings(siteId);
+      expect(kept.templateVersionId).toBe(v2.id);
+      expect(kept.current).toBe((await revisions(siteId))[0]!.id);
+      const again = await upgrade(siteId, v2.id);
+      expect([again.status, again.body.error?.details?.[0]?.reason]).toEqual([400, "already_current"]);
+    });
+
+    it("keeps the move as written when the answer is lost and the operation is unknown", async () => {
+      const { template, siteId } = await customSite();
+      const v2 = await addVersion(template.id, withoutAdminNote(customSource({ debug: "1" })));
+      vi.spyOn(sim, "deployService").mockRejectedValueOnce(new ExecutorCodedError("The answer was lost", "OPERATION_AMBIGUOUS"));
+
+      const res = await upgrade(siteId, v2.id);
+      await run();
+
+      expect(await statusOf(res.body.data.operationId as string)).toBe("unknown");
+      const kept = await settings(siteId);
+      expect(kept.templateVersionId).toBe(v2.id);
+      expect(kept.current).toBe((await revisions(siteId))[0]!.id);
+    });
   });
 
   it("replays the same key with one revision and refuses the key for another request", async () => {

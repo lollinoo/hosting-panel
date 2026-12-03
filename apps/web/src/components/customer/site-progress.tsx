@@ -7,10 +7,11 @@ import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { errorMessage, type Messages } from "@/i18n";
+import type { Messages } from "@/i18n";
 import { refusalCode } from "@/lib/csrf-stale";
 import { followOperation } from "@/lib/follow-operation";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 import { useMessages } from "@/i18n/provider";
 
 type Progress = Pick<OperationDto, "id" | "status" | "steps">;
@@ -82,7 +83,10 @@ export function SiteProgress({
       const body = await res.json().catch(() => null);
       if (res.status === 202 && body?.data?.operationId) {
         setOp({ id: body.data.operationId, status: "accepted", steps: [] });
-      } else setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
+      } else {
+        const reason: string | undefined = body?.error?.details?.[0]?.reason;
+        setError(siteChangeErrorMessage(m, refusalCode(body?.error?.code, reason), reason));
+      }
     } catch {
       setError(m.errors.generic);
     } finally {

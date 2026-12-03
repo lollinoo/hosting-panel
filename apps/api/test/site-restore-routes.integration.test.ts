@@ -735,6 +735,47 @@ describe("M3b site restore & download routes and service", () => {
     expect(replayOtherKind.body.error.code).toBe("IDEMPOTENCY_CONFLICT");
   });
 
+  it("refuses a restore of a site whose delete was asked, even a delete that failed, and leaves the backup untouched (#322)", async () => {
+    const backupId = await seedBackup();
+    const first = await call("POST", `${baseUrlOf(orgAId, siteA1Id)}/${backupId}/restore`, {
+      headers: { "Idempotency-Key": "k-before-delete" },
+      body: { confirmName: SITE_A1.name },
+    });
+    expect(first.status).toBe(202);
+    // The restore ended; the delete asked afterwards failed halfway and left the site degraded.
+    await dbClient.db.update(operations).set({ status: "failed", lockKey: null }).where(eq(operations.id, first.body.data.operationId));
+    await dbClient.db.update(siteBackups).set({ restoreOperationId: null, restoreStatus: null }).where(eq(siteBackups.id, backupId));
+    await dbClient.db.update(sites).set({ status: "degraded" }).where(eq(sites.id, siteA1Id));
+    await dbClient.db.insert(operations).values({
+      id: `op_delete_${randomUUID().slice(0, 8)}`,
+      organizationId: orgAId,
+      kind: "site.delete",
+      status: "failed",
+      resourceType: "site",
+      resourceId: siteA1Id,
+    });
+    const before = await dbClient.db.select().from(operations);
+    await snapshotAudits();
+
+    const refused = await call("POST", `${baseUrlOf(orgAId, siteA1Id)}/${backupId}/restore`, {
+      headers: { "Idempotency-Key": "k-after-delete" },
+      body: { confirmName: SITE_A1.name },
+    });
+
+    expect([refused.status, refused.body.error.code, refused.body.error.details?.[0]?.reason]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    expect(await dbClient.db.select().from(operations)).toHaveLength(before.length);
+    const [row] = await dbClient.db.select().from(siteBackups).where(eq(siteBackups.id, backupId));
+    expect([row?.restoreOperationId, row?.restoreStatus]).toEqual([null, null]);
+    expect(await newAudits()).toHaveLength(0);
+
+    // A repeat of the key accepted before the delete still answers that operation.
+    const replay = await call("POST", `${baseUrlOf(orgAId, siteA1Id)}/${backupId}/restore`, {
+      headers: { "Idempotency-Key": "k-before-delete" },
+      body: { confirmName: SITE_A1.name },
+    });
+    expect([replay.status, replay.body.data?.operationId]).toEqual([202, first.body.data.operationId]);
+  });
+
   it("POST download queues prepare, reuses active preparing/ready archives, clears peer archive state, and rejects wrong-backup replay", async () => {
     const bkp1 = await seedBackup();
     const bkp2 = await seedBackup();

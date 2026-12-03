@@ -107,14 +107,15 @@ export class ManagedSitesController {
     const { action } = SiteActionInputSchema.parse(rawBody ?? {});
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
 
-    const accepted = await this.sitesService.act(siteId, orgId, action, auth.user.id, idempotencyKey);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: `site.${action}`,
-      targetType: "site",
-      targetId: siteId,
-      details: { operationId: accepted.operationId },
-    });
+    // The row is written with the operation, once: a failed insert queues nothing, and a repeated key adds none.
+    const accepted = await this.sitesService.act(siteId, orgId, action, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.authzService.recordAudit(
+        auth,
+        req,
+        { organizationId: orgId, action: `site.${action}`, targetType: "site", targetId: siteId, details: { operationId } },
+        tx,
+      ),
+    );
     this.outboxWorker.triggerAsync();
     return this.#accepted(orgId, accepted);
   }
@@ -133,14 +134,20 @@ export class ManagedSitesController {
     const body = ChangeSiteRuntimeInputSchema.parse(rawBody ?? {});
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
 
-    const accepted = await this.sitesService.changeRuntime(siteId, orgId, body.phpVersion, auth.user.id, idempotencyKey);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: "site.runtime.change",
-      targetType: "site",
-      targetId: siteId,
-      details: { operationId: accepted.operationId, phpVersion: body.phpVersion },
-    });
+    const accepted = await this.sitesService.changeRuntime(siteId, orgId, body.phpVersion, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.authzService.recordAudit(
+        auth,
+        req,
+        {
+          organizationId: orgId,
+          action: "site.runtime.change",
+          targetType: "site",
+          targetId: siteId,
+          details: { operationId, phpVersion: body.phpVersion },
+        },
+        tx,
+      ),
+    );
     this.outboxWorker.triggerAsync();
     return this.#accepted(orgId, accepted);
   }
@@ -159,14 +166,14 @@ export class ManagedSitesController {
     const body = DeleteSiteInputSchema.parse(rawBody ?? {});
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
 
-    const accepted = await this.sitesService.remove(siteId, orgId, body.confirmName, auth.user.id, idempotencyKey);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: "site.delete",
-      targetType: "site",
-      targetId: siteId,
-      details: { operationId: accepted.operationId },
-    });
+    const accepted = await this.sitesService.remove(siteId, orgId, body.confirmName, auth.user.id, idempotencyKey, (tx, operationId) =>
+      this.authzService.recordAudit(
+        auth,
+        req,
+        { organizationId: orgId, action: "site.delete", targetType: "site", targetId: siteId, details: { operationId } },
+        tx,
+      ),
+    );
     this.outboxWorker.triggerAsync();
     return this.#accepted(orgId, accepted);
   }

@@ -2419,6 +2419,11 @@ paths:
       tags: [Managed Sites]
       operationId: actManagedSite
       summary: Start, stop or restart a site, or retry a failed provision (service.stop / service.restart / site.create)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -2452,6 +2457,15 @@ paths:
       tags: [Managed Sites]
       operationId: changeManagedSiteRuntime
       summary: Change the PHP version of a site (service.deploy)
+      description: >-
+        A site whose delete was asked is not rebuilt, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the change with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`. A replayed key answers the first operation before that check.
+        The new version and revision are written when the request is accepted. When the deploy then fails for
+        sure and the executor still reports the container of the previous revision, the transaction that settles
+        the operation puts the previous version and revision back (the outbox payload records what the
+        request replaced). A deploy whose outcome is unknown, or that failed after the old container was
+        removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -4768,9 +4782,10 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Conflict, or the new owner's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`); the move is also checked again when it runs, and
-            stays with the old owner if the limit is reached by then
+            Conflict, the site's delete was asked, even if it failed halfway (`RESOURCE_LOCKED`,
+            `details[0].reason: delete_requested`), or the new owner's site limit is reached
+            (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`); the move is also checked again when
+            it runs, and stays with the old owner if the limit is reached by then
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/organizations/{orgId}/site-limit:
@@ -5167,8 +5182,14 @@ paths:
         site must not be stopped. Refusals are `VALIDATION_ERROR` with
         `details[0].reason` `stopped`, `other_template`, `already_current`, `not_newer`, or
         `parameters.<key>` (a stored value the new version refuses, or a new parameter without a default);
-        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). The audit row is
-        written with the operation and only when the operation is new.
+        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). A site whose delete
+        was asked is refused with `RESOURCE_LOCKED` and `delete_requested`, even when the delete failed
+        halfway. The audit row is written with the operation and only when the operation is new.
+        The new version and settings are written when the request is accepted. When the deploy then fails
+        for sure and the executor still reports the container of the previous revision, the transaction that
+        settles the operation puts the previous revision, version and settings back (the outbox payload
+        records what the request replaced). A deploy whose outcome is unknown, or that failed after the old
+        container was removed, keeps what the request wrote.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -5196,8 +5217,8 @@ paths:
         "409":
           description: >-
             The target template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), the
-            stored source no longer passes today's policy (`details[0].reason: template_invalid`), or another
-            operation holds the site
+            stored source no longer passes today's policy (`details[0].reason: template_invalid`), the site's
+            delete was asked (`details[0].reason: delete_requested`), or another operation holds the site
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/site-types:
@@ -7357,6 +7378,11 @@ paths:
       tags: [Admin Sites]
       operationId: adminSiteAction
       summary: Retry a failed site operation; other actions are refused here (audited as admin.site.retry)
+      description: >-
+        Try again on a site whose delete was asked is not accepted, even when the delete failed halfway: it would build
+        the site again. Any `site.delete` operation of the site refuses it with `409` `RESOURCE_LOCKED` and
+        `details[0].reason` `delete_requested`. A replayed key answers the first operation before that check.
+        A setup queued before the delete was asked ends failed and builds nothing.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -8078,6 +8104,9 @@ paths:
         A step that is not needed is `skipped`. Audited as `admin.site.backups.restore.requested`
         and `admin.site.backups.restore.finished`. The customers' limit on heavy actions does not apply.
         A replay with the same `Idempotency-Key` and no `backupId` answers the first operation.
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -9113,6 +9142,9 @@ paths:
         operation without any check and writes no second row. The row `admin.update.site_image`
         keeps `outcome`, `requestId`, `operationId`, `siteId`, `organizationId`, `fromImage` and
         `toImage` in `details`; its organisation is the site's owner.
+        When the deploy fails for sure and the container of the previous revision is still there, the site
+        goes back to the previous revision and stays on the Updates list, so the update can be asked again;
+        when the old container is gone or the outcome is unknown, the record stays as written.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -9139,8 +9171,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Another operation holds the site (`RESOURCE_LOCKED`), or the key was used for another
-            request (`IDEMPOTENCY_CONFLICT`)
+            Another operation holds the site (`RESOURCE_LOCKED`), the site's delete was asked, even if it
+            failed halfway (`RESOURCE_LOCKED`, `details[0].reason: delete_requested`), or the key was used
+            for another request (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: The container runtime is disabled (`NOT_SUPPORTED`)
@@ -9409,6 +9442,10 @@ paths:
       tags: [Managed Sites]
       operationId: restoreSiteBackup
       summary: Restore a WordPress site in place from a succeeded backup (`site.backups.manage`, 202 Accepted)
+      description: >-
+        A site whose delete was asked is not restored, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the request with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`, and queues nothing. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"

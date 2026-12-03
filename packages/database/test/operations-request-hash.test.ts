@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   DEMO_IDS,
   appendAuditEvent,
+  assertOutboxPayloadSafe,
   auditEvents,
   createDatabaseClient,
   enqueueOperationTransactional,
@@ -106,6 +107,27 @@ describe("operations request hash (HCP-SPEC-004 D9) and PEM guards (D15)", () =>
     await expect(
       enqueueOperationTransactional(client.db, tlsApply({ outboxPayload: { privateKeyPem: "x" } })),
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("assertOutboxPayloadSafe is the check of the enqueue, for a later write too: paths named, values never echoed (#319)", () => {
+    expect(() => assertOutboxPayloadSafe({ siteId: "site_1", replaces: { phpVersion: "8.3" } })).not.toThrow();
+    for (const [payload, path] of [
+      [{ replaces: { templateParameters: [{ key: "note", value: PEM }] } }, "replaces.templateParameters[0].value"],
+      [{ replaces: { password: "hunter2" } }, "replaces.password"],
+      [{ replaces: { secretRef: "ref_1" } }, "replaces.secretRef"],
+    ] as const) {
+      const err = (() => {
+        try {
+          assertOutboxPayloadSafe(payload);
+        } catch (e) {
+          return e as Error & { code?: string };
+        }
+        return undefined;
+      })();
+      expect(err).toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(err!.message).toContain(path);
+      expect(err!.message).not.toMatch(/BEGIN CERTIFICATE|hunter2|ref_1/);
+    }
   });
 
   it("redacts a PEM value in appendAuditEvent instead of throwing, and still writes the row", async () => {

@@ -428,6 +428,7 @@ export const en: Messages = {
       phpHint: "Your site restarts for a few seconds.",
       phpStopped: "Start the site first, then change the PHP version.",
       phpNotOffered: "This PHP version isn't available for this site.",
+      deleteRequested: "This site is being deleted, so it cannot be changed. Delete it again to finish.",
       dangerTitle: "Danger zone",
       dangerHint: "Deleting an application cannot be undone.",
       delete: "Delete application",
@@ -1809,6 +1810,7 @@ export const en: Messages = {
       pins: "The images of the containers and sites are those pinned by this version of the panel: no registry is asked. Newer images arrive with a newer version of the panel.",
       errors: {
         siteWork: "A backup, a restore, a WordPress update or an import of a site is running, and this job must not run at the same time. Wait for it to end, then try again.",
+        deleteRequested: "This site was asked to be deleted, so it is not updated. Delete it again from its page to finish, or leave it as it is.",
         busy: "This is already being changed by another operation, for example a restart or an earlier update. Wait for it to end, reload the page and try again.",
         alreadyCurrent: "This site already runs this version's image: there is nothing to update. Reload the page to see the current list.",
         stopped: "This site is stopped, and an update would start it again. Ask its owner to start it from the site's page, then update it here.",
