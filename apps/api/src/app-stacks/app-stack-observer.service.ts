@@ -47,7 +47,7 @@ import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort 
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import type { DnsLookup } from "../sites/dns-check.js";
-import { CERT_REQUEST_TIMEOUT_MS, MANUAL_CERT_RETRY_GAP_MS, certRetryAt, evaluateDns, nextDnsCheckAt } from "../sites/domain-policy.js";
+import { CERT_REQUEST_TIMEOUT_MS, dnsCheckDue, evaluateDns, failedRetryAt, nextDnsCheckAt, notLaterThan, orderGapPassed, retryAfterOrderGap } from "../sites/domain-policy.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
   DATABASE_CLIENT_TOKEN,
@@ -248,7 +248,8 @@ export class AppStackObserverService {
           .from(appStackDomains)
           .where(and(inArray(appStackDomains.stackId, withDomains.map((s) => s.stackId)), eq(appStackDomains.certStatus, "requested")))
       )
-        .map((r) => r.at?.getTime())
+        // An order stamped later than now (a clock that was ahead) counts as placed now: its failures are asked for from now.
+        .map((r) => (r.at ? notLaterThan(r.at, now).getTime() : undefined))
         .filter((t): t is number => t !== undefined);
       const failuresSince = new Date(requestedAt.length > 0 ? Math.min(...requestedAt) : now.getTime() - FAILURE_WINDOW_MS);
       // The site reconciler owns the panel_certificate heartbeat: a failed read only skips this pass.
@@ -340,7 +341,7 @@ export class AppStackObserverService {
   async #checkDns(stack: ManagedStack, now: Date, force: (domainId: string) => boolean): Promise<void> {
     const db = this.dbClient.db;
     for (const row of await listAppStackDomains(db, stack)) {
-      if (!force(row.id) && row.dnsNextCheckAt > now) continue;
+      if (!force(row.id) && !dnsCheckDue(row, now)) continue;
       let observed = { a: [] as string[], aaaa: [] as string[] };
       let status: DnsStatus;
       try {
@@ -368,6 +369,15 @@ export class AppStackObserverService {
     const stored = new Map(report.certificates.map((c) => [c.hostname, c]));
 
     for (const row of await listAppStackDomains(this.dbClient.db, stack)) {
+      // An order time later than now (a clock that ran ahead) is read as now and stored as now, in any state, so the
+      // 15-minute gap ends 15 minutes later instead of waiting for the clock. A failed row's retry time moves to the end
+      // of that gap when it is earlier, so the page does not promise a time that has passed (#298).
+      if (row.certRequestedAt && row.certRequestedAt > now) {
+        const retryAt = row.certStatus === "failed" ? retryAfterOrderGap(row.certRetryAt, now) : row.certRetryAt;
+        await this.#transition(row, { certRequestedAt: now, ...(retryAt === row.certRetryAt ? {} : { certRetryAt: retryAt }) });
+        row.certRequestedAt = now;
+        row.certRetryAt = retryAt;
+      }
       const cert = stored.get(row.hostname);
       // A busy stack's failing name must lose its resolver, or every proxy reload re-orders it.
       if (stack.busy && (row.certStatus !== "requested" || cert)) continue;
@@ -435,7 +445,7 @@ export class AppStackObserverService {
 
       const due = row.certStatus === "none" || (row.certRetryAt !== null && row.certRetryAt <= now);
       // At most one order per 15 min, even when DNS flaps and requested→none is followed by "Check now".
-      const gapOk = !row.certRequestedAt || now.getTime() >= row.certRequestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS;
+      const gapOk = orderGapPassed(row.certRequestedAt, now);
       if (due && gapOk && dnsReady && row.status === "active" && report.acmeEnabled) {
         // certExpiresAt null marks a fresh request (see the DNS gate above).
         const ok = await this.#transition(row, { certStatus: "requested", certRequestedAt: now, certExpiresAt: null });
@@ -445,13 +455,13 @@ export class AppStackObserverService {
   }
 
   async #fail(stack: ManagedStack, row: AppStackDomainRow, problem: CertProblem, detail: string, now: Date): Promise<void> {
-    // Never earlier than a retry already scheduled; only "Check now" may bring it forward.
-    const retryAt = Math.max(certRetryAt(now, problem, row.certAttempts).getTime(), row.certRetryAt?.getTime() ?? 0);
+    // Never earlier than a retry already scheduled (within the longest backoff); only "Check now" may bring it forward.
+    const retryAt = failedRetryAt(now, problem, row.certAttempts, row.certRetryAt);
     const ok = await this.#transition(row, {
       certStatus: "failed",
       certProblem: problem,
       certAttempts: row.certAttempts + 1,
-      certRetryAt: new Date(retryAt),
+      certRetryAt: retryAt,
     });
     // Raw ACME text is admin-only (customers lack audit.read), redacted and capped at 1 KiB.
     if (ok) {
