@@ -6,6 +6,7 @@ import {
   domains,
   eq,
   getDnsProviderSettingsPublic,
+  sql,
   upsertDnsProviderSettings,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -77,6 +78,17 @@ describe("per-domain certificate challenge", () => {
   const pointHere = (h: string) => dnsAnswers.set(h, { a: ["10.0.0.1"], aaaa: [] });
   const plan = (siteId: string) => sim.appliedRoutes.get(siteId)!.hosts.map((h) => ({ ...h }));
   const audits = (action: string) => dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, action));
+  // An audit insert made to fail, the way a refused row is made without a switch in production code (the database is
+  // new for each test, so the trigger needs no clean-up).
+  const refuseAudit = async (action: string | null) => {
+    await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+    if (action === null) return;
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+  };
   const plain = { hostname: "hotel.it", tls: false, httpsRedirect: false, redirectTo: null };
   const saveProvider = () =>
     upsertDnsProviderSettings(dbClient.db, KEY.toString("hex"), { ...CLOUDFLARE, actorId: null });
@@ -310,6 +322,41 @@ describe("per-domain certificate challenge", () => {
   it("a same-challenge PATCH writes nothing and is not audited", async () => {
     const siteId = await createAndRun();
     expect((await patch(siteId, "http-01")).status).toBe(200);
+    expect(await audits("admin.site.domain.challenge")).toHaveLength(0);
+  });
+
+  it("a row that cannot be written leaves the challenge unchanged, and the same change then works (#334)", async () => {
+    const siteId = await createAndRun();
+    await saveProvider();
+    await refuseAudit("admin.site.domain.challenge");
+
+    const refused = await patch(siteId, "dns-01");
+
+    expect(refused.status).toBe(500);
+    expect((await dom("hotel.it")).certChallenge).toBe("http-01");
+    expect(await audits("admin.site.domain.challenge")).toHaveLength(0);
+
+    await refuseAudit(null);
+    expect((await patch(siteId, "dns-01")).status).toBe(200);
+    expect((await dom("hotel.it")).certChallenge).toBe("dns-01");
+    expect(await audits("admin.site.domain.challenge")).toHaveLength(1);
+  });
+
+  it("the current challenge is not a change: it writes no row, so a row that would be refused does not matter (#334)", async () => {
+    const siteId = await createAndRun();
+    await refuseAudit("admin.site.domain.challenge");
+
+    expect((await patch(siteId, "http-01")).status).toBe(200);
+
+    expect(await audits("admin.site.domain.challenge")).toHaveLength(0);
+  });
+
+  it("an unknown web address is a 404 and writes no row (#334)", async () => {
+    const siteId = await createAndRun();
+
+    const res = await call("PATCH", `/v1/admin/sites/${siteId}/domains/dom_${"0".repeat(32)}`, { challenge: "http-01" }, adminToken);
+
+    expect(res.status).toBe(404);
     expect(await audits("admin.site.domain.challenge")).toHaveLength(0);
   });
 

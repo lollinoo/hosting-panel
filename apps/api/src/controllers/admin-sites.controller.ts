@@ -221,10 +221,9 @@ export class AdminSitesController {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
     const { challenge } = SetDomainChallengeInputSchema.parse(raw ?? {});
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const { changed, data } = await this.domainsService.setChallenge(siteId, owner, domainId, challenge);
-    // Only a change that was written is audited.
-    if (changed) await this.#domainAudit(auth, req, siteId, "admin.site.domain.challenge", [hostname], { challenge });
+    // The service calls this inside the change, and only for a change that is written.
+    const audit: DomainAudit = (tx, hostnames) => this.#domainAudit(auth, req, siteId, "admin.site.domain.challenge", hostnames, { challenge }, tx);
+    const { data } = await this.domainsService.setChallenge(siteId, owner, domainId, challenge, audit);
     return { data };
   }
 

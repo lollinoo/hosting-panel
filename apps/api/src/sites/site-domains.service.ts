@@ -230,13 +230,14 @@ export class SiteDomainsService {
 
   /**
    * Admin only. A failed order starts over (not a rate limit); the 15-min gap stays, as certRequestedAt is kept.
-   * `changed` is false when the domain already had this challenge.
+   * `changed` is false when the domain already had this challenge: nothing is written and `audit` is not called.
    */
   public async setChallenge(
     siteId: string,
     organizationId: string,
     domainId: string,
     challenge: CertChallenge,
+    audit?: DomainAudit,
   ): Promise<{ changed: boolean; data: SiteDomainsDto }> {
     await this.#site(siteId, organizationId);
     // The domain row is locked, so the reconciler cannot move it between the read and the write.
@@ -263,6 +264,7 @@ export class SiteDomainsService {
           updatedAt: new Date(),
         })
         .where(eq(domains.id, row.id));
+      await audit?.(tx, [row.hostname]);
       return true;
     });
     if (changed) await this.#reconcile(siteId, []);
