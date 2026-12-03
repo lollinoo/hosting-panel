@@ -180,12 +180,12 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(own.body.data).toEqual({
       stackId: database.stackId,
       role: "database",
-      connection: { host: appStackLinkAlias(database.stackId), port: 3306 },
+      connection: { host: appStackLinkAlias(database.stackId), port: 3306, database: "app", user: "app" },
       links: [],
       candidates: [],
       limit: 8,
     });
-    expect((await read(cache.stackId)).body.data.connection).toEqual({ host: appStackLinkAlias(cache.stackId), port: 6379 });
+    expect((await read(cache.stackId)).body.data.connection).toEqual({ host: appStackLinkAlias(cache.stackId), port: 6379, database: null, user: null });
 
     const seen = await read(app.stackId);
     expect(seen.status, seen.raw).toBe(200);
@@ -199,6 +199,79 @@ describe("private links between a database and an application (ADR-0039)", () =>
     expect(candidates.map((c) => c.name)).toEqual(candidates.map((c) => c.name as string).sort((x, y) => x.localeCompare(y)));
     // The address is a name the panel derives; no Docker name or id is part of it.
     expect(own.raw).not.toMatch(/hp_app|hp_appnet|sha256/);
+  });
+
+  describe("the names to copy on the link page (#68)", () => {
+    const POSTGRESQL = builtIn("postgresql");
+    /** A published copy of a built-in source with some of its lines changed. */
+    const publishChanged = async (source: string, changes: [from: string, to: string][]): Promise<string> => {
+      let text = source;
+      for (const [from, to] of changes) {
+        expect(text, from).toContain(from);
+        text = text.replace(from, to);
+      }
+      return (await h.publish(text)).versionId;
+    };
+    const setBoth = async (stackId: string) => {
+      for (const parameterKey of ["database_password", "admin_password"]) {
+        const res = await h.call(h.a.token, "POST", path(stackId, "/secrets"), { parameterKey, value: PASSWORD });
+        expect(res.status, res.raw).toBe(200);
+      }
+    };
+    const connectionOf = async (stackId: string) => (await read(stackId)).body.data.connection as Json | null;
+
+    it("a MariaDB database says its database and its user, installed or not, and never a password", async () => {
+      const draft = await mariadb(false);
+      const running = await mariadb(true);
+      for (const database of [draft, running]) {
+        const res = await read(database.stackId);
+        expect(res.body.data.connection, res.raw).toEqual({ host: appStackLinkAlias(database.stackId), port: 3306, database: "app", user: "app" });
+        expect(AppStackLinksDtoSchema.safeParse(res.body.data).success).toBe(true);
+        expect(Object.keys(res.body.data.connection as Json).sort()).toEqual(["database", "host", "port", "user"]);
+        expect(res.raw).not.toContain(PASSWORD);
+        expect(res.raw).not.toMatch(/password|secret/i);
+      }
+      // An application linked to it sees the same names in its own list.
+      const app = await application(false);
+      const made = await connect(app.stackId, running.stackId);
+      expect(made.status, made.raw).toBe(201);
+      expect((made.body.data.links as Json[])[0]!.connection).toEqual({ host: appStackLinkAlias(running.stackId), port: 3306, database: "app", user: "app" });
+      expect(made.raw).not.toContain(PASSWORD);
+    }, 60_000);
+
+    it("a PostgreSQL database says its database and its user", async () => {
+      const database = await create(await publishChanged(POSTGRESQL.source, []));
+      expect(await connectionOf(database.stackId)).toEqual({ host: appStackLinkAlias(database.stackId), port: 5432, database: "app", user: "app" });
+    });
+
+    it("the names are the ones of the version that is installed, and a name that is not in the plan is null", async () => {
+      const versionId = await publishChanged(MARIADB.source, [
+        ["      - name: MARIADB_DATABASE\n        value: app\n", "      - name: MARIADB_DATABASE\n        value: shop\n"],
+        ["      - name: MARIADB_USER\n        value: app\n", "      - name: MARIADB_USER\n        value: shop_user\n"],
+      ]);
+      const renamed = await create(versionId);
+      await setBoth(renamed.stackId);
+      expect(await connectionOf(renamed.stackId)).toMatchObject({ database: "shop", user: "shop_user" });
+      await deploy(renamed.stackId);
+      expect(await connectionOf(renamed.stackId)).toMatchObject({ database: "shop", user: "shop_user" });
+
+      // The same database with neither entry: nothing to name, before and after the install.
+      const bare = await create(
+        await publishChanged(MARIADB.source, [
+          ["      - name: MARIADB_DATABASE\n        value: app\n", ""],
+          ["      - name: MARIADB_USER\n        value: app\n", ""],
+        ]),
+      );
+      await setBoth(bare.stackId);
+      expect(await connectionOf(bare.stackId)).toEqual({ host: appStackLinkAlias(bare.stackId), port: 3306, database: null, user: null });
+      await deploy(bare.stackId);
+      expect(await connectionOf(bare.stackId)).toEqual({ host: appStackLinkAlias(bare.stackId), port: 3306, database: null, user: null });
+    }, 90_000);
+
+    it("Valkey has neither a database nor a user", async () => {
+      const cache = await valkey(true);
+      expect(await connectionOf(cache.stackId)).toEqual({ host: appStackLinkAlias(cache.stackId), port: 6379, database: null, user: null });
+    }, 60_000);
   });
 
   it("the detail of an application says whether it is a database, the same answer as the role of its links (#108)", async () => {
@@ -233,7 +306,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
       databaseKind: "Database MariaDB",
       applicationStackId: app.stackId,
       applicationName: app.name,
-      connection: { host: appStackLinkAlias(database.stackId), port: 3306 },
+      connection: { host: appStackLinkAlias(database.stackId), port: 3306, database: "app", user: "app" },
     });
     expect((made.body.data.candidates as Json[]).map((c) => c.stackId)).not.toContain(database.stackId);
     // Nothing of the database is on the server: the server is not asked.

@@ -20,12 +20,21 @@ import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { appHref, appStackRefusalText } from "./app-stack-view";
+import { CopyValue } from "./copy-value";
 
 const tone = (s: AppStackLinkDto["state"]) => (s === "active" ? "success" : "secondary");
 
-/** The two values the customer types into the application: the name the database answers at, and its port. */
-function Address({ connection, t }: { connection: AppStackLinkConnectionDto | null; t: Messages["apps"]["links"] }) {
+/**
+ * What the customer types into the application: the name the database answers at and its port, and, when the template
+ * names them, the database and the user to use, each with a button that copies it (#68). The password is never here: it
+ * is the one the customer set at the install, and the panel cannot show it.
+ */
+function Address({ connection, t, owner }: { connection: AppStackLinkConnectionDto | null; t: Messages["apps"]["links"]; owner?: string }) {
   if (connection === null) return <p className="text-muted-foreground">{t.noAddress}</p>;
+  const names = [
+    { label: t.database, value: connection.database },
+    { label: t.user, value: connection.user },
+  ];
   return (
     <dl className="flex flex-wrap gap-x-6 gap-y-1">
       <div className="flex gap-2">
@@ -40,6 +49,17 @@ function Address({ connection, t }: { connection: AppStackLinkConnectionDto | nu
           <code className="select-all font-mono">{connection.port}</code>
         </dd>
       </div>
+      {names.map(({ label, value }) =>
+        value === null ? null : (
+          <div key={label} className="flex flex-wrap items-center gap-2">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              <code className="select-all font-mono">{value}</code>
+              <CopyValue value={value} label={label} owner={owner} />
+            </dd>
+          </div>
+        ),
+      )}
     </dl>
   );
 }
@@ -47,7 +67,7 @@ function Address({ connection, t }: { connection: AppStackLinkConnectionDto | nu
 /**
  * A database shows where it is reached and the applications that use it; any other application shows the databases it
  * uses and connects one more. Connecting and disconnecting are synchronous and the answer is the whole section.
- * Nothing here knows a user name or a password: the customer types them into the application.
+ * It names the database and the user to type into the application, never a password: that is the one set at the install.
  */
 export function AppStackLinks({
   orgId,
@@ -136,7 +156,7 @@ export function AppStackLinks({
             {!isDatabase && (
               <>
                 <p className="text-muted-foreground">{l.databaseKind}</p>
-                <Address connection={l.connection} t={t} />
+                <Address connection={l.connection} t={t} owner={l.databaseName} />
               </>
             )}
             <Badge variant={tone(l.state)}>{t.state[l.state]}</Badge>
@@ -162,7 +182,7 @@ export function AppStackLinks({
             ) : (
               <>
                 <Address connection={data.connection} t={t} />
-                <p className="text-muted-foreground">{t.addressHint}</p>
+                <p className="text-muted-foreground">{data.connection.database === null && data.connection.user === null ? t.addressHintNoNames : t.addressHint}</p>
               </>
             )}
           </div>
