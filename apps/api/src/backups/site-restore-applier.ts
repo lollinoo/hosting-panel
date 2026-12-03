@@ -425,16 +425,22 @@ export class SiteRestoreApplier {
    * The executor says the restore succeeded and the job that writes the site's database password back has an
    * unknown outcome (issue #199). It is sent again on the next pass, as before; what is new is the end: an answer
    * that arrived and could not be read counts towards the bound, and no answer at all waits as long as the restore
-   * itself may (the poll deadline). Any other error, and one after the restore step succeeded (the administrator's
-   * start of the site, which is not a restore the executor can still be doing), leaves the operation `unknown` as it
-   * did.
+   * itself may (the poll deadline). Any other error leaves the operation `unknown` as it did. An ambiguous one after
+   * the restore step succeeded, in this same pass, is not the password job's but a step of the tail (the address job
+   * is the one that can wait): it goes to `#ambiguousAddressJob`, after the count is cleared, because the time of the
+   * unreadable answers before it belongs to the restore and must not shorten the limit of the address job.
    */
   async #ambiguousPasswordJob(
     op: BackupOperationRef,
     err: unknown,
     reads?: RecoveryReadBound,
   ): Promise<RecoveryOutcome> {
-    if (!isAmbiguousError(err) || (await this.#restoreStepStatus(op.id)) === "succeeded") throw err;
+    if (!isAmbiguousError(err)) throw err;
+    if ((await this.#restoreStepStatus(op.id)) === "succeeded") {
+      reads?.answered(op.id);
+      const succeeded: BackupJobStatus = { jobId: op.id, state: "succeeded", failure: null, snapshot: null };
+      return this.#ambiguousAddressJob(op, err, succeeded, reads);
+    }
     const giveUp = reads?.failed(op.id, err) ?? null;
     if (giveUp !== null) return this.#restoreUnconfirmed(op, giveUp);
     return (await this.#pastRestoreDeadline(op.id)) ? this.#restoreUnconfirmed(op, this.#pastDeadline()) : "pending";

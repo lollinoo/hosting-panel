@@ -1565,6 +1565,80 @@ describe("site restore and download applier (M3b)", () => {
       expect(await restoreOf(backupId)).toEqual({ status: "succeeded", problem: "address_not_updated" });
       expect(await finishedAudits(opId)).toHaveLength(1);
     });
+
+    /** A restore whose poll got no answer: the restore step still runs, and recovery asks the executor to settle it. */
+    async function lostPoll(): Promise<{ opId: string; backupId: string }> {
+      applier.pollMs = 15;
+      applier.pollGiveUpMs = 45;
+      const { backupId } = await seedSucceededBackup({ siteUrl: "http://old.hotelroma-restore.it" });
+      const { operationId } = await enqueueRestore(backupId);
+      executorScript.setStatusSequence(operationId, [new Error("status timeout")]);
+      expect(await app.outboxWorker.processPendingOnce()).toEqual({ claimed: 1, succeeded: 0, failed: 1 });
+      return { opId: operationId, backupId };
+    }
+    const settledOk = (opId: string): BackupJobStatus => ({ jobId: opId, state: "succeeded", failure: null, snapshot: null });
+
+    it("a pass that reads the settle answer and runs the password job, then gets no answer for the address job, leaves the restore unknown with no recovery error", async () => {
+      const { opId, backupId } = await lostPoll();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      executorScript.setStatusSequence(opId, [settledOk(opId)]);
+      sim.onJob = async (req) => {
+        if (req.kind === "wordpress.set-url") throw noAnswer();
+      };
+
+      expect(await worker().recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 0, convergedFailed: 0 });
+
+      // The address job is in doubt, as when recovery finds the restore step already done: the next pass sends it again.
+      expect(warn.mock.calls.filter(([line]) => String(line).includes("operation_recovery_failed"))).toEqual([]);
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect(await addressStep(opId)).toMatchObject({ status: "running" });
+      expect(await restoreOf(backupId)).toEqual({ status: "running", problem: null });
+      expect(await finishedAudits(opId)).toEqual([]);
+      expect(addressJobs()).toHaveLength(1);
+
+      sim.onJob = undefined;
+      expect(await app.outboxWorker.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+      expect(addressJobs().map((j) => j.jobId)).toEqual([`job_${opId.replace(/^op_/, "")}_rurl`, `job_${opId.replace(/^op_/, "")}_rurl`]);
+      expect((await opRow(opId)).status).toBe("succeeded");
+      expect(await restoreOf(backupId)).toEqual({ status: "succeeded", problem: null });
+      expect(await finishedAudits(opId)).toHaveLength(1);
+    });
+
+    it("unreadable settle answers before the address job do not shorten its limit", async () => {
+      const { opId, backupId } = await lostPoll();
+      const w = worker();
+      // The settle answer cannot be read: the count of this operation starts.
+      executorScript.setStatusSequence(opId, [unreadableAnswer()]);
+      await w.recoverUnknownOperations();
+      expect(w.recoveryReads.size).toBe(1);
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 1;
+
+      // It is read at last, the password job passes, and the address job's answer cannot be read: its own count starts here.
+      executorScript.setStatusSequence(opId, [settledOk(opId)]);
+      sim.onJob = async (req) => {
+        if (req.kind === "wordpress.set-url") throw unreadableAnswer();
+      };
+      await w.recoverUnknownOperations();
+      clock.t += 1;
+      await w.recoverUnknownOperations();
+
+      // The bound has passed since the first unreadable answer of the settle, not since the address job's.
+      expect((await opRow(opId)).status).toBe("unknown");
+      expect(await addressStep(opId)).toMatchObject({ status: "running" });
+      expect(await restoreOf(backupId)).toEqual({ status: "running", problem: null });
+      expect(await finishedAudits(opId)).toEqual([]);
+      expect(addressJobs()).toHaveLength(2);
+
+      // The address job gets the whole bound.
+      clock.t += RECOVERY_READ_GIVE_UP_MS - 2;
+      await w.recoverUnknownOperations();
+      expect((await opRow(opId)).status).toBe("unknown");
+      clock.t += 1;
+      expect(await w.recoverUnknownOperations()).toEqual({ markedUnknown: 0, convergedSucceeded: 1, convergedFailed: 0 });
+      expect((await opRow(opId)).status).toBe("succeeded");
+      expect(await restoreOf(backupId)).toEqual({ status: "succeeded", problem: "address_not_updated" });
+      expect(await unconfirmed(opId)).toEqual([]);
+    });
   });
 
   // Issue #254: the address job is refused the same way when recovery sends it again while the first send still runs.
