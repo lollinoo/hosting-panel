@@ -3048,6 +3048,7 @@ x-hp-ingress:
         STACK_IMAGE_DIGEST_MISMATCH: "The downloaded image does not match its pinned digest.",
         STACK_PLAN_HASH_MISMATCH: "The plan does not match its hash.",
         STACK_SAFETY_REFUSED: "The server refused the change for its own safety checks.",
+        STACK_NETWORK_RANGE_FULL: "The server has no free block of network addresses left for another application or site.",
         slug_taken: "A template with this slug already exists.",
         template_archived: "The template is archived.",
         built_in: "Built-in templates cannot be archived.",
@@ -3824,6 +3825,8 @@ x-hp-ingress:
         "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
       STACK_SAFETY_REFUSED:
         "This server refused the change for its own safety checks, so this action was not done. Contact the server administrator.",
+      STACK_NETWORK_RANGE_FULL:
+        "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
       name_taken: "You already have an application with this name.",
       status: "Not possible right now: the application is «{status}».",
       notNow: "This action is not available at the moment. Reload the page to see the actions you can use now.",

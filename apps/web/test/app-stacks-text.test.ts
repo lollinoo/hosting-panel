@@ -172,6 +172,26 @@ describe("application refusal texts", () => {
     expect(admin.STACK_SAFETY_REFUSED).not.toBe(admin.STACK_IMAGE_NOT_ALLOWED);
   });
 
+  it.each(locales)("%s: a refusal because the server has no room left for another network says so, nothing was done, and who to contact (#99)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const text = appStackProblemText(m, "STACK_NETWORK_RANGE_FULL") ?? "";
+    expect(text).toBe(reasons.STACK_NETWORK_RANGE_FULL);
+    expect(text).toMatch(name === "en" ? /no room left/i : /non ha più spazio/i);
+    expect(text).toMatch(name === "en" ? /this action was not done/i : /l'azione non è stata eseguita/i);
+    expect(text).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+    // Nothing the customer does makes room, and the sentence names no network, address or Docker term.
+    expect(text).not.toMatch(name === "en" ? /try again|not allowed|not approved/i : /riprova|non consentit|non è approvato/i);
+    expect(text).not.toMatch(/docker|subnet|network|address|ipam|rete|indirizz/i);
+    for (const other of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH", "STACK_SAFETY_REFUSED"] as const) {
+      expect(text).not.toBe(reasons[other]);
+    }
+    // A delete never creates a network: it has no unfinished-delete sentence for this reason.
+    expect(appStackProblemText(m, "STACK_NETWORK_RANGE_FULL", "stack.delete")).toBe(text);
+    const admin = m.admin.appTemplates.reasons as Record<string, string>;
+    expect(admin.STACK_NETWORK_RANGE_FULL).toBeTruthy();
+    expect(admin.STACK_NETWORK_RANGE_FULL).not.toBe(admin.STACK_SAFETY_REFUSED);
+  });
+
   it.each(locales)("%s: appTemplateRefusalText has its own sentence for every APP_STACK_REASONS value and the admin reasons", (_n, m) => {
     const generic = errorMessage(m, "VALIDATION_ERROR");
     const reasons = m.admin.appTemplates.reasons as Record<string, string>;
