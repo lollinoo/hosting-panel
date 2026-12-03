@@ -103,3 +103,20 @@ describe("keyedSend after the guard's refusal of a stale CSRF token", () => {
     expect(second["Idempotency-Key"]).not.toBe(first["Idempotency-Key"]);
   });
 });
+
+describe("keyedSend after a refusal that names fields", () => {
+  it("carries every detail's field, in order, next to the first one's own", async () => {
+    answers({
+      status: 422,
+      body: { error: { code: "VALIDATION_ERROR", message: "x", details: [{ field: "adminUser", message: "m", reason: "invalid" }, { field: "name", message: "m" }, { message: "no path" }, { field: 4 }] } },
+    });
+    const sent = await send();
+    expect(sent).toMatchObject({ ok: false, code: "VALIDATION_ERROR", field: "adminUser", fields: ["adminUser", "name"] });
+  });
+
+  it("has no fields when the refusal names none", async () => {
+    answers(refusal("VALIDATION_ERROR", []), { status: 500, body: null });
+    expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", fields: [] });
+    expect(await send()).toMatchObject({ ok: false, fields: [] });
+  });
+});
