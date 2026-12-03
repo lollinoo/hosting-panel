@@ -130,14 +130,16 @@ export interface AppStackEngineDeps {
 }
 
 /**
- * The header of the Engine's registry login (ADR-0036 §8.12): `{username, password, serveraddress}` as base64url JSON.
+ * The header of the Engine's registry login (ADR-0036 §8.12): `{username, password, serveraddress}` as padded base64url
+ * JSON. The Engine decodes it with Go's `base64.URLEncoding`, which wants the `=`: without it the login is dropped and
+ * the request goes anonymous.
  * It goes on the two requests that reach a registry (the pull and the digest lookup) and on nothing else, and only with a
  * login. The caller has checked that the login is the one of the image's host ({@link loginOfTheImageHost}).
  */
 function registryAuthOption(auth: AppStackRegistryAuth | undefined): { readonly registryAuth?: string } {
   if (auth === undefined) return {};
   const value = JSON.stringify({ username: auth.username, password: auth.token, serveraddress: auth.host });
-  return { registryAuth: Buffer.from(value, "utf8").toString("base64url") };
+  return { registryAuth: Buffer.from(value, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_") };
 }
 
 /** The login of a request is the one of the host the image's name points at, whatever the caller sent (ADR-0036 §8.12). */

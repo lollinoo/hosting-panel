@@ -22,8 +22,12 @@ const TOKEN = "SENTINEL-REGISTRY-TOKEN-0123456789";
 const enc = encodeURIComponent;
 
 const loginFor = (host: string): AppStackRegistryAuth => ({ host, username: "deploy-bot", token: TOKEN });
+/** Padded base64url, as the Engine reads it: Go's `base64.URLEncoding` keeps the `=` and drops a login without it. */
 const headerFor = (host: string): string =>
-  Buffer.from(JSON.stringify({ username: "deploy-bot", password: TOKEN, serveraddress: host }), "utf8").toString("base64url");
+  Buffer.from(JSON.stringify({ username: "deploy-bot", password: TOKEN, serveraddress: host }), "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
 const decode = (value: string): unknown => JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
 
 const PULL_FAILED = {
@@ -95,6 +99,9 @@ describe("the pull with a login", () => {
     expect(carried[0]![1]).toBe(`/images/create?fromImage=${enc(image)}`);
     expect(decode(carried[0]![2])).toEqual({ username: "deploy-bot", password: TOKEN, serveraddress: host });
     expect(carried[0]![2]).toBe(headerFor(host));
+    // A header without its padding is read by the Engine as no login at all: the pull goes anonymous.
+    expect(carried[0]![2]).toMatch(/^[A-Za-z0-9_-]+={0,2}$/);
+    expect(carried[0]![2].length % 4).toBe(0);
     // No other part of the request carries it: not a body, not the query, not the other options.
     for (const [, endpoint, body, options] of h.request.mock.calls) {
       expect(endpoint).not.toContain(TOKEN);
