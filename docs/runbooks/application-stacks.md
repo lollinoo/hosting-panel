@@ -1152,6 +1152,24 @@ at 2 MB.
 4. **What it does not change.** Addresses written inside posts and pages (links, images) keep the old name: WordPress
    stores them in the content. The customer changes them in WordPress.
 
+### 15a. WordPress: version 3 says the application sends no mail
+
+Version 3 of the built-in «WordPress in contenitore» template (`atv_wordpress_mariadb_3`, #176) changes only the
+template's description. It now says, before the installation, that the application sends no mail by itself and that lost-password
+mail, new-user mail and form notices need a mail plugin connected to the customer's own mail account. The application's
+page shows the same note for every application made from this template (the note is not tied to a version). The
+managed WordPress site is not touched: it keeps its own mail path through the panel's relay (`ADR-0018`), and the
+applications do not use that relay (`ADR-0018` §4).
+
+1. **What changes.** Nothing that runs. Version 3 has the same components, data areas, web addresses and passwords as
+   version 2, so its review shows no component changed and nothing restarted, and the upgrade replaces no container.
+2. **When it arrives.** Like version 2: the first start of `hp-api` after the update adds it and makes it the default
+   when the current default is a built-in version, and the description follows unless an administrator edited it. The
+   check of step 2 of procedure 15 lists it as the newest version.
+3. **Installed applications.** Each is offered **Aggiorna alla versione 3** and may ignore it: the note on its page is
+   shown either way. An application on version 1 or 2 can be upgraded straight to version 3 with the same review as
+   procedure 15 (version 1 still modifies and restarts the WordPress component).
+
 ## 16. Administrator: an old audit row may still hold a piece of a database password
 
 For a server that was installed before the audit repairs. When a site job failed, the audit row of that job kept the

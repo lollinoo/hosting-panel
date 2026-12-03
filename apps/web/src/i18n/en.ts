@@ -3424,6 +3424,8 @@ x-hp-ingress:
         "The outcome could not be confirmed, and nothing is repeated automatically. Check the application, then start, restart or stop it.",
       staleBody: "The panel could not read the state of the application lately: what this page shows may be out of date.",
       staleBadge: "State not up to date",
+      wordpressMail:
+        "This application sends no mail by itself. For lost-password mail, new-user mail and form notices, you need a mail plugin connected to your own mail account.",
       platformWork: {
         backups_cleanup:
           "The panel is removing this application's expired backups: until it is done, no action on it can be started. It usually takes a few minutes.",

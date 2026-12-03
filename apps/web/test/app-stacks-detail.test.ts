@@ -3,6 +3,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_BUILT_IN_TEMPLATES,
   APP_STACK_BUSY_STATUSES,
   UpdateAppStackDomainInputSchema,
   type AppStackBackupsDto,
@@ -479,6 +480,29 @@ describe("detail page", () => {
     expect(d).toContain(itMsgs.apps.detail.draftBody);
     expect(d).toContain(itMsgs.apps.actions.install);
     expect(d).not.toContain(itMsgs.apps.detail.releaseLine.replace(" {n}", ""));
+  });
+
+  it("an application made from the built-in WordPress template says it sends no mail; one made from another template does not (#176)", async () => {
+    const wordpress = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
+    const others = [...APP_BUILT_IN_TEMPLATES.filter((t) => t !== wordpress).map((t) => t.templateId), "atpl_notes", "atpl_wordpress_copy"];
+    const reads = (templateId: string) =>
+      answer({ [UP]: ok({ ...DETAIL, templateId }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+    for (const [l, m] of [
+      ["en", en],
+      ["it", itMsgs],
+    ] as const) {
+      loc.value = l;
+      reads(wordpress.templateId);
+      const h = await page();
+      expect(h, `${l}: the note`).toContain(m.apps.detail.wordpressMail);
+      expect(h.split(m.apps.detail.wordpressMail), `${l}: once`).toHaveLength(2);
+      // The note sits with the application's name and state, before the sections.
+      expect(h.indexOf(m.apps.detail.wordpressMail), l).toBeLessThan(h.indexOf(m.apps.detail.section.components));
+      for (const templateId of others) {
+        reads(templateId);
+        expect(await page(), `${l}: ${templateId}`).not.toContain(m.apps.detail.wordpressMail);
+      }
+    }
   });
 
   it("a failed history, address, backup or database read shows the section error and the page still renders", async () => {

@@ -3452,6 +3452,8 @@ x-hp-ingress:
         "Non è stato possibile confermare l'esito e nessuna azione viene ripetuta da sola. Controlla l'applicazione, poi avviala, riavviala o fermala.",
       staleBody: "Il pannello non è riuscito a leggere di recente lo stato dell'applicazione: quello che questa pagina mostra potrebbe non essere aggiornato.",
       staleBadge: "Stato non aggiornato",
+      wordpressMail:
+        "Questa applicazione non invia email da sola. Per la password dimenticata, i nuovi utenti e gli avvisi dei moduli serve un plugin di posta collegato al tuo account email.",
       platformWork: {
         backups_cleanup:
           "Il pannello sta togliendo i backup scaduti di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",
