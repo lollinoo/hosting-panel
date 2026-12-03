@@ -24,6 +24,7 @@ import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
 import { AppTemplateEditor } from "@/components/admin/app-template-editor";
 import { SiteTemplateEditor } from "@/components/admin/site-template-editor";
 import { BackupTargets, targetErrorText } from "@/components/admin/backup-targets";
+import { CreateAdministratorDialog } from "@/components/admin/create-administrator-dialog";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { DomainsPanel } from "@/components/customer/domains-panel";
@@ -679,5 +680,33 @@ describe("an application read after the session ended says to sign in (#312)", (
       answer(status, "RATE_LIMITED");
       expect(has(await logs(m), text)).toBe(true);
     }
+  });
+});
+
+describe("create administrator says where a lost password is reset (#339)", () => {
+  const create = async (m: Messages, status: number, code: string) => {
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details: [] } }), { status, headers: { "Content-Type": "application/json" } }),
+    );
+    const { tree, sets } = callHooks(CreateAdministratorDialog, { csrfToken: "csrf" }, m);
+    await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    return sets;
+  };
+
+  it.each(locales)("%s: the refusal of a used address points at the server command line", async (_name, m) => {
+    const sets = await create(m, 400, "VALIDATION_ERROR");
+    expect(has(sets, `${m.admin.users.administrators.invalid} ${m.admin.users.administrators.sshRepair}`)).toBe(true);
+    expect(m.admin.users.administrators.sshRepair).toContain("hp-accounts reset-password");
+  });
+
+  it.each(locales)("%s: another refusal keeps its sentence, and the customer dialog does not name the command line", async (_name, m) => {
+    expect(has(await create(m, 403, "PERMISSION_DENIED"), m.errors.PERMISSION_DENIED)).toBe(true);
+    // The customer dialog shares the sentence of the address, not the hint: a customer's password is reset in the console.
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "m", requestId: "r", retryable: false, details: [] } }), { status: 400, headers: { "Content-Type": "application/json" } }),
+    );
+    const { tree, sets } = callHooks(CreateCustomerDialog, { csrfToken: "csrf" }, m);
+    await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    expect(has(sets, m.admin.users.administrators.invalid)).toBe(true);
   });
 });
