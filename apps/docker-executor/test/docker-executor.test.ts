@@ -1448,8 +1448,12 @@ describe("purge site", () => {
     expect(mockDaemon.deletedVolumes).not.toContain(`hp_bk_${jobBUndo}`);
     expect(mockDaemon.deletedVolumes).not.toContain("hp_vol_B");
     expect(await readRestoreNote(restoresDir, jobAPending)).toBeNull();
-    expect(await readRestoreNote(restoresDir, jobAUndo)).toBeNull();
+    // An undo_incomplete leftover keeps the site's schemas in the shared database: its note goes only once they are dropped
+    // (#261, #264). This daemon has no database image, so the drop fails and the note stays, marked for the next start.
+    // restore-runner.test.ts covers a drop that succeeds.
+    expect(await readRestoreNote(restoresDir, jobAUndo)).toMatchObject({ jobId: jobAUndo, siteDeleted: true });
     expect(await readRestoreNote(restoresDir, jobBUndo)).not.toBeNull();
+    expect((await readRestoreNote(restoresDir, jobBUndo))?.siteDeleted).toBeUndefined();
     expect(await readdir(dynamic)).toEqual(["site_B.yml"]);
   });
 });
