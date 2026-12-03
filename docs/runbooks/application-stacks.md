@@ -1542,3 +1542,31 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 21. Administrator: a component whose health is checked by a command
+
+A version 2 template may check a component's health with a command run inside its container (`kind: exec`, `ADR-0036`
+§2.12), as the MariaDB image of the WordPress template can with `healthcheck.sh`. The command is written in the
+template and nobody else can set it: the panel sends it to the executor from the validated template version of the
+installed revision, never from a plan or a customer request. The executor runs it with no user, no working directory,
+no terminal and no input, and reads only how it ended: exit code 0 is `passed`, anything else is `failed`. What the
+command prints is read and thrown away, never stored, logged or shown.
+
+1. **What you see.** The component reads `healthy` or `unhealthy` on the application page like any other check; the
+   source of its last reading is `exec`. A command runs at most once every `intervalSeconds`, never two at the same
+   time in one container; between two runs the page keeps the last result.
+2. **`failed` and the cause.** A check that ends with a non-zero code, that exceeds its `timeoutSeconds` (the executor
+   then kills it), that cannot start, or whose command is missing from the request, reads `failed`. The panel does not
+   say which: read the component's log (procedure 13) and run the command by hand with the administrator's terminal
+   (procedure 14).
+3. **An image without `/bin/sh`.** The executor kills a command that outlives its limit with a small shell script, so
+   it never starts a command in an image that has no `/bin/sh` (a `scratch` or distroless image): the check reads
+   `failed` for as long as the container runs. The fix is in the template, not in the panel: publish a version whose
+   check for that component is `tcp` or `http`, or whose image has a shell, then upgrade the application.
+4. **A command that does not stop.** If the executor cannot confirm that it killed a command, it starts no other one
+   in that container until the container is restarted, and the component reads `failed` meanwhile. **Riavvia** starts
+   the container again and the checks resume.
+5. **Version 1 templates and Compose imports.** A version 1 template cannot have an `exec` check (it is refused when
+   published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
+   report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned
+   into a `tcp` or `http` check as before.
