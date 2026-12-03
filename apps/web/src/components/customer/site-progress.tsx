@@ -14,7 +14,7 @@ import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
 import { siteChangeErrorMessage } from "@/lib/site-delete";
 import { useMessages } from "@/i18n/provider";
 
-type Progress = Pick<OperationDto, "id" | "status" | "steps">;
+type Progress = Pick<OperationDto, "id" | "status" | "steps"> & { readonly errorCode?: OperationDto["errorCode"] };
 
 /** Follows the latest setup of a site. The operation id comes from the server, so a reload resumes it. */
 export function SiteProgress({
@@ -125,7 +125,8 @@ export function SiteProgress({
         {failed && (
           <Alert variant="destructive" role="alert">
             <AlertDescription className="space-y-3">
-              <p>{m.site.progress.failed}</p>
+              {/* Closed without knowing how it ended (the panel gave up reading it, or an administrator closed it by hand): the site may be fine or half built, so the card asks to look first (issue #201). */}
+              <p>{op?.errorCode === "OPERATION_AMBIGUOUS" ? m.site.progress.unconfirmed : m.site.progress.failed}</p>
               {error && <p>{error}</p>}
               <Button type="button" size="sm" onClick={retry} disabled={retrying}>
                 {retrying ? m.site.progress.retrying : m.site.progress.retry}

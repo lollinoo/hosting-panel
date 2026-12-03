@@ -7,6 +7,7 @@ import {
   appTemplateState,
   type AddAppTemplateVersionInput,
   type AdminAppStacksDto,
+  type AdminAppStacksQuery,
   type AdminAppTemplateDetailDto,
   type AdminAppTemplateListQuery,
   type AdminAppTemplateSummaryDto,
@@ -27,6 +28,7 @@ import {
   AppTemplateRepositoryError,
   addAppTemplateVersion,
   and,
+  appStackComponents,
   appStackDomains,
   appStacks,
   appTemplateVersions,
@@ -288,6 +290,7 @@ export class AppTemplatesService {
       this.dbClient.db.transaction(async (tx) => {
         const updated = await updateAppTemplate(tx as unknown as HostingPanelDatabase, {
           templateId,
+          slug: input.slug,
           name: input.name,
           description: input.description === "" ? null : input.description,
           category: input.category,
@@ -385,9 +388,14 @@ export class AppTemplatesService {
     };
   }
 
-  /** Every organization's live stacks for the administrator's list; same joins and order as usage(), without the template filter. */
-  public async adminStacks(): Promise<AdminAppStacksDto> {
+  /**
+   * Every organization's live stacks for the administrator's list; same joins and order as usage(), without the template filter.
+   * `olderSettings` keeps only the applications with a container built by an earlier release of the panel (#172): it is
+   * chosen in the query, before the cap, so an application past the cap of an unfiltered list is still found.
+   */
+  public async adminStacks(query: AdminAppStacksQuery = {}): Promise<AdminAppStacksDto> {
     const db = this.dbClient.db;
+    const older = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id} AND ${appStackComponents.bodyCurrent} = false)`;
     const rows = await db
       .select({
         id: appStacks.id,
@@ -399,12 +407,13 @@ export class AppTemplatesService {
         status: appStacks.status,
         appliedRevisionId: appStacks.appliedRevisionId,
         appliedRoutesHash: appStacks.appliedRoutesHash,
+        olderSettings: older,
       })
       .from(appStacks)
       .innerJoin(organizations, eq(organizations.id, appStacks.organizationId))
       .innerJoin(appTemplates, eq(appTemplates.id, appStacks.templateId))
       .innerJoin(appTemplateVersions, eq(appTemplateVersions.id, appStacks.templateVersionId))
-      .where(isNull(appStacks.deletedAt))
+      .where(and(isNull(appStacks.deletedAt), query.olderSettings === "true" ? older : undefined))
       .orderBy(asc(organizations.name), asc(appStacks.name), asc(appStacks.id))
       .limit(ADMIN_APP_STACKS_MAX + 1);
     const kept = rows.slice(0, ADMIN_APP_STACKS_MAX);
@@ -432,6 +441,7 @@ export class AppTemplatesService {
         versionNumber: r.versionNumber,
         status: shown.get(r.id) ?? r.status,
         primaryHostname: primary(r.id),
+        olderSettings: r.olderSettings,
       })),
       truncated: rows.length > ADMIN_APP_STACKS_MAX,
     };

@@ -26,7 +26,8 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
   a stack from the panel, and the procedures below do not apply.
 - **First release scope:** images only (no build, no Git), Dedicated allocations only, HTTP ingress only, Let's Encrypt
   (ACME) certificates only for stack domains, no public TCP/UDP port. An application's data is backed up only when
-  someone creates a backup from its page (procedure 11); no backup of an application runs on a schedule.
+  someone creates a backup from its page (procedure 11), or while the nightly switch of that application is on (off until
+  someone turns it on; procedure 11 step 10).
 - **Who acts on a stack:** a customer owner or a hosting administrator of the organisation (permissions `app.read`,
   `app.create`, `app.update`, `app.control`, `app.delete`). The server administrator's console has the template catalog
   (**Modelli**, kind «Applicazione multi-servizio») and the list of every stack in **Applicazioni**. A row opens the
@@ -35,9 +36,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
   and support access have no stack permission.
 - **Never run `docker rm`, `docker volume rm`, `docker network rm` or any `prune` on a stack's objects by hand**, except
   where a step below says so. The panel owns them; removing one by hand leaves the panel's view wrong.
-- **Stack data is in no backup unless someone creates one.** The site and panel backups (S3 or local) do not include
-  stacks or their volumes. A customer owner or a hosting administrator of the organisation creates a backup of one
-  application from its page (procedure 11, `ADR-0038`); nothing does it automatically.
+- **Stack data is in no backup unless someone creates one or turns on the nightly switch.** The site and panel backups
+  (S3 or local) do not include stacks or their volumes. A customer owner or a hosting administrator of the organisation
+  creates a backup of one application from its page (procedure 11, `ADR-0038`), or switches its nightly backup on
+  (procedure 11 step 10); no application is saved at night until someone does.
 - **Known limits** (`ADR-0035` §4): manual TLS certificates are not available on stack domains; the downgrade gate does
   not see the retained volumes of deleted stacks; after a forced downgrade the stack containers keep running without
   management; the panel console (`hp-web`, tcp 3000) is reachable from every Docker bridge, stack networks included, and
@@ -71,6 +73,26 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    Names: containers `hp_app_<stackId>_<componentKey>`, private network `hp_appnet_<stackId>`, edge network
    `hp_appedge_<stackId>` (only when the stack has a web address), volumes `hp_appvol_<stackId>_<volumeKey>`, route file
    `app_<stackId>.yml`.
+4. The addresses of the networks (issue #99, ADR-0044). The four networks of a site or an application, `hp_site_<id>_net`,
+   `hp_edge_<id>_net`, `hp_appnet_<stackId>` and `hp_appedge_<stackId>`, are created with an explicit small subnet of the
+   range `172.16.0.0/16`: a `/28` (13 usable addresses), except `hp_appnet_<stackId>`, which takes a `/27` (29 usable
+   addresses: up to 8 components, up to 4 linked databases and the gateway). The executor takes the first aligned block
+   that no listed network overlaps. The platform's own networks (the ingress network above all) stay on Docker's default
+   pools, and a network that already existed keeps the subnet it has: nothing is recreated. The blocks in use
+   (read-only):
+   ```bash
+   sudo docker network ls -q | xargs sudo docker network inspect -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' | grep ' 172\.16\.'
+   ```
+   The range holds 4096 blocks of `/28` (a site takes 2, an application takes 3: a `/27` and a `/28`), which is room for
+   about 2000 sites. A VPN, a LAN or a network of the host that uses an address inside `172.16.0.0/16` does not appear
+   in that list, and Docker itself does not refuse a block that covers it (it checks an explicit subnet only against
+   its own networks). So the executor reads the routing table of the host (`/proc/net/route`, a file read) before it
+   picks a block and skips every block that overlaps a route, except the default route, a route shorter than `/8` (a
+   VPN that takes all traffic splits the default route into `0.0.0.0/1` and `128.0.0.0/1`) and a route that Docker
+   made for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
+   before for that file or line and writes one line to its log (`host_routes_unreadable` or `host_routes_malformed`,
+   without the path or the line); the read never stops a deploy. A block that Docker refuses as overlapping (another
+   network created at the same moment) is replaced by the next one, up to 8 times.
 
 ## 2. A stack or an operation is unknown
 
@@ -128,10 +150,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    `DOCKER_ENGINE_UNAVAILABLE` when Docker gives any answer other than success, or data the executor cannot read:
    then the operation stays `unknown` with no end (its history line reads «Da verificare», and after 15 minutes the
    admin **Stato** page shows the `operation_unknown` alert), and only the hand unlock below ends it. To close it
-   earlier, `sudo hp-break-glass unlock --operation-id <id> --reason "<reason>"` marks it failed by hand and leaves the
-   stack as it is. A backup of a site or of the panel, and a deploy,
-   restart or stop of a site's container, are closed by the same rule; the container's wanted status and version stay
-   as the request wrote them.
+   earlier, `sudo hp-break-glass unlock --operation-id <id> --reason "<reason>"` closes it by hand as the recovery does
+   when it gives up (issue #201): `failed` with `OPERATION_AMBIGUOUS`, the deployment failed, the stack `unknown` (a
+   delete: `delete_failed`; a delete that had already committed stays `deleted` with its deployment closed) and a backup, restore or task interrupted, in one transaction, with nothing sent to the
+   executor. What it writes for every kind of operation, and what to check afterwards, is in
+   `docs/runbooks/break-glass-unlock.md`.
 4. **When to retry.** Only after the operation has settled (its line in the history no longer reads «Da verificare»):
    then the customer acts again from the application page with the status it shows. A stack can also read `unknown`
    with no open operation (an interrupted stop, repaired at API start): then **Avvia**, **Arresta**, **Riavvia**,
@@ -203,6 +226,20 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      malformed, or for a hostname or redirect that is reserved or not a valid hostname; when the template and the web
      addresses are in order, the body of a component broke a hardening rule, which is a fault of the executor itself.
      None of these is something the customer did: report it with the operation id.
+   - `STACK_NETWORK_RANGE_FULL` (issue #99, ADR-0044): the executor found no free block left in `172.16.0.0/16` for a new
+     network (or Docker refused eight blocks in a row as overlapping with something the network list does not show).
+     The operation ends with `HOST_POLICY_DENIED` (a site that is being made, restored or updated carries the same reason
+     and a public message that says the server has no room left), nothing was changed by the refused step, and the
+     customer is told that the server has no room left for another application or site and to contact the
+     administrator; repeating the action does not help until room is made. The administrator lists the blocks in use
+     (procedure 1 step 4): a range this full means about 2000 sites, so first look for networks that nothing uses any
+     more (a deleted application or site that left a network behind: procedure 1 step 3 lists what carries the label;
+     remove only what is not an object of the panel's, by the rules at the top), and for a VPN, a LAN or a host network
+     that covers part of `172.16.0.0/16`: the executor skips every block that overlaps such a route (Docker would not
+     refuse it), so a wide one can make the range look full; the log of the executor says when it could not read the
+     routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
+     in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
+     the range of the panel is a constant of the executor and changing it needs a release.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 
@@ -275,6 +312,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
    Remove only a volume whose stack is `deleted` and that no container uses (the second command lists nothing). Use the
    exact name, never `-f`, never a filter or `prune`. The volume row keeps saying `retained`; nothing reads it again.
+4. **A removed customer's retained data.** Removing a customer (`ADR-0025` §2.6) deletes the rows of its deleted
+   applications, except those that still have a `retained` volume: the application row (still `deleted`, nobody sees
+   it), its volume rows, its secret versions, its revisions and its deployment history stay, because the volume is
+   still on the server. The query of step 3 still finds such a volume, with the stack status `deleted`; the volume is
+   removed with the commands of step 3, by hand, under the same conditions.
 
 ## 4. Downgrade while stacks exist
 
@@ -556,14 +598,21 @@ names only the key of a task, and the command is read from the template version 
    again, with the short interruption a replacement has. The application's volumes and the data in them stay; what a
    container kept outside them is lost: the files it wrote in its own file system, and a folder its image declares
    that the template does not mount (issue #98). A later deploy with nothing changed replaces nothing.
-3. The panel does not show which applications still run older containers. List the containers and their version
-   (an empty version is a container built before the label existed):
+3. The panel says which applications still run older containers (issue #172). Each reading of the containers records,
+   per component, whether the label is the current version; an application with at least one component read as older
+   shows a line on its own page that asks to reinstall it (hidden while a change runs), and the same neutral line on
+   its page in the administrator's area. In the administrator's **Applicazioni** list, the button **Solo applicazioni con
+   impostazioni precedenti** lists only those, across every customer (`GET /v1/admin/app-stacks?olderSettings=true`),
+   and each such row carries the badge **Impostazioni precedenti**. A container that was never read, or whose reading said
+   nothing, is not listed. The line goes away by itself after the next **Reinstalla**, upgrade or return to a
+   previous version, once the panel has read the new containers (the reading that ends the operation). To bring an
+   application to the new settings at a time that suits its customer, the customer (or a hosting administrator of the
+   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console.
+4. To see the version of each container directly on the server (an empty version is a container built before the
+   label existed), which is also the way to check what the panel says:
    ```bash
    sudo docker ps -a --filter label=io.hostingpanel.role=app_component --format '{{.Names}}\t{{.Label "io.hostingpanel.app_body_version"}}'
    ```
-   To bring an application to the new settings at a time that suits its customer, the customer (or a hosting
-   administrator of the organisation) presses **Reinstalla** on its page. The server administrator cannot do it from
-   the console.
 
 ## 9. Read the acceptance scripts' output
 
@@ -591,10 +640,12 @@ names only the key of a task, and the command is read from the template version 
    ```bash
    node infra/linux/accept-app-stack-wordpress.mjs --imported
    ```
-   The built-in run is made for the newest version of the template (procedure 15); without root it ends with
-   `RESULT 26/26 passed, 1 skipped`. With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
+   The built-in run is made for the newest version of the template (procedure 15); without root it ended with
+   `RESULT 26/26 passed, 1 skipped` before the first address was put behind a password (`ADR-0036` §8.11: the steps
+   `first-setup-needs-the-password` and `protection-removed-after-setup` add two to each total, and the first run on a
+   real Engine sets the new ones). With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
    `address-follows-host`, `address-follows-https` and `uploads-limit` fail (`no-redirect-loop` is expected to fail
-   too, so `RESULT 22/26`): that run reproduces what version 2 fixes:
+   too, so `RESULT 22/26` before those two steps): that run reproduces what version 2 fixes:
    ```bash
    HP_ACCEPT_WORDPRESS_VERSION=1 node infra/linux/accept-app-stack-wordpress.mjs
    ```
@@ -645,7 +696,8 @@ names only the key of a task, and the command is read from the template version 
    ```
    It deploys no stack. It writes a route file with the production writer, starts a throw-away proxy from
    `traefik:v3.7` on `127.0.0.1:16880` and `127.0.0.1:16843` and two small web containers, and asks the proxy what a
-   visitor would get (redirect, password, compression, path rules): once as a server without Let's Encrypt, once
+   visitor would get (redirect, password, compression, path rules, and the request limit of a protected address, which
+   it spends with a few hundred requests to the throw-away proxy): once as a server without Let's Encrypt, once
    with it. Unlike the scripts above it uses the `docker` command line behind a name check, not a gate socket. It
    creates only objects named `hp_swarmtest_rt_<hex>…` or `hp_app_stk_swarmtest_<hex>_…`, puts no label on them (a
    live panel never adopts them) and removes them at the end, also on Ctrl-C. It needs `traefik:v3.7` and the web
@@ -746,15 +798,18 @@ administrator's console has no such action, and nobody writes proxy configuratio
    ```
 3. **The password.** The panel keeps only a verifier of it (it starts with `$apr1$`), in the database row and in the
    route file; nobody can read the password back. A forgotten password is replaced from **Opzioni** with a new one of
-   at least 12 characters. Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
+   at least 12 characters that is not easy to guess (the form refuses repeated letters, simple sequences, common words
+   and the user name, and **Suggest a password** fills in a generated one that is shown only once, so copy it before
+   saving; a password set before this rule keeps working until it is changed). Never paste `app_<stackId>.yml` or the column `access_password_hash` into a ticket: a
    verifier can be attacked offline. The application never receives the user name or the password. The protection also
    refuses the application's own calls to its address: a scheduler that calls itself through it, such as WordPress's, may stop.
 4. **The password travels in clear over HTTP** until the address has a usable certificate, and always on a server
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
 5. **A redirect** is permanent and keeps path and query. The redirecting address is published only while its
-   destination is. Removing the destination clears the redirect, and the address serves the application again. A
-   redirecting address has no password and no path rule of its own: set them on the destination.
+   destination is. Removing the destination clears the redirect, and the address serves the application again, behind
+   the password of the destination (open to all only when the destination was). A redirecting address has no password
+   and no path rule of its own: set them on the destination.
 6. **A path rule whose target is not ready** (its component is not healthy) is not published: requests under that
    path reach the address's main component until the target reads healthy again. A path must point at an entry
    point of both the version that runs and the one asked for, and an upgrade or a rollback to a version without that
@@ -762,6 +817,30 @@ administrator's console has no such action, and nobody writes proxy configuratio
    (`pathTargets` of the application's detail) and marks a target the application no longer offers as «Non più
    disponibile».
 7. **Downgrade:** procedure 4, step 7. **The real-Docker check:** procedure 9, step 6.
+8. **Guessing a password is slowed (`ADR-0037` R13).** Every request to a protected address counts against a limit
+   of 100 a minute for each visitor address, with a burst of 200; past it the visitor gets `429 Too Many Requests`
+   until the count falls back. The browser shows its plain error page, not the password
+   prompt, and a correct password is refused too while the limit is over. The count includes every request, wrong
+   password or right: the proxy cannot count only the wrong ones, and a page with many files stays under the burst.
+   The numbers are fixed by the platform; nobody, customer or administrator, sets them, and an address without a
+   password has no limit and an unchanged route file. What to tell a customer who reports a `429`:
+   - wait a minute and try again; a visitor on a shared network (an office, a mobile network, a CDN in front of the
+     address) shares the count with everyone behind the same address;
+   - a script that fetches the address with the password should slow down;
+   - there is no log line, metric or counter for it: the proxy's access log is off. Reproduce it from outside with
+     more than 200 requests in under a minute to the address (any user name and password) and read the status.
+
+   The route files of addresses published before this release get the limit when the executor starts
+   (`sudo systemctl restart hp-docker-executor` does it again): it rewrites each `app_<stackId>.yml` whose content
+   would change and leaves the others alone, so the proxy reloads once for each protected stack, and no application is
+   redeployed. A file is left as it is, never rewritten or deleted, and the line `app_stack_routes_left_as_is` names its
+   stack id, in three cases: a route line in it does not parse, its route lines hold no address (only a hand edit does
+   either), or the write of the new file is refused or fails. Only a failure of the whole pass is logged as
+   `app_routes_rerender_failed`. Neither stops the start, and the file is then rewritten by the next change of the
+   stack's addresses. The limits of the check, which are the limits of the
+   feature: a proxy reload resets every count; the two entry points of an address (HTTP and HTTPS) count separately;
+   someone who tries one password every few seconds, or one from each of many addresses, is slowed but not stopped.
+   The strength of the password is a separate matter (issue #347).
 
 ## 11. Backup and restore of an application
 
@@ -770,9 +849,10 @@ approval.
 
 1. **Who and where.** A customer owner or a hosting administrator of the organisation, on the application page
    (`/apps/<stackId>`), section **Backup**: the list needs `app.read`, **Crea backup** and **Ripristina** need
-   `app.control`. The server administrator's console has no command for it, and nothing runs on a schedule. A customer
-   starts at most six backups or restores of one application per hour (`QUOTA_EXCEEDED`); the requests of a server
-   administrator are not counted.
+   `app.control`. The server administrator's console has no command for it. Nothing runs on a schedule unless the
+   application's nightly switch is on (step 10). A customer starts at most six backups or restores of one application per
+   hour (`QUOTA_EXCEEDED`); the requests of a server administrator are not counted, and neither are the nightly
+   backups.
 2. **When the section offers no command**, it says why:
    - backups cannot run on this server (the executor is not available, or the sites' backups are not available on
      it): the routes answer `NOT_SUPPORTED`;
@@ -858,8 +938,8 @@ approval.
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, kind, operation_id, status, started_at, incomplete_data, left_incomplete from app_stack_backups where stack_id = '<stackId>' order by started_at desc"
    ```
 7. **What is kept.** For each application the three newest good backups made by hand and the three newest good safety
-   backups, whatever their age; a failed backup until the retention period of the sites' backup policy is over (14 days
-   unless changed). While the data are half written now (step 6), the safety backup the section names to go back to
+   backups, whatever their age; a failed backup, and every nightly backup (step 10), until the retention period of the
+   sites' backup policy is over (14 days unless changed). A nightly backup takes no place of the three made by hand. While the data are half written now (step 6), the safety backup the section names to go back to
    is kept too, whatever the count of newer ones; once an action takes the data as they are, it is kept like any other. The backups of a **deleted**
    application stay for that period, then every copy and row goes. The
    clean-up runs with the nightly backup run (`stack.prune`, «Pulizia dei backup»), so the list can show more than
@@ -898,10 +978,68 @@ approval.
    lost track of a job the executor had accepted (no answer, an answer the panel could not read, or the database
    failed while the job ran): until the job's end is read, the application keeps its lock and nothing can start it,
    because the job may still be reading or writing its data.
-10. **Limits.** No scheduled backup, no restore into another application, no download of a backup, no backup without
-    stopping, no destination per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended
-    attributes, file capabilities, device files, an S3 destination, two destinations at once. A copy is taken with the
-    application stopped, so a database inside it is saved as its files on disk.
+10. **The nightly backup** (`ADR-0038` K12).
+    - **The switch.** In the **Backup** section, **Salva questa applicazione ogni notte**. It is off for every
+      application, those that exist and the new ones. Anyone who may control the application (`app.control`) changes it
+      (`PUT /v1/organizations/<orgId>/app-stacks/<stackId>/backup-schedule`); a change writes the audit row
+      `app.stack.backup.schedule`, a repeat of what is set writes none. While it is off the application is saved only by
+      hand. **While it is on, the application is stopped for the length of its backup** and starts again by itself (an
+      application that was stopped stays stopped), until a backup without stopping exists (issue #58); the section says so.
+    - **When.** After the sites' nightly run is over (the row of the sites' run in the audit log is written), for that
+      run's day, and only when a usable destination exists. One application at a time: the next is queued only when no
+      backup or restore of an application is waiting or running on the server. The backup is of kind «Notturno»
+      (`scheduled`), has no user, so the customer's hourly limit does not count it, and its key is
+      `app-backup:<stackId>:<day>`, so a day never queues one application twice. No request of a user can take a key that
+      starts with one of the reserved prefixes the server builds its own keys from (`app-backup:`, `app-prune:`,
+      `panel-backup:`, `resume:`: 400 `VALIDATION_ERROR` on `Idempotency-Key`, reason `INVALID_IDEMPOTENCY_KEY`), so a
+      customer cannot use up a night's key in advance. If one of those keys was nevertheless taken before the rule
+      existed, only that piece of work is skipped (the panel copy or an application's clean-up of that night, with one
+      warn line `panel_backup_not_queued` or `app_stack_prune_not_queued`; the start after a backup or a restore,
+      `app_stack_resume_not_queued`: the backup or restore still ends, the application stays stopped and its owner
+      starts it). An application whose switch was turned on today is first saved the next night.
+    - **What is skipped.** The application is not stopped, and the section says the night and the reason of the last
+      skip: a customer operation in progress; a status other than running or stopped (degraded, failed, unknown, or
+      still being created or deleted); no data volume; or no room: before it queues an application the panel asks each
+      destination the check the backup itself would run first, and a destination that would refuse the copy for lack of
+      space skips the night (`no_space`) instead of stopping the application for nothing. An application held for a
+      moment by the nightly clean-up (`stack.prune`) is asked again on a later pass of the same day, and the check of the
+      destinations is not run for it. An error while queuing one application that none of these names never stops the
+      night: the application is closed for the day with the skip `queue_failed`, the log of `hp-api` gets one line
+      `app_nightly_backup_queue_failed` with the application and the code of the error, and the next application is
+      asked (a log line and the count of the record, no alert). One record,
+      `backups.app_nightly_run`, says per day how many were queued and how many skipped and why; the sites' record
+      `backups.nightly_run` is not changed.
+    - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
+      link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
+      the night was skipped for lack of space. **A failed backup clears only when a later backup of the application
+      succeeds**: a night that queues the application does not clear it. A skipped night (`no_space`) clears when a later
+      night queues the application or skips it for another reason. Both clear when the switch is turned off, and a failed
+      backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
+      backup left as «Da verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one.
+      Open the application, check the destinations in **Backup** with **Prova la connessione** and free space. See the
+      nights and the last skip, and the nights that could not be queued:
+      ```bash
+      cd / && sudo journalctl -u hp-api --since "2 days ago" | grep app_nightly_backup_queue_failed
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.stack_id, s.enabled, s.enabled_at, s.last_run_on, s.last_skip, s.updated_at from app_stack_backup_schedules s order by s.updated_at desc"
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, details from audit_events where action = 'backups.app_nightly_run' order by timestamp desc limit 10"
+      ```
+    - **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+      `app-backup-schedule` and a switch is on for an application that is not deleted, or a backup of the nightly kind
+      exists: an older release never saves an application at night and counts that kind as a backup before an update.
+      Turning the switches off is not enough: the nightly backups already made keep the gate shut, switch on or off, and
+      go only with the clean-up (as for any backup of an application, step 7). Those of a live application never age
+      out: it keeps its newest good backups, and the manual and safety ones take at most 6 of those places. So the ways
+      out are to delete the application (its nightly backups age out once the retention period is over) or to force it
+      with `--allow-feature-loss`. The migration
+      `0037` is additive, so the automatic rollback of a failed update stays ungated.
+    - **Limits.** There is no quota for the nightly backups: an application with the switch on is saved every night, and
+      the copies of every application count on the destination. The estimate of the space in the administrator's backup
+      page leaves the applications out. The list of backups shows the newest 100 of an application, so after about three
+      months of nightly copies the oldest are not listed (they are still kept until their retention period is over).
+11. **Limits.** No restore into another application, no download of a backup, no backup without stopping, no destination
+    per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
+    device files, an S3 destination, two destinations at once, the nightly phase. A copy is taken with the application
+    stopped, so a database inside it is saved as its files on disk.
 
 ## 12. Databases and private links
 
@@ -924,6 +1062,10 @@ approval.
    it and never converts the data. Whoever writes a template with a database image keeps the same major version in
    every version of that template, publishes another major version as a template of its own and, where the image
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
+   The review of an upgrade and the one of a rollback each mark a component that keeps data (it mounts a volume in either
+   version) and runs another image (`newImageOnData` of the plan answer, issue #214) with a line asking for a backup
+   first: it is a warning and the customer's confirmation is asked as before, never a refusal, so an ordinary minor
+   update of a database still goes through.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a
@@ -934,8 +1076,18 @@ approval.
    others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
    be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
-   The page of the database (section «Collegamento») shows the address and the port to type into the application.
-   The panel copies no address, user or password from one to the other: the customer does.
+   The page of the database (section «Collegamento») shows what to type into the application: the address, the port,
+   the database name and the user name, the last two each with a «Copia» button (the page of an application shows the
+   same values under each database it uses). The password is not on the page: it is the one the customer set when
+   installing the database, and the panel cannot show it again. The two names come from the plain environment of the
+   installed plan (`MARIADB_DATABASE` and `MARIADB_USER`, or `POSTGRES_DB` and `POSTGRES_USER`); «Archivio Valkey» has
+   neither, so its page shows the address and the port only, and Valkey has no password (ADR-0039 D4). The panel
+   copies no address, name or password from one application to the other: the customer does. The `connection` of the
+   links answer has exactly `host`, `port`, `database` and `user` (`docs/api/openapi.yaml`), and the two names are
+   text, never a secret. A customer who lost the password of a database
+   cannot read it back: it is replaced only by installing a new database (a value replaced on an installed database
+   changes nothing, ADR-0039 D4), and the panel offers a suggested password, shown once beside the field of the install
+   form and of a database not installed yet.
 3. **What a link is on the server.** The executor attaches the database's container to the private network of the
    application, under the name `stk-<…>` (the database's id with `-` in place of `_`). Nothing else changes: no
    container is restarted or recreated, no port is published, the proxy is not involved. What Docker has (read-only):
@@ -1147,6 +1299,26 @@ at 2 MB.
 4. **What it does not change.** Addresses written inside posts and pages (links, images) keep the old name: WordPress
    stores them in the content. The customer changes them in WordPress.
 
+### 15a. WordPress: version 3 says the application sends no mail
+
+Version 3 of the built-in «WordPress in contenitore» template (`atv_wordpress_mariadb_3`, #176) changes only the
+template's description. It now says, before the installation, that the application sends no mail by itself and that lost-password
+mail, new-user mail and form notices need a mail plugin connected to the customer's own mail account, and that the domain
+is connected after the installation, behind a password that comes off once the setup is done (#51). The application's
+page shows the same note for every application made from this template (the note is not tied to a version). The
+managed WordPress site is not touched: it keeps its own mail path through the panel's relay (`ADR-0018`), and the
+applications do not use that relay (`ADR-0018` §4).
+
+1. **What changes.** Nothing that runs. Version 3 has the same components, data areas, web addresses and passwords as
+   version 2, so its review shows no component changed and nothing restarted. The upgrade replaces no container,
+   except one built by an earlier release of the panel, which every deploy replaces (§8a).
+2. **When it arrives.** Like version 2: the first start of `hp-api` after the update adds it and makes it the default
+   when the current default is a built-in version, and the description follows unless an administrator edited it. The
+   check of step 2 of procedure 15 lists it as the newest version.
+3. **Installed applications.** Each is offered **Aggiorna alla versione 3** and may ignore it: the note on its page is
+   shown either way. An application on version 1 or 2 can be upgraded straight to version 3 with the same review as
+   procedure 15 (version 1 still modifies and restarts the WordPress component).
+
 ## 16. Administrator: an old audit row may still hold a piece of a database password
 
 For a server that was installed before the audit repairs. When a site job failed, the audit row of that job kept the
@@ -1174,7 +1346,86 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timesta
      code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
      could read the audit, and report the row's `id` (not its text) on the issue.
 
-## 18. Administrator: a large writable layer of an application
+## 17. Administrator: import a Compose file that uses anchors, merge keys or block scalars
+
+A Compose file often writes a shared part once, with an anchor (`&name`), and uses it again with an alias (`*name`) or
+a merge key (`<<: *name`), and writes a command or a value over several lines as a block scalar (`|` or `>`). **Importa
+da Compose** in **Amministrazione › Modelli** reads all of them (`ADR-0036` §2.8). The draft and the report are the ones
+the same file gets when it is written out: every alias is replaced by a copy of its value, a merge key by the keys it
+brings in, a block scalar by its text. The usual `x-...` block that holds the anchors is dropped with a `KEY_DROPPED`
+line, as any `x-` key. The draft itself never has an anchor, an alias, a merge key or a block scalar: a template source,
+in the editor or through the API, still refuses all four. Nothing is stored by the import.
+
+1. **What is read.**
+   - An anchor in front of a whole value after `key:` or `-` (`&name`, 1 to 64 letters, digits, `_`, `-` or `.`), and an
+     alias to it (`*name`) in a block or in a flow collection. An alias names an anchor written earlier in the file and
+     complete; a later anchor of the same name, written once the earlier value is complete, replaces the earlier one for
+     the aliases after it. A name is **open** from its `&` until its value is complete: inside that value no alias and no
+     anchor may use it, even when an earlier anchor already has the name (Compose refuses the first as a value that
+     contains itself, and reads the second another way than a plain reading of the file would).
+   - `<<` with one mapping (`<<: *base`, or one written there) or a list of mappings (`<<: [*a, *b]`). A key the mapping
+     writes itself wins over a merged one; between two merged mappings, the first of the list wins. The merged keys stand
+     where `<<` stands.
+   - `|` (keeps the line breaks) and `>` (folds a line break between two ordinary lines into a space), each with `-`
+     (no final line break) or `+` (keeps the final ones) and an indentation digit from 1 to 9, as YAML 1.2 says.
+2. **A file that expands too far is refused whole.** The file is read after the aliases are expanded, within the
+   limits of every template: 4096 values and keys, 16 levels of nesting, and at most 256 uses of an alias. Over a limit
+   the report has one refusal, `YAML_EXPANSION_TOO_LARGE`, with the line of the alias that went over, and there is no
+   draft. The size of the answer never depends on how the aliases fan out. Write the repeated part out, or use fewer
+   aliases.
+3. **A refusal that says `YAML_UNREADABLE`.** The line gives the reader's code, the line and the column, then a
+   sentence for the codes below. Nothing is guessed: a construct the importer cannot read as the file means is refused.
+
+   | Code | Cause | What to do |
+   | :--- | :--- | :--- |
+   | `ALIAS` | The anchor is not written before the alias, is not complete yet (an alias inside the value it names, also when an earlier anchor has the same name), or the alias has no valid name or has an anchor of its own. | Write the anchor first, or the value out. |
+   | `ANCHOR` | An anchor with a bad name, in front of a key, in a flow collection or on the whole document, two anchors on one value, or an anchor inside the value of an anchor of the same name. | Put it after `key:` or `-`, in front of the whole value, and give each anchor its own name. |
+   | `MERGE_KEY` | The value of `<<` is not a mapping or a list of mappings, or `<<` is written in quotes. | Merge a mapping, or write the keys. |
+   | `BLOCK_SCALAR` | Text after the header, a digit of `0`, a block scalar as a key, in a flow collection or as the document, or a blank line before the text with more spaces than the text. | Use `|` or `>`, at most one of `-` and `+` and one digit 1 to 9, and the text indented under its key. |
+   | `TAG` | Any tag: `!reset` and `!override` of Compose, `!!str`. | Remove it and write the result of the tag. |
+   | `TOO_DEEP`, `TOO_MANY_NODES` | The file goes past 16 levels (an alias counts the levels of its value too) or has more than 4096 values and keys written out. | Simplify it. |
+
+4. **What the importer then does with the text.** The rules for a value do not change. A command written as `>` or `>-`
+   is one line of plain words and is split as such (the final line break of `>` is not part of the command); a command
+   written as `|` with more than one line is refused (`COMMAND_REFUSED`: write it as a list). An environment value that
+   holds a line break, as a `|` block does, is dropped with `ENV_VALUE_DROPPED`; written as `|-` or `>-` on one line it
+   is kept.
+5. **Check.** Import the file and read the report: with the aliases in place and with the file written out, the report
+   must be the same, but for the `x-` block that held the anchors. Review the draft as for any import.
+
+## 18. Administrator: a built-in template was skipped at start
+
+The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`,
+`valkey`) are reserved: a template an administrator creates or renames cannot take one. A server whose administrator
+had created a template with such a slug before a release gave it to a built-in still holds that template. The API
+then starts anyway, leaves that built-in out (no template row, no version) and writes one warning per slug:
+
+```bash
+sudo journalctl -u hp-api | grep app_template_built_in_skipped
+```
+
+The line names the slug and says that another template holds it. Nothing else is wrong: the other built-ins are
+seeded, the administrator's template and its applications are unchanged, and every start repeats the warning until the
+slug is free.
+
+1. **Find the template.** In **Modelli**, open the application template whose slug is the one in the warning (the slug
+   is shown on its page). The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, slug, name, built_in, archived_at from app_templates where slug = '<slug>'"
+   ```
+2. **Rename it.** Press **Modifica nome, descrizione e categoria**, change the **Slug** to a free one and save. Nothing
+   else refers to the slug (applications, links and installations use the template's id), so installed applications
+   and the template's versions are not touched; the audit row `admin.app_template.update` names the old and the new
+   slug. A slug of another template, or of a built-in, is refused with «Esiste già un modello con questo slug».
+3. **Restart the API** (`sudo systemctl restart hp-api`). The seed now adds the built-in, disabled, as for any new
+   installation; switch it on in **Modelli** when it should be offered. The warning is gone.
+4. **If the template that holds the slug is archived,** it can still be renamed: its page offers **Cambia slug** instead
+   of the edit buttons, with the slug as the only field (an archived template keeps its name, description, category and
+   versions, and stays archived and disabled). Change the slug as in step 2, then restart as in step 3; the audit row is
+   the same `admin.app_template.update`. A request that changes anything else of an archived template is still refused
+   (`template_archived`). Do not change the row by hand.
+
+## 19. Administrator: a large writable layer of an application
 
 A `standard` container may write anywhere in its own filesystem (a `strict` one cannot: its root is read-only). What it
 writes outside its volumes lands in the container's *writable layer*, on the server's disk. The Docker Engine cannot cap

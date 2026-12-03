@@ -35,6 +35,7 @@ import {
   type RecoveryOutcome,
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
+import { networkRangeFullFailure } from "../runtime/network-range.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import { findApiSiteType, type ApiSiteType } from "../site-types/index.js";
@@ -124,6 +125,23 @@ interface RestoreContext {
   readonly siteUrl: string | null;
   readonly site: RestoreSiteRef;
   readonly serviceInstanceId: string;
+}
+
+/**
+ * The resource side of closing a restore whose end nobody read (issues #199 and #201), inside the caller's transaction:
+ * the row fails as `outcome_unconfirmed`. The site may have been switched or not: the customer is told to look at it. The
+ * worker's give-up and the break-glass unlock both close with this; the steps and the operation are closed around it.
+ */
+export function writeSiteRestoreUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  return settleSiteRestore(tx, operationId, { status: "failed", problem: "outcome_unconfirmed" });
+}
+
+/**
+ * The same for a download: the archive fails as interrupted, as for a job the executor no longer knows, so nobody is
+ * offered a file that may not exist.
+ */
+export function writeSiteDownloadUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  return settleSiteArchive(tx, operationId, { status: "failed", readyUntil: null, problem: "interrupted" });
 }
 
 /** Executes and recovers M3b site restore and backup download archive operations. */
@@ -492,12 +510,13 @@ export class SiteRestoreApplier {
    * with the fixed text, the operation fails as not confirmed, all in one transaction. The site may have been
    * switched or not: the customer is told to look at it. Nothing is written as `restore.finished` (it did not
    * finish as far as the panel knows) and nothing is sent to the executor; the released `site:<id>` lock lets
-   * another action be asked, and the executor refuses a restore while an earlier one is unsettled. An operation
-   * unlocked by hand is left as it is.
+   * another action be asked, and the executor refuses a restore while an earlier one is unsettled. The break-glass
+   * unlock closes a restore the same way (issue #201), the row included, so a closing that finds the operation
+   * unlocked meanwhile writes nothing.
    */
   async #restoreUnconfirmed(op: BackupOperationRef, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {
-      await settleSiteRestore(tx, op.id, { status: "failed", problem: "outcome_unconfirmed" });
+      await writeSiteRestoreUnconfirmed(tx, op.id);
       await this.#failRestoreSteps(op.id, RECOVERY_UNCONFIRMED_TEXT, tx);
     });
     return closed ? "unconfirmed" : "pending";
@@ -528,12 +547,12 @@ export class SiteRestoreApplier {
    * Closes a download whose archive job could not be read for the whole bound (issue #183): the archive fails as
    * interrupted, as a job the executor no longer knows does, so nobody is offered a file that may not exist; the
    * operation fails as not confirmed. The released `site:<id>` lock lets another backup, restore or download of the
-   * site be asked: the executor refuses each (RESOURCE_LOCKED) while the old job runs. An operation unlocked by hand is
-   * left as it is.
+   * site be asked: the executor refuses each (RESOURCE_LOCKED) while the old job runs. The break-glass unlock closes a
+   * download the same way (issue #201), so a closing that finds the operation unlocked meanwhile writes nothing.
    */
   async #downloadUnconfirmed(opId: string, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
-      await settleSiteArchive(tx, opId, { status: "failed", readyUntil: null, problem: "interrupted" });
+      await writeSiteDownloadUnconfirmed(tx, opId);
       await this.parent.safeUpdateStep(opId, "prepare", "failed", RECOVERY_UNCONFIRMED_TEXT, tx);
     });
     return closed ? "unconfirmed" : "pending";
@@ -562,10 +581,11 @@ export class SiteRestoreApplier {
       if (admin) {
         const startFailure = await this.#runStartSite(op, ctx);
         if (startFailure) {
-          await this.parent.safeUpdateStep(op.id, "update_address", "skipped", START_FAILED_MSG);
-          await this.parent.safeUpdateStep(op.id, "sftp", "skipped", START_FAILED_MSG);
+          // The text of the failure: a full range of network addresses is not cured by a redeploy (#99).
+          await this.parent.safeUpdateStep(op.id, "update_address", "skipped", startFailure.message);
+          await this.parent.safeUpdateStep(op.id, "sftp", "skipped", startFailure.message);
           await this.#settleRestoreRowAndAudit(op, "succeeded", "site_not_started");
-          await this.parent.failOperation(op.id, startFailure.code, START_FAILED_MSG);
+          await this.parent.failOperation(op.id, startFailure.code, startFailure.message);
           if (opts.throwOnFailure) {
             throw new BackupSettledFailure(startFailure);
           }
@@ -1020,9 +1040,12 @@ export class SiteRestoreApplier {
     } catch (err) {
       // R104: an unknown outcome is left to recovery, which asks again before any deploy.
       if (isAmbiguousError(err)) throw err;
-      await this.parent.safeUpdateStep(op.id, "start_site", "failed", START_FAILED_MSG);
+      // A full range of network addresses is the administrator's to fix, and the page says so (#99).
+      const rangeFull = networkRangeFullFailure(err);
+      const text = rangeFull?.text ?? START_FAILED_MSG;
+      await this.parent.safeUpdateStep(op.id, "start_site", "failed", text);
       await db.update(sites).set({ status: "degraded", updatedAt: new Date() }).where(eq(sites.id, op.resourceId));
-      return new ControlPlaneError(extractKnownErrorCode(err) ?? "INTERNAL_ERROR", START_FAILED_MSG);
+      return new ControlPlaneError(rangeFull?.code ?? extractKnownErrorCode(err) ?? "INTERNAL_ERROR", text);
     }
     await this.parent.safeUpdateStep(op.id, "start_site", "succeeded", START_DONE_MSG);
     return null;

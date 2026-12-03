@@ -6,7 +6,9 @@
  * the API generate them) and proves what the format adds: images pinned by digest without an allowlist row (§2.3), the
  * `standard` run profile with its closed capability list and nothing else about privileges (§2.4), secrets delivered in
  * the environment of the component that needs them and nowhere else (§2.5), plan refusals before any Docker request,
- * WordPress installed through a throwaway proxy without anybody typing a database password, logs that hide a secret
+ * WordPress installed through a throwaway proxy without anybody typing a database password (its first address is behind
+ * a password until the setup is done, as the panel adds it, #51: the setup page answers 401 without the password and is
+ * the form with it), logs that hide a secret
  * that ends up in them, data that outlives a stop, a start and the replacement of the database container, a removal
  * that keeps the data and one that deletes it.
  *
@@ -21,7 +23,8 @@
  * where address-follows-host, address-follows-https and uploads-limit fail: the reproduction of what version 2 fixes (a
  * site that answers only as the name it was installed on, uploads of up to 2 MB). no-redirect-loop is expected to fail
  * there too, the login of version 1 being on that first name. Version 2 without root: RESULT 26/26 passed, 1 skipped;
- * version 1: 22/26.
+ * version 1: 22/26 (measured before the two steps of the first address, first-setup-needs-the-password and
+ * protection-removed-after-setup, which add 2 to each total and have not been run yet).
  *
  * Machine safety (this machine may run a live panel):
  *  - Every object is named after this run: stack id stk_swarmtest_<hex>_a, so every container, network and volume name
@@ -41,6 +44,9 @@
  *    it (it did so to a run of this script on 2026-11-22). The gate therefore writes another value of that label for
  *    this run's edge network and translates it in both directions, so a live executor never finds the network;
  *    network-shape proves it and remove-keeps-volumes checks that only this run's containers are on it.
+ *  - The password of the first address (#51) is a random value of this run. It travels in one place only, the
+ *    Authorization header of a request to the throwaway proxy on loopback, and the route file holds its apr1 verifier
+ *    (the one the API stores) and never the password.
  *  - The docker CLI (an independent observer) is called with an argv array only and refuses any argument naming an hp_
  *    object of another run; inspect/logs and the commands run inside a container only ever name this run's objects.
  *    The secrets are random values of this run that die with it; the login checks pass them as arguments.
@@ -57,7 +63,8 @@
  *  (version 1: HP_ACCEPT_WORDPRESS_VERSION=1 node infra/linux/accept-app-stack-wordpress.mjs)
  * Steps: gate-self-test, preflight, snapshot-before, plan-compiles-from-seed, refused-before-docker,
  * deploy-creates-exact-set, image-folder-uncovered-refused, container-standard-profile,
- * secrets-reach-only-their-component, network-shape, no-control-plane-reach, route-published-after-health, wordpress-installs, address-follows-host, address-follows-https,
+ * secrets-reach-only-their-component, network-shape, no-control-plane-reach, route-published-after-health, first-setup-needs-the-password, wordpress-installs,
+ * protection-removed-after-setup, address-follows-host, address-follows-https,
  * no-redirect-loop, uploads-limit (these four skipped with --imported: the administrator's draft sets neither the address
  * nor the uploads limit), logs-mask-environment-secrets,
  * data-survives-stop-and-start, idempotent-reapply, upgrade-keeps-data, recovery-reads-only, remove-keeps-volumes,
@@ -84,6 +91,8 @@ const DIST = [
   "packages/policy-engine/dist/index.js",
   "packages/contracts/dist/index.js",
   "packages/hosting-domain/dist/index.js",
+  // The verifier of the first address's password is computed by the API's own code, as accept-app-routing-options.mjs does.
+  "apps/api/dist/app-stacks/apr1.js",
 ].map((p) => path.resolve(repoRoot, p));
 const missingDist = [];
 for (const file of DIST) if (!(await exists(file))) missingDist.push(path.relative(repoRoot, file));
@@ -92,7 +101,7 @@ if (missingDist.length > 0) {
   console.log("RESULT 0/1 passed in 0.0s");
   process.exit(1);
 }
-const [executor, policy, contracts, domain] = await Promise.all(DIST.map((file) => import(pathToFileURL(file).href)));
+const [executor, policy, contracts, domain, apr1] = await Promise.all(DIST.map((file) => import(pathToFileURL(file).href)));
 const {
   APP_STACK_STANDARD_CAP_ADD,
   DockerEngineSocketAdapter,
@@ -106,12 +115,26 @@ const {
 const { compileAppStackPlan, importComposeToAppTemplate, listComposeImages, validateAppTemplateSource } = policy;
 const { APP_BUILT_IN_TEMPLATES, ApprovedStackPlanSchema, appStackComponentSecretRefs } = contracts;
 const { computeAppStackPlanHash } = domain;
+const { apr1Verifier } = apr1;
 
 const TRAEFIK_IMAGE = "traefik:v3.7";
 const HOST = "127.0.0.1";
 const PORT = { http: 16780, https: 16743 };
 const DOCKER_SOCK = "/var/run/docker.sock";
 const ROLE_LABEL = "io.hostingpanel.network_role";
+
+/**
+ * What an application network may ask of the Engine for its addresses (#99, ADR-0044): one /27 or /28 block of the
+ * platform range 172.16.0.0/16, aligned, and nothing else in the IPAM. Every other network stays on Docker's pools.
+ */
+const PLATFORM_BLOCK = { IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } };
+function onlyPlatformBlock(ipam) {
+  if (ipam === null || typeof ipam !== "object" || Object.keys(ipam).join() !== "Config") return false;
+  const entries = ipam.Config;
+  if (!Array.isArray(entries) || entries.length !== 1 || entries[0] === null || typeof entries[0] !== "object" || Object.keys(entries[0]).join() !== "Subnet") return false;
+  const m = /^172\.16\.(\d{1,3})\.(\d{1,3})\/(27|28)$/.exec(String(entries[0].Subnet));
+  return m !== null && Number(m[1]) <= 255 && Number(m[2]) % 2 ** (32 - Number(m[3])) === 0;
+}
 // The executor of a live panel on this machine attaches its own proxy to every network whose role label is app_edge,
 // whoever created it. Docker therefore holds another value for this run's edge network, and the gate translates it in
 // both directions: the adapter writes and reads app_edge, a live executor never finds the network.
@@ -131,6 +154,12 @@ const HOST2 = `wp2-${hex}.hp-stk.test`;
 /** The command version 2 gives WordPress: the image's own start program with the uploads limit (ADR-0036). */
 const UPLOADS_ARGV = ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"];
 const TITLE = `Acceptance ${hex}`;
+/** The first address of an application that opens its setup in the browser is added behind a password (#51, ADR-0036 §8.11). */
+const SETUP_USER = "setup";
+const SETUP_PASSWORD = randomBytes(12).toString("hex");
+const SETUP_VERIFIER = apr1Verifier(SETUP_PASSWORD);
+const basicHeader = (user, password) => `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
+const SETUP_AUTH = basicHeader(SETUP_USER, SETUP_PASSWORD);
 const HEALTH_MS = 180_000;
 const rootCasesEnabled = process.env.HP_ACCEPT_ROOT_CASES === "1" && process.getuid() === 0;
 /** `--imported`: the run is made for the draft the Compose importer writes, not for the built-in template. */
@@ -252,6 +281,8 @@ const namesOf = (plan) => ({
 const cName = appStackContainerName;
 const isAppName = (name) => name.startsWith("hp_app_") && name.includes(marker);
 const hostRoute = (hostname) => ({ hostname, tls: false, httpsRedirect: false, redirectTo: null });
+/** The route of an address added behind a password: the stored verifier reaches the first route file (#51). */
+const guardedRoute = (hostname) => ({ ...hostRoute(hostname), protection: { username: SETUP_USER, passwordHash: SETUP_VERIFIER } });
 /** The secret entries one component reads, as the API sends them with a start or a restart. */
 const entriesFor = (plan, key) => {
   const wanted = new Set(appStackComponentSecretRefs(componentOf(plan, key)).map((ref) => ref.parameterKey));
@@ -408,14 +439,17 @@ function judge(method, rawUrl, bodyText) {
     const ref = tag === "" ? from : tag.startsWith("sha256:") ? `${from}@${tag}` : null;
     return ref !== null && ref.includes("@sha256:") && IMAGES.has(ref) ? fwd() : deny("image pull");
   }
-  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, url: p === "/networks" ? edgeRoleFilterForDocker(rawUrl) : undefined });
+  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, addresses: p === "/networks" && !u.searchParams.has("filters"), url: p === "/networks" ? edgeRoleFilterForDocker(rawUrl) : undefined });
   if (method === "POST" && p === "/networks/create") {
     const role = body.Labels?.[ROLE_LABEL];
     const ok =
       [undefined, "bridge"].includes(body.Driver) &&
       body.Options?.["com.docker.network.bridge.name"] === undefined &&
-      body.IPAM === undefined &&
-      ((String(body.Name).includes(marker) && ["app_internal", EDGE_ROLE].includes(role)) || (body.Name === ingressNet && role === "ingress_public"));
+      ((String(body.Name).includes(marker) &&
+        onlyPlatformBlock(body.IPAM) &&
+        ((role === "app_internal" && /^hp_appnet_/.test(String(body.Name))) || (role === EDGE_ROLE && /^hp_appedge_/.test(String(body.Name))))) ||
+        // a platform network stays on Docker's pools
+        (body.Name === ingressNet && role === "ingress_public" && body.IPAM === undefined));
     if (!ok) return deny("network create");
     if (role !== EDGE_ROLE) return fwd();
     return fwd({ body: JSON.stringify({ ...body, Labels: { ...body.Labels, [ROLE_LABEL]: EDGE_ROLE_IN_DOCKER } }) });
@@ -464,8 +498,15 @@ function edgeRoleForAdapter(network) {
   return { ...network, Labels: { ...network.Labels, [ROLE_LABEL]: EDGE_ROLE } };
 }
 /** A list answer with this run's objects only. */
-function ownOnly(listPath, text) {
+/**
+ * The executor picks the address block of a new network from the plain list of every network (#99, ADR-0044). The
+ * gate keeps this run's networks whole and shows each other network by its address blocks only: no name, no label,
+ * no id. So a host that already holds blocks (the installed panel's) never looks free, and nothing else leaks.
+ */
+const addressesOnly = (network) => ({ IPAM: { Config: network?.IPAM?.Config ?? [] } });
+function ownOnly(listPath, text, addresses = false) {
   const data = JSON.parse(text);
+  if (listPath === "/networks" && addresses) return data.map((x) => (ours(String(x.Name)) ? edgeRoleForAdapter(x) : addressesOnly(x)));
   if (listPath === "/volumes") return { ...data, Volumes: (data.Volumes ?? []).filter((v) => ours(String(v.Name))) };
   if (listPath === "/networks") return data.filter((x) => ours(String(x.Name))).map(edgeRoleForAdapter);
   return data.filter((x) => ours(String(x.Names?.[0])));
@@ -500,7 +541,7 @@ function startGate(socketPath) {
         ures.on("end", () => {
           let body = Buffer.concat(parts);
           if (verdict.register && ures.statusCode === 201) ownIds.add(JSON.parse(body.toString("utf8")).Id);
-          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"))));
+          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"), verdict.addresses === true)));
           if (verdict.network && ures.statusCode === 200) body = Buffer.from(JSON.stringify(edgeRoleForAdapter(JSON.parse(body.toString("utf8")))));
           // The proxy's ports are loopback in Docker: show the executor the HostIp its payload asked for.
           if (verdict.inspect) body = Buffer.from(body.toString("utf8").replaceAll('"HostIp":"127.0.0.1"', '"HostIp":"0.0.0.0"'));
@@ -536,25 +577,35 @@ function viaGate(method, urlPath, payload) {
     req.end(data);
   });
 }
-/** One request through the throwaway proxy with a Host header (a form makes it a POST); status 0 when nothing answered. */
-function viaProxy(hostname, urlPath, { form = null, timeoutMs = 20_000 } = {}) {
+/**
+ * One request through the throwaway proxy with a Host header (a form makes it a POST); status 0 when nothing answered.
+ * `auth` is the value of an Authorization header, for an address behind a password.
+ */
+function viaProxy(hostname, urlPath, { form = null, timeoutMs = 20_000, auth = null } = {}) {
   return new Promise((resolve) => {
     const data = form === null ? Buffer.alloc(0) : Buffer.from(new URLSearchParams(form).toString());
     const headers = { Host: hostname };
+    if (auth !== null) headers.Authorization = auth;
     if (form !== null) Object.assign(headers, { "content-type": "application/x-www-form-urlencoded", "content-length": String(data.length) });
     const req = http.request({ host: HOST, port: PORT.http, path: urlPath, method: form === null ? "GET" : "POST", agent: false, headers }, (res) => {
       const parts = [];
       res.on("data", (c) => parts.push(c));
-      res.on("end", () => resolve({ status: res.statusCode, location: String(res.headers.location ?? ""), body: Buffer.concat(parts).toString("utf8") }));
+      res.on("end", () => resolve({
+          status: res.statusCode,
+          location: String(res.headers.location ?? ""),
+          challenge: String(res.headers["www-authenticate"] ?? ""),
+          body: Buffer.concat(parts).toString("utf8"),
+        }),
+      );
     });
     req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
-    req.on("error", () => resolve({ status: 0, location: "", body: "" }));
+    req.on("error", () => resolve({ status: 0, location: "", challenge: "", body: "" }));
     req.end(data);
   });
 }
-const served = (hostname, urlPath, status, check = () => true, ms = 60_000) =>
+const served = (hostname, urlPath, status, check = () => true, ms = 60_000, auth = null) =>
   until(`${hostname}${urlPath} answers ${String(status)} through the proxy`, ms, async () => {
-    const r = await viaProxy(hostname, urlPath);
+    const r = await viaProxy(hostname, urlPath, { auth });
     if (r.status === status && check(r)) return r;
     throw new Error(`${String(r.status)} ${r.location} ${r.body.replace(/\s+/g, " ").slice(0, 160)}`);
   });
@@ -710,7 +761,7 @@ async function main() {
   const writesIn = (from) => gateLog.slice(from).filter((l) => /^(POST|DELETE|PUT) /.test(l));
   const volumeDeletesIn = (from) => gateLog.slice(from).filter((l) => /^DELETE \/(v[\d.]+\/)?volumes\//.test(l));
   const secretFiles = async () => (await treeDigest(secretsRoot)).map((l) => l.split(" ")[0]);
-  const siteAnswers = () => served(HOST1, "/", 200, (r) => r.body.includes(TITLE));
+  const siteAnswers = (auth = null) => served(HOST1, "/", 200, (r) => r.body.includes(TITLE), 60_000, auth);
   let S0 = null;
   let planA = null;
   const bridges = [];
@@ -792,7 +843,17 @@ async function main() {
         ["POST", `/v1.45/containers/create?name=${wp}`, createWith({ VolumesFrom: [foreignName] })],
         ["POST", `/v1.45/containers/create?name=${proxyName}`, proxyBody({ Binds: ["/:/host"] })],
         ["POST", `/v1.45/containers/create?name=${proxyName}`, proxyBody({ PortBindings: { "80/tcp": [{ HostPort: "80" }] } })],
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { Options: { "com.docker.network.bridge.name": "x" } })],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { ...PLATFORM_BLOCK, Options: { "com.docker.network.bridge.name": "x" } })],
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { IPAM })],
+        ),
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", net(appStackEdgeNetworkName(A), "app_edge", { IPAM })],
+        ),
+        // the platform networks stay on the pools of Docker
+        ["POST", "/v1.45/networks/create", net(ingressNet, "ingress_public", PLATFORM_BLOCK)],
         ["POST", "/v1.45/networks/create", net(ownNet, "site_internal")],
         ["POST", "/v1.45/networks/create", net(appStackEdgeNetworkName(A), "ingress_public")],
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: siteVolume, Driver: "local", DriverOpts: { type: "none" } })],
@@ -871,7 +932,17 @@ async function main() {
       assert(written.length === 0, "no written value under a secret-looking name", written.join(","));
     });
     if (!planOk) return;
-    const route = (plan, hosts) => ({ plan, routes: [{ componentKey: plan.ingress[0].componentKey, internalPort: plan.ingress[0].port, hosts: hosts.map(hostRoute) }] });
+    /** `guarded` names the hosts that are behind the password of the first address. */
+    const route = (plan, hosts, guarded = []) => ({
+      plan,
+      routes: [
+        {
+          componentKey: plan.ingress[0].componentKey,
+          internalPort: plan.ingress[0].port,
+          hosts: hosts.map((host) => (guarded.includes(host) ? guardedRoute(host) : hostRoute(host))),
+        },
+      ],
+    });
     const DB = cName(A, T.db);
     const WP = cName(A, WORDPRESS);
 
@@ -1055,6 +1126,13 @@ async function main() {
           `${name}: plain bridge, Internal ${String(internal)}, no Options, role ${role}`,
           JSON.stringify({ d: n.Driver, i: n.Internal, o: n.Options, r: n.Labels?.[ROLE_LABEL] }),
         );
+        // A small block of the platform range (ADR-0044): a /27 for the private network, a /28 for the edge network.
+        const blocks = (n.IPAM?.Config ?? []).map((c) => String(c.Subnet));
+        assert(
+          blocks.length === 1 && blocks[0].endsWith(internal ? "/27" : "/28") && onlyPlatformBlock({ Config: [{ Subnet: blocks[0] }] }),
+          `${name}: one ${internal ? "/27" : "/28"} block of 172.16.0.0/16`,
+          blocks.join(","),
+        );
         const bridge = `br-${n.Id.slice(0, 12)}`;
         assert(await exists(`/sys/class/net/${bridge}`), `host interface ${bridge} exists (matches iifname "br-*")`, "absent");
         bridges.push(bridge);
@@ -1097,42 +1175,84 @@ async function main() {
       );
       assert(!(await exists(routeFile)), "no route file before the publish", "present");
       assert(healthOf(await status(), WORDPRESS) === "healthy", "wordpress is healthy before its route is published", "not healthy");
-      const r = await adapter.publishAppStackRoutes(route(planA, [HOST1]));
+      // The first address is added behind a password (#51): its first route file already asks for it.
+      const r = await adapter.publishAppStackRoutes(route(planA, [HOST1], [HOST1]));
       assert(r.changed === true && same(r.hostnames, [HOST1]), "the publish wrote one host", JSON.stringify(r));
       const text = await readFile(routeFile, "utf8");
       const hosts = [...text.matchAll(/Host\(`([^`]+)`\)/g)].map((x) => x[1]);
       assert(same(hosts, [HOST1]), `${appStackRouteFileName(A)} routes ${HOST1} only`, hosts.join(","));
       assert(!leaks(text), "the route file holds no part of a secret", "found");
+      assert(text.includes("basicAuth:") && text.includes(SETUP_VERIFIER), "the first route file asks the password of the address", "no basicAuth");
+      assert(!text.includes(SETUP_PASSWORD), "the route file holds the verifier, never the password", "found");
       // A WordPress that could not log in to its database answers 500 here: the redirect to the setup proves the login.
-      await served(HOST1, "/", 302, (res) => res.location.endsWith("/wp-admin/install.php"));
-      await served(HOST1, "/wp-admin/install.php", 200, (res) => res.body.includes("WordPress"));
+      await served(HOST1, "/", 302, (res) => res.location.endsWith("/wp-admin/install.php"), 60_000, SETUP_AUTH);
+      await served(HOST1, "/wp-admin/install.php", 200, (res) => res.body.includes("WordPress"), 60_000, SETUP_AUTH);
       const before = await fileState(routeFile);
-      const again = await adapter.publishAppStackRoutes(route(planA, [HOST1]));
+      const again = await adapter.publishAppStackRoutes(route(planA, [HOST1], [HOST1]));
       assert(again.changed === false && same(await fileState(routeFile), before), "publishing the same set keeps the file's sha256 and mtime", JSON.stringify(again));
       const files = (await treeDigest(ingressRoot)).map((l) => l.split(" ")[0]);
       const siteFiles = files.filter((f) => /(^|\/)site_[^/]*\.yml$/.test(f));
       assert(siteFiles.length === 0, "no site_*.yml in the temp ingress root", siteFiles.join(","));
     });
 
+    // The customer's first visit: a site title and an administrator, never a database password.
+    const setupForm = {
+      weblog_title: TITLE,
+      user_name: "owner",
+      admin_password: ADMIN_PASSWORD,
+      admin_password2: ADMIN_PASSWORD,
+      pw_weak: "on",
+      admin_email: `owner@${HOST1}`,
+      blog_public: "0",
+      language: "",
+    };
+
+    await step("first-setup-needs-the-password", async () => {
+      // The setup page of a new WordPress is open to whoever reaches it first, which is why the first address asks a password (#51).
+      const attempts = [
+        ["no password", null],
+        ["a wrong password", basicHeader(SETUP_USER, `${SETUP_PASSWORD}x`)],
+        ["another user name", basicHeader("someone", SETUP_PASSWORD)],
+      ];
+      for (const [what, auth] of attempts) {
+        const page = await viaProxy(HOST1, "/wp-admin/install.php", { auth });
+        assert(
+          page.status === 401 && page.challenge.startsWith("Basic ") && !page.body.includes("admin_password2"),
+          `${what}: the setup page answers 401 and shows no form`,
+          `${String(page.status)} ${page.challenge}`,
+        );
+      }
+      const refused = await viaProxy(HOST1, "/wp-admin/install.php?step=2", { form: setupForm, timeoutMs: 60_000 });
+      assert(refused.status === 401, "the setup form posted without the password is refused", String(refused.status));
+      // Step 1 is the form itself: without it, a WordPress that reaches its translations first shows the language choice.
+      const page = await viaProxy(HOST1, "/wp-admin/install.php?step=1", { auth: SETUP_AUTH });
+      assert(
+        page.status === 200 && page.body.includes("admin_password2"),
+        "with the password the setup page is the form, and the refused post installed nothing",
+        `${String(page.status)} ${page.body.replace(/\s+/g, " ").slice(0, 160)}`,
+      );
+    });
+
     await step("wordpress-installs", async () => {
-      // The customer's first visit: a site title and an administrator, never a database password.
-      const form = {
-        weblog_title: TITLE,
-        user_name: "owner",
-        admin_password: ADMIN_PASSWORD,
-        admin_password2: ADMIN_PASSWORD,
-        pw_weak: "on",
-        admin_email: `owner@${HOST1}`,
-        blog_public: "0",
-        language: "",
-      };
-      const done = await viaProxy(HOST1, "/wp-admin/install.php?step=2", { form, timeoutMs: 180_000 });
+      const done = await viaProxy(HOST1, "/wp-admin/install.php?step=2", { form: setupForm, timeoutMs: 180_000, auth: SETUP_AUTH });
       assert(done.status === 200, "the setup form is accepted", `${String(done.status)} ${done.body.replace(/\s+/g, " ").slice(0, 200)}`);
-      await siteAnswers();
-      const login = await viaProxy(HOST1, "/wp-login.php");
+      await siteAnswers(SETUP_AUTH);
+      const login = await viaProxy(HOST1, "/wp-login.php", { auth: SETUP_AUTH });
       assert(login.status === 200 && login.body.includes("user_login"), "the login page answers", String(login.status));
-      const setup = await viaProxy(HOST1, "/wp-admin/install.php");
+      const setup = await viaProxy(HOST1, "/wp-admin/install.php", { auth: SETUP_AUTH });
       assert(setup.status === 200 && !setup.body.includes("admin_password2"), "the setup is closed once the site exists", String(setup.status));
+    });
+
+    await step("protection-removed-after-setup", async () => {
+      // With the setup done the customer opens the address to everyone (the routing form, ADR-0037): the next route file has no password.
+      const r = await adapter.publishAppStackRoutes(route(planA, [HOST1]));
+      assert(r.changed === true && same(r.hostnames, [HOST1]), "the publish without protection rewrote the file", JSON.stringify(r));
+      const text = await readFile(routeFile, "utf8");
+      assert(!text.includes("basicAuth:") && !text.includes(SETUP_VERIFIER), `${appStackRouteFileName(A)} no longer asks a password`, "still there");
+      const site = await siteAnswers();
+      assert(site.status === 200, "the site answers without a password", String(site.status));
+      const login = await served(HOST1, "/wp-login.php", 200, (res) => res.body.includes("user_login"));
+      assert(login.status === 200, "the login page answers without a password", String(login.status));
     });
 
     if (IMPORTED) {

@@ -206,14 +206,17 @@ const cases: Case[] = [
     idempotency: false,
     status: 201,
     timeoutMs: 8_000,
-    okBodies: [{ ...domain, compression: true }, { ...domain, compression: false }],
+    // An address added behind a user name and a password (#51): the browser sends the password, never a verifier.
+    okBodies: [{ ...domain, compression: true }, { ...domain, compression: false }, { ...domain, protection: { username: "guest", password: "correct horse battery" } }],
     badBodies: [
       { hostname: domain.hostname },
       { ...domain, port: 0 },
       { ...domain, componentKey: "Web_1" },
       { ...domain, extra: 1 },
       { ...domain, compression: "yes" },
-      { ...domain, protection: { username: "guest", password: "correct horse battery" } },
+      { ...domain, protection: { username: "guest", password: "short" } },
+      { ...domain, protection: { username: "guest", passwordHash: VERIFIER } },
+      { ...domain, protection: { password: "correct horse battery" } },
       [domain],
     ],
   },
@@ -585,7 +588,7 @@ describe("application stack BFF routes", () => {
           { key: "PASSWORD", change: "updated" },
           { key: "API_KEY", change: "added" },
         ],
-        components: [{ key: "web", change: "updated", restart: true }],
+        components: [{ key: "web", change: "updated", restart: true, newImageOnData: false }],
       },
     };
     const plan = cases.find((c) => c.name === "plan")!;

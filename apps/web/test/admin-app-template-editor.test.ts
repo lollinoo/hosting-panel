@@ -171,6 +171,13 @@ describe("canSaveAppTemplate", () => {
     for (const slug of ["", "A", "-x", "a", "a b", "n".repeat(49)]) expect(canSaveAppTemplate({ ...ok, slug }), slug).toBe(false);
     for (const slug of ["ab", "notes", "my-app-2", "n".repeat(48)]) expect(canSaveAppTemplate({ ...ok, slug }), slug).toBe(true);
   });
+
+  it("create refuses the slug of a built-in template, as the server does (issue #350)", () => {
+    for (const slug of ["valkey", "mariadb", "postgresql", "http-cache", "worker-storage", "wordpress-mariadb"]) {
+      expect(canSaveAppTemplate({ ...ok, slug }), slug).toBe(false);
+    }
+    expect(canSaveAppTemplate({ ...ok, slug: "valkey-two" })).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------- the editor, with stand-in hooks
@@ -274,6 +281,14 @@ describe("AppTemplateEditor", () => {
     const out = html(en, editor(CREATE, { 5: "notes" }).tree);
     expect(out).not.toContain('aria-invalid="true"');
     expect(out).not.toMatch(disabledButton(t.editor.saveCreate));
+  });
+
+  it("create: the slug of a built-in says it is taken before any request, and keeps the save off", () => {
+    const out = html(en, editor(CREATE, { 5: "valkey" }).tree);
+    expect(out).toMatch(/id="app-template-slug"[^>]*aria-invalid="true"/);
+    expect(out).toMatch(/id="app-template-slug"[^>]*aria-describedby="app-template-slug-hint app-template-slug-error"/);
+    expect(out).toMatch(new RegExp(`id="app-template-slug-error"[^>]*>${t.reasons.slug_taken}<`));
+    expect(out).toMatch(disabledButton(t.editor.saveCreate));
   });
 
   it("version: no slug, 'make default' ticked, the save says new version", () => {

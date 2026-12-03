@@ -8,6 +8,7 @@ import {
   findForbiddenPublicDtoKeys,
   findPemValues,
   findPlaintextSecretKeys,
+  isBuiltInAppTemplateSlug,
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { and, asc, count, desc, eq, isNull, sql } from "drizzle-orm";
@@ -55,6 +56,11 @@ function mapSlugTaken(err: unknown): unknown {
   return err;
 }
 
+/** A built-in's slug is reserved even before the seed adds it: the seed would find it taken and leave that built-in out. */
+function assertSlugNotReserved(slug: string): void {
+  if (isBuiltInAppTemplateSlug(slug)) throw new AppTemplateRepositoryError("SLUG_TAKEN", "An application template with this slug already exists.");
+}
+
 function assertNoSecretMaterial(value: unknown, field: string): void {
   if (findPlaintextSecretKeys(value).length > 0 || findForbiddenPublicDtoKeys(value).length > 0 || findPemValues(value).length > 0) {
     throw Object.assign(new Error(`${field} carries secret material`), { code: "VALIDATION_ERROR" satisfies ErrorCode });
@@ -75,7 +81,7 @@ function versionValues(id: string, templateId: string, versionNumber: number, ve
   };
 }
 
-/** Own tx: template (disabled, default = version 1) + version 1. SLUG_TAKEN on uq_app_templates_slug. */
+/** Own tx: template (disabled, default = version 1) + version 1. SLUG_TAKEN on uq_app_templates_slug or a built-in's slug. */
 export async function createAppTemplate(
   db: HostingPanelDatabase,
   input: {
@@ -89,6 +95,7 @@ export async function createAppTemplate(
 ): Promise<AppTemplateWithVersion> {
   const templateId = newId(APP_ID_PREFIXES.template);
   const values = versionValues(newId(APP_ID_PREFIXES.templateVersion), templateId, 1, input.firstVersion, input.createdBy);
+  assertSlugNotReserved(input.slug);
   try {
     return await db.transaction(async (tx) => {
       await tx.insert(appTemplates).values({ id: templateId, slug: input.slug, name: input.name, description: input.description, category: input.category });
@@ -138,11 +145,16 @@ export async function addAppTemplateVersion(
   });
 }
 
-/** Own tx: template FOR UPDATE; ARCHIVED; INVALID_DEFAULT when defaultVersionId is not a version of it. */
+/**
+ * Own tx: template FOR UPDATE; ARCHIVED unless the slug is the only change (an archived template stays archived and
+ * disabled; its slug may be the one a built-in needs); INVALID_DEFAULT when defaultVersionId is not a version of it. A new
+ * slug: BUILT_IN for a built-in template (its slug is the one the seed looks for), SLUG_TAKEN for a built-in's slug or a clash.
+ */
 export async function updateAppTemplate(
   db: HostingPanelDatabase,
   input: {
     readonly templateId: string;
+    readonly slug?: string;
     readonly name?: string;
     readonly description?: string | null;
     readonly category?: string;
@@ -152,24 +164,33 @@ export async function updateAppTemplate(
 ): Promise<{ readonly template: AppTemplateRow; readonly changes: readonly { field: string; from: unknown; to: unknown }[] }> {
   return db.transaction(async (tx) => {
     const template = await lockTemplate(tx, input.templateId);
-    assertNotArchived(template);
+    const fields = ["slug", "name", "description", "category", "enabled", "defaultVersionId"] as const;
+    const changes = fields
+      .filter((field) => input[field] !== undefined && input[field] !== template[field])
+      .map((field) => ({ field, from: template[field], to: input[field] }));
+    const onlySlug = changes.length === 1 && changes[0]!.field === "slug";
+    if (!onlySlug) assertNotArchived(template); // the slug alone may change on an archived template
+    if (input.slug !== undefined && input.slug !== template.slug) {
+      if (template.builtIn) throw new AppTemplateRepositoryError("BUILT_IN", "A built-in application template keeps its slug.");
+      assertSlugNotReserved(input.slug);
+    }
     if (input.defaultVersionId !== undefined && !(await getAppTemplateVersion(tx, { templateId: template.id, versionId: input.defaultVersionId }))) {
       throw new AppTemplateRepositoryError("INVALID_DEFAULT", "The default must be a version of this template.");
     }
     if (input.enabled && !(input.defaultVersionId ?? template.defaultVersionId)) {
       throw new AppTemplateRepositoryError("INVALID_DEFAULT", "A template without a default version cannot be enabled.");
     }
-    const fields = ["name", "description", "category", "enabled", "defaultVersionId"] as const;
-    const changes = fields
-      .filter((field) => input[field] !== undefined && input[field] !== template[field])
-      .map((field) => ({ field, from: template[field], to: input[field] }));
     if (changes.length === 0) return { template, changes };
-    const [updated] = await tx
-      .update(appTemplates)
-      .set({ ...Object.fromEntries(changes.map((c) => [c.field, c.to])), updatedAt: new Date() })
-      .where(eq(appTemplates.id, template.id))
-      .returning();
-    return { template: updated!, changes };
+    try {
+      const [updated] = await tx
+        .update(appTemplates)
+        .set({ ...Object.fromEntries(changes.map((c) => [c.field, c.to])), updatedAt: new Date() })
+        .where(eq(appTemplates.id, template.id))
+        .returning();
+      return { template: updated!, changes };
+    } catch (err) {
+      throw mapSlugTaken(err); // a slug another template holds: uq_app_templates_slug
+    }
   });
 }
 
@@ -275,6 +296,9 @@ export interface BuiltInAppTemplateVersionSeed {
  * survives. A built-in may carry earlier versions, oldest first: a missing one is added with the next number. The default
  * moves to a version only when the seed adds it and the current default is none or one of the seed's own versions, so
  * an admin's choice (their own version, or a move back) is kept; the description moves with it unless an admin edited it.
+ * A built-in that is missing by id while another template holds its slug is left out, with no template and no version,
+ * and the others are seeded as usual. The result lists the slugs left out, so the start can say so instead of failing;
+ * once the other template is renamed, the next seed adds the built-in.
  */
 export async function ensureBuiltInAppTemplates(
   db: HostingPanelDatabase,
@@ -289,7 +313,7 @@ export async function ensureBuiltInAppTemplates(
     /** Oldest first; the item's own version is the newest. */
     readonly previousVersions?: readonly BuiltInAppTemplateVersionSeed[];
   }[],
-): Promise<void> {
+): Promise<readonly string[]> {
   // Checked before the transaction: a seed with secret material writes nothing.
   const rows = items.map((item) => ({
     item,
@@ -298,12 +322,20 @@ export async function ensureBuiltInAppTemplates(
       values: versionValues(v.versionId, item.templateId, 0, v.version, null),
     })),
   }));
+  const skipped: string[] = [];
   await db.transaction(async (tx) => {
     for (const { item, versions } of rows) {
-      await tx
+      // No conflict target: a built-in missing by id whose slug another template holds is not inserted either, instead of
+      // failing the whole start on uq_app_templates_slug. It is left out (and named in the result) until the slug is free.
+      const inserted = await tx
         .insert(appTemplates)
         .values({ id: item.templateId, slug: item.slug, name: item.name, description: item.description, category: item.category, builtIn: true })
-        .onConflictDoNothing({ target: appTemplates.id });
+        .onConflictDoNothing()
+        .returning({ id: appTemplates.id });
+      if (inserted.length === 0 && !(await getAppTemplate(tx, item.templateId))) {
+        skipped.push(item.slug);
+        continue;
+      }
       const template = await lockTemplate(tx, item.templateId);
       const existing = await tx
         .select({ id: appTemplateVersions.id, versionNumber: appTemplateVersions.versionNumber })
@@ -337,4 +369,5 @@ export async function ensureBuiltInAppTemplates(
       }
     }
   });
+  return skipped;
 }

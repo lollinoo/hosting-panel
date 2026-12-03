@@ -73,15 +73,18 @@ describe("application terminal contract", () => {
   it("the administrator's page of one application carries components and no secret, parameter or plan", () => {
     const dto = {
       id: STACK, name: "Shop cache", organizationId: ORG, organizationName: "Rossi", templateId: "atpl_0123456789abcdef01234567",
-      templateName: "HTTP cache", versionNumber: 2, status: "running", primaryHostname: null,
+      templateName: "HTTP cache", versionNumber: 2, status: "running", primaryHostname: null, olderSettings: false,
       components: [{ key: "web", health: "healthy" }, { key: "cache", health: "unknown" }],
     };
     expect(AdminAppStackDtoSchema.parse(dto)).toEqual(dto);
     expect(Object.keys(AdminAppStackDtoSchema.shape).sort()).toEqual(
-      ["components", "id", "name", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
+      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
     );
     expect(Object.keys(AdminAppStackDtoSchema.shape.components.element.shape)).toEqual(["key", "health"]);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "running" }] }).success).toBe(false);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, status: "paused" }).success).toBe(false);
+    // The line for the operator is a plain yes or no (#172): never the version, a label or a container.
+    expect(AdminAppStackDtoSchema.safeParse({ ...dto, olderSettings: 1 }).success).toBe(false);
+    expect(AdminAppStackDtoSchema.safeParse({ ...dto, olderSettings: undefined }).success).toBe(false);
   });
 });

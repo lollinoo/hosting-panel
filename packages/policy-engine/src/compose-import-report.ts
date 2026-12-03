@@ -9,6 +9,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   // The file as a whole
   "INPUT_TOO_LARGE", // refused
   "YAML_UNREADABLE", // refused
+  "YAML_EXPANSION_TOO_LARGE", // refused: the anchors and aliases expand to more than a file may hold
   "DOCUMENT_INVALID", // refused
   "HEADER_INVALID", // refused
   "SERVICES_TOO_MANY", // refused

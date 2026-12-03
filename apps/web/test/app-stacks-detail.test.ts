@@ -3,8 +3,11 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_BUILT_IN_TEMPLATES,
   APP_STACK_BUSY_STATUSES,
   UpdateAppStackDomainInputSchema,
+  appRoutePasswordProblem,
+  generateAppRoutePassword,
   type AppStackBackupsDto,
   type AppStackDeploymentDto,
   type AppStackDetailDto,
@@ -72,6 +75,8 @@ import { APP_STACK_LOG_TAIL, AppStackLogs } from "@/components/app-stacks/app-st
 import { AppStackDomains } from "@/components/app-stacks/app-stack-domains";
 import { AppStackDomainOptions, buildDomainOptions } from "@/components/app-stacks/app-stack-domain-options";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
+import { CopyValue } from "@/components/app-stacks/copy-value";
+import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
 import { formatTime } from "@/components/shared/local-time";
@@ -109,6 +114,7 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  olderSettings: false,
   isDatabase: false,
   can: { update: true, control: true },
   revisionNumber: 3,
@@ -184,7 +190,7 @@ const LINK: AppStackLinkDto = {
   databaseKind: "Database MariaDB",
   applicationStackId: "stk_a1",
   applicationName: "team-notes",
-  connection: { host: "stk-db1-0123456789abcdef0123456789", port: 3306 },
+  connection: { host: "stk-db1-0123456789abcdef0123456789", port: 3306, database: "orders", user: "orders_app" },
 };
 const LINKS: AppStackLinksDto = {
   stackId: "stk_a1",
@@ -251,6 +257,9 @@ const textOf = (node: unknown): string =>
 const buttons = (tree: unknown, text: string) => els(tree).filter((e) => e.type === Button && textOf(e) === text);
 const byId = (tree: unknown, id: string) => els(tree).find((e) => e.props.id === id);
 const submit = (tree: unknown) => (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} });
+/** The "Suggest a password" part of a form, and the click on one of its buttons. */
+const suggestionOf = (tree: unknown) => els(tree).find((e) => e.type === RoutePasswordSuggest);
+const clickOn = (tree: unknown, text: string) => buttons(tree, text)[0]!.props.onClick as () => unknown;
 const h2s = (h: string) => [...h.matchAll(/<h2[^>]*>([^<]*)<\/h2>/g)].map((x) => x[1]);
 
 beforeEach(() => {
@@ -262,6 +271,7 @@ beforeEach(() => {
     [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
     [`${UP}/domains`]: ok([DOMAIN]),
     [`${UP}/backups`]: ok(BACKUPS),
+    [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: { night: "2026-11-20", reason: "no_space" }, canChange: true }),
     [`${UP}/links`]: ok(LINKS),
   });
 });
@@ -434,9 +444,28 @@ describe("detail page", () => {
     expect(h).toContain(en.apps.backups.notAllowed);
   });
 
+  it("the backups section shows the nightly switch as the API read it, with the last skipped night, and none when that read failed", async () => {
+    const t = en.apps.backups.schedule;
+    const h = await page();
+    expect(h).toContain(t.label);
+    expect(h).toMatch(/<input[^>]*id="app-backup-schedule"[^>]*checked=""/);
+    expect(h).toContain(format(t.on, { kept: 3 }));
+    expect(h).toContain(format(t.lastSkip, { night: "November 20, 2026", reason: t.skip.no_space }));
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+      [`${UP}/domains`]: ok([DOMAIN]),
+      [`${UP}/backups`]: ok(BACKUPS),
+      [`${UP}/links`]: ok(LINKS),
+    });
+    const without = await page();
+    expect(without).not.toContain(t.label);
+    expect(without).toContain(`>${en.apps.backups.create}</button>`);
+  });
+
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
     const h = await page();
-    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/links`, `${UP}/tasks`]);
+    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/tasks`]);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
     expect(h).toContain(en.apps.status.degraded);
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
@@ -479,6 +508,52 @@ describe("detail page", () => {
     expect(d).toContain(itMsgs.apps.detail.draftBody);
     expect(d).toContain(itMsgs.apps.actions.install);
     expect(d).not.toContain(itMsgs.apps.detail.releaseLine.replace(" {n}", ""));
+  });
+
+  it("an application made from the built-in WordPress template says it sends no mail; one made from another template does not (#176)", async () => {
+    const wordpress = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
+    const others = [...APP_BUILT_IN_TEMPLATES.filter((t) => t !== wordpress).map((t) => t.templateId), "atpl_notes", "atpl_wordpress_copy"];
+    const reads = (templateId: string) =>
+      answer({ [UP]: ok({ ...DETAIL, templateId }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+    for (const [l, m] of [
+      ["en", en],
+      ["it", itMsgs],
+    ] as const) {
+      loc.value = l;
+      reads(wordpress.templateId);
+      const h = await page();
+      expect(h, `${l}: the note`).toContain(m.apps.detail.wordpressMail);
+      expect(h.split(m.apps.detail.wordpressMail), `${l}: once`).toHaveLength(2);
+      // The note sits with the application's name and state, before the sections.
+      expect(h.indexOf(m.apps.detail.wordpressMail), l).toBeLessThan(h.indexOf(m.apps.detail.section.components));
+      for (const templateId of others) {
+        reads(templateId);
+        expect(await page(), `${l}: ${templateId}`).not.toContain(m.apps.detail.wordpressMail);
+      }
+    }
+  });
+
+  it("the page of an application made from the built-in WordPress template asks for its first address behind a password; one from another template does not (#51)", async () => {
+    const wordpress = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
+    const others = [...APP_BUILT_IN_TEMPLATES.filter((t) => t !== wordpress).map((t) => t.templateId), "atpl_notes", "atpl_wordpress_copy"];
+    const reads = (templateId: string) =>
+      answer({ [UP]: ok({ ...DETAIL, templateId }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+    for (const [l, m] of [
+      ["en", en],
+      ["it", itMsgs],
+    ] as const) {
+      loc.value = l;
+      reads(wordpress.templateId);
+      const h = await page();
+      expect(h, l).toContain(m.apps.domains.firstRun.why);
+      expect(h, l).toContain('id="app-domain-add-protect"');
+      for (const templateId of others) {
+        reads(templateId);
+        const other = await page();
+        expect(other, `${l}: ${templateId}`).not.toContain(m.apps.domains.firstRun.why);
+        expect(other, `${l}: ${templateId}`).not.toContain("app-domain-add-protect");
+      }
+    }
   });
 
   it("a failed history, address, backup or database read shows the section error and the page still renders", async () => {
@@ -544,6 +619,50 @@ describe("detail page", () => {
     expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: "op_change" })).toBe(false);
     expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: null })).toBe(false);
     // `unknown` only because the components could not be read lately: no change, so the line stays.
+    expect(await shows({ status: "unknown", outcomeUnknown: false, activeOperationId: null })).toBe(true);
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: an application that runs settings of an earlier version says so, and says to reinstall it (#172)", async (locale, m) => {
+    loc.value = locale;
+    const shown = async (overrides: Partial<AppStackDetailDto>) => {
+      answer({ [UP]: ok({ ...DETAIL, ...overrides }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+      return page();
+    };
+    const older = await shown({ olderSettings: true, status: "running" });
+    expect(older.split(m.apps.detail.olderSettings)).toHaveLength(2);
+    // It points at the button the page has, by its own name.
+    expect(m.apps.detail.olderSettings).toContain(m.apps.actions.reinstall);
+    expect(older).toContain(`>${m.apps.actions.reinstall}<`);
+    // The line sits before the actions, with the other notices of the head of the page.
+    expect(older.indexOf(m.apps.detail.olderSettings)).toBeLessThan(older.indexOf(`>${m.apps.actions.reinstall}<`));
+    // No engine name, label or id comes with it.
+    expect(older).not.toMatch(/io\.hostingpanel|body_?version|bodyCurrent|body_current/i);
+
+    expect(await shown({ olderSettings: false, status: "running" })).not.toContain(m.apps.detail.olderSettings);
+    expect(await shown({ olderSettings: true, status: "stopped" })).toContain(m.apps.detail.olderSettings);
+    expect(await shown({ olderSettings: true, status: "degraded" })).toContain(m.apps.detail.olderSettings);
+    // A failed delete can only be deleted again: the page does not ask for a Reinstall it cannot do.
+    expect(await shown({ olderSettings: true, status: "delete_failed" })).not.toContain(m.apps.detail.olderSettings);
+  });
+
+  it("the line about older settings is not shown while a change runs, nor while its outcome is in doubt (#172)", async () => {
+    loc.value = "en";
+    const shows = async (overrides: Partial<AppStackDetailDto>) => {
+      answer({ [UP]: ok({ ...DETAIL, olderSettings: true, ...overrides }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+      return (await page()).includes(en.apps.detail.olderSettings);
+    };
+    for (const status of APP_STACK_BUSY_STATUSES) {
+      expect(await shows({ status, activeOperationId: "op_change" }), status).toBe(false);
+      expect(await shows({ status, activeOperationId: null }), `${status} without an operation`).toBe(false);
+    }
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: "op_change" })).toBe(false);
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: null })).toBe(false);
+    // A run of a task, a backup or a restore changes no container of the application: the line stays.
+    expect(await shows({ status: "running", activeOperationId: "op_task" })).toBe(true);
+    // `unknown` only because the components could not be read lately: nothing changes, so the line stays.
     expect(await shows({ status: "unknown", outcomeUnknown: false, activeOperationId: null })).toBe(true);
   });
 
@@ -843,6 +962,88 @@ describe("private values", () => {
       expect(plain.sets).toContainEqual([4, t.replaced]);
     },
   );
+
+  describe("a password suggested for a database not installed yet (#68)", () => {
+    const o = en.apps.domains.options;
+    const draft = { ...props, suggest: true };
+    const suggestOf = (tree: unknown) => els(tree).find((e) => e.type === RoutePasswordSuggest);
+    const field = () => ({ value: "", type: "password" });
+
+    it("the dialog of a database still to install offers it, beside the one field, for any of its private values", () => {
+      const { out } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD" });
+      const suggest = suggestOf(out)!;
+      expect(suggest.props.fieldRef).toBe(byId(out, "app-secret-value")!.props.ref);
+      expect(suggest.props.id).toBe("app-secret-value");
+      const h = html(out);
+      expect(h).toContain(o.suggest);
+      expect(h).toContain(en.apps.secrets.writeOnly);
+      // Still the one write-only field: no value of its own and no state that could hold the password.
+      const input = byId(out, "app-secret-value")!;
+      expect(input.props.type).toBe("password");
+      for (const key of ["value", "defaultValue", "onChange"]) expect(input.props, key).not.toHaveProperty(key);
+    });
+
+    it("a suggestion clears the refusal of the value it replaces", () => {
+      const { out, sets } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD", 2: en.apps.wizard.required });
+      expect(byId(out, "app-secret-value")!.props["aria-invalid"]).toBe(true);
+      (suggestOf(out)!.props.onSuggest as () => void)();
+      expect(sets).toEqual([[2, null]]);
+    });
+
+    it("its buttons name the field they fill when the form names one, and keep the names they show otherwise", () => {
+      const base = { id: "x", fieldRef: { current: null }, busy: false };
+      for (const m of [en, itMsgs]) {
+        const named = html(callHooks(RoutePasswordSuggest, { ...base, fieldLabel: "Admin password" } as never, m, { 0: true }).out);
+        expect(named).toContain(`aria-label="${format(m.apps.domains.options.suggestFor, { label: "Admin password" })}"`);
+        expect(named).toContain(`aria-label="${format(m.apps.domains.options.copyFor, { label: "Admin password" })}"`);
+      }
+      expect(html(callHooks(RoutePasswordSuggest, base as never, en, { 0: true }).out)).not.toContain("aria-label");
+    });
+
+    it("an application, and a database already installed, are offered none: a new value changes nothing in a database that exists", () => {
+      for (const over of [{}, { suggest: false }, { database: true }, { database: true, suggest: false }]) {
+        const { out } = callHooks(AppStackSecrets, { ...props, ...over }, en, { 0: "ADMIN_PASSWORD" });
+        expect(suggestOf(out), JSON.stringify(over)).toBeUndefined();
+        expect(html(out), JSON.stringify(over)).not.toContain(o.suggest);
+      }
+      // Nothing is offered before a value is chosen to be replaced either.
+      expect(suggestOf(callHooks(AppStackSecrets, draft).out)).toBeUndefined();
+    });
+
+    it("the suggested password is written into the field, and the save reads it from there", async () => {
+      const { out, sets } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD" });
+      const box = field();
+      (byId(out, "app-secret-value")!.props.ref as { current: unknown }).current = box;
+      const child = callHooks(RoutePasswordSuggest, suggestOf(out)!.props as never);
+      clickOn(child.out, o.suggest)();
+      expect(box.value).toHaveLength(20);
+      expect(appRoutePasswordProblem(box.value, "guest")).toBeNull();
+      expect(box.type).toBe("text");
+      const password = box.value;
+      keyedSend.mockImplementation(async () => ({ ok: true, data: { data: { key: "ADMIN_PASSWORD", isSet: true, version: 2, setAt: NOW } } }));
+      await submit(out);
+      expect(keyedSend).toHaveBeenCalledTimes(1);
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ parameterKey: "ADMIN_PASSWORD", value: password });
+      expect(box.value).toBe("");
+      // It lives in the field and in the request, and nowhere else.
+      expect(JSON.stringify([sets, child.sets])).not.toContain(password);
+    });
+
+    it("the page offers it to a draft database only", async () => {
+      const read = async (detail: unknown) => {
+        answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
+        const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+        const secrets = els(tree).find((e) => e.type === AppStackSecrets)!.props;
+        return { database: secrets.database, suggest: secrets.suggest };
+      };
+      const never = { revisionNumber: null, installed: null } as const;
+      expect(await read({ ...DETAIL, isDatabase: true, status: "draft", ...never })).toEqual({ database: false, suggest: true });
+      for (const status of ["running", "degraded", "stopped"] as const)
+        expect(await read({ ...DETAIL, isDatabase: true, status, installed: null }), status).toEqual({ database: true, suggest: false });
+      expect(await read({ ...DETAIL, isDatabase: false, status: "draft", ...never })).toEqual({ database: false, suggest: false });
+      expect(await read(DETAIL)).toEqual({ database: false, suggest: false });
+    });
+  });
 
   it("an empty field is a field error and sends nothing", async () => {
     const { out, sets } = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" });
@@ -1289,6 +1490,209 @@ describe("web addresses", () => {
     expect(sets).toContainEqual([0, []]);
     expect(sets).toContainEqual([5, null]);
   });
+
+  describe("an application that opens its setup in the browser takes its first address behind a password (#51)", () => {
+    const PASSWORD = "Setup-Canary-Pass-0001";
+    const open = props({ firstRunInBrowser: true, initial: [] });
+    // The refs by call order: the keys of the requests, then the password field.
+    const refs = (value: string) => [{ current: {} as unknown }, { current: { value } as unknown }];
+    const field = (tree: unknown, id: string) => byId(tree, id)?.props as Record<string, unknown> | undefined;
+
+    it("shows the sentence, a checked box nobody can clear, a suggested user name and a password field; another application shows none of it", () => {
+      const out = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }).out;
+      expect(html(out)).toContain(en.apps.domains.firstRun.why);
+      expect(field(out, "app-domain-add-protect")).toMatchObject({ type: "checkbox", checked: true, disabled: true });
+      expect(field(out, "app-domain-add-username")).toMatchObject({ value: "setup", autoComplete: "off", maxLength: 32 });
+      expect(field(out, "app-domain-add-password")).toMatchObject({ type: "password", autoComplete: "new-password", maxLength: 128 });
+      expect(html(out)).toMatch(/<label[^>]*for="app-domain-add-password"/);
+      // The address has no secure connection yet: the password would travel unprotected until it has.
+      expect(html(out)).toContain(en.apps.domains.options.insecure);
+      for (const other of [props({ initial: [] }), props({ firstRunInBrowser: false, initial: [] })]) {
+        const plain = html(callHooks(AppStackDomains, other).out);
+        expect(plain).not.toContain("app-domain-add-");
+        expect(plain).not.toContain(en.apps.domains.firstRun.why);
+      }
+    });
+
+    it("add sends the address with its user name and password, then empties the password field; no state holds the password", async () => {
+      const kept = refs(PASSWORD);
+      const { out, sets } = callHooks(AppStackDomains, open, en, { 1: "  Blog.Example.TEST ", 9: " setup " }, kept);
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [{ ...DOMAIN, hostname: "blog.example.test", protection: { username: "setup" } }] } });
+      await submit(out);
+      expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "add", "POST", `${BASE}/domains`, {
+        hostname: "blog.example.test",
+        componentKey: "web",
+        port: 8080,
+        compression: true,
+        protection: { username: "setup", password: PASSWORD },
+      });
+      expect((kept[1]!.current as { value: string }).value).toBe("");
+      expect(JSON.stringify(sets)).not.toContain(PASSWORD);
+    });
+
+    it("a refused add keeps what was typed, the password too, and reads in words; nothing is sent for a user name or password the form refuses", async () => {
+      const kept = refs(PASSWORD);
+      const { out, sets } = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }, kept);
+      keyedSend.mockResolvedValue({ ok: false, code: "VALIDATION_ERROR", reason: "protection_required" });
+      await submit(out);
+      expect(sets).toContainEqual([4, en.apps.reasons.protection_required]);
+      expect((kept[1]!.current as { value: string }).value).toBe(PASSWORD);
+      keyedSend.mockClear();
+      for (const [state, password, problem] of [
+        [{ 9: "bad name" }, PASSWORD, en.apps.domains.options.problems.username],
+        [{ 9: "" }, PASSWORD, en.apps.domains.options.problems.username],
+        [{}, "short", en.apps.domains.options.problems.password],
+        [{}, "é".repeat(12), en.apps.domains.options.problems.password],
+        [{}, "", en.apps.domains.options.problems.passwordRequired],
+      ] as const) {
+        const refused = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", ...state }, refs(password));
+        await submit(refused.out);
+        expect(refused.sets, `${JSON.stringify(state)} ${password}`).toContainEqual([4, problem]);
+      }
+      expect(keyedSend).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["en", en],
+      ["it", itMsgs],
+    ] as const)("refuses a password too easy to guess, or the user name, before anything is sent, and says so in words (%s)", async (_l, m) => {
+      const text = m.apps.domains.options.problems.weakPassword;
+      for (const [state, password] of [
+        [{}, "password1234"],
+        [{}, "aaaaaaaaaaaa"],
+        [{}, "qwertyuiop12"],
+        [{ 9: "team-notes-admin" }, "Team-Notes-Admin"],
+      ] as const) {
+        const refused = callHooks(AppStackDomains, open, m, { 1: "blog.example.test", ...state }, refs(password));
+        await submit(refused.out);
+        expect(refused.sets, password).toContainEqual([4, text]);
+      }
+      expect(keyedSend).not.toHaveBeenCalled();
+      // the sentence shows in the form, as an alert
+      const h = html(callHooks(AppStackDomains, open, m, { 1: "blog.example.test", 4: text }, refs("")).out, m);
+      expect(h).toContain(text);
+    });
+
+    it("the refused field is marked invalid and points at the sentence; the other field and a refusal of the server are not", async () => {
+      const weak = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }, refs("password1234"));
+      await submit(weak.out);
+      expect(weak.sets).toContainEqual([11, "password"]);
+      const badName = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 9: "bad name" }, refs(PASSWORD));
+      await submit(badName.out);
+      expect(badName.sets).toContainEqual([11, "username"]);
+      const marked = (state: Record<number, unknown>) => callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 4: "x", ...state }, refs("")).out;
+      const onPassword = marked({ 11: "password" });
+      expect(field(onPassword, "app-domain-add-password")).toMatchObject({
+        "aria-invalid": true,
+        "aria-describedby": "app-domain-add-password-note app-domain-add-problem",
+      });
+      expect(field(onPassword, "app-domain-add-username")?.["aria-invalid"]).toBeUndefined();
+      expect(html(onPassword)).toMatch(/id="app-domain-add-problem"[^>]*role="alert"|role="alert"[^>]*id="app-domain-add-problem"/);
+      const onName = marked({ 11: "username" });
+      expect(field(onName, "app-domain-add-username")).toMatchObject({ "aria-invalid": true, "aria-describedby": "app-domain-add-problem" });
+      expect(field(onName, "app-domain-add-password")).toMatchObject({ "aria-describedby": "app-domain-add-password-note" });
+      expect(field(onName, "app-domain-add-password")?.["aria-invalid"]).toBeUndefined();
+      // a refusal of the server names no field, and a new request or a suggestion clears the mark
+      keyedSend.mockResolvedValue({ ok: false, code: "VALIDATION_ERROR", reason: "protection_required" });
+      const server = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 11: "password" }, refs(PASSWORD));
+      await submit(server.out);
+      expect(server.sets).toContainEqual([11, null]);
+      expect(server.sets.filter(([k, v]) => k === 11 && v !== null)).toEqual([]);
+      const suggested = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 4: "x", 11: "password" }, refs(""));
+      (suggestionOf(suggested.out)!.props.onSuggest as () => void)();
+      expect(suggested.sets).toEqual([
+        [4, null],
+        [11, null],
+      ]);
+    });
+
+    it("offers the suggestion beside its own password field; a good add empties the field, shows it as hidden again and starts the suggestion over", async () => {
+      const input = { value: "", type: "password" };
+      const kept = [{ current: {} as unknown }, { current: input as unknown }];
+      const { out, sets } = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 4: en.apps.domains.options.problems.weakPassword }, kept);
+      const suggest = suggestionOf(out)!;
+      expect(suggest.props.fieldRef).toBe(kept[1]);
+      expect(suggest.props.busy).toBe(false);
+      expect(suggest.key).toBe("0");
+      expect(html(out)).toContain(en.apps.domains.options.suggest);
+      // the refusal of the password it replaces goes away
+      (suggest.props.onSuggest as () => void)();
+      expect(sets).toContainEqual([4, null]);
+      const child = callHooks(RoutePasswordSuggest, suggest.props as never);
+      clickOn(child.out, en.apps.domains.options.suggest)();
+      expect(input.value).toHaveLength(20);
+      expect(appRoutePasswordProblem(input.value, "setup")).toBeNull();
+      expect(input.type).toBe("text");
+      const suggested = input.value;
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [{ ...DOMAIN, hostname: "blog.example.test", protection: { username: "setup" } }] } });
+      await submit(out);
+      expect(keyedSend.mock.calls[0]![5]).toMatchObject({ protection: { username: "setup", password: suggested } });
+      expect(input).toEqual({ value: "", type: "password" });
+      expect(sets).toContainEqual([10, 1]);
+      expect(JSON.stringify(sets)).not.toContain(suggested);
+      expect(suggestionOf(callHooks(AppStackDomains, open, en, { 1: "x.example.test", 10: 1 }, refs("")).out)!.key).toBe("1");
+      // another application, or an address not asked to be protected, has no suggestion
+      expect(suggestionOf(callHooks(AppStackDomains, props({ initial: [] }), en, {}, refs("")).out)).toBeUndefined();
+      expect(suggestionOf(callHooks(AppStackDomains, props({ firstRunInBrowser: true, initial: [DOMAIN] }), en, {}, refs("")).out)).toBeUndefined();
+    });
+
+    it("the box is free, and unchecked, once an address is open to everyone: a protected add is sent only when asked for", async () => {
+      const withOpen = props({ firstRunInBrowser: true, initial: [DOMAIN] });
+      const plain = callHooks(AppStackDomains, withOpen, en, { 1: "second.example.test" }, refs("")).out;
+      expect(field(plain, "app-domain-add-protect")).toMatchObject({ type: "checkbox", checked: false, disabled: false });
+      expect(html(plain)).not.toContain("app-domain-add-username");
+      expect(html(plain)).not.toContain(en.apps.domains.firstRun.why);
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [DOMAIN] } });
+      await submit(plain);
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ hostname: "second.example.test", componentKey: "web", port: 8080, compression: true });
+      keyedSend.mockClear();
+      const asked = callHooks(AppStackDomains, withOpen, en, { 1: "second.example.test", 8: true }, refs(PASSWORD));
+      expect(field(asked.out, "app-domain-add-username")).toMatchObject({ value: "setup" });
+      await submit(asked.out);
+      expect(keyedSend.mock.calls[0]![5]).toMatchObject({ protection: { username: "setup", password: PASSWORD } });
+    });
+
+    it("an address that is being removed, redirects or is protected is not an open one: the box stays checked", () => {
+      const rows: AppStackDomainDto[][] = [
+        [{ ...DOMAIN, removing: true }],
+        [{ ...DOMAIN, protection: { username: "setup" } }],
+        [{ ...DOMAIN, redirectToDomainId: "sdom_2" }, { ...SECOND, protection: { username: "setup" } }],
+      ];
+      for (const initial of rows) {
+        const out = callHooks(AppStackDomains, props({ firstRunInBrowser: true, initial }), en, {}, refs("")).out;
+        expect(field(out, "app-domain-add-protect"), JSON.stringify(initial)).toMatchObject({ checked: true, disabled: true });
+      }
+    });
+
+    it.each([
+      ["en", en],
+      ["it", itMsgs],
+    ] as const)("tells, while every address is protected, to remove the password once the setup is done, and only then (%s)", (_l, m) => {
+      const hint = format(m.apps.domains.firstRun.afterSetup, { options: m.apps.domains.options.open, protect: m.apps.domains.options.protect });
+      const view = (over: Record<string, unknown>) => html(callHooks(AppStackDomains, props(over), m).out, m);
+      const closed = { ...DOMAIN, protection: { username: "setup" } };
+      expect(view({ firstRunInBrowser: true, initial: [closed] })).toContain(hint);
+      expect(view({ firstRunInBrowser: true, initial: [closed, { ...SECOND, protection: { username: "setup" } }] })).toContain(hint);
+      // Open to everyone, none, being removed, or another application: nothing to say.
+      for (const over of [
+        { firstRunInBrowser: true, initial: [DOMAIN] },
+        { firstRunInBrowser: true, initial: [closed, SECOND] },
+        { firstRunInBrowser: true, initial: [] },
+        { firstRunInBrowser: true, initial: [{ ...closed, removing: true }] },
+        { firstRunInBrowser: false, initial: [closed] },
+        { initial: [closed] },
+      ])
+        expect(view(over), JSON.stringify(over)).not.toContain(hint);
+      expect(hint).toContain(m.apps.domains.options.open);
+    });
+
+    it("a reader of the application, who can neither add an address nor open its options, gets neither the form nor the note", () => {
+      const out = html(callHooks(AppStackDomains, props({ firstRunInBrowser: true, canUpdate: false, initial: [{ ...DOMAIN, protection: { username: "setup" } }] })).out);
+      expect(out).toContain(en.apps.domains.status.active);
+      expect(out).not.toContain("app-domain-add-");
+      expect(out).not.toContain(format(en.apps.domains.firstRun.afterSetup, { options: en.apps.domains.options.open, protect: en.apps.domains.options.protect }));
+    });
+  });
 });
 
 describe("databases", () => {
@@ -1365,6 +1769,105 @@ describe("databases", () => {
     const closed = html(callHooks(AppStackLinks, props({ initial: { ...DATABASE_LINKS, connection: null, links: [] } })).out);
     expect(closed).toContain(en.apps.links.notLinkable);
     expect(closed).not.toContain(en.apps.links.addressHint);
+  });
+
+  describe("what to copy (#68)", () => {
+    const L = en.apps.links;
+    // The section hands the values to a helper component of its own: open each one, as the renderer would, and keep the copy buttons.
+    const copies = (tree: unknown) =>
+      els(tree)
+        .flatMap((e) =>
+          typeof e.type === "function" && e.type.name === "Address" ? els(callHooks(e.type as (p: unknown) => ReactNode, e.props).out) : [],
+        )
+        .filter((e) => e.type === CopyValue);
+    const bare = { ...LINK.connection, database: null, user: null };
+
+    it("a database names its database and its user, each with a button that copies it, and says the password is the one set at the install", () => {
+      const { out } = callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: DATABASE_LINKS }));
+      const h = html(out);
+      for (const t of [L.database, L.user, "<code class=\"select-all font-mono\">orders</code>", "<code class=\"select-all font-mono\">orders_app</code>", L.addressHint]) expect(h).toContain(t);
+      expect(copies(out).map((e) => [e.props.value, e.props.label, e.props.owner])).toEqual([
+        ["orders", L.database, undefined],
+        ["orders_app", L.user, undefined],
+      ]);
+      // The page knows no password, so it shows no field for one and no value that looks like one.
+      expect(h).not.toMatch(/<input|type="password"/);
+      expect(L.addressHint).toMatch(/password is the one you set when you installed/);
+      expect(itMsgs.apps.links.addressHint).toMatch(/password [èe] quella che hai impostato quando hai installato/);
+      expect(h).not.toContain(L.addressHintNoNames);
+    });
+
+    it("an application shows the same two names under each database it uses", () => {
+      const { out } = callHooks(AppStackLinks, props());
+      const h = html(out);
+      expect(h).toContain(L.database);
+      expect(h).toContain(">orders_app<");
+      expect(copies(out).map((e) => e.props.value)).toEqual(["orders", "orders_app"]);
+      // Several databases can be listed: each button names the database it copies from.
+      expect(copies(out).map((e) => e.props.owner)).toEqual([LINK.databaseName, LINK.databaseName]);
+      const named = els(callHooks(CopyValue, { value: "orders", label: L.database, owner: "orders-db" }).out).find((e) => e.type === Button)!;
+      expect(named.props["aria-label"]).toBe(format(L.copyNamedOf, { label: L.database, name: "orders-db" }));
+      expect(itMsgs.apps.links.copyNamedOf).toContain("{name}");
+    });
+
+    it("a database with no user or no database name shows only what it has; one with neither (a cache) shows the address alone, with the shorter hint", () => {
+      const only = (connection: unknown) => callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: { ...DATABASE_LINKS, connection } })).out;
+      const user = only({ ...bare, user: "app" });
+      expect(copies(user).map((e) => e.props.value)).toEqual(["app"]);
+      expect(html(user)).toContain(L.user);
+      expect(html(user)).not.toContain(L.database);
+      const none = html(only(bare));
+      expect(copies(only(bare))).toEqual([]);
+      for (const gone of [L.database, L.user, L.addressHint]) expect(none).not.toContain(gone);
+      expect(none).toContain(L.addressHintNoNames);
+      expect(none).toContain("3306");
+      for (const m of [en, itMsgs]) expect(m.apps.links.addressHintNoNames).not.toMatch(/password|parola d'ordine/i);
+    });
+
+    it("a name is shown as text, never as markup", () => {
+      const h = html(callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: { ...DATABASE_LINKS, connection: { ...bare, database: "<b>x</b>" } } })).out);
+      expect(h).not.toContain("<b>x</b>");
+      expect(h).toContain("&lt;b&gt;x&lt;/b&gt;");
+    });
+
+    it("the button copies the name and says so; when the browser refuses, it says that instead; the name is never put in state", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      try {
+        const done = callHooks(CopyValue, { value: "orders", label: L.database });
+        const button = els(done.out).find((e) => e.type === Button)!;
+        expect(button.props["aria-label"]).toBe(format(L.copyNamed, { label: L.database }));
+        expect(button.props.type).toBe("button");
+        expect(textOf(button)).toBe(L.copy);
+        await (button.props.onClick as () => Promise<void>)();
+        expect(writeText).toHaveBeenCalledWith("orders");
+        expect(done.sets).toEqual([[0, "copied"]]);
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }, en, { 0: "copied" }).out)).toContain(L.copied);
+        writeText.mockRejectedValueOnce(new Error("denied"));
+        const refused = callHooks(CopyValue, { value: "orders", label: L.database });
+        await (els(refused.out).find((e) => e.type === Button)!.props.onClick as () => Promise<void>)();
+        expect(refused.sets).toEqual([[0, "failed"]]);
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }, en, { 0: "failed" }).out)).toContain(L.copyFailed);
+        vi.stubGlobal("navigator", {});
+        const absent = callHooks(CopyValue, { value: "orders", label: L.database });
+        await (els(absent.out).find((e) => e.type === Button)!.props.onClick as () => Promise<void>)();
+        expect(absent.sets).toEqual([[0, "failed"]]);
+        // The status line is there before anything is copied, so a screen reader announces what comes into it.
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }).out)).toMatch(/role="status"/);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("the sentences exist in both languages, with the same keys", () => {
+      for (const key of ["database", "user", "copy", "copied", "copyFailed", "copyNamed", "addressHint", "addressHintNoNames"] as const) {
+        expect(en.apps.links[key], key).toMatch(/\S/);
+        expect(itMsgs.apps.links[key], key).toMatch(/\S/);
+        expect(itMsgs.apps.links[key], key).not.toBe(en.apps.links[key]);
+      }
+      expect(format(en.apps.links.copyNamed, { label: "X" })).toContain("X");
+      expect(format(itMsgs.apps.links.copyNamed, { label: "X" })).toContain("X");
+    });
   });
 
   it("null → section error; no link → the empty line; four links → the limit and no form; no other database → the catalog", () => {
@@ -1689,6 +2192,151 @@ describe("address options (ADR-0037)", () => {
     }
   });
 
+  describe("a password too easy to guess, and the one the form suggests (#347)", () => {
+    const WEAK = ["aaaaaaaaaaaa", "abababababab", "abcdefghijkl", "123456789012", "qwertyuiop12", "password1234", "Welcome2026!", "admin1234567", "wordpress123"];
+    const form = (over: Partial<Parameters<typeof buildDomainOptions>[0]> = {}) => ({ ...PLAIN, protect: true, username: "guest", ...over });
+    const refusal = (over: Partial<Parameters<typeof buildDomainOptions>[0]> = {}, hasPassword = false) => {
+      const built = buildDomainOptions(form(over), hasPassword);
+      return built.ok ? null : built.problems;
+    };
+    const field = () => ({ value: "", type: "password" });
+
+    it.each(WEAK)("%s is named as too easy to guess, and the API's schema refuses it too", (password) => {
+      expect(refusal({ password })).toEqual({ password: "weakPassword" });
+      const body = { redirectToDomainId: null, compression: false, protection: { username: "guest", password }, pathRoutes: [] };
+      expect(UpdateAppStackDomainInputSchema.safeParse(body).success).toBe(false);
+    });
+
+    it("refuses the user name as the password in any case; a short one is still only too short; a stored password and what is not asked for are not judged", () => {
+      expect(refusal({ username: "team-notes-admin", password: "Team-Notes-Admin" })).toEqual({ password: "weakPassword" });
+      expect(refusal({ password: "aaaa" })).toEqual({ password: "password" });
+      expect(refusal({}, true)).toBeNull();
+      expect(refusal({ protect: false, password: "password1234" })).toBeNull();
+      expect(buildDomainOptions({ ...form({ password: "password1234" }), redirectTo: "sdom_2" }, false).ok).toBe(true);
+      for (const password of [PASSWORD, "Routing-Canary-Pass-0001", generateAppRoutePassword()]) {
+        const built = buildDomainOptions(form({ password }), false);
+        expect(built.ok, password).toBe(true);
+        if (built.ok) expect(UpdateAppStackDomainInputSchema.safeParse(built.body).success, password).toBe(true);
+      }
+    });
+
+    it("says it in words, in both languages, tied to the password field, and sends nothing", async () => {
+      for (const m of [en, itMsgs]) {
+        const text = m.apps.domains.options.problems.weakPassword;
+        const h = html(callHooks(AppStackDomainOptions, dialogProps(), m, { 2: true, 3: "guest", 5: { password: "weakPassword" } }).out, m);
+        expect(h).toContain(text);
+        expect(alerts(h)).toHaveLength(1);
+        expect(tag(h, "app-domain-password")).toContain('aria-invalid="true"');
+        expect(tag(h, "app-domain-password")).toContain('aria-describedby="app-domain-password-note app-domain-password-problem"');
+      }
+      expect(itMsgs.apps.domains.options.problems.weakPassword).not.toBe(o.problems.weakPassword);
+      const onSave = vi.fn();
+      const { out, sets } = callHooks(AppStackDomainOptions, dialogProps({ onSave }), en, { 2: true, 3: "guest" });
+      (byId(out, "app-domain-password")!.props.ref as { current: unknown }).current = { value: "password1234" };
+      await submit(out);
+      expect(onSave).not.toHaveBeenCalled();
+      expect(sets).toEqual([[5, { password: "weakPassword" }]]);
+    });
+
+    it("has its own words for the suggestion in both languages, and names the reason of a refusal rather than the list", () => {
+      for (const key of ["suggest", "suggested", "copy", "copied", "copyFailed"] as const) {
+        expect(o[key], key).not.toBe("");
+        expect(itMsgs.apps.domains.options[key], key).not.toBe("");
+        expect(itMsgs.apps.domains.options[key], key).not.toBe(o[key]);
+      }
+      for (const m of [en, itMsgs]) expect(m.apps.domains.options.problems.weakPassword).not.toMatch(/password1234|qwerty|wordpress|123456/i);
+    });
+
+    it("offers the suggestion beside the password field while the address is protected, wired to that field", () => {
+      expect(suggestionOf(callHooks(AppStackDomainOptions, dialogProps()).out)).toBeUndefined();
+      const { out } = callHooks(AppStackDomainOptions, dialogProps(), en, { 2: true, 3: "guest" });
+      const suggest = suggestionOf(out)!;
+      expect(suggest.props.fieldRef).toBe(byId(out, "app-domain-password")!.props.ref);
+      expect(suggest.props.busy).toBe(false);
+      expect(html(out)).toContain(o.suggest);
+      expect(suggestionOf(callHooks(AppStackDomainOptions, dialogProps({ busy: true }), en, { 2: true, 3: "guest" }).out)!.props.busy).toBe(true);
+      // a redirecting address has no password field, so no suggestion either
+      expect(suggestionOf(callHooks(AppStackDomainOptions, dialogProps(), en, { 0: "sdom_2", 2: true }).out)).toBeUndefined();
+    });
+
+    it("Suggest a password writes 20 characters the rule accepts into that field, shows them as text, and keeps them in no state", async () => {
+      const onSave = vi.fn();
+      const { out, sets } = callHooks(AppStackDomainOptions, dialogProps({ onSave }), en, { 2: true, 3: "guest", 5: { password: "weakPassword", username: "username" } });
+      const suggest = suggestionOf(out)!;
+      const input = field();
+      (suggest.props.fieldRef as { current: unknown }).current = input;
+      const child = callHooks(RoutePasswordSuggest, suggest.props as never);
+      expect(buttons(child.out, o.copy)).toHaveLength(0);
+      clickOn(child.out, o.suggest)();
+      expect(input.value).toHaveLength(20);
+      expect(appRoutePasswordProblem(input.value, "guest")).toBeNull();
+      expect(input.type).toBe("text");
+      expect(child.sets).toEqual([[0, true], [1, "no"]]);
+      expect(JSON.stringify(child.sets)).not.toContain(input.value);
+      // the form stops showing the refusal of the password it replaced, and keeps the other problems
+      (suggest.props.onSuggest as () => void)();
+      expect(sets).toContainEqual([5, { username: "username" }]);
+      // a second click draws another one
+      const first = input.value;
+      clickOn(child.out, o.suggest)();
+      expect(input.value).not.toBe(first);
+      // the password goes out with the save, from the field, and nowhere else
+      await submit(out);
+      expect(onSave).toHaveBeenCalledWith({ redirectToDomainId: null, compression: false, protection: { username: "guest", password: input.value }, pathRoutes: [] });
+      expect(UpdateAppStackDomainInputSchema.safeParse(onSave.mock.calls[0]![0]).success).toBe(true);
+      expect(JSON.stringify(sets)).not.toContain(input.value);
+      expect(keyedSend).not.toHaveBeenCalled();
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    });
+
+    it("the note and the copy button come only once a password was suggested, the button is off while saving, and nothing happens with no field", () => {
+      const props = { id: "app-domain-password", fieldRef: { current: field() } as never, busy: false };
+      const fresh = html(callHooks(RoutePasswordSuggest, props).out);
+      expect(fresh).toContain(o.suggest);
+      expect(fresh).not.toContain(o.copy);
+      expect(fresh).not.toContain(o.suggested);
+      expect(fresh).toMatch(/role="status"/);
+      expect(alerts(fresh)).toHaveLength(0);
+      const shown = html(callHooks(RoutePasswordSuggest, props, en, { 0: true, 1: "no" }).out);
+      expect(shown).toContain(o.copy);
+      expect(shown).toContain(o.suggested);
+      expect(html(callHooks(RoutePasswordSuggest, props, en, { 0: true, 1: "yes" }).out)).toContain(o.copied);
+      expect(html(callHooks(RoutePasswordSuggest, props, en, { 0: true, 1: "failed" }).out)).toContain(o.copyFailed);
+      for (const [text, state] of [[o.suggest, {}], [o.copy, { 0: true }]] as const) {
+        expect(buttons(callHooks(RoutePasswordSuggest, { ...props, busy: true }, en, state).out, text)[0]!.props.disabled, text).toBe(true);
+        expect(buttons(callHooks(RoutePasswordSuggest, props, en, state).out, text)[0]!.props, text).toMatchObject({ type: "button" });
+      }
+      const none = callHooks(RoutePasswordSuggest, { ...props, fieldRef: { current: null } });
+      clickOn(none.out, o.suggest)();
+      expect(none.sets).toEqual([]);
+    });
+
+    it("Copy puts the password shown in the field on the clipboard and says so; when the browser refuses, it says that instead", async () => {
+      const input = { value: "Kx93Qm27VrZp8Lw5Nt6B", type: "text" };
+      const props = { id: "app-domain-password", fieldRef: { current: input } as never, busy: false };
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      try {
+        const done = callHooks(RoutePasswordSuggest, props, en, { 0: true });
+        await clickOn(done.out, o.copy)();
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(writeText).toHaveBeenCalledWith(input.value);
+        expect(done.sets).toEqual([[1, "yes"]]);
+        expect(JSON.stringify(done.sets)).not.toContain(input.value);
+        writeText.mockRejectedValueOnce(new Error("denied"));
+        const refused = callHooks(RoutePasswordSuggest, props, en, { 0: true });
+        await clickOn(refused.out, o.copy)();
+        expect(refused.sets).toEqual([[1, "failed"]]);
+        vi.stubGlobal("navigator", {});
+        const absent = callHooks(RoutePasswordSuggest, props, en, { 0: true });
+        await clickOn(absent.out, o.copy)();
+        expect(absent.sets).toEqual([[1, "failed"]]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
   it("each row has its Options button, named after its address, and says in words what is set", () => {
     const rows = [
       { ...DOMAIN, protection: { username: "guest" }, pathRoutes: [{ pathPrefix: "/api", componentKey: "admin", port: 9000, stripPrefix: true }] },
@@ -1707,6 +2355,7 @@ describe("address options (ADR-0037)", () => {
     (open[1]!.props.onClick as () => void)();
     expect(sets).toEqual([
       [4, null],
+      [11, null],
       [7, null],
       [6, "sdom_2"],
     ]);

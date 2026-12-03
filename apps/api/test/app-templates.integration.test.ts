@@ -1,4 +1,4 @@
-import { APP_TEMPLATE_SPEC_VERSION, toAppStackPreview } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_TEMPLATES, APP_TEMPLATE_SPEC_VERSION, toAppStackPreview } from "@hosting-panel/contracts";
 import {
   addAppTemplateVersion,
   appStacks,
@@ -283,6 +283,91 @@ describe("application template catalogue", () => {
     expect(refused.body.error.details[0].reason).toBe("built_in");
     expect((await h.call(h.adminToken, "POST", `${BASE}/${builtInId}/archive`, { extra: 1 })).status).toBe(400);
     expect((await h.call(h.adminToken, "GET", `${BASE}/atpl_000000000000000000000000`)).status).toBe(404);
+  });
+
+  it("reserves the slug of every built-in template: create refuses it as slug_taken, seeded or not, and stores nothing", async () => {
+    for (const { slug } of APP_BUILT_IN_TEMPLATES) {
+      const refused = await create(NOTES_DEMO_SOURCE, slug);
+      expect(refused.status, `${slug}: ${refused.raw}`).toBe(409);
+      expect(refused.body.error.code).toBe("ALREADY_EXISTS");
+      expect(refused.body.error.details).toEqual([
+        { field: "slug", message: "An application template with this slug already exists.", reason: "slug_taken" },
+      ]);
+    }
+    expect(await h.dbClient.db.select().from(appTemplates)).toEqual([]);
+    expect(await auditRows(h, "admin.app_template.create")).toHaveLength(0);
+    expect((await create(NOTES_DEMO_SOURCE, "valkey-two")).status).toBe(201);
+  });
+
+  it("renames a template that is not built-in, audits the old and the new slug, and frees the old one", async () => {
+    const templateId = (await create(NOTES_DEMO_SOURCE, "notes-before")).body.data.id as string;
+    const renamedRes = await patch(templateId, { slug: "notes-after" });
+    expect(renamedRes.status, renamedRes.raw).toBe(200);
+    expect(renamedRes.body.data).toMatchObject({ id: templateId, slug: "notes-after", name: "Notes Demo" });
+    const [audit, ...rest] = await auditRows(h, "admin.app_template.update");
+    expect(rest).toEqual([]);
+    expect(audit!.targetId).toBe(templateId);
+    expect(audit!.details).toMatchObject({ outcome: "succeeded", changes: [{ field: "slug", from: "notes-before", to: "notes-after" }] });
+    expect((await h.call(h.adminToken, "GET", `${BASE}/${templateId}`)).body.data.slug).toBe("notes-after");
+
+    const same = await patch(templateId, { slug: "notes-after" });
+    expect(same.status, same.raw).toBe(200);
+    expect(await auditRows(h, "admin.app_template.update")).toHaveLength(1);
+    expect((await create(NOTES_DEMO_SOURCE, "notes-before")).status).toBe(201);
+    for (const slug of ["Notes", "n", "1notes", "notes_x"]) expect((await patch(templateId, { slug })).status, slug).toBe(400);
+  });
+
+  it("renames an archived template (its slug only), audits it, and keeps it archived and disabled", async () => {
+    const templateId = (await create(NOTES_DEMO_SOURCE, "valkey-old")).body.data.id as string;
+    await create(renamed("Notes Two"), "notes-two");
+    expect((await h.call(h.adminToken, "POST", `${BASE}/${templateId}/archive`, {})).status).toBe(200);
+
+    // Any other field keeps the refusal, with the slug beside it or not; nothing is half done.
+    for (const body of [{ name: "Late" }, { slug: "valkey-new", name: "Late" }, { slug: "valkey-new", enabled: true }]) {
+      const refused = await patch(templateId, body);
+      expect([refused.status, refused.body.error.code, refused.body.error.details[0].reason]).toEqual([409, "RESOURCE_LOCKED", "template_archived"]);
+    }
+    expect(await auditRows(h, "admin.app_template.update")).toHaveLength(0);
+    // The slug rules are those of a live template.
+    const slugTaken = { field: "slug", message: "An application template with this slug already exists.", reason: "slug_taken" };
+    for (const slug of ["notes-two", "valkey"]) {
+      const refused = await patch(templateId, { slug });
+      expect([refused.status, refused.body.error.code, refused.body.error.details], slug).toEqual([409, "ALREADY_EXISTS", [slugTaken]]);
+    }
+    expect((await h.dbClient.db.select().from(appTemplates).where(eq(appTemplates.id, templateId)))[0]!.slug).toBe("valkey-old");
+
+    const res = await patch(templateId, { slug: "valkey-new" });
+    expect(res.status, res.raw).toBe(200);
+    expect(res.body.data).toMatchObject({ id: templateId, slug: "valkey-new", name: "Notes Demo", state: "archived", enabled: false });
+    expect(res.body.data.archivedAt).not.toBeNull();
+    const [audit, ...rest] = await auditRows(h, "admin.app_template.update");
+    expect(rest).toEqual([]);
+    expect(audit!.targetId).toBe(templateId);
+    expect(audit!.details).toMatchObject({ outcome: "succeeded", changes: [{ field: "slug", from: "valkey-old", to: "valkey-new" }] });
+    expect((await create(NOTES_DEMO_SOURCE, "valkey-old")).status).toBe(201);
+    expect((await patch(templateId, { name: "Still late" })).status).toBe(409);
+  });
+
+  it("refuses a rename to a slug another template holds or a built-in uses, and any rename of a built-in template", async () => {
+    const templateId = (await create(NOTES_DEMO_SOURCE, "notes-one")).body.data.id as string;
+    await create(renamed("Notes Two"), "notes-two");
+    const slugTaken = { field: "slug", message: "An application template with this slug already exists.", reason: "slug_taken" };
+    const clash = await patch(templateId, { slug: "notes-two", name: "Half done" });
+    expect([clash.status, clash.body.error.code, clash.body.error.details]).toEqual([409, "ALREADY_EXISTS", [slugTaken]]);
+    const reserved = await patch(templateId, { slug: "valkey" });
+    expect([reserved.status, reserved.body.error.code, reserved.body.error.details]).toEqual([409, "ALREADY_EXISTS", [slugTaken]]);
+
+    const builtInId = (await create(NOTES_DEMO_SOURCE, "built-in")).body.data.id as string;
+    await h.dbClient.db.update(appTemplates).set({ builtIn: true }).where(eq(appTemplates.id, builtInId));
+    const locked = await patch(builtInId, { slug: "built-in-two" });
+    expect([locked.status, locked.body.error.code, locked.body.error.details[0].reason]).toEqual([409, "RESOURCE_LOCKED", "built_in"]);
+    expect(locked.body.error.message).toBe("A built-in application template keeps its slug.");
+
+    const slugs = (await h.dbClient.db.select().from(appTemplates)).map((t) => t.slug).sort();
+    expect(slugs).toEqual(["built-in", "notes-one", "notes-two"]);
+    expect((await h.dbClient.db.select().from(appTemplates).where(eq(appTemplates.id, templateId)))[0]!.name).toBe("Notes Demo");
+    expect(await auditRows(h, "admin.app_template.update")).toHaveLength(0);
+    expect((await patch(builtInId, { name: "Still renamed", enabled: false })).status).toBe(200);
   });
 
   it("lists with state and category filters and cursor pagination", async () => {

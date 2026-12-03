@@ -4,7 +4,8 @@
  * (TraefikIngressFileManager.writeAppStackRoutes, apps/docker-executor/dist) writes for redirect, password protection,
  * compression and path rules is loaded by the pinned proxy image and behaves as the options say. The password
  * verifiers are computed by the API's own code (apps/api/dist/app-stacks/apr1.js), so the run proves that the proxy
- * accepts them. Two passes, each with its own proxy: a server without ACME (content over HTTP), then a server with
+ * accepts them. A protected address also has a request limit (ADR-0037 R13): more requests than its burst with a wrong
+ * password turn 401 into 429, an address without protection is never limited. Two passes, each with its own proxy: a server without ACME (content over HTTP), then a server with
  * ACME (content over HTTPS, HTTP only sends to HTTPS).
  *
  * It does not deploy a stack: two tiny echo backends stand in for the components, and the request check of the
@@ -32,8 +33,9 @@
  *
  * Run: corepack pnpm run build, then node infra/linux/accept-app-routing-options.mjs
  * Steps: preflight, snapshot-before, backends-up; then per pass (http-, https-): route-file, addresses-serve,
- * compression, password, paths, redirect, change-without-restart, proxy-log; https- also plain-http-only-redirects and
- * certificate-pending; then test-network-is-ours-only, foreign-containers-untouched, nothing-left.
+ * compression, password, paths, redirect, change-without-restart, request-limit (the last to send requests: it spends
+ * the count of the addresses it asks), proxy-log; https- also plain-http-only-redirects and certificate-pending; then
+ * test-network-is-ours-only, foreign-containers-untouched, nothing-left.
  * Each prints PASS/FAIL <step>; final line RESULT n/m passed.
  */
 import { execFile } from "node:child_process";
@@ -513,6 +515,59 @@ async function main() {
           assert(still.status === 401, "an address that was not changed keeps its protection", show(still));
           const proxy = await inspectOf(proxyName);
           assert(proxy.State.StartedAt === startedAt && proxy.RestartCount === 0, "the proxy was neither restarted nor recreated", `${proxy.State.StartedAt} restarts=${String(proxy.RestartCount)}`);
+        });
+
+        // The last step that sends requests (proxy-log only reads the log). Every request here leaves from the one loopback
+        // source and spends the count of the address it goes to, so a step after it would find that address limited.
+        await step(`${p}request-limit`, async () => {
+          const text = await readFile(file, "utf8");
+          const burst = Number(/^ {8}burst: (\d+)$/m.exec(text)?.[1]);
+          assert(Number.isInteger(burst) && burst > 0, "the route file states the burst of the request limit", String(burst));
+          assert((text.match(/^ {6}rateLimit:$/gm) ?? []).length === 2, "the two protected addresses have a limit and nothing else has", String((text.match(/^ {6}rateLimit:$/gm) ?? []).length));
+          const over = burst + 60;
+          const flood = async (viaTls, name, headers) => {
+            const answers = [];
+            for (let i = 0; i < over; i += 1) answers.push(await ask(viaTls, H[name], "/", { headers }));
+            return { statuses: answers.map((r) => r.status), last: answers[answers.length - 1] };
+          };
+
+          // More requests than the burst, every one with a wrong password: 401 first, then 429 once the count is spent.
+          const guess = await flood(secure, "lock", basic(`${PASSWORDS.lock}x`));
+          assert(guess.statuses.every((c) => c === 401 || c === 429), "a wrong password is answered 401, or 429 once the limit is over", [...new Set(guess.statuses)].join(","));
+          const first = guess.statuses.indexOf(429);
+          assert(first >= 100 && first <= burst + 20, `the limit starts after about ${String(burst)} requests, far above a visitor's use`, `first 429 at request ${String(first + 1)}`);
+          const after = guess.statuses.slice(first);
+          assert(after.filter((c) => c === 429).length >= after.length / 2 && guess.last.status === 429, "past the limit the guesser is answered 429", after.join(","));
+          assert(seen(guess.last).backend === undefined, "the 429 does not come from the application", show(guess.last));
+          info(`the 429 ${guess.last.headers["retry-after"] === undefined ? "carries no" : "carries a"} Retry-After header (observation)`);
+
+          // The limit counts every request, so the right password is refused too while the count is spent.
+          const spent = [];
+          for (let i = 0; i < 10; i += 1) spent.push((await content("lock", "/", { headers: basic(PASSWORDS.lock) })).status);
+          assert(spent.every((c) => c === 200 || c === 429) && spent.includes(429), "while the limit is over, the right password is refused too", spent.join(","));
+
+          // A right password within the limit loads, on an address whose count is untouched: the count is the address's own.
+          const fresh = await content("wait", "/", { headers: basic(PASSWORDS.wait) });
+          assert(from(fresh, "web", 8080, "/") && seen(fresh).auth === "", "the right password within the limit opens another protected address", show(fresh));
+
+          // An address without protection is never limited, whatever the number of requests.
+          const open = await flood(secure, "plain", {});
+          assert(open.statuses.every((c) => c === 200) && from(open.last, "web", 8080, "/"), `${String(over)} requests to an address without protection are all served`, [...new Set(open.statuses)].join(","));
+
+          if (secure) {
+            // The plain HTTP router of a protected address only sends to HTTPS: it asks nothing and has no limit.
+            const redirected = await ask(false, H.lock, "/x");
+            assert(redirected.status === 301 && redirected.headers.location === `https://${H.lock}/x`, "the HTTP side of a limited address still sends to HTTPS", show(redirected));
+
+            // Observation, not a verdict: an address served on both entry points (the certificate is not usable yet) has
+            // one router for each, so the count may be one or two. Spend the HTTPS one, then ask on HTTP.
+            await flood(true, "wait", basic(`${PASSWORDS.wait}x`));
+            const viaTls = await ask(true, H.wait, "/", { headers: basic(PASSWORDS.wait) });
+            const viaHttp = await ask(false, H.wait, "/", { headers: basic(PASSWORDS.wait) });
+            info(`both entry points of an address (observation): after the HTTPS count was spent, HTTPS answered ${String(viaTls.status)} and HTTP answered ${String(viaHttp.status)} (${viaHttp.status === 429 ? "one count for both" : "a count for each"})`);
+          } else {
+            info("one entry point only in this pass (no ACME): the count of an address served on both is observed in the other pass");
+          }
         });
 
         await step(`${p}proxy-log`, async () => {

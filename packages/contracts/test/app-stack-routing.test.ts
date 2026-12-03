@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AppStackDomainDtoSchema } from "../src/app-templates/stack-dto.js";
+import { AddAppStackDomainInputSchema, AppStackDomainDtoSchema } from "../src/app-templates/stack-dto.js";
+import { APP_ROUTE_PASSWORD_WEAK_MESSAGE } from "../src/app-templates/route-password.js";
 import { findForbiddenPublicDtoKeys } from "../src/resources.js";
 import {
   APP_ROUTE_PASSWORD_HASH_PATTERN,
@@ -101,13 +102,45 @@ describe("application routing options (ADR-0037)", () => {
   it("a password is 12 to 128 printable ASCII characters", () => {
     const withPassword = (password: string) => ok(UpdateAppStackDomainInputSchema, { ...INPUT, protection: { username: "team", password } });
     expect([APP_ROUTE_PASSWORD_MIN, APP_ROUTE_PASSWORD_MAX]).toEqual([12, 128]);
-    expect(withPassword("a".repeat(11))).toBe(false);
-    expect(withPassword("a".repeat(12))).toBe(true);
-    expect(withPassword("a".repeat(128))).toBe(true);
-    expect(withPassword("a".repeat(129))).toBe(false);
+    const typed = (length: number): string => "k7Vm2Qx9".repeat(17).slice(0, length);
+    expect(withPassword(typed(11))).toBe(false);
+    expect(withPassword(typed(12))).toBe(true);
+    expect(withPassword(typed(128))).toBe(true);
+    expect(withPassword(typed(129))).toBe(false);
     expect(withPassword("p@ss w0rd:with $igns!")).toBe(true);
     expect(withPassword("password-città")).toBe(false);
     expect(withPassword("line\nbreak-line")).toBe(false);
+  });
+
+  it("a new or changed password that is too easy to guess is refused, with the field, in both inputs (#347)", () => {
+    const update = (protection: unknown) => UpdateAppStackDomainInputSchema.safeParse({ ...INPUT, protection });
+    const add = (protection: unknown) => AddAppStackDomainInputSchema.safeParse({ hostname: "shop.example.org", componentKey: "web", port: 8080, protection });
+    const weak = [
+      "aaaaaaaaaaaa", "abababababab", "abcdefghijkl", "123456789012", "qwertyuiop12", "password1234", "Welcome2026!", "admin1234567", "wordpress123",
+    ];
+    for (const password of weak) {
+      for (const parsed of [update({ username: "team", password }), add({ username: "team", password })]) {
+        expect(parsed.success, password).toBe(false);
+        const issue = parsed.error?.issues.find((i) => i.path.join(".") === "protection.password");
+        expect(issue, password).toBeDefined();
+        expect(issue?.message, password).toBe(APP_ROUTE_PASSWORD_WEAK_MESSAGE);
+        // The refusal never repeats the password.
+        expect(JSON.stringify(parsed.error?.issues), password).not.toContain(password);
+      }
+    }
+    // The user name counts too, and in any case.
+    expect(update({ username: "team-notes-admin", password: "Team-Notes-Admin" }).success).toBe(false);
+    expect(add({ username: "team-notes-admin", password: "TEAM-NOTES-ADMIN" }).success).toBe(false);
+    // A password that is too short is refused for its length, once, and not also as easy.
+    const short = update({ username: "team", password: "aaaa" });
+    expect(short.error?.issues.map((i) => i.path.join("."))).toEqual(["protection.password"]);
+    expect(short.error?.issues[0]?.message).not.toBe(APP_ROUTE_PASSWORD_WEAK_MESSAGE);
+    // A strong one is accepted as typed, and keeping the stored password is still allowed.
+    expect(update({ username: "team", password: "Routing-Canary-Pass-0001" }).success).toBe(true);
+    expect(add({ username: "team", password: "Routing-Canary-Pass-0001" }).success).toBe(true);
+    expect(update({ username: "team" }).success).toBe(true);
+    expect(add({ username: "team" }).success).toBe(false); // a new address behind a password needs one
+    expect(AddAppStackDomainInputSchema.safeParse({ hostname: "shop.example.org", componentKey: "web", port: 8080 }).success).toBe(true);
   });
 
   it("a redirecting address takes no protection and no path rule, compression aside", () => {

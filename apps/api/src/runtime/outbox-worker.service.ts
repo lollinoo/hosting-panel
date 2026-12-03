@@ -38,7 +38,6 @@ import {
   repairOrphanedAppStackStatusesTransactional,
   serviceInstances,
   settleOperation,
-  sites,
   sql,
   stackRevisions,
   transitionOperation,
@@ -75,10 +74,11 @@ import { SITE_FILES_INTERRUPTED, SiteFilesApplier } from "../sites/site-files-ap
 import { SITE_BACKUPS_INTERRUPTED, SiteBackupsApplier } from "../backups/site-backups-applier.js";
 import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-wordpress-applier.js";
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
-import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
+import { SiteProvisioner, isAmbiguousFailure, markSiteDegraded } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
+import { networkRangeFullFailure } from "./network-range.js";
 import { RECOVERY_UNCONFIRMED_TEXT, RecoveryReadBound, closeUnconfirmedOperation } from "./recovery-read-bound.js";
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
@@ -651,7 +651,8 @@ export class OutboxWorkerService {
         return "failed";
       }
 
-      const stepMessage = siteOp ? SITE_ACTION_FAILED : sanitizedMessage;
+      // A full range of network addresses is not for the customer to retry: it says whom to ask (#99).
+      const stepMessage = networkRangeFullFailure(err)?.text ?? (siteOp ? SITE_ACTION_FAILED : sanitizedMessage);
       await this.#failRemainingSteps(op.id, stepMessage);
 
       // A stop that failed for sure before the runtime accepted it left the container running (R195 1.1).
@@ -1248,10 +1249,7 @@ export class OutboxWorkerService {
         } else if (SITE_OPERATION_KINDS.has(op.kind)) {
           // Site steps are not safely replayable mid-way: fail and let the customer retry.
           await this.#convergeUnknownToFailed(op, "This operation was interrupted before it finished.");
-          await db
-            .update(sites)
-            .set({ status: "degraded", updatedAt: now })
-            .where(eq(sites.id, op.resourceId));
+          await markSiteDegraded(db, op.resourceId, now);
           convergedFailed += 1;
         } else if (
           op.kind === "service.deploy" ||

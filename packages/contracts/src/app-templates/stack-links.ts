@@ -81,8 +81,51 @@ export type AppStackLinksIpcResult = z.infer<typeof AppStackLinksIpcResultSchema
 
 const IsoDateTimeSchema = z.string().datetime({ offset: true });
 
-/** Where a linked application reaches the database. Not reserved: it works only from a linked application. */
-export const AppStackLinkConnectionDtoSchema = z.object({ host: z.string(), port: AppStackPortSchema });
+/** A database name or a user name the link page shows: printable ASCII, one line. */
+const LINK_NAME_PATTERN = /^[\x20-\x7e]{1,128}$/;
+
+/** The plain environment names that carry the database name and the user name, by image family. A closed list: no
+ *  other name is read, and none of them is a password or the file of one (#68, ADR-0039). */
+const LINK_NAME_VARIABLES = [
+  { database: "MARIADB_DATABASE", user: "MARIADB_USER" },
+  { database: "POSTGRES_DB", user: "POSTGRES_USER" },
+] as const;
+
+/**
+ * The database name and the user name the customer types into a linked application, read from the PLAIN environment of
+ * the database's component (an entry with a value; an entry that names a secret has none and is never looked at). A
+ * name that is not there, or that is empty or not one printable line, is null: so a database of another kind, such as
+ * Valkey, gives null for both. The password is never part of this: the customer set it at the install.
+ */
+export function appStackLinkNames(environment: readonly { readonly name: string; readonly value?: unknown }[]): {
+  database: string | null;
+  user: string | null;
+} {
+  const plain = new Map<string, string>();
+  for (const entry of environment) {
+    if (typeof entry.value === "string" && LINK_NAME_PATTERN.test(entry.value)) plain.set(entry.name, entry.value);
+  }
+  for (const family of LINK_NAME_VARIABLES) {
+    const database = plain.get(family.database) ?? null;
+    const user = plain.get(family.user) ?? null;
+    if (database !== null || user !== null) return { database, user };
+  }
+  return { database: null, user: null };
+}
+
+/**
+ * Where a linked application reaches the database, and the two names to type with it. Not reserved: it works only from
+ * a linked application. `database` and `user` are null when the database has none to give (Valkey). No password is here
+ * and none can be: the key set is closed.
+ */
+export const AppStackLinkConnectionDtoSchema = z
+  .object({
+    host: z.string(),
+    port: AppStackPortSchema,
+    database: z.string().regex(LINK_NAME_PATTERN).nullable(),
+    user: z.string().regex(LINK_NAME_PATTERN).nullable(),
+  })
+  .strict();
 export type AppStackLinkConnectionDto = z.infer<typeof AppStackLinkConnectionDtoSchema>;
 
 export const AppStackLinkDtoSchema = z.object({

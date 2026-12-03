@@ -130,6 +130,9 @@ export function appStackDetailDto(input: {
     allowedActions: input.allowedActions,
     // Only an operation whose outcome is in doubt stores `unknown`; a stale reading leaves the stored status as it was.
     outcomeUnknown: stack.status === "unknown",
+    // True only for a container that a reading found built by an earlier release of the panel (#172): one never read is
+    // unknown, which is not older, and an application with no revision has no container.
+    olderSettings: desired !== null && components.some((c) => rows.get(c.key)?.bodyCurrent === false),
     isDatabase: input.isDatabase,
     can: input.can,
     revisionNumber: desired?.revision.revisionNumber ?? null,
@@ -284,7 +287,10 @@ export function appStackAcceptedEnvelope(organizationId: string, r: AppStackWrit
   };
 }
 
-/** Audit details of a new address; `compression` is named only when the address is created with it on (ADR-0037). */
+/**
+ * Audit details of a new address; `compression` is named only when the address is created with it on (ADR-0037), and the
+ * user name only when it is created behind a password (#51), as the routing update audits it: never the password.
+ */
 export function assignedAddressDetails(row: AppStackDomainRow): Record<string, unknown> {
   return {
     domainId: row.id,
@@ -292,5 +298,6 @@ export function assignedAddressDetails(row: AppStackDomainRow): Record<string, u
     componentKey: row.componentKey,
     internalPort: row.internalPort,
     ...(row.compression ? { compression: true } : {}),
+    ...(row.accessUsername === null ? {} : { protectedAs: row.accessUsername, passwordSet: true }),
   };
 }

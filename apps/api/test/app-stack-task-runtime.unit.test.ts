@@ -16,7 +16,6 @@ import {
   resourceQuotas,
   setAppStackTaskScheduleTransactional,
   transitionOperation,
-  unlockOperationBreakGlassTransactional,
 } from "@hosting-panel/database";
 import { Phase1DisabledDockerExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
@@ -24,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { APP_STACK_TASK_LEASE_EXTRA_MS, AppStackTaskRuntime, appStackTaskRefusalProblem } from "../src/app-stacks/app-stack-task-runtime.js";
 import { AppStackTaskSchedulerService } from "../src/app-stacks/app-stack-task-scheduler.service.js";
 import { AppStackTasksService } from "../src/app-stacks/app-stack-tasks.service.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
@@ -566,12 +566,12 @@ describe("AppStackTaskRuntime (ADR-0042)", () => {
       expect(fake.run).not.toHaveBeenCalled();
     });
 
-    it("leaves an operation unlocked by hand between the last failed read and the closing as the administrator left it", async () => {
+    it("closes an operation unlocked by hand between the last failed read and the closing once: the unlock closed its run, the closing writes none", async () => {
       const t = await inDoubt();
       let unlockNow = false;
       const fake = executor({
         read: async () => {
-          if (unlockNow) await unlockOperationBreakGlassTransactional(h.dbClient.db, { operationId: t.op.id, reason: "checked by hand" });
+          if (unlockNow) await unlockOperationBreakGlass(h.dbClient.db, { operationId: t.op.id, reason: "checked by hand" });
           throw refusal("INTERNAL_ERROR");
         },
       });
@@ -581,9 +581,10 @@ describe("AppStackTaskRuntime (ADR-0042)", () => {
       unlockNow = true;
       expect(await runtime(fake.port).recover(t.op, reads)).toBe("pending");
 
-      expect(await opRow(t.op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await opRow(t.op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
       expect(await unconfirmed(t.op.id)).toHaveLength(0);
-      expect(await runRow(t.runId)).toMatchObject({ status: "running" });
+      // The unlock closed the run as its recovery does (issue #201): its outcome is lost, it is never started again.
+      expect(await runRow(t.runId)).toMatchObject({ status: "unknown", problem: "outcome_lost", exitCode: null, output: "" });
     });
   });
 });

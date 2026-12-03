@@ -90,7 +90,7 @@ export const ALERT_KINDS = [
   "disk_high", "certificate_expiring", "certificate_not_issued", "panel_certificate_expiring",
   "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
   "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
-  "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck",
+  "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
   "app_writable_layer_large",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
@@ -103,7 +103,7 @@ export const ALERT_SEVERITY: Readonly<Record<AlertKind, AlertSeverity>> = {
   manual_certificate_expiring: "warning",
   backup_failed: "warning", panel_backup_failed: "warning", backup_storage_test_failed: "warning",
   backup_target_space_low: "warning", backup_site_without_target: "warning", panel_backup_without_target: "warning", backup_partial: "warning",
-  restore_stuck: "warning", operation_unknown: "warning", operation_stuck: "warning",
+  restore_stuck: "warning", operation_unknown: "warning", operation_stuck: "warning", app_backup_failed: "warning",
   // Default only: the emitter overrides it per tier (critical above APP_WRITABLE_CRITICAL_BYTES).
   app_writable_layer_large: "warning",
 };
@@ -151,6 +151,14 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   alert("restore_stuck", { operationId: z.string(), siteId: z.string().nullable(), siteName: z.string().nullable(), startedAt: IsoDateTimeSchema }),
   alert("operation_unknown", op),
   alert("operation_stuck", op),
+  // The newest nightly backup of an application whose switch is on failed (`failed`), or its night was skipped for lack of room (`no_space`).
+  alert("app_backup_failed", {
+    stackId: z.string(),
+    stackName: z.string(),
+    organizationName: z.string().nullable(),
+    at: IsoDateTimeSchema,
+    reason: z.enum(["failed", "no_space"]),
+  }),
   alert("app_writable_layer_large", {
     stackId: z.string(),
     stackName: z.string(),

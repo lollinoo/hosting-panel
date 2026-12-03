@@ -71,6 +71,7 @@ import {
   eq,
   hostAllocations,
   inArray,
+  isNull,
   listEncryptedSecretsMetadata,
   membershipRoles,
   memberships,
@@ -368,7 +369,7 @@ export class OrganizationsController {
     const [org] = await this.dbClient.db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, orgId))
+      .where(and(eq(organizations.id, orgId), isNull(organizations.deletedAt)))
       .limit(1);
 
     if (!org) {
@@ -808,60 +809,61 @@ export class OrganizationsController {
 
     const body = CreateInvitationInputSchema.parse(rawBody ?? {});
 
-    let [user] = await this.dbClient.db
-      .select()
-      .from(users)
-      .where(eq(users.email, body.email))
-      .limit(1);
+    // The customer's row is locked first, the way a site or an application is created: a removal that commits after the
+    // checks above is waited for, and the customer is then found gone (404) instead of getting a member.
+    const { user, membership, membershipId } = await this.dbClient.db.transaction(async (tx) => {
+      const [live] = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(and(eq(organizations.id, orgId), isNull(organizations.deletedAt)))
+        .for("no key update");
+      if (!live) throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
 
-    if (!user) {
-      const newUserId = `usr_${randomUUID().replace(/-/g, "")}`;
-      const [createdUser] = await this.dbClient.db
-        .insert(users)
+      let [found] = await tx.select().from(users).where(eq(users.email, body.email)).limit(1);
+      if (!found) {
+        const newUserId = `usr_${randomUUID().replace(/-/g, "")}`;
+        const [createdUser] = await tx
+          .insert(users)
+          .values({
+            id: newUserId,
+            email: body.email,
+            name: body.email.split("@")[0] ?? "Member",
+            userStatus: "active",
+          })
+          .returning();
+        found = createdUser!;
+      } else {
+        const [existing] = await tx
+          .select({ id: memberships.id })
+          .from(memberships)
+          .where(and(eq(memberships.organizationId, orgId), eq(memberships.userId, found.id)))
+          .limit(1);
+        if (existing) {
+          throw new ControlPlaneError("ALREADY_EXISTS", "This account is already a member of the organization.");
+        }
+      }
+
+      const newMembershipId = `mem_${randomUUID().replace(/-/g, "")}`;
+      const [created] = await tx
+        .insert(memberships)
         .values({
-          id: newUserId,
-          email: body.email,
-          name: body.email.split("@")[0] ?? "Member",
-          userStatus: "active",
+          id: newMembershipId,
+          organizationId: orgId,
+          userId: found.id,
+          status: "active",
         })
         .returning();
-      user = createdUser!;
-    } else {
-      const [existing] = await this.dbClient.db
-        .select({ id: memberships.id })
-        .from(memberships)
-        .where(and(eq(memberships.organizationId, orgId), eq(memberships.userId, user.id)))
-        .limit(1);
-      if (existing) {
-        throw new ControlPlaneError("ALREADY_EXISTS", "This account is already a member of the organization.");
+      const [role] = await tx.select().from(roles).where(eq(roles.name, body.role)).limit(1);
+      if (role) {
+        await tx.insert(membershipRoles).values({
+          id: `mr_${randomUUID().replace(/-/g, "")}`,
+          membershipId: newMembershipId,
+          roleId: role.id,
+          scopeType: "organization",
+        });
       }
-    }
-
-    const membershipId = `mem_${randomUUID().replace(/-/g, "")}`;
-    const [membership] = await this.dbClient.db
-      .insert(memberships)
-      .values({
-        id: membershipId,
-        organizationId: orgId,
-        userId: user.id,
-        status: "active",
-      })
-      .returning();
-
-    const [role] = await this.dbClient.db
-      .select()
-      .from(roles)
-      .where(eq(roles.name, body.role))
-      .limit(1);
-
-    if (role) {
-      await this.dbClient.db.insert(membershipRoles).values({
-        id: `mr_${randomUUID().replace(/-/g, "")}`,
-        membershipId,
-        roleId: role.id,
-        scopeType: "organization",
-      });
-    }
+      return { user: found, membership: created!, membershipId: newMembershipId };
+    });
 
     await this.authzService.recordAudit(auth, req, {
       organizationId: orgId,
@@ -879,8 +881,8 @@ export class OrganizationsController {
         email: user.email,
         name: user.name,
         role: body.role,
-        createdAt: toIsoString(membership!.createdAt),
-        updatedAt: toIsoString(membership!.updatedAt),
+        createdAt: toIsoString(membership.createdAt),
+        updatedAt: toIsoString(membership.updatedAt),
       },
     };
   }

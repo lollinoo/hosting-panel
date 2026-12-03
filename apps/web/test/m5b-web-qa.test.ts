@@ -127,6 +127,7 @@ const FULL: Record<AlertKind, unknown> = {
   operation_unknown: { severity: "warning", subject: "op1", since: T, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
   operation_stuck: { severity: "warning", subject: "op1", since: T, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
   app_writable_layer_large: { severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "no_space" } },
 };
 const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
@@ -148,6 +149,7 @@ const EMPTY: Record<AlertKind, unknown> = {
   operation_unknown: { severity: "warning", subject: "op1", since: null, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
   app_writable_layer_large: { severity: "warning", subject: "stk_1:a", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "A", componentKey: "a", writableBytes: 2 * 1024 ** 3 + 1, observedAt: T } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: null, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: null, at: T, reason: "failed" } },
 };
 const parse = (r: Record<AlertKind, unknown>) =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;

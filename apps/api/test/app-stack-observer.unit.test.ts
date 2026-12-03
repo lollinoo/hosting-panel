@@ -76,6 +76,8 @@ describe("AppStackObserverService (PGlite)", () => {
   let onStatusRead: () => void | Promise<void>;
   let cache: "running" | "stopped" | "missing";
   let appHealth: "healthy" | "unhealthy";
+  /** What a reading says of the settings of each container (#172); a key left out is a reading that says nothing. */
+  let settings: Record<string, boolean>;
   let report: CertificateStatusReport;
   let reportFails: boolean;
   let answers: Map<string, { a: string[]; aaaa: string[] }>;
@@ -89,15 +91,16 @@ describe("AppStackObserverService (PGlite)", () => {
   /** A promise it returns holds the size read until it settles. */
   let onSizesRead: () => void | Promise<void>;
 
+  const bodyOf = (key: string): { bodyCurrent?: boolean } => (key in settings ? { bodyCurrent: settings[key]! } : {});
   const observation = (stackId: string): AppStackStatusIpcResult => {
     const base = { probe: "passed", componentHash: null, revisionId: null, startedAt: null, restartCount: 0, oomKilled: false } as const;
     return {
       stackId,
       observedAt: NOW.toISOString(),
       components: [
-        { ...base, componentKey: "app", state: "running", health: appHealth, exitCode: null },
-        ...(cache === "running" ? [{ ...base, componentKey: "cache", state: "running", health: "healthy", exitCode: null } as const] : []),
-        ...(cache === "stopped" ? [{ ...base, componentKey: "cache", state: "exited", health: "stopped", exitCode: 1 } as const] : []),
+        { ...base, componentKey: "app", state: "running", health: appHealth, exitCode: null, ...bodyOf("app") },
+        ...(cache === "running" ? [{ ...base, componentKey: "cache", state: "running", health: "healthy", exitCode: null, ...bodyOf("cache") } as const] : []),
+        ...(cache === "stopped" ? [{ ...base, componentKey: "cache", state: "exited", health: "stopped", exitCode: 1, ...bodyOf("cache") } as const] : []),
       ],
       networks: { internal: true, edge: true },
       volumes: ["data"],
@@ -319,6 +322,14 @@ describe("AppStackObserverService (PGlite)", () => {
       .from(appStackComponents)
       .where(eq(appStackComponents.stackId, stackId))
       .orderBy(appStackComponents.componentKey);
+  const bodies = async (stackId: string) =>
+    (
+      await db()
+        .select({ componentKey: appStackComponents.componentKey, bodyCurrent: appStackComponents.bodyCurrent })
+        .from(appStackComponents)
+        .where(eq(appStackComponents.stackId, stackId))
+        .orderBy(appStackComponents.componentKey)
+    ).map((c) => [c.componentKey, c.bodyCurrent]);
   /** A reading carries the pass's clock plus the time the pass had run when it was taken: a few milliseconds in a test. */
   const stampedAt = (stamp: Date | null, from: Date) => stamp !== null && stamp.getTime() >= from.getTime() && stamp.getTime() - from.getTime() < 10_000;
   const domainRow = async (hostname: string) =>
@@ -366,6 +377,7 @@ describe("AppStackObserverService (PGlite)", () => {
     onStatusRead = () => undefined;
     cache = "stopped";
     appHealth = "healthy";
+    settings = {};
     report = { acmeEnabled: true, trusted: true, readable: true, certificates: [], failures: [] };
     reportFails = false;
     answers = new Map();
@@ -498,6 +510,41 @@ describe("AppStackObserverService (PGlite)", () => {
         appStackDisplayStatus({ stack: { status: "running", appliedRoutesHash: null }, plan: stack.plan, components: rows, domainCount: 0, now: at(6) }),
       ).toBe("unknown");
       expect(mutatingCalls()).toEqual([]);
+    });
+
+    describe("the settings of a container, as the last reading said them (#172)", () => {
+      it("a reading stores for each container whether it has the settings of this release, and a container that is gone has none to be older", async () => {
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+        expect(await bodies(stack.id)).toEqual([["app", null], ["cache", null]]);
+        cache = "running";
+        settings = { app: false, cache: true };
+        await observer().reconcileOnce(NOW);
+        expect(await bodies(stack.id)).toEqual([["app", false], ["cache", true]]);
+
+        // The next reading says the container was replaced; the other is no longer there.
+        cache = "missing";
+        settings = { app: true };
+        await observer().reconcileOnce(at(1));
+        expect(await bodies(stack.id)).toEqual([["app", true], ["cache", null]]);
+      });
+
+      it("a reading that says nothing of it, and a read that failed, leave what was stored", async () => {
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+        cache = "running";
+        settings = { app: false, cache: false };
+        await observer().reconcileOnce(NOW);
+        expect(await bodies(stack.id)).toEqual([["app", false], ["cache", false]]);
+
+        // An executor of an earlier release answers without the field.
+        settings = {};
+        await observer().reconcileOnce(at(1));
+        expect(await bodies(stack.id)).toEqual([["app", false], ["cache", false]]);
+
+        failing.add(stack.id);
+        await observer().reconcileOnce(at(2));
+        expect(await bodies(stack.id)).toEqual([["app", false], ["cache", false]]);
+        expect((await health(stack.id)).map((c) => c.health)).toEqual(["unknown", "unknown"]);
+      });
     });
 
     describe("a reading taken before a change is not written over it (#93)", () => {

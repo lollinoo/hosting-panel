@@ -14,7 +14,7 @@ import {
   upsertBackupSettings,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
@@ -432,6 +432,36 @@ describe("administrator's restore of a site where nothing may exist", () => {
     expect(s.site.status).toBe("degraded");
     const finished = (await newAudits()).filter((a) => a.action === "admin.site.backups.restore.finished");
     expect(finished[0]!.details).toMatchObject({ outcome: "succeeded", problem: "site_not_started" });
+  });
+
+  // Issue #99: a full range of network addresses is the administrator's to fix; no step says to redeploy the site.
+  it("a start that finds the range of network addresses full says so on the operation and on its steps, and keeps the site degraded", async () => {
+    sim.backupState.setSiteState(svcId, { filesVolume: true, container: false });
+    vi.spyOn(sim, "deployService").mockRejectedValueOnce(
+      new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "network", message: "x", reason: "STACK_NETWORK_RANGE_FULL" }]),
+    );
+    const { operationId, backupId } = await startRestore();
+    await app.outboxWorker.processPendingOnce();
+
+    const full = "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.";
+    const s = await stateOf(operationId, backupId);
+    expect(s.steps).toEqual({
+      provision_database: "succeeded",
+      restore: "succeeded",
+      start_site: "failed",
+      update_address: "skipped",
+      sftp: "skipped",
+    });
+    expect(s.op).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: full });
+    const rows = await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, operationId));
+    expect(Object.fromEntries(rows.filter((r) => ["start_site", "update_address", "sftp"].includes(r.key)).map((r) => [r.key, r.message]))).toEqual({
+      start_site: full,
+      update_address: full,
+      sftp: full,
+    });
+    expect(s.row).toMatchObject({ restoreStatus: "succeeded", restoreProblem: "site_not_started" });
+    expect(s.site.status).toBe("degraded");
+    expect(JSON.stringify(rows.map((r) => r.message))).not.toContain("Redeploy");
   });
 
   it("an ambiguous start goes to recovery, which asks again and never deploys twice", async () => {

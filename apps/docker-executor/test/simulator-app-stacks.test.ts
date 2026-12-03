@@ -64,10 +64,16 @@ const kinds = (sim: InMemoryDockerSimulatorAdapter) => sim.appStacks.appStackMut
 
 /** Makes a container look built by a release before the body version label (#96). */
 function withoutBodyVersion(sim: InMemoryDockerSimulatorAdapter, key: string): void {
+  withBodyVersion(sim, key, undefined);
+}
+
+/** Gives a container the version label a release wrote (#172); the labels of a container are frozen, so they are replaced. */
+function withBodyVersion(sim: InMemoryDockerSimulatorAdapter, key: string, version: string | undefined): void {
   const stacks = (sim.appStacks as unknown as { stacks: Map<string, { containers: Map<string, { labels: Record<string, string> }> }> }).stacks;
   const container = stacks.get(ID)?.containers.get(key);
   if (container === undefined) throw new Error(`no container ${key}`);
-  container.labels = Object.fromEntries(Object.entries(container.labels).filter(([label]) => label !== APP_STACK_LABELS.bodyVersion));
+  const others = Object.entries(container.labels).filter(([label]) => label !== APP_STACK_LABELS.bodyVersion);
+  container.labels = Object.fromEntries(version === undefined ? others : [...others, [APP_STACK_LABELS.bodyVersion, version]]);
 }
 
 describe("SimulatedAppStacks deploy flow", () => {
@@ -118,8 +124,9 @@ describe("SimulatedAppStacks deploy flow", () => {
         restartCount: 0,
         exitCode: null,
         oomKilled: false,
+        bodyCurrent: true,
       },
-      expect.objectContaining({ componentKey: "worker", state: "running", health: "healthy", probe: "none" }),
+      expect.objectContaining({ componentKey: "worker", state: "running", health: "healthy", probe: "none", bodyCurrent: true }),
     ]);
 
     expect(kinds(sim)).toEqual(["pull", "network", "network", "volume", "container_create", "container_create", "container_start", "container_start"]);
@@ -245,6 +252,32 @@ describe("SimulatedAppStacks refusals", () => {
     expect(during.changing).toBe(true);
     await change;
     expect((await sim.getAppStackStatus(ref)).changing).toBe(false);
+  });
+
+  it("a status read says which container was built by an earlier release of the builder, and a deploy makes it current (#172)", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const read = async () => {
+      const status = AppStackStatusIpcResultSchema.parse(await sim.getAppStackStatus(ref));
+      expect(JSON.stringify(status)).not.toContain(APP_STACK_LABELS.bodyVersion);
+      return status.components.map((c) => [c.componentKey, c.bodyCurrent]);
+    };
+    expect(await read()).toEqual([["web", true], ["worker", true]]);
+
+    withoutBodyVersion(sim, "web");
+    expect(await read()).toEqual([["web", false], ["worker", true]]);
+
+    // A lower number is older, a higher one is not.
+    withBodyVersion(sim, "web", String(APP_STACK_CONTAINER_BODY_VERSION - 1));
+    withBodyVersion(sim, "worker", String(APP_STACK_CONTAINER_BODY_VERSION + 1));
+    expect(await read()).toEqual([["web", false], ["worker", true]]);
+
+    // A start or a restart keeps it older; the next create replaces the container and the reading follows.
+    await sim.restartAppStackComponent({ plan, componentKey: "web", secretFileContents: [] });
+    expect(await read()).toEqual([["web", false], ["worker", true]]);
+    await sim.createAppStackComponents({ plan });
+    await sim.startAppStackComponent({ plan, componentKey: "web", secretFileContents: [] });
+    expect(await read()).toEqual([["web", true], ["worker", true]]);
   });
 
   it("refuses every method while the engine is unreachable", async () => {

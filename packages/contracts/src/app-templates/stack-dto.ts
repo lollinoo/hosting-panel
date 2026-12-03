@@ -10,7 +10,7 @@ import { AppTemplateParameterSchema } from "./spec.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { APP_STACK_LOG_TAIL_MAX, APP_STACK_SECRET_MIN_LENGTH, AppStackSecretFileContentSchema } from "./stack-ipc.js";
 import { APP_STACK_ALLOWED_ACTION_KINDS, APP_STACK_OPERATION_KINDS, MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
-import { AppStackDomainRoutingDtoShape } from "./stack-routing.js";
+import { APP_ROUTE_PASSWORD_PATTERN, APP_ROUTE_USERNAME_PATTERN, AppStackDomainRoutingDtoShape, refineNewRoutePassword } from "./stack-routing.js";
 import {
   APP_STACK_RETENTION_POLICIES,
   APP_STACK_VOLUME_STATUSES,
@@ -131,7 +131,22 @@ export const SetAppStackSecretInputSchema = z
   })
   .strict();
 export type SetAppStackSecretInput = z.infer<typeof SetAppStackSecretInputSchema>;
-export const AddAppStackDomainInputSchema = AppStackDomainEntrySchema;
+/**
+ * A new address of an application. `protection` puts the address behind a user name and a password from its first route
+ * file (#51); the password is write-only and only its verifier is stored. Not part of the entries of a create: a
+ * password stays out of that body.
+ */
+export const AddAppStackDomainInputSchema = AppStackDomainEntrySchema.extend({
+  protection: z
+    .object({
+      username: z.string().regex(APP_ROUTE_USERNAME_PATTERN),
+      password: z.string().regex(APP_ROUTE_PASSWORD_PATTERN),
+    })
+    .strict()
+    .superRefine(refineNewRoutePassword)
+    .optional(),
+}).strict();
+export type AddAppStackDomainInput = z.infer<typeof AddAppStackDomainInputSchema>;
 export const AppStackListQuerySchema = z.object({ limit: QueryText.optional(), cursor: QueryText.optional() }).strict();
 export const APP_STACK_LOG_TAIL_DEFAULT = 200;
 export const AppStackLogsQuerySchema = z
@@ -188,6 +203,9 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   // holds the application
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
+  // a container of the shown plan still has the settings of an earlier release of the panel (its last reading said so); only
+  // a Reinstall replaces it. False when no reading said so, and for a draft (#172)
+  olderSettings: z.boolean(),
   isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
   // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
   // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
@@ -275,7 +293,9 @@ export const AppStackPlanDiffDtoSchema = z.object({
   toTemplateVersionId: AppEntityIdSchema,
   toVersionNumber: z.number().int().positive(),
   newRevision: z.boolean(), // false: deploy would redeploy the desired revision as is
-  components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean() })),
+  // `newImageOnData`: the component keeps data (it mounts a volume in either version) and runs another image. A yes or no:
+  // never the image, its tag or its digest. False for an added or removed component and for a first deploy (issue #214).
+  components: z.array(z.object({ key: AppStackKeySchema, change: Change, restart: z.boolean(), newImageOnData: z.boolean() })),
   volumes: z.array(z.object({ key: AppStackKeySchema, change: Change })), // "removed" = no longer mounted, data kept
   // names only, secrets included (not the ones the customer never sees). `label` is the parameter's own label from the
   // version being moved to (from the version the application has, for a removed one), the key when none names it.

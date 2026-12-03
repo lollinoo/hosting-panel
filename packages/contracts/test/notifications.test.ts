@@ -67,6 +67,7 @@ const ALERTS: AdminAlertDto[] = [
     kind: "app_writable_layer_large", severity: "critical", subject: "stk_1:web", since: null,
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: AT },
   },
+  { kind: "app_backup_failed", severity: "warning", subject: "stk_1", since: AT, details: { stackId: "stk_1", stackName: "Storage", organizationName: "Acme", at: AT, reason: "no_space" } },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>
@@ -96,7 +97,7 @@ describe("notification groups and audiences", () => {
     for (const kind of CUSTOMER_NOTIFICATION_KINDS) {
       expect(NOTIFICATION_GROUPS_OF_AUDIENCE.customer, kind).toContain(NOTIFICATION_GROUP_OF[kind]);
     }
-    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_writable_layer_large"] as const) {
+    for (const kind of ["disk_high", "component_down", "panel_backup_failed", "panel_backup_without_target", "backup_storage_test_failed", "operation_stuck", "app_backup_failed", "app_writable_layer_large"] as const) {
       expect(audienceHearsKind("customer", kind), kind).toBe(false);
     }
   });
@@ -243,6 +244,8 @@ describe("notification texts", () => {
     expect(notificationLine("en", "server", eventOf("operation_stuck"))).toBe("Operation stuck: site.backups.create");
     expect(notificationLine("en", "server", eventOf("app_writable_layer_large"))).toBe("[critical] Writable layer of an application container too large: Shop / web");
     expect(notificationLine("it", "server", eventOf("app_writable_layer_large", "closed"))).toBe("Livello scrivibile di un container di un'applicazione troppo grande: Shop / web");
+    expect(notificationLine("en", "server", eventOf("app_backup_failed"))).toBe("Nightly backup of an application failed: Storage");
+    expect(notificationLine("it", "server", eventOf("app_backup_failed"))).toBe("Backup notturno di un'applicazione non riuscito: Storage");
     expect(notificationLine("it", "server", eventOf("panel_backup_failed"))).toBe("Backup del pannello non riuscito");
     expect(notificationLine("it", "server", eventOf("panel_backup_without_target"))).toBe("Copia del pannello senza una destinazione di backup utilizzabile");
     expect(notificationLine("en", "server", eventOf("panel_backup_without_target"))).toBe("Panel copy without a usable backup destination");

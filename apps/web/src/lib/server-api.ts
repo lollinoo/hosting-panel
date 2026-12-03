@@ -56,6 +56,7 @@ import type {
   AppStackDetailDto,
   AppStackDeploymentDto,
   AppStackDomainDto,
+  AppStackBackupScheduleDto,
   AppStackBackupsDto,
   AppStackLinksDto,
   AppStackTasksDto,
@@ -385,8 +386,9 @@ export async function fetchServerAdminAppTemplateUsage(templateId: string): Prom
   return serverGet<AdminAppTemplateUsageDto>(`v1/admin/app-templates/${enc(templateId)}/usage`);
 }
 
-export async function fetchServerAdminAppStacks(): Promise<ServerResult<AdminAppStacksDto>> {
-  return serverGet<AdminAppStacksDto>("v1/admin/app-stacks");
+/** The administrator's list of applications; `olderSettings` keeps those that run with settings of an earlier release of the panel. */
+export async function fetchServerAdminAppStacks(options: { olderSettings?: boolean } = {}): Promise<ServerResult<AdminAppStacksDto>> {
+  return serverGet<AdminAppStacksDto>(options.olderSettings === true ? "v1/admin/app-stacks?olderSettings=true" : "v1/admin/app-stacks");
 }
 
 /** One customer's application for the server administrator (ADR-0041): who it belongs to and its components. */
@@ -430,6 +432,12 @@ export async function fetchServerOrgAppStackDomains(orgId: string, stackId: stri
 export async function fetchServerOrgAppStackBackups(orgId: string, stackId: string): Promise<AppStackBackupsDto | null> {
   if (!segments(stackId)) return null;
   return orNull(await serverGet<AppStackBackupsDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/backups`));
+}
+
+/** Whether the application is saved every night and the last night that skipped it; null = could not be loaded. */
+export async function fetchServerOrgAppStackBackupSchedule(orgId: string, stackId: string): Promise<AppStackBackupScheduleDto | null> {
+  if (!segments(stackId)) return null;
+  return orNull(await serverGet<AppStackBackupScheduleDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/backup-schedule`));
 }
 
 /** The databases an application uses, or the applications that use a database. */

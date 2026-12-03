@@ -20,6 +20,7 @@ import type {
   AlertSeverity,
   AppStackBackupCopyStatus,
   AppStackBackupKind,
+  AppStackBackupSkipReason,
   AppStackBackupStatus,
   AppStackComponentHealth,
   AppStackDeploymentStatus,
@@ -131,6 +132,8 @@ export const organizations = pgTable(
     maxAppStacks: integer("max_app_stacks"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // 0035: set when an administrator removes the customer; the row stays so the audit rows that name it keep it. NULL = live.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [index("idx_organizations_slug").on(t.slug)],
 );
@@ -521,6 +524,8 @@ export const appStackComponents = pgTable(
     /** The size of the writable layer of its container as last measured (issue #47); null = not measured or not known. Administrators only. */
     writableBytes: bigint("writable_bytes", { mode: "number" }),
     writableObservedAt: timestamp("writable_observed_at", { withTimezone: true }),
+    // The last reading of the container: false = built by an earlier release of the builder; null = not known (#172).
+    bodyCurrent: boolean("body_current"),
     appliedRevisionId: text("applied_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1460,6 +1465,23 @@ export const appStackBackups = pgTable(
     index("idx_app_stack_backups_stack").on(t.stackId, t.startedAt),
     index("idx_app_stack_backups_restore_operation").on(t.restoreOperationId).where(sql`${t.restoreOperationId} IS NOT NULL`),
   ],
+);
+
+// The nightly switch of an application (0036, ADR-0038 K12). No row = off. `lastRunOn` is the night (the sites' run day)
+// the application was last dealt with; `lastSkip` the reason when that night skipped it.
+export const appStackBackupSchedules = pgTable(
+  "app_stack_backup_schedules",
+  {
+    stackId: text("stack_id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    enabledAt: timestamp("enabled_at", { withTimezone: true }),
+    lastRunOn: date("last_run_on", { mode: "string" }),
+    lastSkip: text("last_skip").$type<AppStackBackupSkipReason>(),
+    updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [stackOrg("fk_app_stack_backup_schedules_stack_org", t)],
 );
 
 export const appStackBackupCopies = pgTable(

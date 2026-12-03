@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   AddAppTemplateVersionInputSchema,
   AdminAppStacksDtoSchema,
+  AdminAppStacksQuerySchema,
   AdminAppTemplateDetailDtoSchema,
   AdminAppTemplateListQuerySchema,
   AdminAppTemplateSummaryDtoSchema,
@@ -118,6 +119,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
           versionNumber: 1,
           status: "running",
           primaryHostname: null,
+          olderSettings: true,
         },
       ],
       truncated: false,
@@ -148,7 +150,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false, can: { update: true, control: false },
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, olderSettings: false, isDatabase: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -186,7 +188,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackPlanDiffDtoSchema,
     {
       planHash: HASH, fromRevisionId: "astr_1", fromVersionNumber: 1, toTemplateVersionId: "atv_demo_2", toVersionNumber: 2, newRevision: true,
-      components: [{ key: "app", change: "updated", restart: true }],
+      components: [{ key: "app", change: "updated", restart: true, newImageOnData: false }],
       volumes: [{ key: "data", change: "unchanged" }],
       parameters: [{ key: "app_secret", label: "Application secret", change: "updated" }],
       newSecrets: [{ key: "app_secret", label: "Application secret" }],
@@ -204,10 +206,10 @@ defaultVersionNumber installations componentCount hasIngress hasVolumes updatedA
 versionId created templateId source stacks organizationId organizationName status truncated cpuMilli memoryBytes volumeCount templates
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
-templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown isDatabase revisionNumber health healthObservedAt dependsOn label
+templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown olderSettings isDatabase revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
-change restart downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
+change restart newImageOnData downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
 
 describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () => {
   it.each(SAMPLES)("%s: a full sample parses and has no forbidden key", (_name, schema, sample) => {
@@ -221,6 +223,19 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     expect(AppStackPlanDiffDtoSchema.safeParse(diff).success).toBe(true);
     const bare = { ...diff, parameters: diff.parameters.map(({ label: _label, ...row }) => row) };
     expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+  });
+
+  it("a component row of a plan diff says whether it keeps data and gets another image, a boolean: a row that does not say, or says it otherwise, does not parse (#214)", () => {
+    const diff = SAMPLES.find(([name]) => name === "plan diff")![2] as { components: Record<string, unknown>[] };
+    expect(AppStackPlanDiffDtoSchema.parse(diff).components[0]).toMatchObject({ newImageOnData: false });
+    const marked = { ...diff, components: diff.components.map((row) => ({ ...row, newImageOnData: true })) };
+    expect(AppStackPlanDiffDtoSchema.parse(marked).components[0]).toMatchObject({ newImageOnData: true });
+    const bare = { ...diff, components: diff.components.map(({ newImageOnData: _gone, ...row }) => row) };
+    expect(AppStackPlanDiffDtoSchema.safeParse(bare).success).toBe(false);
+    for (const wrong of ["yes", 1, null]) {
+      const row = { ...diff, components: diff.components.map((c) => ({ ...c, newImageOnData: wrong })) };
+      expect(AppStackPlanDiffDtoSchema.safeParse(row).success, String(wrong)).toBe(false);
+    }
   });
 
   it("a detail says whether the application is a database, a boolean: one that does not say, or says it otherwise, does not parse (#108)", () => {
@@ -241,6 +256,19 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     for (const can of [{ update: true }, { control: true }, { update: "yes", control: true }, { update: true, control: 1 }, null, true]) {
       expect(AppStackDetailDtoSchema.safeParse({ ...detail, can }).success, JSON.stringify(can)).toBe(false);
     }
+  });
+
+  it("a detail and a row of the administrator's list say whether a container has older settings, a boolean: one that does not say, or says it otherwise, does not parse (#172)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse({ ...detail, olderSettings: true })).toMatchObject({ olderSettings: true });
+    const { olderSettings: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    expect(AppStackDetailDtoSchema.safeParse({ ...detail, olderSettings: "yes" }).success).toBe(false);
+    const list = SAMPLES.find(([name]) => name === "admin stacks")![2] as { stacks: Record<string, unknown>[] };
+    expect(AdminAppStacksDtoSchema.parse(list).stacks[0]).toMatchObject({ olderSettings: true });
+    const { olderSettings: _none, ...row } = list.stacks[0]!;
+    expect(AdminAppStacksDtoSchema.safeParse({ ...list, stacks: [row] }).success).toBe(false);
+    expect(AdminAppStacksDtoSchema.safeParse({ ...list, stacks: [{ ...row, olderSettings: 1 }] }).success).toBe(false);
   });
 
   it("the §5.3 key list has no forbidden key", () => {
@@ -288,6 +316,46 @@ describe("a new web address and compression (ADR-0037)", () => {
       domains: [{ ...entry, compression: true }, { ...entry, hostname: "wiki.example.com" }],
     });
     expect(made.domains).toEqual([{ ...entry, compression: true }, { ...entry, hostname: "wiki.example.com" }]);
+  });
+});
+
+describe("a new web address behind a password (#51)", () => {
+  const entry = { hostname: "notes.example.com", componentKey: "app", port: 8080 };
+  const protection = { username: "team", password: "twelve-chars-ok" };
+  const parses = (input: unknown): boolean => AddAppStackDomainInputSchema.safeParse(input).success;
+
+  it("takes a user name and a password, and an entry without them parses to the same keys as before", () => {
+    expect(AddAppStackDomainInputSchema.parse({ ...entry, protection })).toEqual({ ...entry, protection });
+    expect(AddAppStackDomainInputSchema.parse({ ...entry, compression: true, protection })).toEqual({ ...entry, compression: true, protection });
+    expect(AddAppStackDomainInputSchema.parse(entry)).toEqual(entry);
+  });
+
+  it("holds the user name and the password to the rules of the routing form", () => {
+    for (const bad of ["", "a:b", "-team", "x".repeat(33), "é", "a b"]) expect(parses({ ...entry, protection: { ...protection, username: bad } }), bad).toBe(false);
+    // Twelve of one character is long enough but too easy to guess (#347).
+    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(12), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
+      expect(parses({ ...entry, protection: { ...protection, password: bad } }), bad).toBe(false);
+    }
+    for (const good of ["Kq7-mW2p-Zx9t", "Kq7-mW2p-Zx9t-".repeat(10).slice(0, 128), "with spaces and symbols !?"]) {
+      expect(parses({ ...entry, protection: { ...protection, password: good } }), good).toBe(true);
+    }
+  });
+
+  it("needs both, takes nothing else, and is not null", () => {
+    expect(parses({ ...entry, protection: { username: "team" } })).toBe(false);
+    expect(parses({ ...entry, protection: { password: protection.password } })).toBe(false);
+    expect(parses({ ...entry, protection: { ...protection, passwordHash: "x" } })).toBe(false);
+    expect(parses({ ...entry, protection: null })).toBe(false);
+  });
+
+  it("is not taken when an application is created: a password stays out of that body", () => {
+    const made = CreateAppStackInputSchema.safeParse({
+      templateVersionId: "atv_demo_1",
+      name: "My notes",
+      deploy: false,
+      domains: [{ ...entry, protection }],
+    });
+    expect(made.success).toBe(false);
   });
 });
 
@@ -349,6 +417,14 @@ describe("app API input schemas", () => {
     expect(UpdateAppTemplateInputSchema.safeParse({ description: null }).success).toBe(true);
   });
 
+  it("a template update may carry a slug, with the pattern of the create route", () => {
+    expect(UpdateAppTemplateInputSchema.safeParse({ slug: "notes-demo" }).success).toBe(true);
+    for (const slug of ["", "a", "Notes", "1notes", "notes_demo", `a${"b".repeat(48)}`, null, 7]) {
+      expect(UpdateAppTemplateInputSchema.safeParse({ slug }).success, String(slug)).toBe(false);
+      if (typeof slug === "string") expect(CreateAppTemplateInputSchema.safeParse({ slug, source: "x" }).success, slug).toBe(false);
+    }
+  });
+
   it("an upgrade carries each private value once, under the rule of the private values route", () => {
     const base = { templateVersionId: "atv_demo_2", planHash: HASH };
     const parse = (secrets: unknown): boolean => UpgradeAppStackInputSchema.safeParse({ ...base, secrets }).success;
@@ -391,6 +467,16 @@ describe("app API input schemas", () => {
     }
     expect(AppStackLogsQuerySchema.parse({ tail: "500" })).toEqual({ tail: 500 });
     expect(AppStackLogsQuerySchema.parse({})).toEqual({});
+  });
+
+  it("the administrator's list asks for the older settings with true or false and takes no other word (#172)", () => {
+    expect(AdminAppStacksQuerySchema.parse({})).toEqual({});
+    for (const olderSettings of ["true", "false"]) expect(AdminAppStacksQuerySchema.parse({ olderSettings })).toEqual({ olderSettings });
+    for (const olderSettings of ["1", "", "TRUE", "yes", "null"]) {
+      expect(AdminAppStacksQuerySchema.safeParse({ olderSettings }).success, olderSettings).toBe(false);
+    }
+    // Other keys are not refused: the list has always ignored them.
+    expect(AdminAppStacksQuerySchema.parse({ limit: "1", older: "true" })).toEqual({});
   });
 
   it("a secret value is at most 16 384 characters and never echoed by the refusal", () => {

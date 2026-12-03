@@ -143,6 +143,7 @@ const webStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto => (
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  olderSettings: false,
   isDatabase: false,
   can: { update: true, control: true },
   revisionNumber: 1,
@@ -558,8 +559,8 @@ describe("A19: upgrade and rollback", () => {
     toVersionNumber: 2,
     newRevision: true,
     components: [
-      { key: "web", change: "updated", restart: true },
-      { key: "cache", change: "unchanged", restart: false },
+      { key: "web", change: "updated", restart: true, newImageOnData: false },
+      { key: "cache", change: "unchanged", restart: false, newImageOnData: false },
     ],
     volumes: [{ key: "data", change: "unchanged" }],
     parameters: [],

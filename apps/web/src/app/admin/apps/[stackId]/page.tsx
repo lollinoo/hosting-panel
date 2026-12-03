@@ -46,6 +46,7 @@ export default async function AdminAppStackPage({ params }: { params: Promise<{ 
           <dt className="text-muted-foreground">{t.address}</dt>
           <dd>{stack.primaryHostname ?? t.noAddress}</dd>
         </dl>
+        {stack.olderSettings && <p className="mt-2 text-sm text-muted-foreground">{t.olderSettings}</p>}
       </div>
       <Card>
         <CardHeader>

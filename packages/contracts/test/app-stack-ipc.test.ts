@@ -199,6 +199,11 @@ const INSTANCES: [string, z.ZodType, unknown][] = [
   ["status result", AppStackStatusIpcResultSchema, statusResult],
   ["status result of a stack being changed", AppStackStatusIpcResultSchema, { ...statusResult, changing: true }],
   ["writable sizes result", AppStackWritableSizesIpcResultSchema, writableSizesResult],
+  [
+    "status result that says which container was built by an earlier release",
+    AppStackStatusIpcResultSchema,
+    { ...statusResult, components: statusResult.components.map((c, i) => ({ ...c, bodyCurrent: i !== 0 })) },
+  ],
   ["logs result", AppStackLogsIpcResultSchema, logsResult],
 ];
 
@@ -227,7 +232,7 @@ const WIRE_KEY_NAMES = (
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
   "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
-  "changing writableBytes"
+  "changing bodyCurrent writableBytes"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
@@ -248,6 +253,18 @@ describe("application stack IPC wire", () => {
     }
     for (const changing of ["true", 1, null]) {
       expect(AppStackStatusIpcResultSchema.safeParse({ ...statusResult, changing }).success, String(changing)).toBe(false);
+    }
+  });
+
+  it("a component says whether its container was built by this release, and one without that answer still parses (#172)", () => {
+    for (const component of AppStackStatusIpcResultSchema.parse(statusResult).components) expect(component).not.toHaveProperty("bodyCurrent");
+    for (const bodyCurrent of [true, false]) {
+      const parsed = AppStackStatusIpcResultSchema.parse({ ...statusResult, components: [{ ...statusResult.components[0]!, bodyCurrent }] });
+      expect(parsed.components[0]!.bodyCurrent).toBe(bodyCurrent);
+    }
+    for (const bodyCurrent of ["false", 0, null, 1]) {
+      const result = AppStackStatusIpcResultSchema.safeParse({ ...statusResult, components: [{ ...statusResult.components[0]!, bodyCurrent }] });
+      expect(result.success, String(bodyCurrent)).toBe(false);
     }
   });
 
@@ -408,9 +425,9 @@ describe("application stack IPC wire", () => {
     expect(AppStackLogsIpcRequestSchema.parse(logs)).toEqual(logs);
   });
 
-  it("lists thirteen executor reasons, each mapped to an error code by a total frozen map", () => {
-    expect(APP_STACK_EXECUTOR_REASONS).toHaveLength(13);
-    expect(new Set(APP_STACK_EXECUTOR_REASONS).size).toBe(13);
+  it("lists fourteen executor reasons, each mapped to an error code by a total frozen map", () => {
+    expect(APP_STACK_EXECUTOR_REASONS).toHaveLength(14);
+    expect(new Set(APP_STACK_EXECUTOR_REASONS).size).toBe(14);
     for (const reason of APP_STACK_EXECUTOR_REASONS) {
       expect(reason).toMatch(/^STACK_[A-Z_]{1,40}$/);
       expect(AppStackExecutorReasonSchema.parse(reason)).toBe(reason);
@@ -420,6 +437,8 @@ describe("application stack IPC wire", () => {
     expect(Object.isFrozen(APP_STACK_EXECUTOR_REASON_CODES)).toBe(true);
     // An image that declares a folder no mount covers (#98) is refused as a permanent policy denial, never as an outage.
     expect(APP_STACK_EXECUTOR_REASON_CODES.STACK_IMAGE_VOLUME_UNCOVERED).toBe("HOST_POLICY_DENIED");
+    // A full range of site and application networks (#99) is the server's to fix: a policy denial, never an outage.
+    expect(APP_STACK_EXECUTOR_REASON_CODES.STACK_NETWORK_RANGE_FULL).toBe("HOST_POLICY_DENIED");
     expect(APP_STACK_EXECUTOR_REASONS.filter((r) => (APP_STACK_REASONS as readonly string[]).includes(r))).toEqual([
       "STACK_PLAN_HASH_MISMATCH",
       "STACK_IMAGE_NOT_ALLOWED",
@@ -430,6 +449,7 @@ describe("application stack IPC wire", () => {
       "STACK_VOLUME_IN_USE",
       "STACK_BUSY",
       "STACK_UNSUPPORTED_FEATURE",
+      "STACK_NETWORK_RANGE_FULL",
     ]);
     expect(AppStackExecutorReasonSchema.safeParse("TLS_FOO").success).toBe(false);
   });

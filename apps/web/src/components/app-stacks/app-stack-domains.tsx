@@ -2,7 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { MAX_APP_STACK_DOMAINS, type AppStackDetailDto, type AppStackDomainDto, type UpdateAppStackDomainInput } from "@hosting-panel/contracts";
+import {
+  APP_ROUTE_USERNAME_PATTERN,
+  MAX_APP_STACK_DOMAINS,
+  appRoutePasswordProblem,
+  type AddAppStackDomainInput,
+  type AppStackDetailDto,
+  type AppStackDomainDto,
+  type UpdateAppStackDomainInput,
+} from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,8 +22,14 @@ import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { AppStackDomainOptions } from "./app-stack-domain-options";
 import { appStackRefusalText } from "./app-stack-view";
+import { RoutePasswordSuggest, clearRoutePasswordField } from "./route-password-suggest";
 
 const tone = (s: string) => (s === "active" ? "success" : s === "failed" ? "destructive" : "secondary");
+
+/** An address that answers to everyone: not on its way out, not a redirect, no password. The API's rule reads the same rows (#51). */
+const opensToAll = (d: AppStackDomainDto) => !d.removing && d.redirectToDomainId === null && d.protection === null;
+/** The user name offered for the password of a first address; the customer can change it. */
+const SETUP_USERNAME = "setup";
 
 /**
  * Web addresses: adding, removing and changing the options are synchronous, the answer is the whole list. `pending`
@@ -31,6 +45,7 @@ export function AppStackDomains({
   pathTargets,
   pending,
   canUpdate,
+  firstRunInBrowser = false,
 }: {
   orgId: string;
   stackId: string;
@@ -41,12 +56,19 @@ export function AppStackDomains({
   pending: boolean;
   /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and no address is added, changed or removed. */
   canUpdate: boolean;
+  /**
+   * The application opens its first-time setup in the browser to whoever arrives first (the built-in WordPress, #51,
+   * ADR-0036 §8.11): until one of its addresses is open to everyone, a new address is added behind a password.
+   */
+  firstRunInBrowser?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.domains;
   const locale = useLocale();
   const router = useRouter();
   const keys = useRef<Record<string, string>>({});
+  // The password is read from its field when «Add» is pressed and never held in the page's state.
+  const passwordRef = useRef<HTMLInputElement | null>(null);
   const [rows, setRows] = useState<AppStackDomainDto[]>(initial ?? []);
   const [hostname, setHostname] = useState("");
   const [target, setTarget] = useState(0);
@@ -55,6 +77,12 @@ export function AppStackDomains({
   const [removing, setRemoving] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [protect, setProtect] = useState(false);
+  const [username, setUsername] = useState(SETUP_USERNAME);
+  // Counts the addresses added: the suggestion starts over with each one.
+  const [suggestions, setSuggestions] = useState(0);
+  // The field of the add form that the shown refusal is about, so that a screen reader reads it on that field.
+  const [invalid, setInvalid] = useState<"username" | "password" | null>(null);
   // router.refresh() keeps client state: take the fresh server rows.
   useEffect(() => {
     if (initial) setRows(initial);
@@ -64,6 +92,11 @@ export function AppStackDomains({
   const edited = rows.find((d) => d.id === editing);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   const targetText = (componentKey: string, port: number) => format(m.apps.wizard.target, { component: componentKey, port });
+  // Behind a password until an address is open to everyone: the box is checked and stays so, as the API would refuse otherwise.
+  const mustProtect = firstRunInBrowser && !rows.some(opensToAll);
+  const protecting = mustProtect || (firstRunInBrowser && protect);
+  // The site is closed to visitors while every address is behind its password: whoever can open the options is told how to end it.
+  const closed = mustProtect && canUpdate && rows.some((d) => !d.removing && d.protection !== null);
 
   if (initial === null) return <p className="text-sm text-muted-foreground">{m.apps.detail.sectionError}</p>;
 
@@ -71,6 +104,7 @@ export function AppStackDomains({
   async function send(name: string, method: string, url: string, body: object): Promise<{ data?: unknown; applies?: unknown } | null> {
     setBusy(true);
     setError(null);
+    setInvalid(null);
     setNotice(null);
     const sent = await keyedSend(keys.current, csrfToken, name, method, url, body);
     setBusy(false);
@@ -101,11 +135,41 @@ export function AppStackDomains({
     const h = hostname.trim().toLowerCase();
     if (busy || !to || !h) return;
     // A new address starts with compression on (ADR-0037 R4); «Opzioni» turns it off.
-    if (await send("add", "POST", base, { hostname: h, componentKey: to.componentKey, port: to.port, compression: true })) setHostname("");
+    const body: AddAppStackDomainInput = { hostname: h, componentKey: to.componentKey, port: to.port, compression: true };
+    if (protecting) {
+      // The same rules as the options form and the API, checked here because a refused body does not say which field is wrong.
+      const user = username.trim();
+      const password = passwordRef.current?.value ?? "";
+      const why = password === "" ? null : appRoutePasswordProblem(password, user);
+      const badUser = !APP_ROUTE_USERNAME_PATTERN.test(user);
+      const problem = badUser
+        ? t.options.problems.username
+        : password === ""
+          ? t.options.problems.passwordRequired
+          : why === "length"
+            ? t.options.problems.password
+            : why === "weak"
+              ? t.options.problems.weakPassword
+              : null;
+      if (problem !== null) {
+        setError(problem);
+        setInvalid(badUser ? "username" : "password");
+        return;
+      }
+      body.protection = { username: user, password };
+    }
+    if (await send("add", "POST", base, body)) {
+      setHostname("");
+      // A refusal keeps the password typed; only an address that was added empties the field, hides it again and
+      // starts the suggestion over.
+      clearRoutePasswordField(passwordRef.current);
+      setSuggestions(suggestions + 1);
+    }
   }
 
   function open(id: string) {
     setError(null);
+    setInvalid(null);
     setNotice(null);
     setEditing(id);
   }
@@ -218,7 +282,78 @@ export function AppStackDomains({
           <Button type="submit" disabled={busy || hostname.trim() === ""}>
             {t.add}
           </Button>
+          {firstRunInBrowser && (
+            <div className="w-full basis-full space-y-2 rounded-md border p-3">
+              <div className="flex items-center gap-2">
+                <input
+                  id="app-domain-add-protect"
+                  type="checkbox"
+                  checked={protecting}
+                  onChange={(e) => setProtect(e.target.checked)}
+                  disabled={busy || mustProtect}
+                  aria-describedby="app-domain-add-protect-note"
+                />
+                <Label htmlFor="app-domain-add-protect">{t.options.protect}</Label>
+              </div>
+              <p id="app-domain-add-protect-note" className="text-sm text-muted-foreground">
+                {mustProtect ? t.firstRun.why : t.options.protectHint}
+              </p>
+              {protecting && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="app-domain-add-username">{t.options.username}</Label>
+                    <Input
+                      id="app-domain-add-username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={32}
+                      readOnly={busy}
+                      aria-invalid={invalid === "username" || undefined}
+                      aria-describedby={invalid === "username" ? "app-domain-add-problem" : undefined}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="app-domain-add-password">{t.options.password}</Label>
+                    <Input
+                      id="app-domain-add-password"
+                      ref={passwordRef}
+                      type="password"
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      maxLength={128}
+                      readOnly={busy}
+                      aria-invalid={invalid === "password" || undefined}
+                      aria-describedby={`app-domain-add-password-note${invalid === "password" ? " app-domain-add-problem" : ""}`}
+                    />
+                    <p id="app-domain-add-password-note" className="text-sm text-muted-foreground">
+                      {t.options.passwordNew}
+                    </p>
+                    <RoutePasswordSuggest
+                      key={suggestions}
+                      id="app-domain-add-password"
+                      fieldRef={passwordRef}
+                      busy={busy}
+                      onSuggest={() => {
+                        setError(null);
+                        setInvalid(null);
+                      }}
+                    />
+                  </div>
+                  <p role="status" className="text-sm font-medium sm:col-span-2">
+                    {t.options.insecure}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </form>
+      )}
+      {closed && (
+        <p role="status" className="text-sm font-medium">
+          {format(t.firstRun.afterSetup, { options: t.options.open, protect: t.options.protect })}
+        </p>
       )}
       <p id="app-domain-hint" className="text-sm text-muted-foreground">
         {t.hint}
@@ -229,7 +364,7 @@ export function AppStackDomains({
         </p>
       )}
       {error && !edited && (
-        <Alert variant="destructive" role="alert">
+        <Alert id="app-domain-add-problem" variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}

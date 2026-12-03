@@ -1,4 +1,4 @@
-import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES, appFirstRunInBrowser } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
@@ -19,6 +19,7 @@ import { getRequestLocale } from "@/i18n/server";
 import {
   fetchServerOrgAppStack,
   fetchServerOrgAppStackBackups,
+  fetchServerOrgAppStackBackupSchedule,
   fetchServerOrgAppStackDeployments,
   fetchServerOrgAppStackDomains,
   fetchServerOrgAppStackLinks,
@@ -53,10 +54,11 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
     return r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" /> : <LoadError m={m} />;
   }
   const s = r.data;
-  const [deployments, domains, backups, links, tasks] = await Promise.all([
+  const [deployments, domains, backups, backupSchedule, links, tasks] = await Promise.all([
     fetchServerOrgAppStackDeployments(orgId, stackId),
     fetchServerOrgAppStackDomains(orgId, stackId),
     fetchServerOrgAppStackBackups(orgId, stackId),
+    fetchServerOrgAppStackBackupSchedule(orgId, stackId),
     fetchServerOrgAppStackLinks(orgId, stackId),
     fetchServerOrgAppStackTasks(orgId, stackId),
   ]);
@@ -103,6 +105,12 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
             </Alert>
           )
         )}
+        {/* What the application does not do, told once for an application made from the built-in WordPress template (#176). */}
+        {s.templateId === APP_BUILT_IN_WORDPRESS_TEMPLATE_ID && (
+          <Alert role="status">
+            <AlertDescription>{d.wordpressMail}</AlertDescription>
+          </Alert>
+        )}
         {s.status === "draft" && (
           <Alert role="status">
             <AlertDescription>{d.draftBody}</AlertDescription>
@@ -112,6 +120,14 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         {s.platformWork !== null && (
           <Alert role="status">
             <AlertDescription>{d.platformWork[s.platformWork]}</AlertDescription>
+          </Alert>
+        )}
+        {/* Containers built by an earlier release of the panel: they keep those settings until the next deploy (issue #172).
+            Said only while nothing changes: a running change replaces them, and its end reads the containers again.
+            Not said after a failed delete either: the only action left is to delete again, so there is nothing to reinstall. */}
+        {s.olderSettings && !changing && s.status !== "delete_failed" && (
+          <Alert role="status">
+            <AlertDescription>{d.olderSettings}</AlertDescription>
           </Alert>
         )}
         <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
@@ -131,14 +147,29 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
         {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
-            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
-        <AppStackSecrets {...ids} secrets={s.secretParameters} canUpdate={s.can.update} database={s.isDatabase && s.status !== "draft"} />
+            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). For the same
+            reason a draft database is offered a suggested password, and an installed one is not. */}
+        <AppStackSecrets
+          {...ids}
+          secrets={s.secretParameters}
+          canUpdate={s.can.update}
+          database={s.isDatabase && s.status !== "draft"}
+          suggest={s.isDatabase && s.status === "draft"}
+        />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
       </Section>
       <Section id="domains" title={d.section.domains}>
-        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} canUpdate={s.can.update} />
+        <AppStackDomains
+          {...ids}
+          initial={domains}
+          ingress={s.ingress}
+          pathTargets={s.pathTargets}
+          pending={s.routesPending}
+          canUpdate={s.can.update}
+          firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
+        />
       </Section>
       <Section id="data" title={d.section.data}>
         <AppStackData volumes={s.volumes} m={m} />
@@ -152,6 +183,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           actions={s.allowedActions}
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
+          schedule={backupSchedule}
           database={s.isDatabase}
           linkedDatabases={hasLinkedDatabases(links)}
         />

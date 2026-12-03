@@ -120,6 +120,8 @@ import {
   type PhpMyAdminDeps,
 } from "./phpmyadmin-platform.js";
 import type { DockerExecTarget } from "./docker-exec.js";
+import type { HostRouteReader } from "./host-routes.js";
+import { SMALL_NETWORK_PREFIX, createNetworkInRange } from "./network-subnets.js";
 import { PANEL_RESTART_STOP_SECONDS, restartContainerByName } from "./panel-restart.js";
 import { reapAppStackTerminalShells, reapTerminalShells, startAppStackTerminal, startDockerTerminal } from "./terminal-docker.js";
 import { type TerminalLimits, TerminalSessions } from "./terminal-sessions.js";
@@ -1311,6 +1313,8 @@ export interface DockerEngineSocketAdapterOptions {
   readonly appStackTaskLimits?: AppStackTaskLimits;
   /** Turns a request's site-type key into its definition (default: the executor's registry). */
   readonly resolveSiteType?: (key: SiteTypeKey) => ExecutorSiteType;
+  /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
+  readonly hostRoutes?: HostRouteReader;
 }
 
 type SharedDatabaseEnsureResult = {
@@ -1373,6 +1377,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly sharedDbRootKeyFile: string;
   private readonly sharedDbAdminSubnet: string;
   private readonly executorUid: number | undefined;
+  private readonly hostRoutes: HostRouteReader | undefined;
   private sharedDbEnsureInFlight: Promise<SharedDatabaseEnsureResult> | null = null;
   private readonly jobTimeoutMs: number | undefined;
   /** `siteId:kind` of the site jobs running now. */
@@ -1464,6 +1469,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     );
     this.sharedDbAdminSubnet = options?.sharedDbAdminSubnet ?? DEFAULT_SHARED_DB_ADMIN_SUBNET;
     this.executorUid = options?.executorUid ?? process.getuid?.();
+    this.hostRoutes = options?.hostRoutes;
     this.jobTimeoutMs = options?.jobTimeoutMs;
     this.mailRelaySecretDir = path.resolve(
       options?.mailRelaySecretDir ?? DEFAULT_MAIL_RELAY_SECRET_DIR,
@@ -1557,6 +1563,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       secretsRootDir: this.secretsRootDir,
       pullMissingImages: this.pullMissingImages,
       ...(options?.appImageAllowlist ? { allowlist: options.appImageAllowlist } : {}),
+      ...(options?.hostRoutes ? { hostRoutes: options.hostRoutes } : {}),
       routes: {
         write: (id, r) => this.ingressManager.writeAppStackRoutes(id, r),
         remove: (id) => this.ingressManager.removeAppStackRoutes(id),
@@ -2367,12 +2374,26 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     const siteNetworkName = getSiteInternalNetworkName(spec.siteId);
     await this.ensureNetwork(siteNetworkName, {
       internal: !hasHostPort,
+      rangePrefix: SMALL_NETWORK_PREFIX,
       labels: {
         [MANAGED_DOCKER_LABELS.managed]: "true",
         [MANAGED_DOCKER_LABELS.siteId]: spec.siteId,
         "io.hostingpanel.network_role": "site_internal",
       },
     });
+    // The edge network is made before the running container is touched: a range with no block left (ADR-0044) then
+    // refuses the deploy of a site that is newly reached over HTTP with its old container still running.
+    if (httpExposed) {
+      await this.ensureNetwork(getSiteEdgeNetworkName(spec.siteId), {
+        internal: false,
+        rangePrefix: SMALL_NETWORK_PREFIX,
+        labels: {
+          [MANAGED_DOCKER_LABELS.managed]: "true",
+          [MANAGED_DOCKER_LABELS.siteId]: spec.siteId,
+          "io.hostingpanel.network_role": "site_edge",
+        },
+      });
+    }
     // 404 = hp_mariadb not created yet; ensureSharedDatabase attaches it later.
     await this.connectContainerToNetwork(
       siteNetworkName,
@@ -2468,16 +2489,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     });
 
     if (httpExposed) {
-      const edgeNetworkName = getSiteEdgeNetworkName(spec.siteId);
-      await this.ensureNetwork(edgeNetworkName, {
-        internal: false,
-        labels: {
-          [MANAGED_DOCKER_LABELS.managed]: "true",
-          [MANAGED_DOCKER_LABELS.siteId]: spec.siteId,
-          "io.hostingpanel.network_role": "site_edge",
-        },
-      });
-      await this.connectContainerToNetwork(edgeNetworkName, created.Id, [spec.containerName]);
+      await this.connectContainerToNetwork(getSiteEdgeNetworkName(spec.siteId), created.Id, [spec.containerName]);
     }
 
     const startRes = await this.dockerClient.request("POST", `/containers/${created.Id}/start`);
@@ -3061,6 +3073,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   /** Clears leftover download archives from before a restart so stale bytes are never served. */
   public emptyArchives(): Promise<void> {
     return this.backupRunner.emptyArchives();
+  }
+
+  /** See TraefikIngressFileManager.rerenderAppStackRoutes. */
+  public rerenderAppStackRoutes(): Promise<void> {
+    return this.ingressManager.rerenderAppStackRoutes();
   }
 
   public ensurePhpMyAdmin(opts?: { ifPresent?: boolean }): Promise<void> {
@@ -3927,6 +3944,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       readonly internal: boolean;
       readonly labels: Readonly<Record<string, string>>;
       readonly subnet?: string;
+      /** A site's network: the subnet is a block of this size from the platform range (ADR-0044). */
+      readonly rangePrefix?: number;
     },
   ): Promise<void> {
     const inspectRes = await this.dockerClient.request(
@@ -3937,14 +3956,23 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       return;
     }
 
-    const createRes = await this.dockerClient.request("POST", "/networks/create", {
+    const createBody = {
       Name: networkName,
       Driver: "bridge",
       Internal: options.internal,
       CheckDuplicate: true,
       Labels: options.labels,
       ...(options.subnet ? { IPAM: { Config: [{ Subnet: options.subnet }] } } : {}),
-    });
+    };
+    const createRes =
+      options.rangePrefix === undefined
+        ? await this.dockerClient.request("POST", "/networks/create", createBody)
+        : await createNetworkInRange(
+            (method, endpointPath, body) => this.dockerClient.request(method, endpointPath, body),
+            createBody,
+            options.rangePrefix,
+            this.hostRoutes,
+          );
 
     if (createRes.statusCode !== 201 && createRes.statusCode !== 409) {
       throw new ExecutorCodedError(

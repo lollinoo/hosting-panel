@@ -36,7 +36,7 @@ export function mapAppTemplateError(err: unknown): unknown {
       return appRefusal("RESOURCE_LOCKED", message, { message, reason: "template_archived" }, false);
     }
     case "BUILT_IN": {
-      const message = "A built-in application template cannot be archived.";
+      const message = err.message; // fixed English from the repository: "cannot be archived" or "keeps its slug"
       return appRefusal("RESOURCE_LOCKED", message, { message, reason: "built_in" }, false);
     }
     case "SLUG_TAKEN": {

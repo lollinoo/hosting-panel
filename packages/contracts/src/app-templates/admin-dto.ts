@@ -35,6 +35,7 @@ export const AddAppTemplateVersionInputSchema = z
 export type AddAppTemplateVersionInput = z.infer<typeof AddAppTemplateVersionInputSchema>;
 export const UpdateAppTemplateInputSchema = z
   .object({
+    slug: z.string().regex(APP_TEMPLATE_SLUG_PATTERN).optional(), // not for a built-in template; a clash is slug_taken
     name: TemplateNameSchema.optional(),
     description: TemplateDescriptionSchema.nullable().optional(), // "" and null both store NULL
     category: TemplateCategorySchema.optional(),
@@ -173,6 +174,13 @@ export const AdminAppTemplateUsageDtoSchema = z.object({
 });
 export type AdminAppTemplateUsageDto = z.infer<typeof AdminAppTemplateUsageDtoSchema>;
 export const ADMIN_APP_STACKS_MAX = 200;
+/**
+ * Query of GET /v1/admin/app-stacks (#172): `olderSettings=true` lists only the applications that still run with the
+ * settings of an earlier release of the panel, chosen before the cap above is applied; `false` is the whole list. Any
+ * other value is refused. Other keys are ignored, as the list has always ignored them.
+ */
+export const AdminAppStacksQuerySchema = z.object({ olderSettings: z.enum(["true", "false"]).optional() });
+export type AdminAppStacksQuery = z.infer<typeof AdminAppStacksQuerySchema>;
 /** The administrator's «Applicazioni» list: every customer's live application stacks, read-only. No secret, no parameter value, no plan. */
 export const AdminAppStacksDtoSchema = z.object({
   // non-deleted stacks of every organization; ORDER BY organization name, stack name, id; ≤ ADMIN_APP_STACKS_MAX
@@ -186,6 +194,7 @@ export const AdminAppStacksDtoSchema = z.object({
       versionNumber: z.number().int().positive(),
       status: AppStackStatusSchema,
       primaryHostname: z.string().nullable(), // first active domain by hostname, else first domain, else null
+      olderSettings: z.boolean(), // a container still has the settings of an earlier release of the panel (#172)
     }),
   ),
   truncated: z.boolean(), // more than ADMIN_APP_STACKS_MAX live stacks exist
@@ -202,6 +211,7 @@ export const AdminAppStackDtoSchema = z.object({
   versionNumber: z.number().int().positive(),
   status: AppStackStatusSchema,
   primaryHostname: z.string().nullable(), // same rule as the list
+  olderSettings: z.boolean(), // same rule as the list
   // the customer's page order (desired plan order; a draft: spec services by key)
   components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema })), // health effective: stale → unknown
 });

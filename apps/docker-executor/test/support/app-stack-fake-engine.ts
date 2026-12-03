@@ -1,4 +1,5 @@
 import type { AppStackDockerRequest } from "../../src/app-stacks/index.js";
+import { ipamOverlaps, POOL_OVERLAP_MESSAGE, type IpamBody } from "./ipam.js";
 
 type Labels = Record<string, string>;
 
@@ -12,6 +13,8 @@ export interface FakeNetwork {
   Internal: boolean;
   Labels: Labels;
   Options: Record<string, string>;
+  /** As the Engine keeps it: what the create body said, or nothing (the subnet then comes from the default pools). */
+  IPAM?: IpamBody;
   index: number;
   /** container names */
   members: Set<string>;
@@ -124,7 +127,15 @@ export function createAppStackFakeEngine(): AppStackFakeEngine {
   };
   const notConnected = (status: number, container: FakeContainer, name: string) =>
     reply(status, { message: `container ${container.Id} is not connected to the network ${name}` });
-  const networkView = (n: FakeNetwork) => ({ Id: n.Id, Name: n.Name, Driver: n.Driver, Internal: n.Internal, Labels: n.Labels, Options: n.Options });
+  const networkView = (n: FakeNetwork) => ({
+    Id: n.Id,
+    Name: n.Name,
+    Driver: n.Driver,
+    Internal: n.Internal,
+    Labels: n.Labels,
+    Options: n.Options,
+    IPAM: { Driver: "default", Config: n.IPAM?.Config ?? [] },
+  });
   const volumeView = (v: FakeVolume) => ({ Name: v.Name, Driver: v.Driver, Labels: v.Labels, Options: v.Options, Scope: "local" });
 
   function route(method: string, url: URL, body: unknown) {
@@ -166,6 +177,8 @@ export function createAppStackFakeEngine(): AppStackFakeEngine {
       if (method === "POST" && ref === "create") {
         const name = String(input.Name);
         if (networks.has(name)) return reply(409, { message: `network with name ${name} already exists` });
+        const ipam = input.IPAM as IpamBody | undefined;
+        if (ipamOverlaps(ipam, [...networks.values()].map((n) => n.IPAM))) return reply(403, { message: POOL_OVERLAP_MESSAGE });
         counter += 1;
         networks.set(name, {
           Id: `net${counter}`,
@@ -174,6 +187,7 @@ export function createAppStackFakeEngine(): AppStackFakeEngine {
           Internal: input.Internal === true,
           Labels: { ...((input.Labels as Labels | undefined) ?? {}) },
           Options: { ...((input.Options as Record<string, string> | undefined) ?? {}) },
+          ...(ipam === undefined ? {} : { IPAM: structuredClone(ipam) }),
           index: counter,
           members: new Set(),
         });

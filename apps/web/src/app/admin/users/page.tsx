@@ -18,7 +18,8 @@ export default async function AdminUsersPage() {
   const t = m.admin.users;
   // A failed read is not "no user": "Create customer" is offered only for a list that was read and has no customer.
   if (users === null) return <LoadError m={m} />;
-  const hasCustomer = users.some((u) => u.role === "customer");
+  // A removed customer leaves its people listed as disabled customers: the one that counts belongs to a live customer.
+  const hasCustomer = users.some((u) => u.role === "customer" && u.organizationId !== null);
 
   return (
     <div className="space-y-6">

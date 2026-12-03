@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   redactSensitiveString,
   type CursorPage,
   type ErrorCode,
@@ -128,6 +129,27 @@ export function requireIdempotencyKey(
           {
             field: "Idempotency-Key",
             message: "Idempotency-Key must be 1..255 printable ASCII characters.",
+            reason: "INVALID_IDEMPOTENCY_KEY",
+          },
+        ],
+      },
+    );
+  }
+
+  // The keys of an organisation are one list for every route that queues work, and the server builds some of its own from
+  // values anyone can guess (the night's backup, the clean-up and the panel copy of a day, the resume of an operation). A
+  // request that took such a key first would stop that work, so a new request never starts with one of those prefixes.
+  // Only a new request is refused: a key already stored is never touched. The message does not echo the key.
+  const reserved = RESERVED_IDEMPOTENCY_KEY_PREFIXES.find((prefix) => trimmed.startsWith(prefix));
+  if (reserved !== undefined) {
+    throw new ControlPlaneError(
+      "VALIDATION_ERROR",
+      "Idempotency-Key header starts with a prefix the server keeps for its own requests.",
+      {
+        details: [
+          {
+            field: "Idempotency-Key",
+            message: `Idempotency-Key must not start with '${reserved}'.`,
             reason: "INVALID_IDEMPOTENCY_KEY",
           },
         ],

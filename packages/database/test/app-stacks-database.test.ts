@@ -747,8 +747,49 @@ describe("0034 a private value the platform generated is marked, so it does not 
   });
 });
 
-describe("0035 the size of the writable layer of a container is kept per component, and unknown until measured (issue #47)", () => {
-  const M0035 = "0035_app_stack_component_writable_size.sql";
+describe("0036 a component keeps what the last reading said about the settings of its container (#172)", () => {
+  const M0036 = "0036_app_stack_component_body_current.sql";
+  let pg: PGlite;
+  const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default
+    FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, column_name`;
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await migrateTo(pg, M0036);
+    await pg.exec(SEED_0024);
+    await pg.exec(FIXTURES);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  it("adds one nullable column that is null on every existing component, and runs again unchanged", async () => {
+    const colsBefore = await rows<Record<string, unknown>>(pg, COLUMNS);
+    await pg.exec(read(M0036));
+    const colsAfter = await rows<Record<string, unknown>>(pg, COLUMNS);
+    const text = (r: Record<string, unknown>) => JSON.stringify(r);
+    expect(colsAfter.filter((c) => !colsBefore.map(text).includes(text(c)))).toEqual([
+      { table_name: "app_stack_components", column_name: "body_current", data_type: "boolean", is_nullable: "YES", column_default: null },
+    ]);
+    expect(colsBefore.filter((c) => !colsAfter.map(text).includes(text(c)))).toEqual([]);
+    expect(await rows(pg, "SELECT stack_id, component_key, body_current FROM app_stack_components ORDER BY stack_id")).toEqual([
+      { stack_id: "stk_a", component_key: "web", body_current: null },
+      { stack_id: "stk_b", component_key: "web", body_current: null },
+    ]);
+    await pg.exec(read(M0036));
+    expect(await rows(pg, COLUMNS)).toEqual(colsAfter);
+  });
+
+  it("a health write that does not name the column, as the previous release writes it after a rollback, leaves it alone", async () => {
+    await pg.exec("UPDATE app_stack_components SET body_current = false WHERE stack_id = 'stk_a'");
+    await pg.exec("UPDATE app_stack_components SET health = 'healthy', health_observed_at = NOW() WHERE stack_id = 'stk_a'");
+    expect(await rows(pg, "SELECT health, body_current FROM app_stack_components WHERE stack_id = 'stk_a'")).toEqual([{ health: "healthy", body_current: false }]);
+  });
+});
+
+describe("0038 the size of the writable layer of a container is kept per component, and unknown until measured (issue #47)", () => {
+  const M0038 = "0038_app_stack_component_writable_size.sql";
   let pg: PGlite;
   const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default
     FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, column_name`;
@@ -757,7 +798,7 @@ describe("0035 the size of the writable layer of a container is kept per compone
 
   beforeAll(async () => {
     pg = new PGlite();
-    await migrateTo(pg, M0035);
+    await migrateTo(pg, M0038);
     await pg.exec(SEED_0024);
     await pg.exec(FIXTURES);
   }, 120_000);
@@ -768,7 +809,7 @@ describe("0035 the size of the writable layer of a container is kept per compone
 
   it("adds two nullable columns that are null on every existing row, and runs again unchanged", async () => {
     const colsBefore = await rows<Record<string, unknown>>(pg, COLUMNS);
-    await pg.exec(read(M0035));
+    await pg.exec(read(M0038));
     const colsAfter = await rows<Record<string, unknown>>(pg, COLUMNS);
     const text = (r: Record<string, unknown>) => JSON.stringify(r);
     expect(colsAfter.filter((c) => !colsBefore.map(text).includes(text(c)))).toEqual([
@@ -780,7 +821,7 @@ describe("0035 the size of the writable layer of a container is kept per compone
       { stack_id: "stk_a", writable_bytes: null, writable_observed_at: null },
       { stack_id: "stk_b", writable_bytes: null, writable_observed_at: null },
     ]);
-    await pg.exec(read(M0035));
+    await pg.exec(read(M0038));
     expect(await rows(pg, COLUMNS)).toEqual(colsAfter);
   });
 

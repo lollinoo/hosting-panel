@@ -9,6 +9,8 @@ import { Phase1DisabledHostAgent } from "@hosting-panel/host-agent-contracts";
 import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { APP_FEATURE_GATE_TOKEN, resolveAppFeatureGate } from "./app-stacks/app-feature-gate.js";
 import { AppStackBackupsService } from "./app-stacks/app-stack-backups.service.js";
+import { AppStackBackupScheduleService } from "./app-stacks/app-stack-backup-schedule.service.js";
+import { AppStackNightlyBackupsService } from "./app-stacks/app-stack-nightly-backups.service.js";
 import { AppStackDomainsService } from "./app-stacks/app-stack-domains.service.js";
 import { AppStackLinksApplier } from "./app-stacks/app-stack-links-applier.js";
 import { AppStackLinksService } from "./app-stacks/app-stack-links.service.js";
@@ -279,6 +281,8 @@ export class AppModule {
         ComposeImportService,
         AppStacksService,
         AppStackBackupsService,
+        AppStackBackupScheduleService,
+        AppStackNightlyBackupsService,
         AdminAppStacksService,
         AppStackDomainsService,
         AppStackLinksApplier,

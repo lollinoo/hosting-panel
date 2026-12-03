@@ -8,7 +8,7 @@ import { startAppStackHarness, type AppStackHarness, type HarnessCustomer } from
 const ROUTE = "/v1/admin/app-stacks";
 const KEY = Buffer.alloc(32, 7);
 const PW = "correct horse battery";
-const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname"];
+const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings"];
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Status = "running" | "deleting" | "delete_failed" | "deleted";
@@ -135,7 +135,7 @@ describe("QA-A3: GET /v1/admin/app-stacks edge cases", () => {
     expect((res.body.data.stacks as Json[]).map((s) => s.organizationName)).toEqual(Array(5).fill("Same Name"));
   });
 
-  it("every row has exactly the eight DTO keys, with no internal id", async () => {
+  it("every row has exactly the nine DTO keys, with no internal id", async () => {
     await insert(h.a, [{ id: "stk_k1", name: "Keys" }]);
     await insert(h.b, [{ id: "stk_k2", name: "Keys", status: "deleting" }]);
     const res = await h.call(h.adminToken, "GET", ROUTE);

@@ -138,6 +138,7 @@ export const en: Messages = {
       publish_site: "Publishing the site",
       finish: "Done",
       failed: "We could not finish setting up your site. Try again — if it fails again, contact your administrator.",
+      unconfirmed: "We could not confirm how setting up your site ended. Check your site, then try again — if it fails again, contact your administrator.",
       retry: "Try again",
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
@@ -1541,9 +1542,13 @@ export const en: Messages = {
       unassigned: "Unassigned", never: "Never", noDrift: "None", unknownDate: "an unknown date",
       stale: "Not seen recently: this state may be old.",
       usedPercent: "{percent}% used",
-      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates",
+      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates", openApp: "Open the application",
       openApplication: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
+      appBackupWhy: {
+        failed: "the nightly backup failed on {date}.",
+        no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
+      },
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
       components: {
@@ -1599,6 +1604,7 @@ export const en: Messages = {
         operation_unknown: 'Operation {id} ({what}) has been in an undetermined state since {date}: the panel cannot tell whether it finished. It retries by itself every few seconds; if this stays, check that the executor runs (systemctl status hp-docker-executor), then mark it failed on the server: sudo hp-break-glass unlock --operation-id {id} --reason "<why>".',
         operation_stuck: "Operation {id} ({what}) has not moved since {date}. Check that hp-api runs on the server (systemctl status hp-api), then use sudo systemctl restart hp-api: at start the panel picks it up; if it then shows here as undetermined, follow that alert.",
         app_writable_layer_large: "{app}: the writable layer of its {component} container is {size}. That is space taken by files written inside the container instead of its data folders, and it is lost when the container is recreated. Check what the application writes there; if it keeps growing, ask the customer to stop it. The panel does not stop it by itself.",
+        app_backup_failed: "{app} ({customer}): {why} Open Backups, check the destinations and use Test connection, and free up space if needed: the next night the application is saved again by itself.",
       },
       services: {
         title: "Server services",
@@ -1999,6 +2005,8 @@ export const en: Messages = {
         "The operation was interrupted or timed out after being sent and is in the unknown state. The exclusive lock stays held: the reconciler reads the observed state without replaying the request.",
       errorTitle: "Operation error: [{code}]",
       errorFallback: "The asynchronous run did not succeed.",
+      // An action closed without knowing how it ended: by the panel after it could not read the answer, or by an administrator by hand (issue #201).
+      errorUnconfirmed: "The outcome of this action could not be confirmed. Check the current state before you try again.",
       pollTitle: "Operation notice",
       pollFailed: "Unable to refresh the operation status.",
       pollOffline: "Connection temporarily unavailable.",
@@ -2040,6 +2048,11 @@ export const en: Messages = {
       loadError: "The applications could not be loaded. Reload the page in a minute.",
       stacksLoadError: "The multi-service applications could not be loaded. Reload the page in a minute.",
       stacksTruncated: "Only the first 200 multi-service applications are shown.",
+      olderFilterOn: "Show all",
+      olderFilterOff: "Only applications with older settings",
+      olderFilterNote: "Only the applications that still run with settings from an earlier release of the panel are shown. Sites are not listed here.",
+      olderEmpty: "No application runs with settings from an earlier release of the panel.",
+      olderBadge: "Older settings",
       actionsFor: "Actions for {name}",
       domains: "Domains",
       domainsTitle: "Domains of {site}",
@@ -2707,6 +2720,23 @@ export const en: Messages = {
         notReady: "The site isn't ready yet: try again when its setup has finished.",
       },
     },
+    customerRemoval: {
+      action: "Remove customer",
+      actionAria: "Remove customer {name}",
+      title: "Remove customer {name}?",
+      body: "This removes {name} from the server: its people can no longer sign in, and the server can take a new customer. The activity log stays, and so do the backups of its deleted sites and applications, until their own retention ends. This cannot be undone.",
+      typeName: "Type {name} to confirm",
+      confirm: "Remove customer",
+      removing: "Removing…",
+      cancel: "Cancel",
+      gone: "This customer was already removed. Reload the page.",
+      blocked: {
+        has_sites: "This customer still has sites. Delete the sites first, then remove the customer.",
+        has_applications: "This customer still has multi-service applications. Delete the applications first, then remove the customer.",
+        has_certificates: "This customer still has certificates. Delete the certificates first, then remove the customer.",
+        operation_open: "An operation of this customer is still running or waiting. Wait until it ends, then remove the customer.",
+      },
+    },
     users: {
       title: "Users",
       subtitle: "Platform accounts: the administrators and the customer.",
@@ -2782,6 +2812,7 @@ export const en: Messages = {
       terminalAria: "Open a terminal in {component}",
       logsTitle: "Logs",
       logsHint: "The last lines a component printed, with the application's private values hidden. Each read is recorded in the activity log.",
+      olderSettings: "This application still runs with container settings from an earlier release of the panel. They are replaced by its next install, upgrade or return to a previous version.",
       terminal: {
         title: "Terminal: {component} of {name}, customer {customer}",
         back: "Back to {name}",
@@ -2946,6 +2977,10 @@ export const en: Messages = {
         detailsHint: "Customers see this name, description and category. New versions do not change them: you change them only here.",
         editContent: "Edit content",
         editContentHint: "The default version opens. Saving creates a new version: existing versions and installed applications do not change.",
+        slug: "Slug",
+        slugHint: "Lowercase letters, digits and dashes, 2–48 characters. The slugs of the built-in templates are reserved; a built-in template keeps its own.",
+        editSlug: "Change slug",
+        slugOnlyHint: "This template is archived, so only its slug can change. Giving it another slug frees the old one for another template, such as a built-in one.",
       },
       editor: {
         source: "Template source",
@@ -2978,7 +3013,7 @@ export const en: Messages = {
         createRetried: "The previous save may have succeeded: check the template list.",
         archived: "Archived template: no versions can be added.",
         slug: "Slug",
-        slugHint: "Lowercase letters, digits and dashes, 2–48 characters; it cannot change later.",
+        slugHint: "Lowercase letters, digits and dashes, 2–48 characters; you can change it later on the template page.",
         unchanged: "Same source as the latest version: nothing was stored.",
         storedInvalid: "This version no longer passes the current checks:",
         discard: "The changes to the source are not saved. Discard them?",
@@ -3050,6 +3085,7 @@ x-hp-ingress:
         STACK_IMAGE_DIGEST_MISMATCH: "The downloaded image does not match its pinned digest.",
         STACK_PLAN_HASH_MISMATCH: "The plan does not match its hash.",
         STACK_SAFETY_REFUSED: "The server refused the change for its own safety checks.",
+        STACK_NETWORK_RANGE_FULL: "The server has no free block of network addresses left for another application or site.",
         slug_taken: "A template with this slug already exists.",
         template_archived: "The template is archived.",
         built_in: "Built-in templates cannot be archived.",
@@ -3294,6 +3330,8 @@ x-hp-ingress:
       required: "Required field.",
       secretHint: "Private value: it will never be shown, not even to you.",
       secretKept: "Already entered: leave empty to keep it.",
+      databaseSecretHint: "The panel cannot show this password again, so copy it now and keep it safe: you will need it to connect an application.",
+      databaseSecretSuggested: "A new password is in the field, shown only now. Copy it before you continue: the panel cannot show it again.",
       valueReserved: "The value holds a text the panel keeps for itself: a word that starts with «HP_» followed by «=». Remove it and try again.",
       secretSet: "Set",
       secretUnset: "Not set",
@@ -3301,6 +3339,8 @@ x-hp-ingress:
       secretPending: "Not saved yet",
       noDomains: "This application publishes no web address.",
       domainsHint: "Optional. The address must point to this server; the certificate is obtained automatically.",
+      addressAfterInstall:
+        "The web address is added after the install, from the application's page, behind a password: the setup page of a new WordPress is open to whoever arrives first. Do the setup, then remove the password.",
       domainLabel: "Web address {n}",
       target: "{component} on port {port}",
       targetLabel: "Component that answers",
@@ -3409,6 +3449,9 @@ x-hp-ingress:
         "The outcome could not be confirmed, and nothing is repeated automatically. Check the application, then start, restart or stop it.",
       staleBody: "The panel could not read the state of the application lately: what this page shows may be out of date.",
       staleBadge: "State not up to date",
+      wordpressMail:
+        "This application sends no mail by itself. For lost-password mail, new-user mail and form notices, you need a mail plugin connected to your own mail account.",
+      olderSettings: "This application still runs with settings from an earlier version of the panel. Reinstall it to apply the current ones.",
       platformWork: {
         backups_cleanup:
           "The panel is removing this application's expired backups: until it is done, no action on it can be started. It usually takes a few minutes.",
@@ -3466,7 +3509,7 @@ x-hp-ingress:
       keptNote: "When you delete the application its data is kept, unless you ask to delete it.",
     },
     backups: {
-      intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
+      intro: "A backup is a copy of the application's data that you can go back to. You can create one from here at any time.",
       // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
       linkedDatabases:
         "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
@@ -3493,7 +3536,27 @@ x-hp-ingress:
           "Backups are not active on this server yet: the administrator must first choose where to store them. Contact your hosting provider.",
         no_data: "This application has no data to save.",
       },
-      kind: { manual: "Made by hand", pre_restore: "Before a restore" },
+      kind: { manual: "Made by hand", pre_restore: "Before a restore", scheduled: "Nightly" },
+      // The nightly backup (ADR-0038 K12): off until someone who controls the application turns it on.
+      schedule: {
+        label: "Save this application every night",
+        off: "Off: the application is saved only when you create a backup by hand.",
+        on: "On: every night, once the server's own backups are done, the application is stopped for the length of its backup and starts again by itself; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        onDatabase:
+          "On: every night, once the server's own backups are done, the database is stopped for the length of its backup and starts again by itself, and the applications connected to it cannot reach it meanwhile; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        notAllowed: "Your account cannot change this: it needs the right to control this application.",
+        lastSkip: "Not saved on the night of {night}: {reason}.",
+        skip: {
+          operation_in_progress: "another operation on the application was running",
+          degraded: "the application was not working properly",
+          failed: "the application was in a failed state",
+          unknown: "the state of the application could not be read",
+          no_data: "the application has no data to save",
+          no_space: "the server did not have enough free space (the application was not stopped): contact your hosting provider",
+          not_ready: "the application was being created or deleted",
+          queue_failed: "the backup could not be queued: contact your hosting provider",
+        },
+      },
       status: { running: "In progress", succeeded: "Completed", partial: "Partial", failed: "Failed" },
       copies: "{good} of {total} copies succeeded",
       partialNote: "One copy failed: you can still restore from the one that succeeded.",
@@ -3590,6 +3653,8 @@ x-hp-ingress:
       downtime: "The application will not answer for a few moments.",
       dataRemoved: "This version no longer uses some data: it is kept but the application will not see it.",
       dataWarning: "Going back to an earlier version does not bring the data back: changes the new version makes to it stay.",
+      newImageOnData:
+        "{component} keeps data and the new version runs it with another program version. Make a backup first: going back may not bring the data back.",
       dataKept:
         "The update replaces the programs the application runs. What the application keeps in its own data (for a site: its pages, themes and plugins) stays as it is: update those from inside the application.",
       secretsTitle: "Private values of the new version",
@@ -3602,6 +3667,8 @@ x-hp-ingress:
       open: "Go back to version {n}",
       body: "The application returns to its previous configuration.",
       ack: "I understand that the data does not go back.",
+      newImageOnData:
+        "{component} keeps data and the version you go back to runs it with another program version. Make a backup first: the data may already have changed in a way that version cannot read.",
       confirm: "Go back",
     },
     delete: {
@@ -3714,6 +3781,10 @@ x-hp-ingress:
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
       removingHint: "It stays reserved to this application until it stops answering.",
+      firstRun: {
+        why: "The setup page of a new WordPress is open to whoever arrives first, so its first address opens behind a password that only you know. Do the setup, then remove the password.",
+        afterSetup: "While the password is on, visitors cannot see the site. When the setup is finished, open {options} of the address and uncheck «{protect}».",
+      },
       limitReached: "An application can have at most {max} web addresses.",
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
@@ -3740,6 +3811,13 @@ x-hp-ingress:
         password: "Password",
         passwordNew: "At least 12 characters. It will not be shown again.",
         passwordKeep: "Leave empty to keep the current password; changing it takes at least 12 characters.",
+        suggest: "Suggest a password",
+        suggestFor: "Suggest a password for {label}",
+        suggested: "A new password is in the field, shown only now. Copy it before you save: it cannot be read again.",
+        copy: "Copy",
+        copyFor: "Copy the password for {label}",
+        copied: "Copied to the clipboard.",
+        copyFailed: "The browser did not allow copying: select the password in the field and copy it by hand.",
         insecure: "This address has no secure connection yet: until then the password travels unprotected.",
         compression: "Compress responses",
         compressionHint: "Pages arrive lighter. Turn it off only if the application needs that.",
@@ -3758,6 +3836,7 @@ x-hp-ingress:
         problems: {
           username: "Use unaccented letters, digits, dot, hyphen or underscore (32 at most), starting with a letter or a digit.",
           password: "Use 12 to 128 characters: unaccented letters, digits and common symbols.",
+          weakPassword: "This password is too easy to guess: avoid repeated letters, simple sequences and common words.",
           passwordRequired: "Choose a password.",
           path: "Write a path such as /api or /docs/v2: unaccented letters, digits, dot and hyphen.",
           pathTwice: "This path is already in the list.",
@@ -3774,7 +3853,15 @@ x-hp-ingress:
       addressTitle: "How to reach it",
       host: "Address (host)",
       port: "Port",
-      addressHint: "Type these two values into the settings of the application you connect, together with the database's user name and password. They work only for connected applications: the database cannot be reached from outside the server.",
+      database: "Database name",
+      user: "User name",
+      addressHint: "Type these values into the settings of the application you connect. The password is the one you set when you installed the database: this page cannot show it. They work only for connected applications: the database cannot be reached from outside the server.",
+      addressHintNoNames: "Type these two values into the settings of the application you connect. They work only for connected applications: the database cannot be reached from outside the server.",
+      copy: "Copy",
+      copied: "Copied to the clipboard.",
+      copyFailed: "The browser did not allow copying: select the value and copy it by hand.",
+      copyNamed: "Copy {label}",
+      copyNamedOf: "Copy {label} of {name}",
       notLinkable: "This database cannot be connected to applications.",
       usedByTitle: "Applications that use it",
       usedByNone: "No application uses this database.",
@@ -3826,6 +3913,8 @@ x-hp-ingress:
         "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
       STACK_SAFETY_REFUSED:
         "This server refused the change for its own safety checks, so this action was not done. Contact the server administrator.",
+      STACK_NETWORK_RANGE_FULL:
+        "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
       name_taken: "You already have an application with this name.",
       status: "Not possible right now: the application is «{status}».",
       notNow: "This action is not available at the moment. Reload the page to see the actions you can use now.",
@@ -3848,6 +3937,10 @@ x-hp-ingress:
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",
       password_required: "Choose a password to protect this address.",
       address_removing: "This address is already being removed: wait a moment, then reload the page.",
+      protection_required:
+        "The setup page of this application is open to whoever arrives first, so its web address is added with a user name and a password. When you remove the password from an address, that address opens to everyone and the next ones need none. If you remove every address, the password is asked again.",
+      address_after_install:
+        "This application takes its web address after the install, behind a password: the setup page of a new WordPress is open to whoever arrives first. Install it, then add the address from its page.",
       domain_held: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site.",
       domain_target_removed: "A web address points at a component the new version removes: remove the address first.",
       path_target_removed: "A path of a web address points at a component the new version removes: remove the path first.",

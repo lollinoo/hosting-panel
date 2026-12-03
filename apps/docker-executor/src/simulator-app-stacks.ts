@@ -37,6 +37,7 @@ import type { APP_STACK_EXECUTOR_METHODS, ServiceLogLine, StackExecutorPort } fr
 import {
   APP_STACK_LABELS,
   AppStackExecutorError,
+  appStackBodyIsCurrent,
   appStackContainerIsCurrent,
   appStackContainerMaskValues,
   appStackContainerName,
@@ -766,6 +767,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
       restartCount: c.restartCount,
       exitCode: running ? null : c.exitCode,
       oomKilled: false,
+      bodyCurrent: appStackBodyIsCurrent(c.labels),
     };
   }
 

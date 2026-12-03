@@ -295,6 +295,17 @@ describe("admin application template BFF routes", () => {
     expect(fetchUpstream.mock.calls[0]![1].body).toEqual(body);
   });
 
+  it("a details PATCH may carry a slug, forwarded as sent; a slug out of the pattern is refused before the API", async () => {
+    fetchUpstream.mockResolvedValue({ status: 200, ok: true, data: { data: {} } });
+    const handler = templateRoute.PATCH as unknown as Handler;
+    expect((await handler(req("PATCH", { body: { slug: "notes-two" } }), ctxOf({ templateId: T }))).status).toBe(200);
+    expect(fetchUpstream.mock.calls[0]![1].body).toEqual({ slug: "notes-two" });
+    for (const slug of ["Notes", "n", "notes_two", "1notes"]) {
+      expect((await handler(req("PATCH", { body: { slug } }), ctxOf({ templateId: T }))).status, slug).toBe(400);
+    }
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+  });
+
   it("a source of exactly 65536 bytes is forwarded and 65537 is refused", async () => {
     fetchUpstream.mockResolvedValue({ status: 200, ok: true, data: { data: {} } });
     const handler = validateRoute.POST as unknown as Handler;

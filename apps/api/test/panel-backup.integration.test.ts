@@ -13,6 +13,7 @@ import {
   createDatabaseClient,
   createSiteTransactional,
   deleteBackupSettings,
+  enqueueOperationTransactional,
   eq,
   hostAllocations,
   hosts,
@@ -31,7 +32,6 @@ import {
   settleSiteBackup,
   siteBackups,
   sites,
-  unlockOperationBreakGlassTransactional,
   updatePolicySettings,
   upsertBackupSettings,
   type DatabaseClient,
@@ -42,10 +42,11 @@ import { Logger } from "@nestjs/common";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module.js";
 import { BackupPoliciesService } from "../src/backups/backup-policies.service.js";
-import { BackupSchedulerService } from "../src/backups/backup-scheduler.service.js";
+import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { BackupSettingsService } from "../src/backups/backup-settings.service.js";
 import { PANEL_BACKUP_STEPS } from "../src/backups/panel-backup-applier.js";
 import { PanelDumpError, type PanelDumpCommand } from "../src/backups/panel-dump.js";
+import { SITE_BACKUP_PRUNE_STEPS } from "../src/backups/site-backups.service.js";
 import {
   BACKUP_BUSY_RETRY_MS,
   BACKUP_BUSY_WAIT_MS,
@@ -54,6 +55,7 @@ import {
 } from "../src/backups/site-backups-applier.js";
 import { setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -345,6 +347,42 @@ describe("nightly panel copy (panel.backups.create)", () => {
     } finally {
       await dbClient.db.delete(sites).where(eq(sites.id, site.id));
     }
+  });
+
+  it("Panel copy: a key another request already took fails only the panel copy, the run is finished and the next night queues its own (#354)", async () => {
+    // A request that took tonight's key first (before the key was reserved): same organisation, another target.
+    await ensurePlatformOpsOrg(dbClient.db);
+    const taken = await enqueueOperationTransactional(dbClient.db, {
+      organizationId: PLATFORM_OPS_ORG_ID,
+      kind: "site.backups.prune",
+      resourceType: "site",
+      resourceId: "site_taken_first",
+      idempotencyKey: "panel-backup:2026-11-15",
+      lockKey: "site:site_taken_first",
+      leaseDurationMs: 60_000,
+      steps: SITE_BACKUP_PRUNE_STEPS,
+      outboxPayload: {},
+    });
+    await dbClient.db.update(operations).set({ status: "succeeded" }).where(eq(operations.id, taken.operation.id));
+
+    await expect(scheduler.tick(NIGHT)).resolves.toBeUndefined();
+    expect(await panelOps()).toHaveLength(0);
+    // The sites' run is finished and its audit row kept: the tick did not roll back, and nothing waits for the next one.
+    expect(await cursorRow()).toMatchObject({ nightlyRunStartedAt: null, lastNightlyRunOn: "2026-11-15" });
+    const nightly = (await dbClient.db.select().from(auditEvents)).filter((a) => !seenAudits.has(a.id) && a.action === "backups.nightly_run");
+    expect(nightly).toHaveLength(1);
+    expect(await panelCreateAudits()).toHaveLength(0);
+    // One warn line with the code only: the key, which the error's own message carries, is never written.
+    const lines = logs.filter((line) => line.includes("panel_backup_not_queued"));
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual({ event: "panel_backup_not_queued", code: "IDEMPOTENCY_CONFLICT" });
+    expect(logs.join("\n")).not.toContain("panel-backup:");
+    // The next night is not held back: it has its own key.
+    const next = new Date(NIGHT.getTime() + 86_400_000);
+    await scheduler.tick(next);
+    const ops = await panelOps();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ idempotencyKey: "panel-backup:2026-11-16", status: "queued" });
   });
 
   it("Panel copy: nothing is queued when not configured, not available, or without panelDump", async () => {
@@ -978,13 +1016,13 @@ describe("nightly panel copy (panel.backups.create)", () => {
       }
     });
 
-    it("an operation unlocked by hand while the last read fails is left as the unlock wrote it, its file kept", async () => {
+    it("an operation unlocked by hand while the last read fails is closed once: the unlock settled its copies, the closing writes none, the file is kept", async () => {
       const opId = await runUntilAmbiguous();
       let unlockNow = false;
       const fault = faulty({
         err: coded("INTERNAL_ERROR"),
         before: async () => {
-          if (unlockNow) await unlockOperationBreakGlassTransactional(dbClient.db, { operationId: opId, reason: "checked by hand" });
+          if (unlockNow) await unlockOperationBreakGlass(dbClient.db, { operationId: opId, reason: "checked by hand" });
         },
       });
       try {
@@ -994,9 +1032,10 @@ describe("nightly panel copy (panel.backups.create)", () => {
         unlockNow = true;
         await w.recoverUnknownOperations();
 
-        expect((await panelOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect((await panelOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
         expect(await unconfirmed(opId)).toEqual([]);
-        expect((await panelCopies(opId))[0]!.status).toBe("running");
+        // The unlock settled the copies as the closing does (issue #201); its dump file is not part of the transaction: the CLI removes it after the commit, and this call does not.
+        expect((await panelCopies(opId)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
         expect(await panelAudits()).toEqual([]);
         expect(await dumpFiles()).toEqual([`${opId}.dump`]);
       } finally {

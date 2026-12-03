@@ -48,6 +48,8 @@ interface FakeComponent {
   readonly componentHash: string;
   readonly revisionId: string;
   readonly healthcheck: boolean;
+  /** False for a container built by an earlier release of the builder (#172): the next create replaces it. */
+  bodyCurrent: boolean;
 }
 export interface FakeStackModel {
   readonly components: Map<string, FakeComponent>;
@@ -137,6 +139,13 @@ export class FakeStackExecutor implements StackExecutorPort {
     this.#unhealthyReads.set(componentKey, reads);
   }
 
+  /** The container of a component looks built by an earlier release of the builder, as one made before an update of the panel (#172). */
+  public olderSettings(stackId: string, componentKey: string): void {
+    const component = this.stack(stackId).components.get(componentKey);
+    if (component === undefined) throw new Error(`no component ${componentKey}`);
+    component.bodyCurrent = false;
+  }
+
   public stack(stackId: string): FakeStackModel {
     let model = this.stacks.get(stackId);
     if (!model) {
@@ -190,8 +199,9 @@ export class FakeStackExecutor implements StackExecutorPort {
       const components = plan.components.map((c) => {
         const componentHash = computeAppStackComponentHash(plan, c.key);
         const existing = s.components.get(c.key);
-        if (existing?.componentHash === componentHash) return { componentKey: c.key, outcome: "unchanged" as const };
-        s.components.set(c.key, { state: "created", componentHash, revisionId: plan.revisionId, healthcheck: c.healthcheck !== null });
+        // An equal hash with an older body version is replaced like a changed one, as the executor does (#96).
+        if (existing?.componentHash === componentHash && existing.bodyCurrent) return { componentKey: c.key, outcome: "unchanged" as const };
+        s.components.set(c.key, { state: "created", componentHash, revisionId: plan.revisionId, healthcheck: c.healthcheck !== null, bodyCurrent: true });
         return { componentKey: c.key, outcome: existing ? ("replaced" as const) : ("created" as const) };
       });
       const removedComponents = [...s.components.keys()].filter((k) => !plan.components.some((c) => c.key === k)).sort();
@@ -324,6 +334,7 @@ export class FakeStackExecutor implements StackExecutorPort {
             restartCount: 0,
             exitCode: c.state === "exited" ? 0 : null,
             oomKilled: false,
+            bodyCurrent: c.bodyCurrent,
           };
         });
       return {

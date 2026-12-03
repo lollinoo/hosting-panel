@@ -11,7 +11,7 @@ import {
   type AdminHealthDto,
   type AlertKind,
 } from "@hosting-panel/contracts";
-import type { Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -44,7 +44,7 @@ import AdminLayout from "@/app/admin/layout";
 import { GET as getAlerts } from "@/app/api/admin/alerts/route";
 import { AlertLine, AlertLineView, loadAlerts } from "@/components/admin/alert-line";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
-import { alertLink, alertText, worstSeverity } from "@/lib/admin-alerts";
+import { alertLink, alertText, formatZonedDate, worstSeverity } from "@/lib/admin-alerts";
 import { formatSize } from "@/lib/file-browser";
 import { Progress } from "@/components/ui/progress";
 
@@ -82,6 +82,7 @@ const raw: Record<AlertKind, unknown> = {
     severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large",
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T },
   },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "failed" } },
 };
 const A = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
 
@@ -169,6 +170,7 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(alertText(itMsgs, A.app_writable_layer_large)).toMatch(/chiedi al cliente di arrestarla/);
     expect(alertText(itMsgs, A.app_writable_layer_large)).not.toMatch(/arrestala dalla/);
     expect(itMsgs.admin.health.openApplication).not.toBe(en.admin.health.openApplication);
+    expect(itMsgs.admin.health.openApp).not.toBe(en.admin.health.openApp);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
     // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
     expect(alertText(en, A.panel_backup_without_target)).toBe(
@@ -224,9 +226,30 @@ describe("alert sentences and links (a, b, c)", () => {
       operation_unknown: null,
       operation_stuck: null,
       app_writable_layer_large: { href: "/admin/apps/stk_1", label: "openApplication" },
+      app_backup_failed: { href: "/admin/apps/stk_1", label: "openApp" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });
     expect(alertLink(apiDown)).toBeNull();
+  });
+
+  it("an application's nightly backup alert names the application and its customer and says which of the two things happened", () => {
+    const at = (reason: "failed" | "no_space", organizationName: string | null) =>
+      AdminAlertDtoSchema.parse({ ...raw.app_backup_failed as object, details: { stackId: "stk_1", stackName: "team-notes", organizationName, at: T, reason } });
+    for (const m of [en, itMsgs]) {
+      const t = m.admin.health;
+      const failed = alertText(m, at("failed", "Acme"));
+      const room = alertText(m, at("no_space", "Acme"));
+      expect(failed).toContain("team-notes (Acme)");
+      expect(room).toContain("team-notes (Acme)");
+      expect(failed).toContain(format(t.appBackupWhy.failed, { date: formatZonedDate(T, m.common.dateLocale) }));
+      expect(room).toContain(format(t.appBackupWhy.no_space, { date: formatZonedDate(T, m.common.dateLocale) }));
+      expect(failed).not.toBe(room);
+      // An application with no customer yet reads as unassigned, never as "null".
+      expect(alertText(m, at("failed", null))).toContain(`team-notes (${t.unassigned})`);
+      // The page of the application itself has its backups: not the Backups page, which lists the sites'.
+      expect(alertLink(at("no_space", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
+      expect(t.openApp).toBeTruthy();
+    }
   });
 
   it("(c) worstSeverity: none, warning only, mixed", () => {

@@ -110,6 +110,14 @@ describe("the site overview reads its own operations (issue #337)", () => {
     expect(html).toContain(en.site.progress.retry);
   });
 
+  it("a setup an administrator closed by hand shows the card that asks to look at the site, with its retry button (issue #201)", async () => {
+    answerAs([{ ...op("op_prov", "site.provision", "failed", "2026-11-01T10:00:00.000Z"), errorCode: "OPERATION_AMBIGUOUS" } as OperationDto]);
+    const html = await overview();
+    expect(html).toContain(en.site.progress.unconfirmed);
+    expect(html).not.toContain(en.site.progress.failed);
+    expect(html).toContain(en.site.progress.retry);
+  });
+
   it("the recent activity lists the site's own operations behind 60 newer backups, not 'nothing has happened'", async () => {
     answerAs([
       op("op_prov", "site.provision", "succeeded", "2026-11-01T10:00:00.000Z"),

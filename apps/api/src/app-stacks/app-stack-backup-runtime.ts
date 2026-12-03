@@ -109,6 +109,57 @@ export const APP_STACK_BACKUP_FAILED_TEXT: Readonly<Record<AppStackBackupOperati
   "stack.prune": "Old backups could not be removed.",
 };
 
+/** How a restore ends on the backup it read: what settleAppStackRestore writes besides the operation it belongs to. */
+export type AppStackRestoreEnd = Omit<Parameters<typeof settleAppStackRestore>[1], "operationId">;
+
+/** True when the job that writes the data back may have been sent: its step is marked as started before it is sent. */
+export async function appStackRestoreWasSent(db: HostingPanelDatabase, operationId: string): Promise<boolean> {
+  const [step] = await db
+    .select({ status: operationSteps.status })
+    .from(operationSteps)
+    .where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, "restore")));
+  return step !== undefined && step.status !== "pending" && step.status !== "skipped";
+}
+
+/**
+ * How a restore ends for the data, from what its job answered (`applied`, null when nothing was read) and whether the job
+ * was sent: a job that ended and says it touched no volume leaves the data as they were; any other end after a send may
+ * have written, and marks them as half written.
+ */
+export function appStackRestoreEnd(applied: BackupJobStatus | null, sent: boolean): AppStackRestoreEnd {
+  const restored = applied?.state === "succeeded";
+  const wroteNothing = applied?.state === "failed" && applied.wroteNothing === true;
+  return {
+    status: restored ? "succeeded" : "failed",
+    problem: restored ? null : applied?.state === "failed" ? normalizeBackupProblem(applied.failure) : "interrupted",
+    mayHaveWritten: sent && !wroteNothing,
+  };
+}
+
+/**
+ * The resource side of closing a backup or a restore whose outcome nobody read (issues #183 and #201), inside the
+ * caller's transaction: the copies still running fail as interrupted (as for a job the executor no longer knows) and the
+ * backup settles from its copies; a restore ends as `restore` says, which also marks the data as half written when it
+ * may have written; an application whose stop was never confirmed is left `unknown`, to be checked. Nothing starts
+ * the application. The worker's give-up and the break-glass unlock both close with this.
+ */
+export async function writeAppStackBackupUnconfirmed(
+  tx: HostingPanelDatabase,
+  op: OperationRow,
+  backupId: string | null,
+  restore: AppStackRestoreEnd | null,
+): Promise<void> {
+  if (backupId !== null) {
+    await failRunningAppStackBackupCopies(tx, backupId, "interrupted");
+    await settleAppStackBackupAggregate(tx, backupId);
+  }
+  if (restore !== null) await settleAppStackRestore(tx, { operationId: op.id, ...restore });
+  // Stopped for certain stays stopped; a stop never confirmed is to be checked.
+  const scope = { organizationId: op.organizationId, stackId: op.resourceId };
+  const current = await getAppStack(tx, scope);
+  if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
+}
+
 export function isAppStackBackupKind(kind: string): kind is AppStackBackupOperationKind {
   return (APP_STACK_BACKUP_OPERATION_KINDS as readonly string[]).includes(kind);
 }
@@ -181,6 +232,11 @@ function copyOutcome(job: BackupJobStatus): AppStackBackupCopySettlement {
 
 const ambiguous = () => new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
 
+/** The repository's refusal of a key another request of the organisation already holds (its message carries the key). */
+function isIdempotencyConflict(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "IDEMPOTENCY_CONFLICT";
+}
+
 export class AppStackBackupRuntime {
   readonly #deps: AppStackRuntimeDeps;
 
@@ -234,24 +290,13 @@ export class AppStackBackupRuntime {
     // The restore job was sent only after its step was marked as started.
     let sent = false;
     let applied: BackupJobStatus | null = null;
-    if (kind === "stack.restore") {
-      const [step] = await db
-        .select({ status: operationSteps.status })
-        .from(operationSteps)
-        .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "restore")));
-      sent = step !== undefined && step.status !== "pending" && step.status !== "skipped";
-    }
+    if (kind === "stack.restore") sent = await appStackRestoreWasSent(db, op.id);
     // A job that ended and says it touched no volume: the data are as they were before the restore.
     const wroteNothing = () => applied?.state === "failed" && applied.wroteNothing === true;
+    const restoreEnd = (): AppStackRestoreEnd | null => (kind === "stack.restore" ? appStackRestoreEnd(applied, sent) : null);
     const settleRestore = async (tx: HostingPanelDatabase) => {
-      if (kind !== "stack.restore") return;
-      const restored = applied?.state === "succeeded";
-      await settleAppStackRestore(tx, {
-        operationId: op.id,
-        status: restored ? "succeeded" : "failed",
-        problem: restored ? null : applied?.state === "failed" ? normalizeBackupProblem(applied.failure) : "interrupted",
-        mayHaveWritten: sent && !wroteNothing(),
-      });
+      const end = restoreEnd();
+      if (end !== null) await settleAppStackRestore(tx, { operationId: op.id, ...end });
     };
     /** A read that failed: pending, unless reads that keep failing have used up the bound. */
     const unread = async (err: unknown): Promise<RecoveryOutcome> => {
@@ -263,16 +308,7 @@ export class AppStackBackupRuntime {
         // A job may still run: nothing starts the application (ADR-0038); starting it is the customer's choice.
         resume: false,
         unconfirmed: giveUp,
-        write: async (tx) => {
-          if (backup) {
-            await failRunningAppStackBackupCopies(tx, backup.id, "interrupted");
-            await settleAppStackBackupAggregate(tx, backup.id);
-          }
-          await settleRestore(tx);
-          // Stopped for certain stays stopped; a stop never confirmed is to be checked.
-          const current = await getAppStack(tx, scope);
-          if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
-        },
+        write: (tx) => writeAppStackBackupUnconfirmed(tx, op, backup?.id ?? null, restoreEnd()),
       });
       return closed ? "unconfirmed" : "pending";
     };
@@ -416,13 +452,24 @@ export class AppStackBackupRuntime {
       write,
       async (tx) => {
         if (!s.resume) return;
-        // A new, ordinary operation: it takes the lock this one has just released.
-        await enqueueAppStackResumeTransactional(tx, {
-          organizationId: op.organizationId,
-          stackId: op.resourceId,
-          requestedByUserId: op.requestedByUserId,
-          sourceOperationId: op.id,
-        });
+        try {
+          // A new, ordinary operation: it takes the lock this one has just released. In a savepoint of its own: whatever
+          // the enqueue leaves half done is undone, and what this transaction has written is not.
+          await tx.transaction((sp) =>
+            enqueueAppStackResumeTransactional(sp, {
+              organizationId: op.organizationId,
+              stackId: op.resourceId,
+              requestedByUserId: op.requestedByUserId,
+              sourceOperationId: op.id,
+            }),
+          );
+        } catch (err: unknown) {
+          // The key of the resume names another request (taken before the key was reserved, #354). It must never undo the
+          // end of this action: the backup or restore settles, the lock is released, and the application stays as it
+          // is, stopped, until its owner starts it. The code only: the error's message carries the key.
+          if (!isIdempotencyConflict(err)) throw err;
+          console.warn(JSON.stringify({ event: "app_stack_resume_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId: op.resourceId }));
+        }
       },
     );
   }

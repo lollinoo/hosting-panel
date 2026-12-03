@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { MAX_APP_STACK_DOMAINS, type AppStackDomainPathRoute, type CertStatus, type DomainStatus } from "@hosting-panel/contracts";
 import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { listPublishedHostnames } from "./domains-repository.js";
 import { appStackDomains, appStacks, domains, hosts } from "./schema.js";
@@ -26,7 +27,9 @@ export type AppStackDomainErrorCode =
   /** Protection asked while keeping a password that was never set. */
   | "PASSWORD_REQUIRED"
   /** The address is being removed: it can be neither changed nor removed again. */
-  | "REMOVING";
+  | "REMOVING"
+  /** The application opens its first-time setup in the browser and no address that serves it is behind a password (#51). */
+  | "PROTECTION_REQUIRED";
 
 export class AppStackDomainError extends Error {
   constructor(
@@ -44,6 +47,13 @@ export interface NewAppStackDomain {
   readonly internalPort: number;
   /** Left out: off, as before ADR-0037. */
   readonly compression?: boolean | undefined;
+}
+
+/** The verifier of the user name and password that guard a new address from its first route file (#51). */
+export interface NewAppStackDomainProtection {
+  readonly username: string;
+  /** The apr1 verifier, as the routing update stores it; never the password. */
+  readonly passwordHash: string;
 }
 
 /** Same text as a site domain add that collides: it never names the other owner. */
@@ -84,10 +94,23 @@ async function lockLiveStack(tx: DatabaseExecutor, organizationId: string, stack
  * DOMAIN_LIMIT, DOMAIN_CONFLICT (a site, the panel host or another stack holds the name) and a manual-certificate
  * capture (`TlsCoverageError` passes through); the triggers close the race with a concurrent writer. Hostnames arrive
  * normalised; the caller has checked componentKey and internalPort against the plan's ingress.
+ *
+ * `protection` is stored in every new row, so the first route file that holds the address already asks for the password
+ * (#51). `protectFirstAddress` is set for an application that opens its first-time setup in the browser: with no
+ * `protection`, a new address is refused (PROTECTION_REQUIRED) while no address of the application serves it open to all,
+ * that is a live one (not being removed), that does not redirect and that has no password. It reads the rows under the
+ * stack lock and stores nothing: an address the customer opened to the public lets the next ones be added open, and
+ * removing every address asks again.
  */
 export async function addAppStackDomainsTransactional(
   db: HostingPanelDatabase,
-  input: { readonly organizationId: string; readonly stackId: string; readonly entries: readonly NewAppStackDomain[] },
+  input: {
+    readonly organizationId: string;
+    readonly stackId: string;
+    readonly entries: readonly NewAppStackDomain[];
+    readonly protection?: NewAppStackDomainProtection | undefined;
+    readonly protectFirstAddress?: boolean | undefined;
+  },
 ): Promise<AppStackDomainRow[]> {
   try {
     return await db.transaction(async (tx) => {
@@ -95,7 +118,12 @@ export async function addAppStackDomainsTransactional(
         throw new AppStackDomainError("NOT_FOUND", "The application was not found.");
       }
       const rows = await tx
-        .select({ hostname: appStackDomains.hostname, removalRequestedAt: appStackDomains.removalRequestedAt })
+        .select({
+          hostname: appStackDomains.hostname,
+          removalRequestedAt: appStackDomains.removalRequestedAt,
+          redirectToDomainId: appStackDomains.redirectToDomainId,
+          accessPasswordHash: appStackDomains.accessPasswordHash,
+        })
         .from(appStackDomains)
         .where(eq(appStackDomains.stackId, input.stackId));
       // A name being removed is still held by the published route file: refused as if another owner held it.
@@ -107,6 +135,16 @@ export async function addAppStackDomainsTransactional(
         .filter((entry) => !existing.some((row) => row.hostname === entry.hostname))
         .sort((a, b) => (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0));
       if (fresh.length === 0) return [];
+      if (
+        input.protectFirstAddress === true &&
+        input.protection === undefined &&
+        !existing.some((row) => row.redirectToDomainId === null && row.accessPasswordHash === null)
+      ) {
+        throw new AppStackDomainError(
+          "PROTECTION_REQUIRED",
+          "The first web address of this application must be added behind a password, until one of its addresses is open to everyone.",
+        );
+      }
       if (existing.length + fresh.length > MAX_APP_STACK_DOMAINS) {
         throw new AppStackDomainError("DOMAIN_LIMIT", `An application can have at most ${String(MAX_APP_STACK_DOMAINS)} web addresses.`);
       }
@@ -137,6 +175,8 @@ export async function addAppStackDomainsTransactional(
             internalPort: entry.internalPort,
             hostname: entry.hostname,
             compression: entry.compression === true,
+            accessUsername: input.protection?.username ?? null,
+            accessPasswordHash: input.protection?.passwordHash ?? null,
           })),
         )
         .returning();
@@ -149,7 +189,8 @@ export async function addAppStackDomainsTransactional(
 /**
  * Stack row FOR UPDATE; false when the stack or the row does not exist. With no route file published the row is deleted.
  * Otherwise that file may still hold the name: the row is marked as being removed and keeps claiming it (0025 triggers)
- * until a route file without it is published (deleteRemovedAppStackDomains). Redirects to it end at once.
+ * until a route file without it is published (deleteRemovedAppStackDomains). Redirects to it end at once, and the
+ * addresses that redirected take on its protection (endRedirectsTo): none of them becomes an address open to all.
  */
 export function removeAppStackDomainTransactional(
   db: HostingPanelDatabase,
@@ -170,18 +211,44 @@ export function removeAppStackDomainTransactional(
     const [row] = await tx.select({ removalRequestedAt: appStackDomains.removalRequestedAt }).from(appStackDomains).where(address);
     if (!row) return false;
     if (row.removalRequestedAt !== null) throw new AppStackDomainError("REMOVING", "This web address is already being removed.");
+    const now = new Date();
+    // Before the row goes: the foreign key clears a redirect to a deleted row, with the protection left behind.
+    await endRedirectsTo(tx, input.stackId, input.domainId, now);
     if (stack.appliedRoutesHash === null) {
       await tx.delete(appStackDomains).where(address);
       return true;
     }
-    const now = new Date();
-    await tx
-      .update(appStackDomains)
-      .set({ redirectToDomainId: null, updatedAt: now })
-      .where(and(eq(appStackDomains.stackId, input.stackId), eq(appStackDomains.redirectToDomainId, input.domainId)));
     await tx.update(appStackDomains).set({ removalRequestedAt: now, updatedAt: now }).where(address);
     return true;
   });
+}
+
+/**
+ * The addresses that redirect to a removed one stop redirecting and serve the application: each takes on the user name
+ * and the verifier of the removed address (none, when it had none), in the same statement. A redirect holds no
+ * protection of its own (0026), so without the copy the address that was a redirect to a protected one would become one
+ * open to all, and an application whose first-time setup runs in the browser (#51) would be reachable without the
+ * password. The caller holds the stack row FOR UPDATE, so the protection read is the one of the commit it removes.
+ */
+async function endRedirectsTo(tx: DatabaseExecutor, stackId: string, removedId: string, now: Date): Promise<void> {
+  const removed = alias(appStackDomains, "removed");
+  await tx
+    .update(appStackDomains)
+    .set({
+      redirectToDomainId: null,
+      accessUsername: removed.accessUsername,
+      accessPasswordHash: removed.accessPasswordHash,
+      updatedAt: now,
+    })
+    .from(removed)
+    .where(
+      and(
+        eq(removed.stackId, stackId),
+        eq(removed.id, removedId),
+        eq(appStackDomains.stackId, stackId),
+        eq(appStackDomains.redirectToDomainId, removedId),
+      ),
+    );
 }
 
 /**

@@ -31,6 +31,7 @@ import {
   updateOperationStepTransactional,
   upsertEncryptedSecretTransactional,
   type DatabaseClient,
+  type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -45,6 +46,7 @@ import { routePlanHash } from "../sites/domain-policy.js";
 import { generateDatabasePassword } from "../sites/site-databases.service.js";
 import { siteLimitError } from "../sites/site-limit.js";
 import { SiteSftpService } from "../sites/site-sftp.service.js";
+import { networkRangeFullFailure } from "./network-range.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "./service-spec.js";
 
 /** The claim sets a 60 s lease; one site job may take up to 510 s, so each step renews it first. */
@@ -112,6 +114,15 @@ const STEP_RUNNING = "In progress";
 const STEP_FAILED = "Could not finish this step";
 const STEP_SKIPPED = "Skipped due to prior step failure";
 export const SITE_SETUP_FAILED = "Site setup did not finish";
+
+/**
+ * The resource side of a site operation that ended without its outcome being known, as the recovery and a failed step
+ * both write it: the site is `degraded`, the state the customer reads as "check it, then try again". The break-glass
+ * unlock closes a site operation with this too (issue #201).
+ */
+export async function markSiteDegraded(db: HostingPanelDatabase, siteId: string, at: Date = new Date()): Promise<void> {
+  await db.update(sites).set({ status: "degraded", updatedAt: at }).where(eq(sites.id, siteId));
+}
 
 /** Database name and user of a site's database. */
 export function siteDatabaseIdentifier(siteId: string): string {
@@ -603,12 +614,14 @@ export class SiteProvisioner {
 
     const [latest] = await db.select().from(operations).where(eq(operations.id, op.id)).limit(1);
     if (latest && !isTerminalOperationStatus(latest.status) && canTransitionOperation(latest.status, "failed")) {
+      // A full range of network addresses is the administrator's to fix, and the page says so (#99).
+      const rangeFull = networkRangeFullFailure(err);
       await transitionOperation(db, op.id, "failed", {
-        errorCode: err instanceof ControlPlaneError ? err.code : "INTERNAL_ERROR",
-        errorMessage: publicMessage,
+        errorCode: rangeFull?.code ?? (err instanceof ControlPlaneError ? err.code : "INTERNAL_ERROR"),
+        errorMessage: rangeFull?.text ?? publicMessage,
       });
     }
-    await db.update(sites).set({ status: "degraded", updatedAt: new Date() }).where(eq(sites.id, op.resourceId));
+    await markSiteDegraded(db, op.resourceId);
 
     // Raw job output is admin-only: customers lack audit.read.
     const jobFailure = err instanceof SiteJobFailedError ? err : null;

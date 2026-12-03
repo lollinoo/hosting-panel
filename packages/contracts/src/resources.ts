@@ -915,9 +915,11 @@ export const AdminSiteDtoSchema = SiteSummaryDtoSchema.extend({
   owner: z.object({ organizationId: EntityIdSchema, name: z.string() }).nullable(),
   // null: not a managed site (made through the generic service routes)
   template: AdminSiteTemplateRefDtoSchema.nullable(),
-  // Whether Try again would be accepted for this site now: its stored status is degraded, its last provision failed,
-  // and no delete was asked. The list shown status can say degraded for a site that only stopped running, which has
-  // nothing to retry. Absent from an older API: a degraded site is then offered Try again, as before (#341).
+  // Whether Try again would be accepted for this site now, with no delete asked: its latest owner change failed and
+  // is at least as new as its setup (the owner change is then finished, if its requested owner can still be chosen);
+  // otherwise, its stored status is degraded and its last provision failed. The list shown status can say degraded for a site
+  // that only stopped running, which has nothing to retry. Absent from an older API: a degraded site is then offered
+  // Try again, as before (#341, #346).
   retryable: z.boolean().optional(),
 });
 export type AdminSiteDto = z.infer<typeof AdminSiteDtoSchema>;
@@ -1104,6 +1106,9 @@ export const AdminUserDtoSchema = z.object({
   mustChangePassword: z.boolean(),
   lockedUntil: IsoDateTimeSchema.nullable(),
   createdAt: IsoDateTimeSchema,
+  // The customer the person belongs to now; null for a server administrator and for a person whose customer was removed.
+  // Optional on the wire: an answer of an older release does not carry it.
+  organizationId: EntityIdSchema.nullable().optional(),
 });
 export type AdminUserDto = z.infer<typeof AdminUserDtoSchema>;
 
@@ -1113,6 +1118,14 @@ export const CreateCustomerAccountInputSchema = z.object({
   ownerName: z.string().trim().min(1).max(120),
 });
 export type CreateCustomerAccountInput = z.infer<typeof CreateCustomerAccountInputSchema>;
+
+/** The administrator types the customer's name to remove it, as the name of a site is typed to delete it. */
+export const DeleteCustomerInputSchema = z.object({ confirmName: z.string() });
+export type DeleteCustomerInput = z.infer<typeof DeleteCustomerInputSchema>;
+
+/** The reasons for which the removal of a customer is refused: what the customer still has, in the order they are listed. */
+export const CUSTOMER_REMOVAL_BLOCKERS = ["has_sites", "has_applications", "has_certificates", "operation_open"] as const;
+export type CustomerRemovalBlocker = (typeof CUSTOMER_REMOVAL_BLOCKERS)[number];
 
 export const CreateAdministratorInputSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),

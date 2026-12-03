@@ -194,6 +194,10 @@ describe("AppStackRuntime (RT3)", () => {
     Object.fromEntries(
       (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.health]),
     );
+  const bodiesOf = async (stackId: string) =>
+    Object.fromEntries(
+      (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.bodyCurrent]),
+    );
   const volumesOf = async (stackId: string) =>
     Object.fromEntries((await db().select().from(appStackVolumes).where(eq(appStackVolumes.stackId, stackId))).map((v) => [v.volumeKey, v.status]));
   const addDomain = (stackId: string, componentKey = "web") =>
@@ -686,6 +690,39 @@ describe("AppStackRuntime (RT3)", () => {
       expect(fake.stack(stackId).components.get("web")!.componentHash).toBe(computeAppStackComponentHash(rev.plan as ApprovedStackPlan, "web"));
       expect(await stepsOf(rollback)).toEqual(done("stack.rollback"));
       expect((await stackOf(stackId)).appliedRevisionId).toBe(back.revisionId);
+    });
+  });
+
+  describe("the settings of a container (#172)", () => {
+    it("a deploy writes that every container has the settings of this release, and a redeploy replaces one that has not", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: true });
+
+      // An update of the panel after this application was installed: its web container was built by the release before.
+      fake.olderSettings(stackId, "web");
+      await db().update(appStackComponents).set({ bodyCurrent: false }).where(eq(appStackComponents.stackId, stackId));
+      expect(await bodiesOf(stackId)).toEqual({ cache: false, web: false });
+
+      const redeploy = await enqueue(stackId, "stack.deploy");
+      expect(await run(redeploy)).toBeUndefined();
+
+      const created = fake.calls.find((c) => c.method === "createAppStackComponents");
+      expect(created).toBeDefined();
+      expect(fake.stack(stackId).components.get("web")!.bodyCurrent).toBe(true);
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: true });
+    });
+
+    it("a failed upgrade that took a container away stores no settings for it, and what the read found for the others", async () => {
+      const webFirst = component("web");
+      const { stackId } = await running([webFirst, CACHE]);
+      await db().update(appStackComponents).set({ bodyCurrent: false }).where(eq(appStackComponents.stackId, stackId));
+      const v2 = revision(stackId, [{ ...webFirst, environment: [{ name: "CACHE_HOST", value: "cache" }] }, CACHE]);
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(await enqueue(stackId, "stack.upgrade", v2)), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "missing" });
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: null });
     });
   });
 
@@ -2061,6 +2098,34 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
       expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
       expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
+  // The executor found no free block in the range of the site and application networks (#99): the server's fault, told
+  // as it is, and a deploy that never started leaves nothing behind.
+  describe("a refusal because the range of network addresses is full is told as it is (#99)", () => {
+    const PROBLEM = "STACK_NETWORK_RANGE_FULL";
+    const told = () => {
+      const { code, text } = APP_STACK_FAILURE[PROBLEM];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/no room left/i);
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again|network|address|docker/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_SAFETY_REFUSED.text);
+      return text;
+    };
+
+    it("a first deploy fails with that problem and its own code at the preparation of the networks", async () => {
+      const text = told();
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("prepareAppStack", "definite", PROBLEM);
+
+      expectFailure(await run(write), PROBLEM);
+
+      expect(trace()).toEqual(["pullAppStackImage", "pullAppStackImage", "prepareAppStack"]);
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
     });
   });
 

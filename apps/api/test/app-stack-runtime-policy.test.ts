@@ -220,6 +220,19 @@ describe("fixed texts, problems and codes", () => {
     expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
   });
 
+  it("tells a customer a full range of addresses is the administrator's to fix, that nothing was done, and never to try again (#99)", () => {
+    const { code, text } = APP_STACK_FAILURE.STACK_NETWORK_RANGE_FULL;
+    expect(code).toBe("HOST_POLICY_DENIED");
+    expect(text).toMatch(/no room left/i);
+    expect(text).toMatch(/this action was not done/i);
+    expect(text).toMatch(/contact the server administrator/i);
+    expect(text).not.toMatch(/try again|retry|not allowed|does not allow/i);
+    expect(text).not.toMatch(BANNED);
+    // It is not the sentence of a safety refusal, and not the one of an engine that did not answer.
+    expect(text).not.toBe(APP_STACK_FAILURE.STACK_SAFETY_REFUSED.text);
+    expect(text).not.toBe(APP_STACK_FAILURE.DOCKER_ENGINE_UNAVAILABLE.text);
+  });
+
   describe("a delete that was refused after it began (#325)", () => {
     const ADMIN_REFUSALS = ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH", "STACK_SAFETY_REFUSED"] as const;
 
@@ -276,6 +289,8 @@ describe("fixed texts, problems and codes", () => {
     ["an executor reason", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "image", message: "x", reason: "STACK_IMAGE_NOT_ALLOWED" }]), "STACK_IMAGE_NOT_ALLOWED"],
     ["a control-plane reason", new ControlPlaneError("VALIDATION_ERROR", "x", { details: [{ field: "s", message: "x", reason: "STACK_SECRET_MISSING" }] }), "STACK_SECRET_MISSING"],
     ["an image folder no volume covers wins over the code that would read as not allowed", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "image", message: "The image of component web declares the folder /data and no volume of the component is mounted at exactly that folder", reason: "STACK_IMAGE_VOLUME_UNCOVERED" }]), "STACK_IMAGE_VOLUME_UNCOVERED"],
+    // A full range of network addresses is its own problem, not a safety refusal or an outage (#99).
+    ["a full range of network addresses, as it arrives over the wire", new ExecutorIpcClientError("refused", "HOST_POLICY_DENIED", 403, false, [{ field: "network", message: "x", reason: "STACK_NETWORK_RANGE_FULL" }]), "STACK_NETWORK_RANGE_FULL"],
     ["a reason that wins over the code", new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ field: "v", message: "x", reason: "STACK_VOLUME_IN_USE" }]), "STACK_VOLUME_IN_USE"],
     ["a task that runs is a problem of its own, not an outage", new ExecutorIpcClientError("busy", "RESOURCE_LOCKED", 409, false, [{ field: "stack", message: "x", reason: "STACK_BUSY" }]), "STACK_BUSY"],
     // The simulator of the executor has no wire: its refusal carries the reason on the error itself (#324).
@@ -360,9 +375,26 @@ describe("components", () => {
   it("appStackHealthRows: one row per plan component in plan order, absent ones missing", () => {
     const p = plan([component("db"), component("web", ["db"])]);
     expect(appStackHealthRows(p, observed([seen("web", "running", "unhealthy")]), "waiting")).toEqual([
-      { componentKey: "db", health: "missing" },
+      { componentKey: "db", health: "missing", bodyCurrent: null },
       { componentKey: "web", health: "starting" },
     ]);
+  });
+
+  it("appStackHealthRows: the settings of a container are what the reading said, nothing when it said nothing, cleared when the container is gone (#172)", () => {
+    const p = plan([component("db"), component("web", ["db"]), component("cache")]);
+    const rows = appStackHealthRows(
+      p,
+      observed([{ ...seen("db"), bodyCurrent: false }, { ...seen("web"), bodyCurrent: true }]),
+      "final",
+    );
+    // An older executor does not say: the key is absent, so the stored value is left alone.
+    expect(rows.map((r) => ({ ...r, hasKey: "bodyCurrent" in r }))).toEqual([
+      { componentKey: "db", health: "healthy", bodyCurrent: false, hasKey: true },
+      { componentKey: "web", health: "healthy", bodyCurrent: true, hasKey: true },
+      { componentKey: "cache", health: "missing", bodyCurrent: null, hasKey: true },
+    ]);
+    const silent = appStackHealthRows(p, observed([seen("db")]), "final");
+    expect("bodyCurrent" in silent[0]!).toBe(false);
   });
 
   it("appStackAggregate: essential, accessory, routes", () => {
@@ -701,9 +733,10 @@ describe("appStackRecoveryVerdict", () => {
     seen("web", "running", "healthy", hash("web")),
   ];
   const empty = observed([], { networks: { internal: false, edge: false }, routes: { published: false, hostnames: [] } });
+  // A component with no container has no settings to be older (#172); one that was read, from an executor that says nothing, has no key.
   const finalRows = (cache: AppStackComponentHealth, web: AppStackComponentHealth) => [
-    { componentKey: "cache", health: cache },
-    { componentKey: "web", health: web },
+    { componentKey: "cache", health: cache, ...(cache === "missing" ? { bodyCurrent: null } : {}) },
+    { componentKey: "web", health: web, ...(web === "missing" ? { bodyCurrent: null } : {}) },
   ];
 
   it.each([

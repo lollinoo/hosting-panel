@@ -93,6 +93,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_IMAGE_DIGEST_MISMATCH",
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
+  "STACK_NETWORK_RANGE_FULL",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -155,6 +156,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
     // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
     STACK_SAFETY_REFUSED: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_SAFETY_REFUSED") },
+    // The range of addresses for the networks of sites and applications has no free block left (#99). Only the server
+    // administrator can make room, so no "try again". Sites read the same sentence (runtime/network-range.ts).
+    STACK_NETWORK_RANGE_FULL: {
+      code: "HOST_POLICY_DENIED",
+      text: "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
+    },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",
@@ -226,7 +233,12 @@ export function appStackCreateRefusedBeforeChange(err: unknown): boolean {
 export type ObservedAppStack = AppStackStatusIpcResult;
 export type ObservedAppStackComponent = AppStackComponentObservation;
 type HealthPhase = "waiting" | "final" | "observer";
-type HealthRow = { componentKey: string; health: AppStackComponentHealth };
+/**
+ * `bodyCurrent` is what the reading said about the settings of the container (#172): false for one built by an earlier
+ * release of the panel, null for a component with no container (it has no settings to be older), and absent when the
+ * reading says nothing (an older executor), so the stored value is left as it is.
+ */
+export type HealthRow = { componentKey: string; health: AppStackComponentHealth; bodyCurrent?: boolean | null };
 
 export function appStackObservedComponent(observed: ObservedAppStack, key: string): ObservedAppStackComponent | undefined {
   return observed.components.find((c) => c.componentKey === key);
@@ -256,10 +268,14 @@ export function appStackHealthRows(
   observed: ObservedAppStack,
   phase: HealthPhase,
 ): HealthRow[] {
-  return plan.components.map((c) => ({
-    componentKey: c.key,
-    health: appStackRecordedHealth(appStackObservedComponent(observed, c.key), phase),
-  }));
+  return plan.components.map((c): HealthRow => {
+    const seen = appStackObservedComponent(observed, c.key);
+    return {
+      componentKey: c.key,
+      health: appStackRecordedHealth(seen, phase),
+      ...(seen === undefined ? { bodyCurrent: null } : seen.bodyCurrent === undefined ? {} : { bodyCurrent: seen.bodyCurrent }),
+    };
+  });
 }
 
 export function appStackAggregate(input: {

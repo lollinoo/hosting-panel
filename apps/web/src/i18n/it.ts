@@ -139,6 +139,7 @@ export const it = {
       publish_site: "Pubblicazione del sito",
       finish: "Fatto",
       failed: "Non siamo riusciti a completare la preparazione del sito. Riprova — se non funziona di nuovo, contatta il tuo amministratore.",
+      unconfirmed: "Non siamo riusciti a confermare come sia finita la preparazione del sito. Controlla il sito, poi riprova — se non funziona di nuovo, contatta il tuo amministratore.",
       retry: "Riprova",
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
@@ -1566,9 +1567,13 @@ export const it = {
       unassigned: "Non assegnato", never: "Mai", noDrift: "Nessuna", unknownDate: "una data sconosciuta",
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
       usedPercent: "{percent}% usato",
-      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati",
+      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati", openApp: "Apri l'applicazione",
       openApplication: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
+      appBackupWhy: {
+        failed: "il backup notturno non è riuscito il {date}.",
+        no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
+      },
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
       components: {
@@ -1624,6 +1629,7 @@ export const it = {
         operation_unknown: "L'operazione {id} ({what}) è in uno stato indeterminato dal {date}: il pannello non sa se è finita. Riprova da solo ogni pochi secondi; se resta, controlla che l'esecutore sia attivo (systemctl status hp-docker-executor), poi segnala l'operazione come non riuscita sul server: sudo hp-break-glass unlock --operation-id {id} --reason \"<motivo>\".",
         operation_stuck: "L'operazione {id} ({what}) è ferma dal {date}. Controlla che hp-api sia attivo sul server (systemctl status hp-api), poi usa sudo systemctl restart hp-api: all'avvio il pannello la riprende; se poi qui compare come indeterminata, segui quell'avviso.",
         app_writable_layer_large: "{app}: il livello scrivibile del container {component} è di {size}. È spazio occupato da file scritti dentro il container invece che nelle sue cartelle dati, e si perde quando il container viene ricreato. Controlla cosa scrive lì l'applicazione; se continua a crescere, chiedi al cliente di arrestarla. Il pannello non la ferma da solo.",
+        app_backup_failed: "{app} ({customer}): {why} Apri Backup, controlla le destinazioni e usa Prova la connessione, libera spazio se serve: la notte successiva l'applicazione viene salvata di nuovo da sola.",
       },
       services: {
         title: "Servizi del server",
@@ -2024,6 +2030,8 @@ export const it = {
         "L'operazione ha subito un'interruzione o un timeout dopo l'invio ed è nello stato unknown. Il blocco esclusivo resta attivo: il riconciliatore legge lo stato osservato senza rieseguire la richiesta.",
       errorTitle: "Errore operazione: [{code}]",
       errorFallback: "L'esecuzione asincrona non è andata a buon fine.",
+      // Un'azione chiusa senza sapere come sia finita: dal pannello, che non ha potuto leggere la risposta, o da un amministratore a mano (issue #201).
+      errorUnconfirmed: "Non è stato possibile confermare l'esito di questa azione. Controlla lo stato attuale prima di riprovare.",
       pollTitle: "Avviso sull'operazione",
       pollFailed: "Impossibile aggiornare lo stato dell'operazione.",
       pollOffline: "Connessione temporaneamente non disponibile.",
@@ -2065,6 +2073,11 @@ export const it = {
       loadError: "Non è stato possibile caricare le applicazioni. Ricarica la pagina tra un minuto.",
       stacksLoadError: "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.",
       stacksTruncated: "Sono mostrate solo le prime 200 applicazioni multi-servizio.",
+      olderFilterOn: "Mostra tutto",
+      olderFilterOff: "Solo applicazioni con impostazioni precedenti",
+      olderFilterNote: "Sono mostrate solo le applicazioni che funzionano ancora con le impostazioni di un rilascio precedente del pannello. I siti non sono elencati qui.",
+      olderEmpty: "Nessuna applicazione funziona con le impostazioni di un rilascio precedente del pannello.",
+      olderBadge: "Impostazioni precedenti",
       actionsFor: "Azioni per {name}",
       domains: "Domini",
       domainsTitle: "Domini di {site}",
@@ -2734,6 +2747,23 @@ export const it = {
         notReady: "Il sito non è ancora pronto: riprova quando la configurazione è finita.",
       },
     },
+    customerRemoval: {
+      action: "Rimuovi il cliente",
+      actionAria: "Rimuovi il cliente {name}",
+      title: "Rimuovere il cliente {name}?",
+      body: "Stai per togliere {name} dal server: le sue persone non potranno più accedere e il server potrà accogliere un nuovo cliente. Il registro delle attività resta, e restano anche i backup dei suoi siti e delle sue applicazioni eliminati, fino alla scadenza della loro conservazione. L'operazione non si può annullare.",
+      typeName: "Scrivi {name} per confermare",
+      confirm: "Rimuovi il cliente",
+      removing: "Rimozione…",
+      cancel: "Annulla",
+      gone: "Questo cliente è già stato rimosso. Ricarica la pagina.",
+      blocked: {
+        has_sites: "Questo cliente ha ancora dei siti. Elimina prima i siti, poi rimuovi il cliente.",
+        has_applications: "Questo cliente ha ancora delle applicazioni multi-servizio. Elimina prima le applicazioni, poi rimuovi il cliente.",
+        has_certificates: "Questo cliente ha ancora dei certificati. Elimina prima i certificati, poi rimuovi il cliente.",
+        operation_open: "Un'operazione di questo cliente è ancora in corso o in attesa. Aspetta che finisca, poi rimuovi il cliente.",
+      },
+    },
     users: {
       title: "Utenti",
       subtitle: "Account della piattaforma: gli amministratori e il cliente.",
@@ -2809,6 +2839,7 @@ export const it = {
       terminalAria: "Apri un terminale in {component}",
       logsTitle: "Registri",
       logsHint: "Le ultime righe stampate da un componente, con i valori riservati dell'applicazione nascosti. Ogni lettura è registrata nel registro attività.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni dei container di un rilascio precedente del pannello. Vengono sostituite alla sua prossima installazione, al prossimo aggiornamento o al ritorno a una versione precedente.",
       terminal: {
         title: "Terminale: {component} di {name}, cliente {customer}",
         back: "Torna a {name}",
@@ -2973,6 +3004,10 @@ export const it = {
         detailsHint: "I clienti vedono questo nome, questa descrizione e questa categoria. Le nuove versioni non li cambiano: si modificano solo qui.",
         editContent: "Modifica contenuto",
         editContentHint: "Si apre la versione predefinita. Salvando crei una nuova versione: quelle esistenti e le applicazioni già installate non cambiano.",
+        slug: "Slug",
+        slugHint: "Minuscole, cifre e trattini, 2–48 caratteri. Gli slug dei modelli di sistema sono riservati; un modello di sistema tiene il proprio.",
+        editSlug: "Cambia slug",
+        slugOnlyHint: "Questo modello è archiviato, quindi si può cambiare solo il suo slug. Con un altro slug quello vecchio si libera per un altro modello, per esempio uno di sistema.",
       },
       editor: {
         source: "Sorgente del modello",
@@ -3005,7 +3040,7 @@ export const it = {
         createRetried: "Il salvataggio precedente potrebbe essere riuscito: controlla l'elenco dei modelli.",
         archived: "Modello archiviato: non si possono aggiungere versioni.",
         slug: "Slug",
-        slugHint: "Minuscole, cifre e trattini, 2–48 caratteri; non si cambia più.",
+        slugHint: "Minuscole, cifre e trattini, 2–48 caratteri; si può cambiare dopo dalla pagina del modello.",
         unchanged: "Sorgente identico all'ultima versione: nulla è stato salvato.",
         storedInvalid: "Questa versione non supera più i controlli attuali:",
         discard: "Le modifiche al sorgente non sono salvate. Scartarle?",
@@ -3077,6 +3112,7 @@ x-hp-ingress:
         STACK_IMAGE_DIGEST_MISMATCH: "L'immagine scaricata non corrisponde all'impronta fissata.",
         STACK_PLAN_HASH_MISMATCH: "Il piano non corrisponde alla sua impronta.",
         STACK_SAFETY_REFUSED: "Il server ha rifiutato la modifica per i propri controlli di sicurezza.",
+        STACK_NETWORK_RANGE_FULL: "Sul server non resta nessun blocco libero di indirizzi di rete per un'altra applicazione o un altro sito.",
         slug_taken: "Esiste già un modello con questo slug.",
         template_archived: "Il modello è archiviato.",
         built_in: "I modelli di sistema non si archiviano.",
@@ -3322,6 +3358,8 @@ x-hp-ingress:
       required: "Campo obbligatorio.",
       secretHint: "Valore riservato: non verrà mai mostrato, nemmeno a te.",
       secretKept: "Già inserito: lascia vuoto per mantenerlo.",
+      databaseSecretHint: "Il pannello non potrà più mostrare questa password: copiala adesso e conservala, ti servirà per collegare un'applicazione.",
+      databaseSecretSuggested: "Nel campo c'è una nuova password, mostrata solo ora. Copiala prima di continuare: il pannello non potrà più mostrarla.",
       valueReserved: "Il valore contiene un testo che il pannello riserva per sé: una parola che comincia con «HP_» seguita da «=». Toglila e riprova.",
       secretSet: "Impostato",
       secretUnset: "Non impostato",
@@ -3329,6 +3367,8 @@ x-hp-ingress:
       secretPending: "Non ancora salvato",
       noDomains: "Questa applicazione non pubblica indirizzi web.",
       domainsHint: "Facoltativo. L'indirizzo deve puntare a questo server; il certificato si ottiene da solo.",
+      addressAfterInstall:
+        "L'indirizzo web si aggiunge dopo l'installazione, dalla pagina dell'applicazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Fai la configurazione, poi togli la password.",
       domainLabel: "Indirizzo web {n}",
       target: "{component} sulla porta {port}",
       targetLabel: "Componente che risponde",
@@ -3437,6 +3477,9 @@ x-hp-ingress:
         "Non è stato possibile confermare l'esito e nessuna azione viene ripetuta da sola. Controlla l'applicazione, poi avviala, riavviala o fermala.",
       staleBody: "Il pannello non è riuscito a leggere di recente lo stato dell'applicazione: quello che questa pagina mostra potrebbe non essere aggiornato.",
       staleBadge: "Stato non aggiornato",
+      wordpressMail:
+        "Questa applicazione non invia email da sola. Per la password dimenticata, i nuovi utenti e gli avvisi dei moduli serve un plugin di posta collegato al tuo account email.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni di una versione precedente del pannello. Reinstallala per applicare quelle attuali.",
       platformWork: {
         backups_cleanup:
           "Il pannello sta togliendo i backup scaduti di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",
@@ -3494,7 +3537,7 @@ x-hp-ingress:
       keptNote: "Quando elimini l'applicazione i dati sono conservati, a meno che tu non chieda di eliminarli.",
     },
     backups: {
-      intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
+      intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Puoi crearne uno da qui in qualsiasi momento.",
       linkedDatabases:
         "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
@@ -3520,7 +3563,27 @@ x-hp-ingress:
           "I backup non sono ancora attivi su questo server: l'amministratore deve prima indicare dove salvarli. Contatta il tuo fornitore di hosting.",
         no_data: "Questa applicazione non ha dati da salvare.",
       },
-      kind: { manual: "Fatto a mano", pre_restore: "Prima di un ripristino" },
+      kind: { manual: "Fatto a mano", pre_restore: "Prima di un ripristino", scheduled: "Notturno" },
+      // Il backup notturno (ADR-0038 K12): spento finché chi controlla l'applicazione non lo accende.
+      schedule: {
+        label: "Salva questa applicazione ogni notte",
+        off: "Spento: l'applicazione viene salvata solo quando crei un backup a mano.",
+        on: "Acceso: ogni notte, finiti i backup del server, l'applicazione viene fermata per la durata del suo backup e riparte da sola; se è ferma, resta ferma. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        onDatabase:
+          "Acceso: ogni notte, finiti i backup del server, il database viene fermato per la durata del suo backup e riparte da solo, e nel frattempo le applicazioni collegate non riescono a raggiungerlo; se è fermo, resta fermo. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        notAllowed: "Il tuo account non può cambiarlo: serve il diritto di controllare questa applicazione.",
+        lastSkip: "Non salvata la notte del {night}: {reason}.",
+        skip: {
+          operation_in_progress: "un'altra operazione sull'applicazione era in corso",
+          degraded: "l'applicazione non funzionava correttamente",
+          failed: "l'applicazione era in stato di errore",
+          unknown: "non è stato possibile leggere lo stato dell'applicazione",
+          no_data: "l'applicazione non ha dati da salvare",
+          no_space: "il server non aveva abbastanza spazio libero (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
+          not_ready: "l'applicazione era in creazione o in eliminazione",
+          queue_failed: "non è stato possibile mettere in coda il backup: contatta il tuo fornitore di hosting",
+        },
+      },
       status: { running: "In corso", succeeded: "Completato", partial: "Parziale", failed: "Non riuscito" },
       copies: "{good} di {total} copie riuscite",
       partialNote: "Una copia non è riuscita: puoi comunque ripristinare da quella riuscita.",
@@ -3618,6 +3681,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      newImageOnData:
+        "{component} conserva dei dati e la nuova versione li usa con un'altra versione del programma. Fai prima un backup: tornare indietro potrebbe non riportare indietro i dati.",
       dataKept:
         "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
@@ -3630,6 +3695,8 @@ x-hp-ingress:
       open: "Torna alla versione {n}",
       body: "L'applicazione tornerà alla configurazione precedente.",
       ack: "Ho capito che i dati non tornano indietro.",
+      newImageOnData:
+        "{component} conserva dei dati e la versione a cui torni li usa con un'altra versione del programma. Fai prima un backup: i dati potrebbero essere già cambiati in un modo che quella versione non sa leggere.",
       confirm: "Torna indietro",
     },
     delete: {
@@ -3742,6 +3809,10 @@ x-hp-ingress:
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
+      firstRun: {
+        why: "La pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo, quindi il suo primo indirizzo si apre protetto da una password che conosci solo tu. Fai la configurazione, poi togli la password.",
+        afterSetup: "Finché la password c'è, i visitatori non vedono il sito. Quando la configurazione è finita, apri {options} dell'indirizzo e togli la spunta a «{protect}».",
+      },
       limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
@@ -3769,6 +3840,13 @@ x-hp-ingress:
         password: "Password",
         passwordNew: "Almeno 12 caratteri. Non verrà più mostrata.",
         passwordKeep: "Lascia vuoto per tenere la password attuale; per cambiarla servono almeno 12 caratteri.",
+        suggest: "Suggerisci una password",
+        suggestFor: "Suggerisci una password per {label}",
+        suggested: "Nel campo c'è una nuova password, mostrata solo ora. Copiala prima di salvare: non potrà più essere letta.",
+        copy: "Copia",
+        copyFor: "Copia la password per {label}",
+        copied: "Copiata negli appunti.",
+        copyFailed: "Il browser non ha consentito di copiare: seleziona la password nel campo e copiala a mano.",
         insecure: "Questo indirizzo non ha ancora la connessione protetta: fino ad allora la password viaggia in chiaro.",
         compression: "Comprimi le risposte",
         compressionHint: "Le pagine arrivano più leggere. Spegnila solo se l'applicazione lo richiede.",
@@ -3787,6 +3865,7 @@ x-hp-ingress:
         problems: {
           username: "Usa lettere non accentate, cifre, punto, trattino o trattino basso (al massimo 32), iniziando con una lettera o una cifra.",
           password: "Usa da 12 a 128 caratteri: lettere non accentate, cifre e simboli comuni.",
+          weakPassword: "Questa password è troppo facile da indovinare: evita lettere ripetute, sequenze semplici e parole comuni.",
           passwordRequired: "Scegli una password.",
           path: "Scrivi un percorso come /api oppure /docs/v2: lettere non accentate, cifre, punto e trattino.",
           pathTwice: "Questo percorso è già in elenco.",
@@ -3803,7 +3882,15 @@ x-hp-ingress:
       addressTitle: "Come raggiungerlo",
       host: "Indirizzo (host)",
       port: "Porta",
-      addressHint: "Scrivi questi due valori nelle impostazioni dell'applicazione che colleghi, insieme al nome utente e alla password del database. Valgono solo per le applicazioni collegate: da fuori del server il database non è raggiungibile.",
+      database: "Nome del database",
+      user: "Nome utente",
+      addressHint: "Scrivi questi valori nelle impostazioni dell'applicazione che colleghi. La password è quella che hai impostato quando hai installato il database: questa pagina non può mostrarla. Valgono solo per le applicazioni collegate: da fuori del server il database non è raggiungibile.",
+      addressHintNoNames: "Scrivi questi due valori nelle impostazioni dell'applicazione che colleghi. Valgono solo per le applicazioni collegate: da fuori del server il database non è raggiungibile.",
+      copy: "Copia",
+      copied: "Copiato negli appunti.",
+      copyFailed: "Il browser non ha consentito di copiare: seleziona il valore e copialo a mano.",
+      copyNamed: "Copia {label}",
+      copyNamedOf: "Copia {label} di {name}",
       notLinkable: "Questo database non può essere collegato alle applicazioni.",
       usedByTitle: "Applicazioni che lo usano",
       usedByNone: "Nessuna applicazione usa questo database.",
@@ -3855,6 +3942,8 @@ x-hp-ingress:
         "Le impostazioni di questa applicazione non sono arrivate integre al server, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       STACK_SAFETY_REFUSED:
         "Questo server ha rifiutato la modifica per i propri controlli di sicurezza, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_NETWORK_RANGE_FULL:
+        "Questo server non ha più spazio per configurare un'altra applicazione o un altro sito, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       name_taken: "Hai già un'applicazione con questo nome.",
       status: "Non è possibile ora: l'applicazione è nello stato «{status}».",
       notNow: "Questa azione non è disponibile in questo momento. Ricarica la pagina per vedere le azioni che puoi usare ora.",
@@ -3877,6 +3966,10 @@ x-hp-ingress:
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
       password_required: "Scegli una password per proteggere questo indirizzo.",
       address_removing: "Questo indirizzo è già in rimozione: attendi un momento, poi ricarica la pagina.",
+      protection_required:
+        "La pagina di configurazione di questa applicazione è aperta a chiunque arrivi per primo, quindi il suo indirizzo web si aggiunge con un nome utente e una password. Quando togli la password a un indirizzo, quell'indirizzo si apre a tutti e i prossimi non la chiedono. Se rimuovi tutti gli indirizzi, la password viene chiesta di nuovo.",
+      address_after_install:
+        "Questa applicazione prende l'indirizzo web dopo l'installazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Installala, poi aggiungi l'indirizzo dalla sua pagina.",
       domain_held: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine.",
       domain_target_removed: "Un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima l'indirizzo.",
       path_target_removed: "Un percorso di un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima il percorso.",

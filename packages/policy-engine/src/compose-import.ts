@@ -9,7 +9,10 @@ import {
   APP_STACK_KEY_PATTERN,
   APP_TEMPLATE_CATEGORY_PATTERN,
   APP_TEMPLATE_LIMITS as LIMITS,
+  COMPOSE_YAML_MAX_ALIAS_USES,
   TEMPLATE_SOURCE_MAX_BYTES,
+  YAML_MAX_NODES,
+  type ComposeYamlErrorCode,
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { orderAppTemplateServices } from "./app-template-graph.js";
@@ -142,18 +145,34 @@ interface ServiceInput {
 
 const distinct = (ports: readonly number[]): number[] => [...new Set(ports)];
 
+/** What to say, besides the reader's code and position, when the reader refuses a construct only a Compose file may use. */
+const YAML_HINTS: Readonly<Partial<Record<ComposeYamlErrorCode, string>>> = Object.freeze({
+  TAG: "Tags are not supported.",
+  ANCHOR: "An anchor is '&name' in front of a whole value after 'key:' or '-', with a name of at most 64 letters, digits, '_', '-' or '.'.",
+  ALIAS: "An alias is '*name' for a value whose anchor '&name' was completely written before it.",
+  MERGE_KEY: "A merge key is a plain '<<' that takes a mapping or a list of mappings.",
+  BLOCK_SCALAR: "A block scalar is '|' or '>' with at most one '-' or '+' and one digit from 1 to 9, and its text is indented under its key.",
+});
+
 /** The source of the draft, or null after at least one refusal. */
 function buildDraft(report: ImportReport, input: Mapping): string | null {
   const compose = own(input, "compose");
   const document = readComposeDocument(compose);
   if (!document.ok) {
-    return document.problem === "too_large"
-      ? report.refused("INPUT_TOO_LARGE", [], `The file is larger than ${TEMPLATE_SOURCE_MAX_BYTES} bytes.`)
-      : report.refused(
-          "YAML_UNREADABLE",
-          [],
-          `The file is not YAML the importer can read (${document.code} at line ${document.line}, column ${document.column}). Anchors, tags and block scalars are not supported.`,
-        );
+    if (document.problem === "too_large") return report.refused("INPUT_TOO_LARGE", [], `The file is larger than ${TEMPLATE_SOURCE_MAX_BYTES} bytes.`);
+    if (document.code === "EXPANSION_TOO_LARGE") {
+      return report.refused(
+        "YAML_EXPANSION_TOO_LARGE",
+        [],
+        `The anchors and aliases expand to more than ${YAML_MAX_NODES} values or are used more than ${COMPOSE_YAML_MAX_ALIAS_USES} times (line ${document.line}, column ${document.column}). Write the repeated part out, or use fewer aliases.`,
+      );
+    }
+    const hint = YAML_HINTS[document.code];
+    return report.refused(
+      "YAML_UNREADABLE",
+      [],
+      `The file is not YAML the importer can read (${document.code} at line ${document.line}, column ${document.column}).${hint === undefined ? "" : ` ${hint}`}`,
+    );
   }
   const { root } = document;
   if (!isMapping(root)) return report.refused("DOCUMENT_INVALID", [], "A Compose file is a mapping with a 'services' key.");

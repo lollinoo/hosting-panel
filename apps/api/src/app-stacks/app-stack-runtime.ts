@@ -8,7 +8,6 @@ import {
   appStackPlanEnvironmentSecretRefs,
   appStackPlanImageProblems,
   appStackPlanSecretRefs,
-  type AppStackComponentHealth,
   type AppStackStatus,
   type AppStackStepKey,
   type ApprovedStackPlan,
@@ -71,6 +70,7 @@ import {
   appStackRoutesHash,
   appStackRoutesRefresh,
   type AppStackRuntimeProblem,
+  type HealthRow,
   type ObservedAppStack,
 } from "./app-stack-runtime-policy.js";
 import { parkAppStackOperationUnknown, settleAppStackOperation, type AppStackSettlement } from "./app-stack-settle.js";
@@ -80,7 +80,7 @@ import { parkAppStackOperationUnknown, settleAppStackOperation, type AppStackSet
 // A definite failure settles the operation in one transaction; an ambiguous one parks it unknown with its lock.
 
 type OperationRow = typeof operations.$inferSelect;
-type HealthRows = { componentKey: string; health: AppStackComponentHealth }[];
+type HealthRows = HealthRow[];
 type DomainRows = Awaited<ReturnType<typeof listAppStackDomains>>;
 const ROUTES_NOT_NEEDED: readonly AppStackStepKey[] = ["reserve", "pull", "prepare", "create", "start", "health"];
 
@@ -594,7 +594,7 @@ export class AppStackRuntime {
         }
       }
       const health = (observed ? appStackHealthRows(plan, observed, "final") : ctx.lastHealth)?.map((h) =>
-        removed.includes(h.componentKey) ? { ...h, health: "missing" as const } : h,
+        removed.includes(h.componentKey) ? { ...h, health: "missing" as const, bodyCurrent: null } : h,
       );
       try {
         await settle({ stackStatus: "failed" }, health);

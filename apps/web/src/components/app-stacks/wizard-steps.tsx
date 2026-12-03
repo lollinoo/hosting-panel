@@ -3,13 +3,13 @@ import { useMessages } from "@/i18n/provider";
 export const WIZARD_STEPS = ["choose", "configure", "domains", "review", "install"] as const;
 export type WizardStep = (typeof WIZARD_STEPS)[number];
 
-/** Uses the messages context: render it inside a client component (AppWizard). */
-export function WizardSteps({ current }: { current: WizardStep }) {
+/** Uses the messages context: render it inside a client component (AppWizard). `steps` leaves out the ones an application skips. */
+export function WizardSteps({ current, steps = WIZARD_STEPS }: { current: WizardStep; steps?: readonly WizardStep[] }) {
   const m = useMessages();
-  const at = WIZARD_STEPS.indexOf(current);
+  const at = steps.indexOf(current);
   return (
     <ol aria-label={m.apps.wizard.stepsLabel} className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-      {WIZARD_STEPS.map((step, i) => (
+      {steps.map((step, i) => (
         <li
           key={step}
           aria-current={i === at ? "step" : undefined}

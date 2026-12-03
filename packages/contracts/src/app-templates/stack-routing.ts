@@ -3,6 +3,13 @@
 import { z } from "zod";
 import { SiteHostRouteSchema } from "../ipc-schemas.js";
 import { AppStackKeySchema, AppStackPortSchema } from "./limits.js";
+import {
+  APP_ROUTE_PASSWORD_MAX,
+  APP_ROUTE_PASSWORD_MIN,
+  APP_ROUTE_PASSWORD_PATTERN,
+  APP_ROUTE_PASSWORD_WEAK_MESSAGE,
+  appRoutePasswordProblem,
+} from "./route-password.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 
 /** Path rules per web address. */
@@ -12,15 +19,22 @@ export const APP_ROUTE_PATH_PREFIX_MAX = 64;
 export const APP_ROUTE_PATH_PREFIX_PATTERN = /^(?:\/[A-Za-z0-9][A-Za-z0-9._~-]{0,31}){1,4}$/;
 /** No colon: the proxy reads "name:verifier". */
 export const APP_ROUTE_USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
-export const APP_ROUTE_PASSWORD_MIN = 12;
-export const APP_ROUTE_PASSWORD_MAX = 128;
-/** Printable ASCII only: browsers disagree on how they encode anything else in HTTP Basic. */
-export const APP_ROUTE_PASSWORD_PATTERN = /^[\x20-\x7e]{12,128}$/;
+// The length and printable-ASCII rule of a password, and the check that refuses an easy one, live in route-password.ts.
+export { APP_ROUTE_PASSWORD_MAX, APP_ROUTE_PASSWORD_MIN, APP_ROUTE_PASSWORD_PATTERN };
 /** `$apr1$<salt of 8>$<22 characters>`: the only verifier the executor writes into a route file. */
 export const APP_ROUTE_PASSWORD_HASH_PATTERN = /^\$apr1\$[./0-9A-Za-z]{8}\$[./0-9A-Za-z]{22}$/;
 
 const PathPrefixSchema = z.string().max(APP_ROUTE_PATH_PREFIX_MAX).regex(APP_ROUTE_PATH_PREFIX_PATTERN);
 const UsernameSchema = z.string().regex(APP_ROUTE_USERNAME_PATTERN);
+/**
+ * The password of a protection that is set or changed, never one kept as it is stored: refused when it is too easy to
+ * guess (#347). A password that fails the length rule already has its own issue, so only "weak" adds one here.
+ */
+export function refineNewRoutePassword(protection: { readonly username: string; readonly password?: string | undefined }, ctx: z.RefinementCtx): void {
+  if (protection.password !== undefined && appRoutePasswordProblem(protection.password, protection.username) === "weak") {
+    ctx.addIssue({ code: "custom", path: ["password"], message: APP_ROUTE_PASSWORD_WEAK_MESSAGE });
+  }
+}
 const uniquePrefixes = (paths: readonly { readonly pathPrefix: string }[]): boolean =>
   new Set(paths.map((p) => p.pathPrefix)).size === paths.length;
 
@@ -80,6 +94,7 @@ export const UpdateAppStackDomainInputSchema = z
     protection: z
       .object({ username: UsernameSchema, password: z.string().regex(APP_ROUTE_PASSWORD_PATTERN).optional() })
       .strict()
+      .superRefine(refineNewRoutePassword)
       .nullable(),
     pathRoutes: z.array(AppStackDomainPathRouteSchema).max(MAX_APP_ROUTE_PATHS),
   })
