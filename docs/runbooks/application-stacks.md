@@ -772,7 +772,7 @@ administrator's console has no such action, and nobody writes proxy configuratio
    password has no limit and an unchanged route file. What to tell a customer who reports a `429`:
    - wait a minute and try again; a visitor on a shared network (an office, a mobile network, a CDN in front of the
      address) shares the count with everyone behind the same address;
-   - a script that fetches the address with the password should slow down, or keep one connection and reuse it;
+   - a script that fetches the address with the password should slow down;
    - there is no log line, metric or counter for it: the proxy's access log is off. Reproduce it from outside with
      more than 200 requests in under a minute to the address (any user name and password) and read the status.
 
@@ -780,7 +780,9 @@ administrator's console has no such action, and nobody writes proxy configuratio
    (`sudo systemctl restart hp-docker-executor` does it again): it rewrites each `app_<stackId>.yml` whose content
    would change and leaves the others alone, so the proxy reloads once for each protected stack, and no application is
    redeployed. A failure is logged as `app_routes_rerender_failed` and does not stop the start; the file is then
-   rewritten by the next change of the stack's addresses. The limits of the check, which are the limits of the
+   rewritten by the next change of the stack's addresses. A file with a route line that does not parse, or whose route
+   lines hold no address (only a hand edit does that), is never rewritten or deleted: the line
+   `app_stack_routes_left_as_is` names its stack id and the file stays as it is. The limits of the check, which are the limits of the
    feature: a proxy reload resets every count; the two entry points of an address (HTTP and HTTPS) count separately;
    someone who tries one password every few seconds, or one from each of many addresses, is slowed but not stopped.
    The strength of the password is a separate matter (issue #347).
