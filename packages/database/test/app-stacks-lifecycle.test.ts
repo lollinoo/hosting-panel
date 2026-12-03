@@ -1255,6 +1255,59 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await listAppStackVolumes(db(), { organizationId: orgA, stackId: stack.id })).map((v) => v.status)).toEqual(["present"]);
   });
 
+  it("keeps what a reading said about the settings of a container, only when it said it (#172)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 11, minutes));
+    const stored = async () => (await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.bodyCurrent]);
+    expect(await stored()).toEqual([["cache", null], ["web", null]]);
+
+    // A reading that says nothing (an executor of an earlier release) leaves the column as it was.
+    await recordAppStackComponentHealthTransactional(db(), {
+      ...scope,
+      observedAt: at(1),
+      components: [{ componentKey: "web", health: "healthy" }, { componentKey: "cache", health: "healthy" }],
+    });
+    expect(await stored()).toEqual([["cache", null], ["web", null]]);
+
+    await recordAppStackComponentHealthTransactional(db(), {
+      ...scope,
+      observedAt: at(2),
+      components: [
+        { componentKey: "web", health: "healthy", bodyCurrent: false },
+        { componentKey: "cache", health: "healthy", bodyCurrent: true },
+      ],
+    });
+    expect(await stored()).toEqual([["cache", true], ["web", false]]);
+
+    // A reading that says nothing keeps what was said before.
+    await recordAppStackComponentHealthTransactional(db(), {
+      ...scope,
+      observedAt: at(3),
+      components: [{ componentKey: "web", health: "unhealthy" }],
+    });
+    expect(await stored()).toEqual([["cache", true], ["web", false]]);
+
+    // A reading taken before the last one never changes it, like the health it came with.
+    await recordAppStackComponentHealthTransactional(db(), {
+      ...scope,
+      observedAt: at(2),
+      components: [{ componentKey: "web", health: "healthy", bodyCurrent: true }],
+    });
+    expect(await stored()).toEqual([["cache", true], ["web", false]]);
+
+    // The reading after a redeploy clears it, and a container that is not there says nothing is older (null).
+    await recordAppStackComponentHealthTransactional(db(), {
+      ...scope,
+      observedAt: at(4),
+      components: [
+        { componentKey: "web", health: "healthy", bodyCurrent: true },
+        { componentKey: "cache", health: "missing", bodyCurrent: null },
+      ],
+    });
+    expect(await stored()).toEqual([["cache", null], ["web", true]]);
+  });
+
   it("a reading never replaces a newer one of the same component; the same time or a later one does", async () => {
     const { stack } = await create();
     const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 10, minutes));

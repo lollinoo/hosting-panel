@@ -746,3 +746,44 @@ describe("0034 a private value the platform generated is marked, so it does not 
     expect(await rows(pg, "SELECT generated FROM app_stack_secrets WHERE id = 'ssec_rolled_back'")).toEqual([{ generated: false }]);
   });
 });
+
+describe("0037 a component keeps what the last reading said about the settings of its container (#172)", () => {
+  const M0037 = "0037_app_stack_component_body_current.sql";
+  let pg: PGlite;
+  const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default
+    FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name, column_name`;
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await migrateTo(pg, M0037);
+    await pg.exec(SEED_0024);
+    await pg.exec(FIXTURES);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  it("adds one nullable column that is null on every existing component, and runs again unchanged", async () => {
+    const colsBefore = await rows<Record<string, unknown>>(pg, COLUMNS);
+    await pg.exec(read(M0037));
+    const colsAfter = await rows<Record<string, unknown>>(pg, COLUMNS);
+    const text = (r: Record<string, unknown>) => JSON.stringify(r);
+    expect(colsAfter.filter((c) => !colsBefore.map(text).includes(text(c)))).toEqual([
+      { table_name: "app_stack_components", column_name: "body_current", data_type: "boolean", is_nullable: "YES", column_default: null },
+    ]);
+    expect(colsBefore.filter((c) => !colsAfter.map(text).includes(text(c)))).toEqual([]);
+    expect(await rows(pg, "SELECT stack_id, component_key, body_current FROM app_stack_components ORDER BY stack_id")).toEqual([
+      { stack_id: "stk_a", component_key: "web", body_current: null },
+      { stack_id: "stk_b", component_key: "web", body_current: null },
+    ]);
+    await pg.exec(read(M0037));
+    expect(await rows(pg, COLUMNS)).toEqual(colsAfter);
+  });
+
+  it("a health write that does not name the column, as the previous release writes it after a rollback, leaves it alone", async () => {
+    await pg.exec("UPDATE app_stack_components SET body_current = false WHERE stack_id = 'stk_a'");
+    await pg.exec("UPDATE app_stack_components SET health = 'healthy', health_observed_at = NOW() WHERE stack_id = 'stk_a'");
+    expect(await rows(pg, "SELECT health, body_current FROM app_stack_components WHERE stack_id = 'stk_a'")).toEqual([{ health: "healthy", body_current: false }]);
+  });
+});
