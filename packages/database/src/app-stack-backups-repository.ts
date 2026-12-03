@@ -10,13 +10,14 @@ import {
   appStackLockKey,
   appStackScheduledBackupSkip,
   canTransitionAppStack,
+  type AppStackArchiveStatus,
   type AppStackBackupOperationKind,
   type AppStackBackupStatus,
   type BackupProblem,
   type BackupTargetKind,
   type ErrorCode,
 } from "@hosting-panel/contracts";
-import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, notExists, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackRepositoryError, getAppStackLockHolder, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
 import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
@@ -70,7 +71,8 @@ function copyJobId(operationId: string, priority: number): string {
 }
 
 export interface EnqueueAppStackBackupInput extends StackScope {
-  readonly kind: Exclude<AppStackBackupOperationKind, "stack.prune">;
+  /** A clean-up and a download have their own paths: enqueueAppStackDownloadTransactional is the download's. */
+  readonly kind: Exclude<AppStackBackupOperationKind, "stack.prune" | "stack.download">;
   /** The backup a restore reads; null for a backup. */
   readonly sourceBackupId: string | null;
   readonly requestedByUserId: string | null;
@@ -471,7 +473,7 @@ export async function settleAppStackRestore(
  * A restore decides unless it was cancelled (it never ran), also when it failed: its safety backup says whether it left
  * them so. Any other action, a start above all, decides once it succeeded: it took the data as they are. One under way
  * or one that failed (a start the executor refuses) leaves them as they were; backups, clean-ups and the runs of tasks
- * (ADR-0042: a run neither starts nor stops anything) never decide. Null while the data are whole. The one test of "the
+ * (ADR-0042: a run neither starts nor stops anything) and downloads (#61: they read a copy) never decide. Null while the data are whole. The one test of "the
  * data are half written now": the mark on a new safety backup, the retention rule and the page all ask it.
  */
 export async function getAppStackIncompleteDataMark(db: DatabaseExecutor, stackId: string): Promise<AppStackBackupRow | null> {
@@ -481,7 +483,8 @@ export async function getAppStackIncompleteDataMark(db: DatabaseExecutor, stackI
     .where(
       and(
         eq(operations.lockKey, appStackLockKey(stackId)),
-        notInArray(operations.kind, ["stack.backup", "stack.prune", "stack.task"]),
+        // A download only reads a copy in the repository: it never touches the data.
+        notInArray(operations.kind, ["stack.backup", "stack.prune", "stack.task", "stack.download"]),
         or(and(eq(operations.kind, "stack.restore"), ne(operations.status, "cancelled")), eq(operations.status, "succeeded")),
       ),
     )
@@ -499,6 +502,223 @@ export async function getAppStackIncompleteDataMark(db: DatabaseExecutor, stackI
 export async function getAppStackRestoreSource(db: DatabaseExecutor, operationId: string): Promise<AppStackBackupRow | null> {
   const [row] = await db.select().from(appStackBackups).where(eq(appStackBackups.restoreOperationId, operationId));
   return row ?? null;
+}
+
+// --- the server administrator's download of one backup (#61, ADR-0038 K13) ----------------------------------------------
+
+export interface EnqueueAppStackDownloadInput {
+  readonly stackId: string;
+  readonly backupId: string;
+  /** The destination whose copy the archive is made from. */
+  readonly targetId: string;
+  readonly requestedByUserId: string | null;
+  readonly idempotencyKey: string;
+  readonly requestHash: string;
+}
+
+export interface AppStackDownloadWriteResult {
+  readonly stack: AppStackRow;
+  readonly backup: AppStackBackupRow;
+  readonly operation: OperationRow;
+  readonly idempotentReplay: boolean;
+}
+
+/**
+ * Accepts the preparation of one backup's archive: the operation on the application's lock and the mark on the backup,
+ * in one transaction. The archive is read from a copy in the repository, so the application is neither stopped nor
+ * looked at: its status does not change and does not matter, only a held lock refuses (RESOURCE_LOCKED). The
+ * organization is the application's own. A backup that is not the application's, did not succeed, or has no good copy at
+ * `targetId` is one answer, BACKUP_NOT_FOUND. Lock order: app_stacks row, then the backup row, then operations.
+ */
+export async function enqueueAppStackDownloadTransactional(
+  db: HostingPanelDatabase,
+  input: EnqueueAppStackDownloadInput,
+): Promise<AppStackDownloadWriteResult> {
+  return await db.transaction(async (tx) => {
+    const [stack] = await tx
+      .select()
+      .from(appStacks)
+      .where(and(eq(appStacks.id, input.stackId), isNull(appStacks.deletedAt)))
+      .for("update");
+    if (!stack) throw new AppStackRepositoryError("NOT_FOUND", "Application not found.");
+
+    const [prior] = await tx
+      .select()
+      .from(operations)
+      .where(and(eq(operations.organizationId, stack.organizationId), eq(operations.idempotencyKey, input.idempotencyKey)));
+    if (prior) {
+      if (prior.kind !== "stack.download" || prior.resourceId !== stack.id || prior.requestHash !== input.requestHash) {
+        throw codedError(`Idempotency key '${input.idempotencyKey}' was already used for a different request`, "IDEMPOTENCY_CONFLICT");
+      }
+      const [backup] = await tx
+        .select()
+        .from(appStackBackups)
+        .where(and(eq(appStackBackups.id, input.backupId), eq(appStackBackups.stackId, stack.id)));
+      if (!backup) throw new AppStackBackupRepositoryError("BACKUP_NOT_FOUND", "Backup not found.");
+      return { stack, backup, operation: prior, idempotentReplay: true };
+    }
+
+    const lockKey = appStackLockKey(stack.id);
+    const active = await getAppStackLockHolder(tx, stack.id);
+    if (active !== null) {
+      throw codedError(`Resource lock '${lockKey}' is currently held by active operation '${active.id}'`, "RESOURCE_LOCKED");
+    }
+
+    const [backup] = await tx
+      .select()
+      .from(appStackBackups)
+      .where(
+        and(
+          eq(appStackBackups.id, input.backupId),
+          eq(appStackBackups.stackId, stack.id),
+          eq(appStackBackups.organizationId, stack.organizationId),
+        ),
+      )
+      .for("update");
+    const [copy] = backup
+      ? await tx
+          .select({ id: appStackBackupCopies.id })
+          .from(appStackBackupCopies)
+          .where(
+            and(
+              eq(appStackBackupCopies.backupId, backup.id),
+              eq(appStackBackupCopies.targetId, input.targetId),
+              eq(appStackBackupCopies.status, "succeeded"),
+              isNotNull(appStackBackupCopies.snapshotId),
+            ),
+          )
+          .limit(1)
+      : [];
+    if (!backup || copy === undefined || (backup.status !== "succeeded" && backup.status !== "partial")) {
+      throw new AppStackBackupRepositoryError("BACKUP_NOT_FOUND", "Backup not found.");
+    }
+
+    const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
+      organizationId: stack.organizationId,
+      kind: "stack.download",
+      resourceType: APP_STACK_RESOURCE_TYPE,
+      resourceId: stack.id,
+      requestedByUserId: input.requestedByUserId ?? undefined,
+      idempotencyKey: input.idempotencyKey,
+      requestHash: input.requestHash,
+      lockKey,
+      outboxPayload: { stackId: stack.id, backupId: backup.id, sourceBackupId: null },
+      steps: appStackBackupOperationSteps("stack.download"),
+    });
+    await markAppStackArchivePreparing(tx, { stackId: stack.id, backupId: backup.id, operationId: operation.id, targetId: input.targetId });
+    return {
+      stack,
+      backup: { ...backup, archiveOperationId: operation.id, archiveStatus: "preparing", archiveProblem: null, archiveReadyUntil: null, archiveTargetId: input.targetId },
+      operation,
+      idempotentReplay: false,
+    };
+  });
+}
+
+/**
+ * Marks `backupId` as preparing its archive and drops the mark of every other backup of the application: the executor
+ * keeps one archive per application and removes the previous one when a new one starts.
+ */
+export async function markAppStackArchivePreparing(
+  db: DatabaseExecutor,
+  input: { readonly stackId: string; readonly backupId: string; readonly operationId: string; readonly targetId: string },
+): Promise<void> {
+  await db
+    .update(appStackBackups)
+    .set({ archiveOperationId: null, archiveStatus: null, archiveProblem: null, archiveReadyUntil: null, archiveTargetId: null })
+    .where(and(eq(appStackBackups.stackId, input.stackId), ne(appStackBackups.id, input.backupId), isNotNull(appStackBackups.archiveOperationId)));
+  await db
+    .update(appStackBackups)
+    .set({
+      archiveOperationId: input.operationId,
+      archiveStatus: "preparing",
+      archiveProblem: null,
+      archiveReadyUntil: null,
+      archiveTargetId: input.targetId,
+    })
+    .where(eq(appStackBackups.id, input.backupId));
+}
+
+/** Ends the archive an operation was preparing; false when it was not preparing (a late answer changes nothing). */
+export async function settleAppStackArchive(
+  db: DatabaseExecutor,
+  operationId: string,
+  r: { readonly status: Exclude<AppStackArchiveStatus, "preparing">; readonly readyUntil: Date | null; readonly problem: BackupProblem | null },
+): Promise<boolean> {
+  const updated = await db
+    .update(appStackBackups)
+    .set({ archiveStatus: r.status, archiveReadyUntil: r.status === "ready" ? r.readyUntil : null, archiveProblem: r.status === "ready" ? null : r.problem })
+    .where(and(eq(appStackBackups.archiveOperationId, operationId), eq(appStackBackups.archiveStatus, "preparing")))
+    .returning({ id: appStackBackups.id });
+  return updated.length > 0;
+}
+
+/** Forgets the archive of a backup when it is still the one `operationId` made (the file is gone or has expired). */
+export async function clearAppStackArchive(db: DatabaseExecutor, backupId: string, operationId: string): Promise<void> {
+  await db
+    .update(appStackBackups)
+    .set({ archiveStatus: null, archiveReadyUntil: null, archiveProblem: null })
+    .where(and(eq(appStackBackups.id, backupId), eq(appStackBackups.archiveOperationId, operationId)));
+}
+
+export interface AppStackDownloadableBackup {
+  readonly backup: AppStackBackupRow;
+  /** The good copies, by priority, with the name the administrator gave the destination. */
+  readonly destinations: readonly { readonly targetId: string; readonly name: string; readonly kind: BackupTargetKind; readonly priority: number }[];
+}
+
+/**
+ * The backups of an application that can be downloaded, newest first: they ended good and one copy at least is good
+ * and names its snapshot. The deleted application's are not asked for here (its page is gone).
+ */
+export async function listAppStackDownloadableBackups(
+  db: DatabaseExecutor,
+  input: StackScope & { readonly limit?: number },
+): Promise<AppStackDownloadableBackup[]> {
+  const good = and(
+    eq(appStackBackupCopies.backupId, appStackBackups.id),
+    eq(appStackBackupCopies.status, "succeeded"),
+    isNotNull(appStackBackupCopies.snapshotId),
+  );
+  const backups = await db
+    .select()
+    .from(appStackBackups)
+    .where(
+      and(
+        eq(appStackBackups.stackId, input.stackId),
+        eq(appStackBackups.organizationId, input.organizationId),
+        inArray(appStackBackups.status, ["succeeded", "partial"]),
+        exists(db.select({ one: sql`1` }).from(appStackBackupCopies).where(good)),
+      ),
+    )
+    .orderBy(desc(appStackBackups.startedAt), desc(appStackBackups.id))
+    .limit(input.limit ?? 100);
+  if (backups.length === 0) return [];
+  const copies = await db
+    .select({
+      backupId: appStackBackupCopies.backupId,
+      targetId: appStackBackupCopies.targetId,
+      priority: appStackBackupCopies.priority,
+      name: backupTargets.name,
+      kind: backupTargets.kind,
+    })
+    .from(appStackBackupCopies)
+    .innerJoin(backupTargets, eq(backupTargets.id, appStackBackupCopies.targetId))
+    .where(
+      and(
+        inArray(
+          appStackBackupCopies.backupId,
+          backups.map((b) => b.id),
+        ),
+        eq(appStackBackupCopies.status, "succeeded"),
+        isNotNull(appStackBackupCopies.snapshotId),
+      ),
+    )
+    .orderBy(asc(appStackBackupCopies.backupId), asc(appStackBackupCopies.priority));
+  return backups.map((backup) => ({
+    backup,
+    destinations: copies.filter((c) => c.backupId === backup.id).map(({ targetId, name, kind, priority }) => ({ targetId, name, kind, priority })),
+  }));
 }
 
 // --- retention --------------------------------------------------------------------------------------------------------
