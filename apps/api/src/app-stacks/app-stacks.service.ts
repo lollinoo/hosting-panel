@@ -208,9 +208,18 @@ function statusLocked(status: string): ControlPlaneError {
   return appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: status }, false);
 }
 
+/** How many answers of today's template check are kept, one per template version looked at: the oldest goes when it is full. */
+const TEMPLATE_CHECKS_KEPT = 500;
+
 /** Customer application stacks (ADR-0035): validation and compile before the request transaction, never Docker in it. */
 @Injectable()
 export class AppStacksService {
+  /**
+   * Whether today's template check accepts a template version, by version id. A stored version never changes (the trigger of
+   * migration 0025) and the validation options are fixed for the life of the process, so one answer is kept for each.
+   */
+  readonly #templateChecks = new Map<string, boolean>();
+
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
@@ -471,14 +480,21 @@ export class AppStacksService {
     // Of an operation of the platform the customer learns the kind of work, never the operation.
     const platformWork = active?.organizationId === PLATFORM_OPS_ORG_ID && active.kind === "stack.prune" ? "backups_cleanup" : null;
     const latest = await this.#offered(stack, template, version);
-    // The way back is an earlier revision that ran (never an attempt that failed) and whose plan is not the current one.
+    // The way back is an earlier revision that ran (never an attempt that failed), whose plan is not the current one and
+    // whose template version today's checks accept, as the review of it asks (issue #271): the newest that passes.
     const ranIds = new Set(ran.map((d) => d.revisionId));
-    const previous = desired
-      ? revisions.find(
-          (r) => r.revisionNumber < desired.revision.revisionNumber && r.planHash !== desired.revision.planHash && ranIds.has(r.id),
-        )
-      : undefined;
-    const previousVersion = previous ? await this.#version(stack, previous.templateVersionId) : null;
+    let previous: AppStackRevisionRow | undefined;
+    let previousVersion: AppTemplateVersionRow | null = null;
+    if (desired) {
+      for (const r of revisions) {
+        if (r.revisionNumber >= desired.revision.revisionNumber || r.planHash === desired.revision.planHash || !ranIds.has(r.id)) continue;
+        const candidate = await this.#version(stack, r.templateVersionId);
+        if (!this.#templateAccepts(candidate)) continue;
+        previous = r;
+        previousVersion = candidate;
+        break;
+      }
+    }
     // What runs is the applied revision: after a change that failed once create had started, not the desired one.
     const applied = stack.appliedRevisionId !== stack.desiredRevisionId ? revisions.find((r) => r.id === stack.appliedRevisionId) : undefined;
     const installed = applied
@@ -933,6 +949,19 @@ export class AppStacksService {
     const version = await getAppTemplateVersion(this.dbClient.db, { templateId: stack.templateId, versionId });
     if (!version) throw damaged("The stored application is damaged.");
     return version;
+  }
+
+  /**
+   * Today's template check on the source of a version, run once for each version (`#templateChecks`); never throws. Only the
+   * page asks it, to offer a way back the review will accept: a request (`#rollbackCandidate`) always runs the check itself.
+   */
+  #templateAccepts(version: AppTemplateVersionRow): boolean {
+    const kept = this.#templateChecks.get(version.id);
+    if (kept !== undefined) return kept;
+    const accepted = validateAppTemplateSource(version.source, this.validation).ok;
+    if (this.#templateChecks.size >= TEMPLATE_CHECKS_KEPT) this.#templateChecks.delete(this.#templateChecks.keys().next().value!);
+    this.#templateChecks.set(version.id, accepted);
+    return accepted;
   }
 
   /** The version the page offers as the upgrade: the default of an enabled template, newer than the installed one; none for a draft. */
