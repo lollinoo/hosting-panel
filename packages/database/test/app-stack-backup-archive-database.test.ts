@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveMigrationsDirectory } from "../src/index.js";
 
-// The tar archive of a backup of an application (ADR-0038 K13, migration 0038): five nullable columns, nothing else.
+// The tar archive of a backup of an application (ADR-0038 K13, migration 0039): five nullable columns, nothing else.
 // Additive: the previous release never names them and keeps writing backups without them.
 const dir = resolveMigrationsDirectory();
 const M0039 = "0039_app_stack_backup_archive.sql";

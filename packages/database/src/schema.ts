@@ -1459,7 +1459,7 @@ export const appStackBackups = pgTable(
     incompleteData: boolean("incomplete_data").notNull().default(false),
     /** A safety backup whose own restore left the data half written: it failed so, or wrote back a copy of such data. */
     leftIncomplete: boolean("left_incomplete").notNull().default(false),
-    // 0038: the tar archive of this backup for the server administrator's download (ADR-0038 K13), like a site's own.
+    // 0039: the tar archive of this backup for the server administrator's download (ADR-0038 K13), like a site's own.
     archiveOperationId: text("archive_operation_id"),
     archiveStatus: text("archive_status").$type<"preparing" | "ready" | "failed">(),
     archiveProblem: text("archive_problem").$type<BackupProblem>(),
