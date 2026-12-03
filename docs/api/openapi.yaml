@@ -7519,6 +7519,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`); the email may have been sent
+          $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
         "409":
@@ -7621,8 +7624,14 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: Another connectivity test is already running (`RESOURCE_LOCKED`)
+          $ref: "#/components/responses/ErrorResponse"
         "422":
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`)
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: Docker executor unreachable (`DOCKER_ENGINE_UNAVAILABLE`)
@@ -7846,10 +7855,13 @@ paths:
           description: Destination not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another connectivity test is already running (`RESOURCE_LOCKED`) or the outcome is unknown (`OPERATION_AMBIGUOUS`)
+          description: Another connectivity test is already running (`RESOURCE_LOCKED`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: Backups runtime unavailable on the active backend (`NOT_SUPPORTED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: Executor IPC call timed out without a reply (`OPERATION_AMBIGUOUS`)
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: Executor temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
