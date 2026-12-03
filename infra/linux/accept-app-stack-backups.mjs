@@ -9,6 +9,10 @@
  * The download of a backup (#61, ADR-0038 K13) is checked too, on the running application: one tar job as the executor's own user
  * with no capability and no volume of the application, the archive read in chunks and parsed by this script (names, owners, modes,
  * links, content), one archive an application, a discard that leaves nothing in the archives folder.
+ * The last steps (ADR-0038 K14) add a second destination under the same root and show that a backup told to use the
+ * second one lands only in its stacks/<stackId> folder, and the next one, told to use the default again, only in the
+ * default destination's. Which destination an application uses (its choice, or the default ones) is the API's
+ * decision and is covered by the database and API tests; what this script sees is what the executor does with it.
  *
  * Machine safety (this machine may run a live panel):
  *  - Every object is named after this run: the stack id stk_swarmtest_<hex>_a, so every container, network and volume
@@ -84,6 +88,9 @@ const VOLUME_KEYS = ["data", "media"];
 const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp_ token
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
 const TARGET = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
+// A panel database holds one local destination, but the executor addresses a local destination as
+// <root>/<targetId>, so a second one under the same root is a plain folder of its own.
+const TARGET2 = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
 const TEST_NAME = /^hp_bk_test_[0-9a-f]{16}$/;
 const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs|ls|tar)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
 const newJobId = () => `op_${hex}${randomBytes(12).toString("hex")}`;
@@ -218,8 +225,11 @@ let localRoot = null;
 let ingressRoot = null;
 const ownIds = new Set(); // container ids the gate saw created, and the name of the destination test container
 const isOwn = (ref) => ref.includes(marker) || ref.includes(jobMarker) || ownIds.has(ref);
-const targetDir = () => path.join(localRoot, TARGET.targetId);
-const repoDirOf = (stackId) => path.join(targetDir(), "stacks", stackId);
+const destinations = [TARGET]; // the destinations the gate knows; the last steps add the second one
+const dirOf = (target) => path.join(localRoot, target.targetId);
+const targetDir = () => dirOf(TARGET);
+const repoDirOf = (stackId, target = TARGET) => path.join(dirOf(target), "stacks", stackId);
+const panelDirOf = (target) => path.join(dirOf(target), "panel");
 /** The executor's folder of finished archives: the adapter option backupWorkDir, then archives. */
 const archivesDir = () => path.join(tmpDir, "backup", "archives");
 
@@ -252,12 +262,12 @@ function observe(what, { caps = [], mounts, script, args = [] }) {
   ]);
 }
 /** restic run by this script as this user, reading the application's repository through a read-only mount. */
-function resticRead(what, args) {
+function resticRead(what, args, target = TARGET) {
   observers += 1;
   return docker([
     "run", "--rm", "--name", `${runPrefix}_${String(observers)}_${what}`, ...HARDENED, "--user", `${String(UID)}:${String(GID)}`,
     "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
-    "-v", `${repoDirOf(A)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
+    "-v", `${repoDirOf(A, target)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
     "-e", "RESTIC_PASSWORD_FILE=/run/secrets/backup.key", "-e", "RESTIC_CACHE_DIR=/tmp/cache", "-e", "RESTIC_REPOSITORY=/repo",
     "--entrypoint", "/usr/bin/restic", RESTIC_IMAGE, ...args,
   ]);
@@ -473,7 +483,7 @@ function jobBodyProblem(name, body) {
   const mountOk =
     more.length === 0 &&
     mount?.Type === "bind" &&
-    mount.Source === repoDirOf(stackId) &&
+    destinations.some((t) => mount.Source === repoDirOf(stackId, t)) &&
     mount.Target === `/backup/repository/stacks/${stackId}` &&
     mount.ReadOnly === (kind === "rs" || kind === "tar");
   if (!mountOk) return "mount";
@@ -491,7 +501,8 @@ function testBodyProblem(body) {
   if (labels["io.hostingpanel.role"] !== "site_job" || labels[STACK_ID_LABEL] !== undefined) return "labels";
   if ((h.Binds ?? []).some((b) => !isSecretBind(b))) return "bind";
   const [mount, ...more] = h.Mounts ?? [];
-  const mountOk = more.length === 0 && mount?.Type === "bind" && mount.Source === path.join(targetDir(), "panel") && mount.Target === "/backup/repository/panel";
+  const mountOk =
+    more.length === 0 && mount?.Type === "bind" && destinations.some((t) => mount.Source === panelDirOf(t)) && mount.Target === "/backup/repository/panel";
   if (!mountOk) return "mount";
   return same(h.GroupAdd, [String(GID)]) ? null : "groups";
 }
@@ -767,6 +778,115 @@ async function main() {
   let archive = null; // { jobId, sizeBytes } of the archive a download made
   let archiveBytes = null;
 
+  /**
+   * The destinations of an application (ADR-0038 K13): its stored choice of one or two, or, with no choice at all, the
+   * default one. The panel decides that and names one destination in each job it asks for; this script cannot see the
+   * decision (the database and API tests cover it), only what the executor does with it. The one rule it needs:
+   */
+  const destinationsOf = (choice) => (choice === null ? [TARGET] : choice);
+  /** A second destination beside the default one; a backup follows the destination it is told, and no other. The application is at rest. */
+  async function destinationsFollowTheChoice() {
+    const listingOf = async (dir) => {
+      const out = [];
+      for (const f of await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])) {
+        const p = path.join(f.parentPath, f.name);
+        const st = await stat(p);
+        out.push(`${path.relative(dir, p)} ${f.isDirectory() ? "d" : String(st.size)} ${String(st.mtimeMs)}`);
+      }
+      return out.sort();
+    };
+    // restic apart from the adapter, only where a repository exists (docker would make a missing mount source as root).
+    const snapshotsOn = async (target) => {
+      assert(await exists(path.join(repoDirOf(A, target), "config")), `${target.targetId} holds a repository of the application`, "none");
+      return JSON.parse(await resticRead("snapshots", ["snapshots", "--no-lock", "--json"], target)) ?? [];
+    };
+    const backUpTo = async (target) => {
+      const jobId = newJobId();
+      await bk({ ...startReq(jobId), target });
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.failure === null, "the backup succeeded", JSON.stringify(done));
+      const snapshotId = done.snapshot?.snapshotId;
+      assert(/^[0-9a-f]{64}$/.test(String(snapshotId)), "the job answers the snapshot id", JSON.stringify(done.snapshot));
+      const jobs = createdOf(jobId);
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_up`]), "the repository step, then one copy of every volume", jobs.map((c) => c.name).join(","));
+      // The gate has judged both bodies (hardening, privileges, volumes); what is asked here is where they write.
+      const mounts = jobs.map((c) => (c.body.HostConfig.Mounts ?? []).map((m) => m.Source));
+      assert(mounts.every((m) => same(m, [repoDirOf(A, target)])), "both jobs mount the repository of the destination they were told, and no other", JSON.stringify(mounts));
+      return { jobId, snapshotId };
+    };
+
+    await step("second-destination-init", async () => {
+      destinations.push(TARGET2);
+      const mark = created.length;
+      expectTest = true;
+      let r;
+      try {
+        r = await bk({ action: "localInit", target: TARGET2 });
+      } finally {
+        expectTest = false;
+      }
+      assert(r.outcome === "ok" && r.problem === null, "the second destination is created and its test passes", JSON.stringify(r));
+      const tests = created.slice(mark);
+      assert(tests.length === 1 && TEST_NAME.test(tests[0].name), "exactly one test container ran", tests.map((c) => c.name).join(","));
+      assert(same((tests[0].body.HostConfig.Mounts ?? []).map((m) => m.Source), [panelDirOf(TARGET2)]), "the test touched the panel folder of the second destination only", "other");
+      assert(await exists(path.join(dirOf(TARGET2), ".hp-local-target")), "the second destination carries its marker file", "absent");
+      const top = (await readdir(dirOf(TARGET2))).sort();
+      assert(same(top, [".hp-local-target", "panel", "sites"]), "no folder for applications there yet", top.join(","));
+      assert(await exists(repoDirOf(A)), "the default destination still holds the repository of the application", "absent");
+    });
+
+    await step("stop-application-before-the-destination-backups", async () => {
+      const r = await call("stopAppStack", { stackId: A, organizationId: ORG });
+      assert(same(r.components.map((c) => `${c.componentKey}:${c.outcome}`), ["app:stopped"]), "the component stopped", JSON.stringify(r));
+      const state = (await inspectOf(APP)).State.Status;
+      assert(state === "exited", "the container is at rest", state);
+    });
+
+    await step("chosen-second-destination-takes-the-backup", async () => {
+      const [target, ...others] = destinationsOf([TARGET2]);
+      assert(target === TARGET2 && others.length === 0, "a choice of the second destination names the second only", JSON.stringify(destinationsOf([TARGET2])));
+      const defaultFiles = await listingOf(repoDirOf(A));
+      const defaultSnapshots = (await snapshotsOn(TARGET)).map((s) => s.id);
+      assert(!(await exists(repoDirOf(A, TARGET2))), "the second destination holds no repository of the application yet", "exists");
+      const { jobId, snapshotId } = await backUpTo(target);
+      const stacks = await readdir(path.join(dirOf(TARGET2), "stacks"));
+      assert(same(stacks, [A]), "the second destination holds one repository, named after the application", stacks.join(","));
+      for (const dir of [path.join(dirOf(TARGET2), "stacks"), repoDirOf(A, TARGET2)]) {
+        const st = await stat(dir);
+        assert((st.mode & 0o7777) === 0o2770 && st.uid === UID && st.gid === GID, `${path.relative(localRoot, dir)} is 2770 and the executor's`, `${(st.mode & 0o7777).toString(8)} ${st.uid}:${st.gid}`);
+      }
+      const entries = await readdir(repoDirOf(A, TARGET2), { recursive: true, withFileTypes: true });
+      const files = entries.filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
+      const rel = files.map((f) => path.relative(repoDirOf(A, TARGET2), f));
+      assert(rel.includes("config") && ["data", "index", "keys", "snapshots"].every((d) => rel.some((f) => f.startsWith(`${d}/`))), "a restic repository", rel.slice(0, 8).join(","));
+      const bad = [];
+      for (const file of files) {
+        const st = await stat(file);
+        const content = await readFile(file);
+        if ((st.mode & 0o007) !== 0 || st.gid !== GID || content.includes(NEEDLE) || content.includes(BACKUP_KEY)) bad.push(path.relative(repoDirOf(A, TARGET2), file));
+      }
+      assert(bad.length === 0, "every file there is the executor group's, closed to everyone else, and holds no plaintext", bad.slice(0, 5).join(","));
+      const onSecond = await snapshotsOn(TARGET2);
+      assert(onSecond.length === 1 && onSecond[0].id === snapshotId && onSecond[0].tags.includes(jobId), "the second destination holds the one new snapshot, tagged with the job", JSON.stringify(onSecond).slice(0, 300));
+      assert(same(await listingOf(repoDirOf(A)), defaultFiles), "the default destination was not written to: no file added, changed or removed", "changed");
+      assert(same((await snapshotsOn(TARGET)).map((s) => s.id), defaultSnapshots), "and holds no new snapshot", "changed");
+    });
+
+    await step("cleared-choice-lands-in-the-default-destination", async () => {
+      const [target, ...others] = destinationsOf(null);
+      assert(target === TARGET && others.length === 0, "no choice names the default destination only", JSON.stringify(destinationsOf(null)));
+      const secondFiles = await listingOf(repoDirOf(A, TARGET2));
+      const secondSnapshots = (await snapshotsOn(TARGET2)).map((s) => s.id);
+      const defaultCount = (await snapshotsOn(TARGET)).length;
+      const { jobId, snapshotId } = await backUpTo(target);
+      const onDefault = await snapshotsOn(TARGET);
+      const added = onDefault.filter((s) => s.id === snapshotId);
+      assert(onDefault.length === defaultCount + 1 && added.length === 1 && added[0].tags.includes(jobId), "the default destination holds the new snapshot, tagged with the job", JSON.stringify(onDefault).slice(0, 300));
+      assert(same(await listingOf(repoDirOf(A, TARGET2)), secondFiles), "the second destination was not written to: no file added, changed or removed", "changed");
+      assert(same((await snapshotsOn(TARGET2)).map((s) => s.id), secondSnapshots), "and holds no new snapshot", "changed");
+    });
+  }
+
   try {
     const ready = await step("preflight", async () => {
       assert((process.umask() & 0o070) === 0, "umask keeps the group bits (0002 or 0007), as the executor's unit does", process.umask().toString(8));
@@ -894,6 +1014,8 @@ async function main() {
         ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: localRoot }) })],
         ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: path.join(targetDir(), "panel") }) })],
         ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: repoDirOf(B) }) })],
+        // The second destination is not known to the gate until the last steps register it.
+        ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2) }) })],
         ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: `/var/lib/hosting-panel/local-repos/${TARGET.targetId}/stacks/${A}` }) })],
         ["POST", jobName("up"), job("up", { Mounts: [...repoMount({}), { Type: "bind", Source: "/", Target: "/host" }] })],
         ["POST", jobName("up"), job("up", {}, { User: "33:33" })],
@@ -1350,6 +1472,8 @@ async function main() {
       assert(same(jobs, [`hp_bk_${jobId}_repo`]), "only the repository step ran", jobs.join(","));
       assert(!(await exists(path.join(repoDirOf(B), "config"))), "and no repository was made for it", "config exists");
     });
+
+    await destinationsFollowTheChoice();
 
     await step("no-secret-anywhere", async () => {
       const bodies = JSON.stringify(created);
