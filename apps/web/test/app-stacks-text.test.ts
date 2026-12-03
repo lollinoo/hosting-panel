@@ -415,6 +415,18 @@ describe("application catalogs", () => {
     expect(Object.keys(m.apps.steps)).toEqual([...APP_STACK_STEP_KEYS]);
   });
 
+  it.each(locales)("%s: the WordPress note says the application sends no mail and what it needs, in customer words (#176)", (n, m) => {
+    const note = m.apps.detail.wordpressMail;
+    expect(note.trim()).not.toBe("");
+    expect(placeholders(note)).toEqual([]);
+    expect(note).toMatch(n === "it" ? /non invia email da sola/ : /sends no mail by itself/);
+    for (const what of n === "it" ? ["password dimenticata", "nuovi utenti", "avvisi dei moduli"] : ["lost-password mail", "new-user mail", "form notices"]) {
+      expect(note, what).toContain(what);
+    }
+    expect(note).toMatch(n === "it" ? /plugin di posta collegato al tuo account email/ : /mail plugin connected to your own mail account/);
+    expect(note).not.toMatch(/\b(container|docker|image|volume|network|service|template|relay|smtp|postfix|spf|dkim|contenitore|immagine|servizio|rete)\b/i);
+  });
+
   it.each(locales)("%s: every built-in application category has a label in apps and admin.appTemplates", (_n, m) => {
     for (const { category } of APP_BUILT_IN_TEMPLATES) {
       expect(Object.hasOwn(m.apps.category, category), category).toBe(true);

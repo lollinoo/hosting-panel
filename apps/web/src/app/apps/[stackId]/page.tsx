@@ -1,4 +1,4 @@
-import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
@@ -102,6 +102,12 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
               <AlertDescription>{d.staleBody}</AlertDescription>
             </Alert>
           )
+        )}
+        {/* What the application does not do, told once for an application made from the built-in WordPress template (#176). */}
+        {s.templateId === APP_BUILT_IN_WORDPRESS_TEMPLATE_ID && (
+          <Alert role="status">
+            <AlertDescription>{d.wordpressMail}</AlertDescription>
+          </Alert>
         )}
         {s.status === "draft" && (
           <Alert role="status">
