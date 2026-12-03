@@ -961,7 +961,7 @@ export class ManagedSitesService {
         name: site.name,
         slug: site.slug,
         status: shown.get(site.id) ?? site.status,
-        retryable: retry.get(site.id)?.type != null,
+        retryable: retry.get(site.id)?.retryable ?? false,
         phpVersion: site.phpVersion,
         siteType: siteTypeKeyOf(site.siteType),
         primaryDomain: primaryDomain ?? null,

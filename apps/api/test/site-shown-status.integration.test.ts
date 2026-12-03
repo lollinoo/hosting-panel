@@ -4,6 +4,7 @@ import {
   createDatabaseClient,
   and,
   eq,
+  hostAllocations,
   observedStates,
   operations,
   serviceInstances,
@@ -285,6 +286,108 @@ describe("a site shows one status everywhere (issue #341)", () => {
     expect((await adminRow()).retryable).toBe(false);
   });
 
+  // The owner change that adminRetry re-issues before it retries the setup (#346).
+  /** An owner change asked through the API, then failed as a run that stopped halfway leaves it. */
+  async function failedOwnerChange(ownerOrganizationId: string | null): Promise<string> {
+    const moved = await call("POST", `/v1/admin/sites/${siteId}/owner`, adminToken, { ownerOrganizationId });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(202);
+    const operationId = moved.body.data.operationId as string;
+    await dbClient.db.update(operations).set({ status: "failed" }).where(eq(operations.id, operationId));
+    return operationId;
+  }
+  const retryAction = () => call("POST", `/v1/admin/sites/${siteId}/actions`, adminToken, { action: "retry" });
+  const opKind = async (id: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!.kind;
+  const setupAt = async () =>
+    (await dbClient.db.select().from(operations).where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.provision"))))[0]!
+      .submittedAt;
+
+  it("a failed owner change newer than the setup is retryable, though the setup succeeded, and a retry accepts it", async () => {
+    await failedOwnerChange(null);
+    await store("degraded");
+    const row = await adminRow();
+    expect([row.status, row.retryable]).toEqual(["degraded", true]);
+    const retry = await retryAction();
+    expect(retry.status, JSON.stringify(retry.body)).toBe(202);
+    expect(await opKind(retry.body.data.operationId as string)).toBe("site.reassign");
+  });
+
+  it("a failed owner change older than a setup that succeeded is not retryable, and a retry says there is nothing", async () => {
+    const operationId = await failedOwnerChange(null);
+    await dbClient.db
+      .update(operations)
+      .set({ submittedAt: new Date((await setupAt()).getTime() - 60_000) })
+      .where(eq(operations.id, operationId));
+    await store("degraded");
+    expect((await adminRow()).retryable).toBe(false);
+    const retry = await retryAction();
+    expect([retry.status, retry.body.error?.message]).toEqual([400, "There is nothing to retry."]);
+  });
+
+  it("a failed owner change older than a setup that failed is retryable by the setup rule", async () => {
+    const operationId = await failedOwnerChange(null);
+    await dbClient.db
+      .update(operations)
+      .set({ submittedAt: new Date((await setupAt()).getTime() - 60_000) })
+      .where(eq(operations.id, operationId));
+    await store("degraded");
+    await provision();
+    expect((await adminRow()).retryable).toBe(true);
+    const retry = await retryAction();
+    expect(retry.status).toBe(202);
+    expect(await opKind(retry.body.data.operationId as string)).toBe("site.provision");
+  });
+
+  it("an owner change that succeeded is not retryable, and neither is a site whose delete was asked after a failed one", async () => {
+    const operationId = await failedOwnerChange(null);
+    await store("degraded");
+    expect((await adminRow()).retryable).toBe(true);
+    await dbClient.db.update(operations).set({ status: "succeeded" }).where(eq(operations.id, operationId));
+    expect((await adminRow()).retryable).toBe(false);
+    await dbClient.db.update(operations).set({ status: "failed" }).where(eq(operations.id, operationId));
+    expect((await adminRow()).retryable).toBe(true);
+    await dbClient.db.insert(operations).values({
+      id: `op_delete_${randomUUID().slice(0, 8)}`,
+      organizationId: orgId,
+      kind: "site.delete",
+      status: "failed",
+      resourceType: "site",
+      resourceId: siteId,
+    });
+    expect((await adminRow()).retryable).toBe(false);
+    const retry = await retryAction();
+    expect([retry.status, retry.body.error?.details?.[0]?.reason]).toEqual([409, "delete_requested"]);
+  });
+
+  /** The site is unassigned, as a finished owner change leaves it, so the next owner change names the customer. */
+  async function unassign(): Promise<void> {
+    expect((await call("POST", `/v1/admin/sites/${siteId}/owner`, adminToken, { ownerOrganizationId: null })).status).toBe(202);
+    await app.outboxWorker.processPendingOnce();
+    expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.organizationId).not.toBe(orgId);
+  }
+  const suspendCustomer = () =>
+    dbClient.db.update(hostAllocations).set({ status: "suspended" }).where(eq(hostAllocations.organizationId, orgId));
+
+  it("a failed owner change to a customer that can no longer be chosen is not retryable, and a retry refuses it", async () => {
+    await unassign();
+    await failedOwnerChange(orgId);
+    await store("degraded");
+    expect((await adminRow()).retryable).toBe(true);
+    await suspendCustomer();
+    expect((await adminRow()).retryable).toBe(false);
+    expect((await retryAction()).status).toBe(404);
+  });
+
+  it("a failed owner change newer than a failed setup is the retry, so a customer that cannot be chosen is not retryable by the setup rule", async () => {
+    await unassign();
+    await store("degraded");
+    await provision();
+    await failedOwnerChange(orgId);
+    expect((await adminRow()).retryable).toBe(true);
+    await suspendCustomer();
+    expect((await adminRow()).retryable).toBe(false);
+    expect((await retryAction()).status).toBe(404);
+  });
+
   it("reads the retry checks of any number of sites in one query", async () => {
     const many = Array.from({ length: 60 }, (_, i) => ({ id: `site_other_${i}`, siteType: "wordpress", status: "degraded" as const }));
     const select = vi.spyOn(dbClient.db, "select");
@@ -292,7 +395,7 @@ describe("a site shows one status everywhere (issue #341)", () => {
     const checks = await siteRetryChecks(dbClient.db, many);
     expect(select.mock.calls.length + selectDistinctOn.mock.calls.length).toBe(1);
     expect(checks.size).toBe(60);
-    expect(checks.get("site_other_0")).toEqual({ deleteAsked: false, type: null });
+    expect(checks.get("site_other_0")).toEqual({ deleteAsked: false, type: null, retryable: false });
     select.mockRestore();
     selectDistinctOn.mockRestore();
   });
