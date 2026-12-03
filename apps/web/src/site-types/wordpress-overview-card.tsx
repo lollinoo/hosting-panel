@@ -1,24 +1,28 @@
 import type { SiteWordpressDto } from "@hosting-panel/contracts";
 import Link from "next/link";
-import { format, type Messages } from "@/i18n";
+import { format, type Locale, type Messages } from "@/i18n";
+import { LocalTime } from "@/components/shared/local-time";
 import { serverGet } from "@/lib/server-api";
 import { pendingWordpressUpdates, wordpressOverviewKey } from "@/lib/site-wordpress";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 /** The WordPress card of a site's overview: its update state and the link to its tab. */
-export async function WordpressOverviewCard({ orgId, siteId, m, when }: { orgId: string; siteId: string; m: Messages; when: Intl.DateTimeFormat }) {
+export async function WordpressOverviewCard({ orgId, siteId, m, locale }: { orgId: string; siteId: string; m: Messages; locale: Locale }) {
   const wpRes = await serverGet<SiteWordpressDto>(
     `v1/organizations/${encodeURIComponent(orgId)}/managed-sites/${encodeURIComponent(siteId)}/wordpress`,
     { timeoutMs: 20_000 },
   );
   const wp = wpRes.ok ? wpRes.data : null;
   const wpKey = wordpressOverviewKey(wp);
+  // The check is a time: <LocalTime> shows it in UTC, marked as such, until the browser knows the reader's zone.
   const wpText =
-    wpKey === "wordpressUpToDate" && wp?.state
-      ? format(m.site.overview.wordpressUpToDate, { date: when.format(new Date(wp.state.checkedAt)) })
-      : wpKey === "wordpressCount" && wp?.state
-        ? format(m.site.overview.wordpressCount, { count: pendingWordpressUpdates(wp.state) })
-        : m.site.overview[wpKey];
+    wpKey === "wordpressUpToDate" && wp?.state ? (
+      <LocalTime iso={wp.state.checkedAt} locale={locale} sentence={format(m.site.overview.wordpressUpToDate, { date: "{time}" })} />
+    ) : wpKey === "wordpressCount" && wp?.state ? (
+      format(m.site.overview.wordpressCount, { count: pendingWordpressUpdates(wp.state) })
+    ) : (
+      m.site.overview[wpKey]
+    );
 
   return (
     <Card>

@@ -41,6 +41,11 @@ describe("formatTime", () => {
   it("keeps a value that is not a time as it is instead of throwing", () => {
     expect(formatTime("not a time", "en", "UTC")).toBe("not a time");
   });
+
+  it("with timeOnly leaves the date out, keeps the seconds and still names the zone", () => {
+    expect(formatTime(NOW, "en", "UTC", true)).toBe("10:00:00 AM UTC");
+    expect(formatTime(NOW, "it", "Europe/Rome", true)).toBe("11:00:00 CET");
+  });
 });
 
 describe("zoneName", () => {
@@ -66,6 +71,11 @@ describe("LocalTime", () => {
     expect(text(callHooks(LocalTime, { iso: NOW, locale: "en" as const, zone: "America/New_York" }, true).out)).toBe(
       `<time dateTime="${NOW}">Nov 22, 2026, 5:00 AM EST</time>`,
     );
+  });
+
+  it("a time-only time and a class stay on the same element", () => {
+    const { out } = callHooks(LocalTime, { iso: NOW, locale: "it" as const, zone: "Europe/Rome", timeOnly: true, className: "dim" }, true);
+    expect(text(out)).toBe(`<time dateTime="${NOW}" class="dim">11:00:00 CET</time>`);
   });
 
   it("the effect marks the page as mounted", () => {

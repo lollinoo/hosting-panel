@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { SiteProgress } from "@/components/customer/site-progress";
 import { StatusPill, toSiteStatusView } from "@/components/customer/status-pill";
 import { SiteActions } from "@/components/customer/site-actions";
+import { LocalTime } from "@/components/shared/local-time";
 import { showSetupProgress } from "@/lib/site-setup";
 import { findWebSiteType } from "@/site-types";
 import { getCustomerContext, getSite } from "../data";
@@ -47,9 +48,8 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   const type = findWebSiteType(site.siteType);
   // Only the setup shows here; restarts and PHP changes report through the Manage card.
   const showProgress = type !== null && showSetupProgress(site.status, provision?.status);
-  const when = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const { labelKey } = toSiteStatusView(site.status, site.driftSummary);
-  const card = type?.OverviewCard && type.available(capabilities) ? await type.OverviewCard({ orgId, siteId: site.id, m, when }) : null;
+  const card = type?.OverviewCard && type.available(capabilities) ? await type.OverviewCard({ orgId, siteId: site.id, m, locale }) : null;
 
   return (
     <div className="grid gap-6 md:grid-cols-2">
@@ -127,9 +127,7 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
                   <span>
                     {format(m.site.activity[outcome(op.status)], { action: m.site.activity[ACTIVITY[op.kind]!] })}
                   </span>
-                  <time dateTime={op.submittedAt} className="shrink-0 text-muted-foreground">
-                    {when.format(new Date(op.submittedAt))}
-                  </time>
+                  <LocalTime iso={op.submittedAt} locale={locale} className="shrink-0 text-muted-foreground" />
                 </li>
               ))}
             </ul>
