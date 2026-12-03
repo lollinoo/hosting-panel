@@ -31,7 +31,7 @@ export type LoginAction =
   | { kind: "test"; id: string; image: string };
 
 export interface LoginRequest {
-  /** One Idempotency-Key is kept per name (see keyedSend): a retry after a lost reply replays the same write. */
+  /** One Idempotency-Key is kept per name (see keyedSend). The API asks for it but keeps no answer: an add retried after a lost reply is refused as already there (409), and the list then shows the login. */
   name: string;
   method: "POST" | "PUT" | "DELETE";
   url: string;

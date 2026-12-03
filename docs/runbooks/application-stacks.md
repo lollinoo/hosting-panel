@@ -1572,9 +1572,10 @@ it is in no answer, no log, no audit row and no environment of an application.
    the image name. An image of another host is refused by the page before anything is sent.
 4. **Use it.** Write the template with the image pinned by digest as for any image (`ADR-0036`), or import the Compose
    file: the lookup of a tag uses the login of the image's host, and an image the registry does not give to that login is
-   refused in the report, by name. Nothing else changes for the customer: **Installa**, **Avvia**, **Riavvia** and
-   **Reinstalla** download the image with the login when it is not on the server yet. An image already on the server is
-   not downloaded again, so replacing or removing a login changes nothing for it.
+   refused in the report, by name. Nothing else changes for the customer: **Installa** and **Reinstalla**, like an
+   upgrade or a rollback, download the image with the login when it is not on the server yet; **Avvia** and **Riavvia**
+   download nothing. An image already on the server is not downloaded again, so replacing or removing a login changes
+   nothing for it.
 5. **Replace the token.** **Sostituisci** asks for the user name and the new token; the host does not change (to change
    it, remove the login and add another). Use it when a token expires or is revoked. The old token is discarded. The
    audit row is `admin.registry_login.update`, with the id and the host.
