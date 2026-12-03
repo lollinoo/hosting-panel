@@ -244,9 +244,21 @@ export function appStackObservedComponent(observed: ObservedAppStack, key: strin
   return observed.components.find((c) => c.componentKey === key);
 }
 
-/** R7: ingress targets; every component when the plan has no ingress. */
+/**
+ * R7: ingress targets and, through `dependsOn`, everything they need (a stopped database behind WordPress leaves it
+ * answering errors); every component when the plan has no ingress. A component no target depends on stays out (#300).
+ */
 export function appStackEssentialKeys(plan: Pick<ApprovedStackPlan, "components" | "ingress">): ReadonlySet<string> {
-  return new Set(plan.ingress.length > 0 ? plan.ingress.map((r) => r.componentKey) : plan.components.map((c) => c.key));
+  if (plan.ingress.length === 0) return new Set(plan.components.map((c) => c.key));
+  const needs = new Map(plan.components.map((c) => [c.key, c.dependsOn] as const));
+  const essential = new Set<string>();
+  const pending = plan.ingress.map((r) => r.componentKey);
+  for (let key = pending.pop(); key !== undefined; key = pending.pop()) {
+    if (essential.has(key)) continue;
+    essential.add(key);
+    pending.push(...(needs.get(key) ?? []));
+  }
+  return essential;
 }
 
 /** Ready = running and (no healthcheck or probe healthy). */
