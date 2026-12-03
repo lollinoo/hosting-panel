@@ -11,6 +11,7 @@ import {
   type TlsCertificateDto,
   type TlsInventoryFilter,
 } from "@hosting-panel/contracts";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -124,6 +125,7 @@ export function CertificateInventory({
   siteId,
   domains,
   certificates,
+  siteReadFailed = false,
   query,
   manualAvailable,
   csrfToken,
@@ -137,17 +139,24 @@ export function CertificateInventory({
   domains: SiteDomainDto[];
   /** Imported certificates of the chosen site: they add versions, fingerprint, serial and key to their rows. */
   certificates: TlsCertificateDto[];
+  /** The read of the site list, or of the chosen site's domains or certificates, failed: the lists are not "none", and import is not offered. */
+  siteReadFailed?: boolean;
   query: InventoryQuery;
-  manualAvailable: boolean;
+  /** null = the account read failed, so it is not known whether import is available: the load alert says so. */
+  manualAvailable: boolean | null;
   csrfToken: string;
   /** ISO time the page was rendered at, so server and browser agree on the expiry texts. */
   now: string;
 }) {
-  const t = useMessages().admin.certificates.inventory;
+  const m = useMessages();
+  const t = m.admin.certificates.inventory;
   const router = useRouter();
   const [importing, setImporting] = React.useState(false);
   const at = new Date(now);
-  const canImport = manualAvailable && siteId !== null;
+  const canImport = manualAvailable === true && siteId !== null && !siteReadFailed;
+  const readFailed = siteReadFailed || manualAvailable === null;
+  // Text next to the button: what is missing to import. A failed read has its alert instead.
+  const importNote = manualAvailable === false ? t.importUnavailable : manualAvailable === true && !siteReadFailed && siteId === null ? t.importHint : "";
 
   return (
     <section className="space-y-4" aria-labelledby="tls-inventory-title">
@@ -208,8 +217,13 @@ export function CertificateInventory({
         <Button type="button" size="sm" disabled={!canImport} onClick={() => setImporting(true)}>
           {t.importFor}
         </Button>
-        <span className="text-xs text-muted-foreground">{manualAvailable ? (siteId === null ? t.importHint : "") : t.importUnavailable}</span>
+        <span className="text-xs text-muted-foreground">{importNote}</span>
       </div>
+      {readFailed && (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{m.errors.generic}</AlertDescription>
+        </Alert>
+      )}
 
       <div className="rounded-lg border">
         <Table>

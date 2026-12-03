@@ -23,7 +23,8 @@ import {
 export interface HostDetailActionsProps {
   hostId: string;
   csrfToken?: string;
-  runtimeBackend?: RuntimeBackend;
+  /** null = the backend is unknown because its reads failed: no backend is named. */
+  runtimeBackend?: RuntimeBackend | null;
 }
 
 const MAINTENANCE_ACTIONS = [
@@ -296,9 +297,11 @@ export function HostDetailActions({
               <h4 className="text-sm font-semibold">
                 {t.maintSectionTitle}
               </h4>
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {format(m.admin.host.backend, { backend: runtimeBackend })}
-              </Badge>
+              {runtimeBackend !== null && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {format(m.admin.host.backend, { backend: runtimeBackend })}
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
               {t.maintSectionHint}

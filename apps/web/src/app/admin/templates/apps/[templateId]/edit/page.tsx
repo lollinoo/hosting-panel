@@ -30,7 +30,9 @@ export default async function EditAppTemplatePage({
       <AlertDescription>{t.notAvailable}</AlertDescription>
     </Alert>
   );
-  if (me?.platformCapabilities.applicationTemplatesAvailable !== true) return off;
+  // A failed read of the account is not "the feature is off": the notice is for an account that was read.
+  if (me === null) return <LoadError m={m} />;
+  if (me.platformCapabilities.applicationTemplatesAvailable !== true) return off;
 
   const detail = await fetchServerAdminAppTemplate(templateId);
   if (!detail.ok && detail.outcome === "notFound") notFound();

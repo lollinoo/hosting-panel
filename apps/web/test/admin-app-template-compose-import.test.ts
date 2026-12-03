@@ -473,11 +473,20 @@ describe("the Compose import page", () => {
 
   it.each([
     ["the flag is off", () => fetchUpstream.mockImplementation(async () => me(false))],
-    ["the capability read fails", () => fetchUpstream.mockImplementation(async () => ({ ok: false, status: 500, data: null, error: null }))],
   ])("says the feature is not active and shows no form when %s", async (_name, arrange) => {
     arrange();
     const out = await render();
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${t.notAvailable.replace(/[()]/g, "\\$&")}`));
+    expect(out).not.toContain("<textarea");
+    expect(out).not.toContain(i.run);
+  });
+
+  it.each([500, 502, 504])("says the read failed, not that the feature is off, when the capability read answers %s (issue #345)", async (status) => {
+    fetchUpstream.mockImplementation(async () => ({ ok: false, status, data: null, error: null }));
+    const out = await render();
+    expect(fetchUpstream.mock.calls.map((c) => c[0])).toEqual(["v1/me"]);
+    expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).not.toContain(t.notAvailable);
     expect(out).not.toContain("<textarea");
     expect(out).not.toContain(i.run);
   });

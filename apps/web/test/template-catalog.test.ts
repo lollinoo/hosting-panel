@@ -234,10 +234,10 @@ describe("/admin/templates", () => {
   });
 
   it.each([
-    ["/v1/me fails", failure(404)],
-    ["flag false", envelope({ platformCapabilities: { applicationTemplatesAvailable: false } })],
-    ["flag absent", envelope({ platformCapabilities: {} })],
-  ])("%s: WordPress rows only, a plain «new» link, no multi-service read and no notice", async (_name, me) => {
+    ["/v1/me fails", failure(404), true],
+    ["flag false", envelope({ platformCapabilities: { applicationTemplatesAvailable: false } }), false],
+    ["flag absent", envelope({ platformCapabilities: {} }), false],
+  ])("%s: WordPress rows only, a plain «new» link, no multi-service read and no notice", async (_name, me, alerts) => {
     route({ "v1/me": me });
     const tree = await AdminTemplatesPage();
     expect([...paths()].sort()).toEqual(["v1/admin/site-templates", "v1/me"]);
@@ -248,7 +248,9 @@ describe("/admin/templates", () => {
     expect(out).toContain('href="/admin/templates/stpl_custom"');
     expect(out).not.toContain("/admin/templates/apps/");
     expect(out).not.toContain(en.admin.appTemplates.notAvailable);
-    expect(out).not.toContain('role="alert"');
+    // an account read that failed is not "the feature is off": the application load alert says so
+    expect(out.includes('role="alert"')).toBe(alerts);
+    expect(out.includes(en.admin.appTemplates.loadError)).toBe(alerts);
   });
 
   it.each(locales)("flag on: reads the multi-service templates and asks the kind in one «new» menu (%s)", async (locale, m) => {

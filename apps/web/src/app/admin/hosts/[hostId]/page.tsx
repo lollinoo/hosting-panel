@@ -106,6 +106,8 @@ export default async function AdminHostDetailPage({
     fetchServerHostTelemetry(hostId),
   ]);
 
+  // Both reads failing leaves the backend unknown: that is a failed read, not a disabled runtime.
+  const runtimeReadFailed = telemetryOverview === null && me === null;
   const runtimeBackend =
     telemetryOverview?.runtimeBackend ??
     me?.platformCapabilities.runtimeBackend ??
@@ -142,18 +144,20 @@ export default async function AdminHostDetailPage({
               <Badge variant={host.status === "ready" ? "success" : "secondary"} className="text-xs">
                 {host.status}
               </Badge>
-              <Badge
-                variant={
-                  runtimeBackend === "linux-systemd"
-                    ? "success"
-                    : runtimeBackend === "local-simulator"
-                      ? "default"
-                      : "secondary"
-                }
-                className="font-mono text-xs"
-              >
-                {format(t.backend, { backend: runtimeBackend })}
-              </Badge>
+              {!runtimeReadFailed && (
+                <Badge
+                  variant={
+                    runtimeBackend === "linux-systemd"
+                      ? "success"
+                      : runtimeBackend === "local-simulator"
+                        ? "default"
+                        : "secondary"
+                  }
+                  className="font-mono text-xs"
+                >
+                  {format(t.backend, { backend: runtimeBackend })}
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-muted-foreground font-mono mt-0.5">
               {format(t.hostLine, { hostname: host.hostname, ip: host.ipv4Address })}
@@ -284,7 +288,9 @@ export default async function AdminHostDetailPage({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 text-xs">
-              {telemetry ? (
+              {runtimeReadFailed ? (
+                <LoadError m={m} />
+              ) : telemetry ? (
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border p-3">
                     <span className="text-muted-foreground">{t.kernel}</span>
@@ -315,55 +321,57 @@ export default async function AdminHostDetailPage({
               )}
 
               {/* Daemon Heartbeats */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border p-3 flex items-center justify-between">
-                  <div>
-                    <div className="font-semibold font-mono">{"hp-docker-executor"}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {executorHeartbeat ? (
-                        <LocalTime
-                          iso={executorHeartbeat.lastSeenAt}
-                          locale={locale}
-                          sentence={format(t.heartbeat, { version: executorHeartbeat.version, time: "{time}" })}
-                          timeOnly
-                        />
-                      ) : (
-                        t.noHeartbeat
-                      )}
+              {!runtimeReadFailed && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border p-3 flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold font-mono">{"hp-docker-executor"}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {executorHeartbeat ? (
+                          <LocalTime
+                            iso={executorHeartbeat.lastSeenAt}
+                            locale={locale}
+                            sentence={format(t.heartbeat, { version: executorHeartbeat.version, time: "{time}" })}
+                            timeOnly
+                          />
+                        ) : (
+                          t.noHeartbeat
+                        )}
+                      </div>
                     </div>
+                    <Badge
+                      variant={getDaemonBadgeVariant(executorHeartbeat?.status)}
+                      className="text-[10px]"
+                    >
+                      {executorHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
+                    </Badge>
                   </div>
-                  <Badge
-                    variant={getDaemonBadgeVariant(executorHeartbeat?.status)}
-                    className="text-[10px]"
-                  >
-                    {executorHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
-                  </Badge>
-                </div>
 
-                <div className="rounded-lg border p-3 flex items-center justify-between">
-                  <div>
-                    <div className="font-semibold font-mono">{"hp-host-agent"}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {hostAgentHeartbeat ? (
-                        <LocalTime
-                          iso={hostAgentHeartbeat.lastSeenAt}
-                          locale={locale}
-                          sentence={format(t.heartbeat, { version: hostAgentHeartbeat.version, time: "{time}" })}
-                          timeOnly
-                        />
-                      ) : (
-                        t.noHeartbeat
-                      )}
+                  <div className="rounded-lg border p-3 flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold font-mono">{"hp-host-agent"}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {hostAgentHeartbeat ? (
+                          <LocalTime
+                            iso={hostAgentHeartbeat.lastSeenAt}
+                            locale={locale}
+                            sentence={format(t.heartbeat, { version: hostAgentHeartbeat.version, time: "{time}" })}
+                            timeOnly
+                          />
+                        ) : (
+                          t.noHeartbeat
+                        )}
+                      </div>
                     </div>
+                    <Badge
+                      variant={getDaemonBadgeVariant(hostAgentHeartbeat?.status)}
+                      className="text-[10px]"
+                    >
+                      {hostAgentHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
+                    </Badge>
                   </div>
-                  <Badge
-                    variant={getDaemonBadgeVariant(hostAgentHeartbeat?.status)}
-                    className="text-[10px]"
-                  >
-                    {hostAgentHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
-                  </Badge>
                 </div>
-              </div>
+              )}
             </CardContent>
           </Card>
 
@@ -417,96 +425,105 @@ export default async function AdminHostDetailPage({
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t.allocId}</TableHead>
-                    <TableHead>{t.allocOrg}</TableHead>
-                    <TableHead>{t.allocStatus}</TableHead>
-                    <TableHead>{t.allocScope}</TableHead>
-                    <TableHead>{t.allocCreated}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {allocations.length === 0 ? (
+              {/* null = the read failed, which is not "the server is free". */}
+              {allocations === null ? (
+                <LoadError m={m} />
+              ) : (
+                <Table>
+                  <TableHeader>
                     <TableRow>
-                      <TableCell colSpan={5} className="text-center py-6 text-muted-foreground text-xs">
-                        {t.allocEmpty}
-                      </TableCell>
+                      <TableHead>{t.allocId}</TableHead>
+                      <TableHead>{t.allocOrg}</TableHead>
+                      <TableHead>{t.allocStatus}</TableHead>
+                      <TableHead>{t.allocScope}</TableHead>
+                      <TableHead>{t.allocCreated}</TableHead>
                     </TableRow>
-                  ) : (
-                    allocations.map((alloc) => (
-                      <TableRow key={alloc.id}>
-                        <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
-                        <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
-                        <TableCell>
-                          <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
-                            {alloc.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="text-[10px]">
-                            {alloc.dedicatedScope ? t.exclusive : t.shared}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground font-mono">
-                          <LocalTime iso={alloc.createdAt} locale={locale} />
+                  </TableHeader>
+                  <TableBody>
+                    {allocations.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={5} className="text-center py-6 text-muted-foreground text-xs">
+                          {t.allocEmpty}
                         </TableCell>
                       </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
+                    ) : (
+                      allocations.map((alloc) => (
+                        <TableRow key={alloc.id}>
+                          <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
+                          <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
+                          <TableCell>
+                            <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
+                              {alloc.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-[10px]">
+                              {alloc.dedicatedScope ? t.exclusive : t.shared}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground font-mono">
+                            <LocalTime iso={alloc.createdAt} locale={locale} />
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* Tab 3: Demoni IPC, Manutenzione & Sicurezza */}
         <TabsContent value="boundaries" className="space-y-4 pt-3">
-          <div className="grid gap-4 md:grid-cols-2">
-            <Card className={isRuntimeEnabled ? "border-emerald-500/20 bg-emerald-500/5" : "border-amber-500/20 bg-amber-500/5"}>
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Boxes aria-hidden className={isRuntimeEnabled ? "h-4 w-4 text-emerald-600" : "h-4 w-4 text-amber-600"} />
-                    <CardTitle className="text-sm font-semibold">
-                      {t.executorTitle}
-                    </CardTitle>
+          {runtimeReadFailed ? (
+            <LoadError m={m} />
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              <Card className={isRuntimeEnabled ? "border-emerald-500/20 bg-emerald-500/5" : "border-amber-500/20 bg-amber-500/5"}>
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Boxes aria-hidden className={isRuntimeEnabled ? "h-4 w-4 text-emerald-600" : "h-4 w-4 text-amber-600"} />
+                      <CardTitle className="text-sm font-semibold">
+                        {t.executorTitle}
+                      </CardTitle>
+                    </div>
                   </div>
-                </div>
-                <CardDescription className="text-xs font-medium">
-                  {isRuntimeEnabled ? format(t.runtimeActive, { backend: runtimeBackend }) : t.runtimePlanned}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground space-y-1.5">
-                <p>{t.executorBody}</p>
-              </CardContent>
-            </Card>
+                  <CardDescription className="text-xs font-medium">
+                    {isRuntimeEnabled ? format(t.runtimeActive, { backend: runtimeBackend }) : t.runtimePlanned}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground space-y-1.5">
+                  <p>{t.executorBody}</p>
+                </CardContent>
+              </Card>
 
-            <Card className="border-blue-500/20 bg-blue-500/5">
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Lock aria-hidden className="h-4 w-4 text-blue-600" />
-                    <CardTitle className="text-sm font-semibold">
-                      {t.agentTitle}
-                    </CardTitle>
+              <Card className="border-blue-500/20 bg-blue-500/5">
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Lock aria-hidden className="h-4 w-4 text-blue-600" />
+                      <CardTitle className="text-sm font-semibold">
+                        {t.agentTitle}
+                      </CardTitle>
+                    </div>
                   </div>
-                </div>
-                <CardDescription className="text-xs font-medium">
-                  {isRuntimeEnabled ? format(t.runtimeActive, { backend: runtimeBackend }) : t.runtimePlanned}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground space-y-1.5">
-                <p>{t.agentBody}</p>
-              </CardContent>
-            </Card>
-          </div>
+                  <CardDescription className="text-xs font-medium">
+                    {isRuntimeEnabled ? format(t.runtimeActive, { backend: runtimeBackend }) : t.runtimePlanned}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground space-y-1.5">
+                  <p>{t.agentBody}</p>
+                </CardContent>
+              </Card>
+            </div>
+          )}
 
           <HostDetailActions
             hostId={host.id}
             csrfToken={session?.csrfToken}
-            runtimeBackend={runtimeBackend}
+            runtimeBackend={runtimeReadFailed ? null : runtimeBackend}
           />
         </TabsContent>
       </Tabs>
