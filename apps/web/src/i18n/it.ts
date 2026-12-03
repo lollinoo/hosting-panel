@@ -686,6 +686,8 @@ export const it = {
             "Al momento non è stato possibile aggiornare l'accesso SFTP. Attendi un minuto e riprova.",
           ORGANIZATION_SUSPENDED:
             "Il tuo account è sospeso: non è possibile gestire l'accesso SFTP. Contatta il tuo fornitore di hosting.",
+          RATE_LIMITED:
+            "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
         },
       },
     },
@@ -2489,7 +2491,7 @@ export const it = {
           adding: "Aggiunta in corso…",
           name: "Nome",
           defaultName: "Questo server",
-          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola.",
+          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola. Ricarica la pagina per vederla.",
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
@@ -3197,8 +3199,8 @@ x-hp-ingress:
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
-    RESOURCE_LOCKED: "Il sito sta completando un'altra modifica. Riprova tra qualche istante.",
-    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
+    RESOURCE_LOCKED: "Un'altra modifica è ancora in corso. Attendi un minuto e riprova.",
+    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova.",
     ALREADY_EXISTS: "Questo nome è già in uso. Scegline un altro.",
     LAST_ADMINISTRATOR_PROTECTED: "È l'ultimo amministratore attivo: non può essere disattivato. Prima crea o riattiva un altro amministratore.",
     PASSWORD_RESET_INVALID: "Questo link non è più valido: è scaduto o è già stato usato. Chiedine uno nuovo.",
@@ -3216,6 +3218,10 @@ x-hp-ingress:
     BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
     // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
     ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
+    // La sessione non c'è più: riprovare dà la stessa risposta (#311).
+    UNAUTHENTICATED: "La sessione è scaduta. Accedi di nuovo per continuare.",
+    QUOTA_EXCEEDED: "È stato raggiunto un limite. Elimina qualcosa che non ti serve più oppure chiedi al tuo amministratore.",
+    OPERATION_AMBIGUOUS: "Non sappiamo come è finita. Ricarica la pagina per vedere il risultato prima di riprovare.",
     generic: "Si è verificato un errore. Riprova; se il problema continua contatta l'assistenza.",
   },
   apps: {

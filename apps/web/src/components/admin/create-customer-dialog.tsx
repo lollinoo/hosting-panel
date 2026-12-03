@@ -113,7 +113,9 @@ export function CreateCustomerDialog({ csrfToken }: { csrfToken: string }) {
       } else if (res.status === 409) {
         setError(t.conflict);
       } else {
-        setError(errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)));
+        const code = refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason);
+        // No field is highlighted here: the refusal is most often an email address that is already in use.
+        setError(code === "VALIDATION_ERROR" ? t.administrators.invalid : errorMessage(m, code));
       }
     } catch {
       setError(m.errors.generic);

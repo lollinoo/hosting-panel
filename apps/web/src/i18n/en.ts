@@ -684,6 +684,8 @@ export const en: Messages = {
             "SFTP access couldn't be updated right now. Wait a minute and try again.",
           ORGANIZATION_SUSPENDED:
             "Your account is suspended, so SFTP access cannot be managed. Contact your hosting provider.",
+          RATE_LIMITED:
+            "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
         },
       },
     },
@@ -2464,7 +2466,7 @@ export const en: Messages = {
           adding: "Adding…",
           name: "Name",
           defaultName: "This server",
-          alreadyExists: "A local destination already exists: only one is allowed.",
+          alreadyExists: "A local destination already exists: only one is allowed. Reload the page to see it.",
           addFailed: "We couldn't add the destination. Try again.",
           root: "Folder managed by the panel",
           rootHint: "Read only. To use an external disk, mount it on this folder before initialising.",
@@ -3169,8 +3171,8 @@ x-hp-ingress:
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",
-    RESOURCE_LOCKED: "This site is finishing another change. Try again in a moment.",
-    RATE_LIMITED: "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
+    RESOURCE_LOCKED: "Another change is still running. Wait a minute and try again.",
+    RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
     ALREADY_EXISTS: "That name is already in use. Choose another one.",
     LAST_ADMINISTRATOR_PROTECTED: "This is the last active administrator: it cannot be disabled. Create or enable another administrator first.",
     PASSWORD_RESET_INVALID: "This link is not valid any more: it has expired or was already used. Ask for a new one.",
@@ -3188,6 +3190,10 @@ x-hp-ingress:
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
     // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
     ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
+    // The session is gone: trying again gets the same answer (#311).
+    UNAUTHENTICATED: "Your session has ended. Sign in again to continue.",
+    QUOTA_EXCEEDED: "A limit has been reached. Remove something you no longer need, or ask your administrator.",
+    OPERATION_AMBIGUOUS: "We don't know how this ended. Reload the page to see the result before you try again.",
     generic: "Something went wrong. Try again, and contact support if it keeps happening.",
   },
   apps: {

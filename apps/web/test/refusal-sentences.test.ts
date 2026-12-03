@@ -17,10 +17,14 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { Button } from "@/components/ui/button";
+import { BackupTargets, targetErrorText } from "@/components/admin/backup-targets";
+import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
 import { DeleteSiteDialog } from "@/components/customer/delete-site-dialog";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { createErrorView } from "@/components/customer/new-site";
+import { sftpErrorText } from "@/components/customer/sftp-access";
 import { SiteActions } from "@/components/customer/site-actions";
+import { importErrorText } from "@/components/customer/tls-import-dialog";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
 type Refusal = { code: string; status: number; en: string; it: string };
@@ -30,6 +34,25 @@ const REFUSALS: Refusal[] = [
     status: 403,
     en: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
     it: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
+  },
+  // #311: an ended session, a limit that is reached and a result that is not known.
+  {
+    code: "UNAUTHENTICATED",
+    status: 401,
+    en: "Your session has ended. Sign in again to continue.",
+    it: "La sessione è scaduta. Accedi di nuovo per continuare.",
+  },
+  {
+    code: "QUOTA_EXCEEDED",
+    status: 409,
+    en: "A limit has been reached. Remove something you no longer need, or ask your administrator.",
+    it: "È stato raggiunto un limite. Elimina qualcosa che non ti serve più oppure chiedi al tuo amministratore.",
+  },
+  {
+    code: "OPERATION_AMBIGUOUS",
+    status: 502,
+    en: "We don't know how this ended. Reload the page to see the result before you try again.",
+    it: "Non sappiamo come è finita. Ricarica la pagina per vedere il risultato prima di riprovare.",
   },
 ];
 const locales = [
@@ -207,5 +230,143 @@ describe("the notification settings say why a change was refused", () => {
     const remove = card(m);
     await press(destructive(remove.tree));
     expect(remove.sets, "remove").toContainEqual([ERROR, sentence(r, m)]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// #311: the other places where the console explained a refusal wrongly.
+const has = (sets: Array<[number, unknown]>, value: unknown) => sets.some(([, v]) => JSON.stringify(v) === JSON.stringify(value));
+
+describe("the certificate import dialog (#311)", () => {
+  it.each(cases)("%s in %s: a refusal that is not about the certificate reads as the shared sentence", (_code, _name, r, m) => {
+    expect(importErrorText(m, r.code)).toBe(sentence(r, m));
+    expect(importErrorText(m, r.code)).not.toBe(m.errors.generic);
+  });
+
+  it.each(locales)("%s: the hourly cap, a lack of permission and the certificate's own refusals keep their sentences", (_name, m) => {
+    expect(importErrorText(m, "RATE_LIMITED")).toBe(m.errors.RATE_LIMITED);
+    expect(importErrorText(m, "PERMISSION_DENIED")).toBe(m.errors.PERMISSION_DENIED);
+    expect(importErrorText(m, "CERTIFICATE_KEY_MISMATCH")).toBe(m.errors.CERTIFICATE_KEY_MISMATCH);
+    expect(importErrorText(m, "INTERNAL_ERROR")).toBe(m.errors.INTERNAL_ERROR);
+    expect(importErrorText(m, "")).toBe(m.errors.generic);
+  });
+});
+
+describe("no shared sentence names the wrong place (#311)", () => {
+  it.each(locales)("%s: a busy request and a rate limit name no site and no SFTP account", (_name, m) => {
+    expect(m.errors.RESOURCE_LOCKED).toBe(m.site.database.errors.RESOURCE_LOCKED);
+    expect(m.errors.RESOURCE_LOCKED).not.toMatch(/\bsit[eo]\b/i);
+    expect(m.errors.RATE_LIMITED).not.toMatch(/sftp/i);
+  });
+
+  it("the English sentences say what they should", () => {
+    expect(en.errors.RESOURCE_LOCKED).toBe("Another change is still running. Wait a minute and try again.");
+    expect(en.errors.RATE_LIMITED).toBe("Too many requests right now. Wait a minute and try again.");
+  });
+
+  it.each(locales)("%s: the SFTP page keeps its wait of up to an hour in a sentence of its own", (_name, m) => {
+    const own = (m.site.files.sftp.errors as Record<string, string>).RATE_LIMITED;
+    expect(own).toBeDefined();
+    expect(own).toMatch(/sftp/i);
+    expect(sftpErrorText(m, "RATE_LIMITED")).toBe(own);
+    expect(sftpErrorText(m, "RATE_LIMITED")).not.toBe(m.errors.RATE_LIMITED);
+    expect(sftpErrorText(m, "RESOURCE_LOCKED")).toBe(m.errors.RESOURCE_LOCKED);
+  });
+  it("the SFTP sentence is the one the shared sentence had", () => {
+    expect(en.site.files.sftp.errors.RATE_LIMITED).toBe(
+      "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
+    );
+    expect(itMsgs.site.files.sftp.errors.RATE_LIMITED).toBe(
+      "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
+    );
+  });
+});
+
+describe("create customer says the address may be in use (#311)", () => {
+  const create = async (m: Messages, status: number, code: string) => {
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details: [] } }), { status, headers: { "Content-Type": "application/json" } }),
+    );
+    const { tree, sets } = callHooks(CreateCustomerDialog, { csrfToken: "csrf" }, m);
+    await (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => Promise<void>)(ev);
+    return sets;
+  };
+
+  it.each(locales)("%s: a refusal with no field names the email address", async (_name, m) => {
+    const sets = await create(m, 400, "VALIDATION_ERROR");
+    expect(has(sets, m.admin.users.administrators.invalid)).toBe(true);
+    expect(has(sets, m.errors.VALIDATION_ERROR)).toBe(false);
+  });
+
+  it.each(locales)("%s: an existing account and any other refusal keep their sentences", async (_name, m) => {
+    expect(has(await create(m, 409, "ALREADY_EXISTS"), m.admin.users.conflict)).toBe(true);
+    expect(has(await create(m, 403, "PERMISSION_DENIED"), m.errors.PERMISSION_DENIED)).toBe(true);
+  });
+});
+
+describe("the backup destinations page (#311)", () => {
+  const LOCAL = {
+    id: "bkt_cccccccccccccccccccccccccccccccc",
+    kind: "local",
+    name: "This server",
+    enabled: true,
+    customerSelectable: false,
+    legacy: false,
+    archivedAt: null,
+    retentionDays: null,
+    s3: null,
+    local: { root: "/var/lib/hosting-panel/local-repos", initializedAt: null },
+    lastTest: null,
+    usage: { policies: [], copies: 0 },
+    createdAt: "2026-11-21T10:00:00.000Z",
+    updatedAt: "2026-11-21T10:00:00.000Z",
+  };
+  const NOTICE = 2; // the slot of the page's notice
+  const refuseWith = (status: number, code: string, reason?: string) =>
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: { code, message: "m", requestId: "r", retryable: false, details: reason ? [{ reason, message: "m" }] : [] } }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+  const page = (m: Messages, targets: unknown[]) =>
+    callHooks(BackupTargets, { csrfToken: "csrf", initial: { targets, localRootConfigured: true }, localAvailable: true } as never, m);
+
+  it.each(locales)("%s: a local destination that appeared meanwhile says it exists and to reload", async (_name, m) => {
+    const own = m.admin.backups.targets.local.alreadyExists;
+    expect(targetErrorText(m, "VALIDATION_ERROR", "local_target_exists")).toBe(own);
+    expect(own).not.toBe(m.errors.VALIDATION_ERROR);
+    expect(own).toMatch(/reload|ricarica/i);
+    // another reason, and no reason, keep the shared sentence
+    expect(targetErrorText(m, "VALIDATION_ERROR", "other")).toBe(m.errors.VALIDATION_ERROR);
+    expect(targetErrorText(m, "VALIDATION_ERROR")).toBe(m.errors.VALIDATION_ERROR);
+    // and the page shows it for the answer of the add
+    refuseWith(400, "VALIDATION_ERROR", "local_target_exists");
+    const { tree, sets } = page(m, []);
+    (els(tree).find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => void)(ev);
+    await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: own }]));
+  });
+
+  it.each(locales)("%s: a test whose result is unknown says so, whether the answer was lost or the API could not tell", async (_name, m) => {
+    for (const [status, code] of [[502, "OPERATION_AMBIGUOUS"]] as const) {
+      refuseWith(status, code);
+      const { tree, sets } = page(m, [LOCAL]);
+      const row = els(tree).find((e) => typeof e.props.onTest === "function")!;
+      (row.props.onTest as () => void)();
+      await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: m.admin.backups.targets.test.ambiguous }]));
+    }
+    // a lost answer, as before
+    fetchMock.mockRejectedValue(new Error("network"));
+    const lost = page(m, [LOCAL]);
+    (els(lost.tree).find((e) => typeof e.props.onTest === "function")!.props.onTest as () => void)();
+    await vi.waitFor(() => expect(lost.sets).toContainEqual([NOTICE, { ok: false, text: m.admin.backups.targets.test.ambiguous }]));
+  });
+
+  it.each(locales)("%s: another refusal of the test keeps its sentence", async (_name, m) => {
+    refuseWith(409, "RESOURCE_LOCKED");
+    const { tree, sets } = page(m, [LOCAL]);
+    (els(tree).find((e) => typeof e.props.onTest === "function")!.props.onTest as () => void)();
+    await vi.waitFor(() => expect(sets).toContainEqual([NOTICE, { ok: false, text: m.errors.RESOURCE_LOCKED }]));
   });
 });
