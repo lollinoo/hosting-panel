@@ -55,13 +55,17 @@ export interface ImportStepModel {
   error: { code: string; reason?: string } | null;
 }
 
-/** What the person reads for a refusal of the import, review and delete calls. */
-export function importErrorText(m: Messages, code: string, reason?: string): string {
+/** What the person reads for a refusal of the import, review and delete calls. `replacing`: the call was a new version. */
+export function importErrorText(m: Messages, code: string, reason?: string, replacing = false): string {
   if (code === CSRF_STALE_CODE) return m.errors.csrfStale;
   const certificate = tlsErrorText(m, code, reason ? [{ reason }] : []);
   if (certificate !== null) return certificate;
-  // The two limits of an import, and the wait of up to an hour, need more than the shared sentence says.
-  if (code === "QUOTA_EXCEEDED") return m.site.domains.tls.wizard.quotaExceeded;
+  // The two limits of an import, and the wait of up to an hour, need more than the shared sentence says. The call tells the
+  // limits apart: a new certificate meets only the one on certificates, a new version only the one on versions.
+  if (code === "QUOTA_EXCEEDED") {
+    const w = m.site.domains.tls.wizard;
+    return replacing ? w.quotaVersions : w.quotaCertificates;
+  }
   if (code === "RATE_LIMITED") return m.site.domains.tls.wizard.rateLimited;
   // Any other code reads as its shared sentence (a suspended account, an ended session).
   return errorMessage(m, code);
@@ -457,7 +461,7 @@ export function TlsImportDialog({
   }
 
   function fail(code: string, reason?: string) {
-    setError(importErrorText(m, code, reason));
+    setError(importErrorText(m, code, reason, replacing));
   }
 
   function edit(change: () => void) {

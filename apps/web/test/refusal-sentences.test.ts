@@ -30,7 +30,7 @@ import { DomainsPanel } from "@/components/customer/domains-panel";
 import { createErrorView } from "@/components/customer/new-site";
 import { sftpErrorText } from "@/components/customer/sftp-access";
 import { SiteActions } from "@/components/customer/site-actions";
-import { importErrorText } from "@/components/customer/tls-import-dialog";
+import { importErrorText, ImportFormStep, TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { NotificationSettings } from "@/components/shared/notification-settings";
 
 type Refusal = { code: string; status: number; en: string; it: string };
@@ -262,17 +262,56 @@ describe("the certificate import dialog (#311)", () => {
 });
 
 describe("the certificate import dialog names its own limits (#311 review)", () => {
-  const own = (m: Messages) => ({ QUOTA_EXCEEDED: m.site.domains.tls.wizard.quotaExceeded, RATE_LIMITED: m.site.domains.tls.wizard.rateLimited });
+  const wizard = (m: Messages) => m.site.domains.tls.wizard;
+  const own = (m: Messages) => ({ RATE_LIMITED: wizard(m).rateLimited });
 
-  it.each(locales)("%s: a limit says which limits exist and both ways out, in the dialog's own sentence", (_name, m) => {
-    const text = importErrorText(m, "QUOTA_EXCEEDED");
-    expect(text).toBe(own(m).QUOTA_EXCEEDED);
+  it.each(locales)("%s: a new certificate that meets the limit says the account is full and to delete one", (_name, m) => {
+    const text = importErrorText(m, "QUOTA_EXCEEDED", undefined, false);
+    expect(text).toBe(wizard(m).quotaCertificates);
     expect(text).not.toBe(m.errors.QUOTA_EXCEEDED);
-    // the 100 certificates and the 20 versions, delete one or import it as a new certificate
     expect(text).toMatch(/100/);
+    expect(text).toMatch(/delete|elimina/i);
+    // only the limit this call can meet: nothing about versions
+    expect(text).not.toMatch(/20|version/i);
+  });
+
+  it.each(locales)("%s: a new version that meets the limit says the certificate is full and to import it as a new one", (_name, m) => {
+    const text = importErrorText(m, "QUOTA_EXCEEDED", undefined, true);
+    expect(text).toBe(wizard(m).quotaVersions);
+    expect(text).not.toBe(m.errors.QUOTA_EXCEEDED);
     expect(text).toMatch(/20/);
     expect(text).toMatch(/new certificate|nuovo certificato/i);
-    expect(text).toMatch(/delete|elimina/i);
+    // only the limit this call can meet: nothing about the 100 certificates, and no advice to delete
+    expect(text).not.toMatch(/100|delete|elimina/i);
+  });
+
+  // The dialog knows which call it sent: it must hand that to the text, or the sentence names the wrong limit.
+  it.each(locales)("%s: the dialog shows the limit of the call it sent, a new certificate or a new version", async (_name, m) => {
+    const PEM = {
+      leafPem: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+      chainPem: "",
+      privateKeyPem: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+    };
+    const DIALOG_ERROR = 4; // the slot of the dialog's error text
+    const sent = async (props: Record<string, unknown>) => {
+      refuse({ code: "QUOTA_EXCEEDED", status: 409 } as Refusal);
+      const { tree, sets } = callHooks(
+        TlsImportDialog,
+        { basePath: "/api/bff/orgs/o1/managed-sites/s1", csrfToken: "csrf", domains: [], onDone: () => {}, onClose: () => {}, ...props } as never,
+        m,
+        { 1: "shop", 2: PEM },
+      );
+      (els(tree).find((e) => e.type === ImportFormStep)!.props.onSubmit as () => void)();
+      await vi.waitFor(() => expect(sets.some(([k, v]) => k === DIALOG_ERROR && typeof v === "string")).toBe(true));
+      return sets.filter(([k, v]) => k === DIALOG_ERROR && typeof v === "string").map(([, v]) => v);
+    };
+    expect(await sent({})).toEqual([wizard(m).quotaCertificates]);
+    expect(await sent({ certificateId: "ctf_" + "a".repeat(32), certificateName: "shop" })).toEqual([wizard(m).quotaVersions]);
+  });
+
+  it.each(locales)("%s: the two sentences differ, and a call that does not say defaults to a new certificate", (_name, m) => {
+    expect(wizard(m).quotaCertificates).not.toBe(wizard(m).quotaVersions);
+    expect(importErrorText(m, "QUOTA_EXCEEDED")).toBe(wizard(m).quotaCertificates);
   });
 
   it.each(locales)("%s: the rate limit says the next import can be accepted within the hour", (_name, m) => {
@@ -285,8 +324,11 @@ describe("the certificate import dialog names its own limits (#311 review)", () 
   });
 
   it("the sentences, word for word", () => {
-    expect(own(en).QUOTA_EXCEEDED).toBe(
-      "A limit has been reached. Your account can hold 100 imported certificates, and each certificate 20 versions. Delete a certificate you no longer use or, if this one has too many versions, import it as a new certificate.",
+    expect(wizard(en).quotaCertificates).toBe(
+      "Your account has reached its limit of 100 imported certificates. Delete one you no longer use and try again.",
+    );
+    expect(wizard(en).quotaVersions).toBe(
+      "This certificate has reached its limit of 20 versions. Import this one as a new certificate instead.",
     );
     expect(own(en).RATE_LIMITED).toBe(
       "Too many certificate requests right now. Wait a few minutes and try again. If you imported many certificates in the last hour, the next import can be accepted within the hour.",

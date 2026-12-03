@@ -401,8 +401,10 @@ export const en: Messages = {
           done: "The server is applying the certificate and checking it. This can take a minute; the addresses update by themselves.",
           doneKept: "The certificate is saved and ready. It is not in use for any address yet.",
           // The import dialog's own sentences for two codes whose shared sentence would not say enough (#311).
-          quotaExceeded:
-            "A limit has been reached. Your account can hold 100 imported certificates, and each certificate 20 versions. Delete a certificate you no longer use or, if this one has too many versions, import it as a new certificate.",
+          // A new certificate only meets the first limit, a new version of one only the second.
+          quotaCertificates:
+            "Your account has reached its limit of 100 imported certificates. Delete one you no longer use and try again.",
+          quotaVersions: "This certificate has reached its limit of 20 versions. Import this one as a new certificate instead.",
           rateLimited:
             "Too many certificate requests right now. Wait a few minutes and try again. If you imported many certificates in the last hour, the next import can be accepted within the hour.",
         },
