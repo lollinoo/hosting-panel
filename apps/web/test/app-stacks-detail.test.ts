@@ -109,6 +109,7 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  olderSettings: false,
   isDatabase: false,
   can: { update: true, control: true },
   revisionNumber: 3,
@@ -544,6 +545,48 @@ describe("detail page", () => {
     expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: "op_change" })).toBe(false);
     expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: null })).toBe(false);
     // `unknown` only because the components could not be read lately: no change, so the line stays.
+    expect(await shows({ status: "unknown", outcomeUnknown: false, activeOperationId: null })).toBe(true);
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: an application that runs settings of an earlier version says so, and says to reinstall it (#172)", async (locale, m) => {
+    loc.value = locale;
+    const shown = async (overrides: Partial<AppStackDetailDto>) => {
+      answer({ [UP]: ok({ ...DETAIL, ...overrides }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+      return page();
+    };
+    const older = await shown({ olderSettings: true, status: "running" });
+    expect(older.split(m.apps.detail.olderSettings)).toHaveLength(2);
+    // It points at the button the page has, by its own name.
+    expect(m.apps.detail.olderSettings).toContain(m.apps.actions.reinstall);
+    expect(older).toContain(`>${m.apps.actions.reinstall}<`);
+    // The line sits before the actions, with the other notices of the head of the page.
+    expect(older.indexOf(m.apps.detail.olderSettings)).toBeLessThan(older.indexOf(`>${m.apps.actions.reinstall}<`));
+    // No engine name, label or id comes with it.
+    expect(older).not.toMatch(/io\.hostingpanel|body_?version|bodyCurrent|body_current/i);
+
+    expect(await shown({ olderSettings: false, status: "running" })).not.toContain(m.apps.detail.olderSettings);
+    expect(await shown({ olderSettings: true, status: "stopped" })).toContain(m.apps.detail.olderSettings);
+    expect(await shown({ olderSettings: true, status: "degraded" })).toContain(m.apps.detail.olderSettings);
+  });
+
+  it("the line about older settings is not shown while a change runs, nor while its outcome is in doubt (#172)", async () => {
+    loc.value = "en";
+    const shows = async (overrides: Partial<AppStackDetailDto>) => {
+      answer({ [UP]: ok({ ...DETAIL, olderSettings: true, ...overrides }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+      return (await page()).includes(en.apps.detail.olderSettings);
+    };
+    for (const status of APP_STACK_BUSY_STATUSES) {
+      expect(await shows({ status, activeOperationId: "op_change" }), status).toBe(false);
+      expect(await shows({ status, activeOperationId: null }), `${status} without an operation`).toBe(false);
+    }
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: "op_change" })).toBe(false);
+    expect(await shows({ status: "unknown", outcomeUnknown: true, activeOperationId: null })).toBe(false);
+    // A run of a task, a backup or a restore changes no container of the application: the line stays.
+    expect(await shows({ status: "running", activeOperationId: "op_task" })).toBe(true);
+    // `unknown` only because the components could not be read lately: nothing changes, so the line stays.
     expect(await shows({ status: "unknown", outcomeUnknown: false, activeOperationId: null })).toBe(true);
   });
 

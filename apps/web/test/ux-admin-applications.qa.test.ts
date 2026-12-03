@@ -63,6 +63,7 @@ const stack = (id: string, over: Partial<Stack> = {}): Stack => ({
   versionNumber: 3,
   status: "running",
   primaryHostname: `${id}.apps.example.test`,
+  olderSettings: false,
   ...over,
 });
 
