@@ -32,6 +32,7 @@ describe("APP_STACK_REASONS", () => {
       "STACK_PLAN_HASH_MISMATCH",
       "STACK_SAFETY_REFUSED",
       "STACK_NETWORK_RANGE_FULL",
+      "STACK_IMAGE_MISSING",
     ]);
   });
 });

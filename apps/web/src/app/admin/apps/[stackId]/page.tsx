@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
+import { AdminAppStackRecreate } from "@/components/app-stacks/admin-app-stack-recreate";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 
 export const dynamic = "force-dynamic";
@@ -80,16 +81,23 @@ export default async function AdminAppStackPage({
                     <Badge variant="outline">{m.apps.health[c.health]}</Badge>
                   </TableCell>
                   <TableCell>
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={`/admin/apps/${stack.id}/terminal/${c.key}`} aria-label={format(t.terminalAria, { component: c.key })}>
-                        {t.terminalLink}
-                      </Link>
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button asChild size="sm" variant="outline">
+                        <Link href={`/admin/apps/${stack.id}/terminal/${c.key}`} aria-label={format(t.terminalAria, { component: c.key })}>
+                          {t.terminalLink}
+                        </Link>
+                      </Button>
+                      {/* Only a component that can write to its own files has anything to free (ADR-0041). */}
+                      {c.profile === "standard" && (
+                        <AdminAppStackRecreate stackId={stack.id} componentKey={c.key} csrfToken={session.csrfToken} status={stack.status} />
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+          <p className="mt-3 text-sm text-muted-foreground">{t.recreate.hint}</p>
         </CardContent>
       </Card>
       <Card>

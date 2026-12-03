@@ -27,7 +27,7 @@ export const APP_STACK_LOG_TAIL_MAX = 500;
 export const APP_STACK_NETWORK_ROLES = ["app_internal", "app_edge"] as const;
 export type AppStackNetworkRole = (typeof APP_STACK_NETWORK_ROLES)[number];
 
-/** details[0].reason of every executor refusal of the stack routes. Ten names are in APP_STACK_REASONS. */
+/** details[0].reason of every executor refusal of the stack routes. Eleven names are in APP_STACK_REASONS. */
 export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_PLAN_INVALID",
   "STACK_PLAN_HASH_MISMATCH",

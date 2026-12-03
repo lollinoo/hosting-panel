@@ -9,7 +9,8 @@ import { APP_TEMPLATE_LIMITS } from "./limits.js";
  *  that does not match its pinned fingerprint, a plan that does not match its hash + STACK_SAFETY_REFUSED (the
  *  executor's own hardening or name check refused the change and sent no reason, #335: the server's fault, not the
  *  software's list) + STACK_NETWORK_RANGE_FULL (the range of the site and application networks has no free block left,
- *  #99: the server's fault, only its administrator can free room). Used as details[].reason. */
+ *  #99: the server's fault, only its administrator can free room) + STACK_IMAGE_MISSING (a recreation of one component
+ *  never pulls: software the server no longer holds is put back by its administrator, #352). Used as details[].reason. */
 export const APP_STACK_REASONS = [
   "STACK_TEMPLATE_INVALID",
   "STACK_TEMPLATE_UNPUBLISHED",
@@ -29,6 +30,7 @@ export const APP_STACK_REASONS = [
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
   "STACK_NETWORK_RANGE_FULL",
+  "STACK_IMAGE_MISSING",
 ] as const;
 export type AppStackReason = (typeof APP_STACK_REASONS)[number];
 export const AppStackReasonSchema = z.enum(APP_STACK_REASONS);

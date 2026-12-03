@@ -780,6 +780,17 @@ describe("sections", () => {
   it.each([
     ["en", en],
     ["it", itMsgs],
+  ] as const)("history: a recreation of one component has its own words, and a missing software says who to contact (#352, %s)", (locale, m) => {
+    const recreated: AppStackDeploymentDto = { ...DEPLOYMENTS[1]!, id: "sdep_6", kind: "stack.recreate_component", status: "failed", problem: "STACK_IMAGE_MISSING" };
+    const h = html(AppStackHistory({ deployments: [recreated], m, locale }), m);
+    expect(h).toContain(m.apps.history.kind.recreate_component);
+    expect(h).toContain(m.apps.reasons.STACK_IMAGE_MISSING);
+    expect(h).not.toContain("undefined");
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
   ] as const)("history: an operation the panel closed because its outcome could not be read says to check before trying again (issue #183, %s)", (locale, m) => {
     const closed: AppStackDeploymentDto = { ...DEPLOYMENTS[1]!, id: "sdep_5", status: "failed", problem: "OPERATION_AMBIGUOUS" };
     const h = html(AppStackHistory({ deployments: [closed], m, locale }), m);
