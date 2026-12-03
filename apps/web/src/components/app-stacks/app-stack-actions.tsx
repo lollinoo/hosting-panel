@@ -387,6 +387,15 @@ function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; m
           <AlertDescription>{t.downtime}</AlertDescription>
         </Alert>
       )}
+      {/* A component that keeps data and runs another program version: one line each, by the name the list above shows (issue #214). */}
+      {diff.components
+        .filter((c) => c.newImageOnData)
+        .map((c) => (
+          <Alert key={c.key} variant="warning" role="status">
+            <AlertTriangle aria-hidden className="h-4 w-4" />
+            <AlertDescription>{format(m.apps[mode].newImageOnData, { component: c.key })}</AlertDescription>
+          </Alert>
+        ))}
       {diff.volumes.some((v) => v.change === "removed") && (
         <Alert variant="destructive" role="status">
           <AlertTriangle aria-hidden className="h-4 w-4" />

@@ -3607,6 +3607,8 @@ x-hp-ingress:
       downtime: "The application will not answer for a few moments.",
       dataRemoved: "This version no longer uses some data: it is kept but the application will not see it.",
       dataWarning: "Going back to an earlier version does not bring the data back: changes the new version makes to it stay.",
+      newImageOnData:
+        "{component} keeps data and the new version runs it with another program version. Make a backup first: going back may not bring the data back.",
       dataKept:
         "The update replaces the programs the application runs. What the application keeps in its own data (for a site: its pages, themes and plugins) stays as it is: update those from inside the application.",
       secretsTitle: "Private values of the new version",
@@ -3619,6 +3621,8 @@ x-hp-ingress:
       open: "Go back to version {n}",
       body: "The application returns to its previous configuration.",
       ack: "I understand that the data does not go back.",
+      newImageOnData:
+        "{component} keeps data and the version you go back to runs it with another program version. Make a backup first: the data may already have changed in a way that version cannot read.",
       confirm: "Go back",
     },
     delete: {

@@ -130,8 +130,8 @@ const DIFF: AppStackPlanDiffDto = {
   toVersionNumber: 3,
   newRevision: true,
   components: [
-    { key: "web", change: "updated", restart: true },
-    { key: "cache", change: "added", restart: false },
+    { key: "web", change: "updated", restart: true, newImageOnData: false },
+    { key: "cache", change: "added", restart: false, newImageOnData: false },
   ],
   volumes: [
     { key: "notes", change: "unchanged" },
@@ -490,7 +490,7 @@ describe("upgrade and rollback plan dialog", () => {
     // Two phrases of the sentence, one for what is replaced and one for the examples of what is not.
     const KEPT = { en: "its pages, themes and plugins", it: "pagine, temi e plugin" } as const;
     const REPLACED = { en: "replaces the programs the application runs", it: "sostituisce i programmi che l'applicazione esegue" } as const;
-    const noChange = { ...DIFF, components: [{ key: "web", change: "unchanged" as const, restart: false }, { key: "cache", change: "added" as const, restart: false }] };
+    const noChange = { ...DIFF, components: [{ key: "web", change: "unchanged" as const, restart: false, newImageOnData: false }, { key: "cache", change: "added" as const, restart: false, newImageOnData: false }] };
 
     it.each(locales)("an update that changes a component says its own data and code stay as they are, and where to update them (%s)", (l, m) => {
       const markup = html(run(openDialog("upgrade", m).d, m, { 0: DIFF }).out);
@@ -509,6 +509,48 @@ describe("upgrade and rollback plan dialog", () => {
     it.each(locales)("going back to an earlier version is not an update: the dialog does not say it (%s)", (l, m) => {
       const markup = html(run(openDialog("rollback", m).d, m, { 0: DIFF }).out);
       expect(markup).not.toContain(KEPT[l]);
+    });
+  });
+
+  describe("a component that keeps data and gets another image (#214)", () => {
+    const WORDS = {
+      en: { upgrade: "keeps data and the new version runs it with another program version. Make a backup first: going back may not bring the data back.", rollback: "keeps data and the version you go back to runs it with another program version. Make a backup first: the data may already have changed in a way that version cannot read." },
+      it: { upgrade: "conserva dei dati e la nuova versione li usa con un'altra versione del programma. Fai prima un backup: tornare indietro potrebbe non riportare indietro i dati.", rollback: "conserva dei dati e la versione a cui torni li usa con un'altra versione del programma. Fai prima un backup: i dati potrebbero essere già cambiati in un modo che quella versione non sa leggere." },
+    } as const;
+    const marked = (...keys: string[]): AppStackPlanDiffDto => ({
+      ...DIFF,
+      components: [
+        { key: "db", change: "updated", restart: true, newImageOnData: keys.includes("db") },
+        { key: "cache", change: "updated", restart: true, newImageOnData: keys.includes("cache") },
+        { key: "web", change: "updated", restart: true, newImageOnData: keys.includes("web") },
+      ],
+    });
+    const lines = (markup: string, text: string) => markup.split(text).length - 1;
+
+    for (const mode of ["upgrade", "rollback"] as const) {
+      it.each(locales)(`the ${mode} review says it once for each marked component, naming the component (%s)`, (l, m) => {
+        const markup = html(run(openDialog(mode, m).d, m, { 0: marked("db", "web") }).out);
+        const sentence = m.apps[mode].newImageOnData;
+        for (const key of ["db", "web"]) expect(markup).toContain(format(sentence, { component: key }));
+        expect(markup).not.toContain(format(sentence, { component: "cache" }));
+        expect(lines(markup, WORDS[l][mode])).toBe(2);
+        expect(sentence).toContain(WORDS[l][mode]);
+        // in the customer's words: no image, tag, digest, container, volume or Docker
+        expect(markup).not.toMatch(/docker|image|immagine|volume|container|sha256|digest|tag\b/i);
+      });
+
+      it.each(locales)(`the ${mode} review says nothing more when no component is marked (%s)`, (l, m) => {
+        const markup = html(run(openDialog(mode, m).d, m, { 0: marked() }).out);
+        expect(markup).not.toContain(WORDS[l][mode]);
+      });
+    }
+
+    it.each(locales)("the acknowledgement stays: a marked review has the data risk, the checkbox, and a confirm that waits for it (%s)", (_l, m) => {
+      const risky = marked("db");
+      expect(risky.dataRisk).toBe(true);
+      const { out } = run(openDialog("upgrade", m).d, m, { 0: risky });
+      expect(html(out)).toMatch(/<input[^>]*id="app-plan-ack"/);
+      expect(button(out, m.apps.upgrade.confirm)!.props.disabled).toBe(true);
     });
   });
 

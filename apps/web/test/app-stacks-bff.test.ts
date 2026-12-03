@@ -585,7 +585,7 @@ describe("application stack BFF routes", () => {
           { key: "PASSWORD", change: "updated" },
           { key: "API_KEY", change: "added" },
         ],
-        components: [{ key: "web", change: "updated", restart: true }],
+        components: [{ key: "web", change: "updated", restart: true, newImageOnData: false }],
       },
     };
     const plan = cases.find((c) => c.name === "plan")!;

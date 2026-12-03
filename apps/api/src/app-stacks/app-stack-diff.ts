@@ -38,6 +38,17 @@ function parameterTokens(plan: ApprovedStackPlan | null, entries: readonly AppTe
   return tokens;
 }
 
+/**
+ * Whether a component that keeps data gets another program (issue #214): it is in both plans, its image differs (a new digest
+ * of the same name counts) and it mounts a volume in either of them. A yes or no only: the answer never carries the image.
+ * An added or removed component, and every component of a first deploy (`from` is null), is never marked.
+ */
+function newImageOnData(from: ApprovedStackPlan | null, to: ApprovedStackPlan, key: string): boolean {
+  const before = from?.components.find((c) => c.key === key);
+  const after = to.components.find((c) => c.key === key);
+  return before !== undefined && after !== undefined && before.image !== after.image && (before.volumes.length > 0 || after.volumes.length > 0);
+}
+
 const byRoute = (a: Route, b: Route): number =>
   a.componentKey < b.componentKey ? -1 : a.componentKey > b.componentKey ? 1 : a.port - b.port;
 
@@ -59,6 +70,7 @@ export function diffAppStackPlans(input: {
     key,
     change,
     restart: change !== "added" && restarted.has(key),
+    newImageOnData: newImageOnData(from, to, key),
   }));
   const volumeKeys = (plan: ApprovedStackPlan | null) => new Map((plan?.volumes ?? []).map((v) => [v.key, ""]));
   const fromRoutes = from?.ingress ?? [];

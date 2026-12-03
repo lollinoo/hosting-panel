@@ -929,6 +929,10 @@ approval.
    it and never converts the data. Whoever writes a template with a database image keeps the same major version in
    every version of that template, publishes another major version as a template of its own and, where the image
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
+   The review of an upgrade and the one of a rollback each mark a component that keeps data (it mounts a volume in either
+   version) and runs another image (`newImageOnData` of the plan answer, issue #214) with a line asking for a backup
+   first: it is a warning and the customer's confirmation is asked as before, never a refusal, so an ordinary minor
+   update of a database still goes through.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a

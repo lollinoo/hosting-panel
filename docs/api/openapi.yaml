@@ -15980,7 +15980,7 @@ components:
           type: array
           items:
             type: object
-            required: [key, change, restart]
+            required: [key, change, restart, newImageOnData]
             properties:
               key:
                 $ref: "#/components/schemas/AppStackKey"
@@ -15988,6 +15988,15 @@ components:
                 $ref: "#/components/schemas/AppStackDiffChange"
               restart:
                 type: boolean
+              newImageOnData:
+                type: boolean
+                description: >-
+                  The component is in both versions, runs another image in the one moved to (a new digest of the
+                  same name counts) and mounts a volume in either of them: it keeps data and gets another program
+                  version. A warning, never a refusal: the answer carries no image name, tag or digest. `false` for
+                  a component added or removed, and for every component of a first deploy. The rollback review marks
+                  the same component, the earlier image on newer data being the risky direction. Always comes with
+                  `dataRisk: true`
         volumes:
           type: array
           description: "`removed` means no longer mounted; the data is kept"

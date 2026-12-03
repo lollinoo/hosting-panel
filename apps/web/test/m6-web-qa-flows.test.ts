@@ -558,8 +558,8 @@ describe("A19: upgrade and rollback", () => {
     toVersionNumber: 2,
     newRevision: true,
     components: [
-      { key: "web", change: "updated", restart: true },
-      { key: "cache", change: "unchanged", restart: false },
+      { key: "web", change: "updated", restart: true, newImageOnData: false },
+      { key: "cache", change: "unchanged", restart: false, newImageOnData: false },
     ],
     volumes: [{ key: "data", change: "unchanged" }],
     parameters: [],
