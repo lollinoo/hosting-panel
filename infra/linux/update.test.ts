@@ -231,7 +231,7 @@ describe("update.sh downgrade gate (features in use)", () => {
     const target = makeArchive("0.1.0", "0.1.0", "", "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups");
     const r = update(["--archive", target, "--allow-downgrade"], f.env);
     expect(r.code, r.err).toBe(8);
-    for (const t of ["app-stack-links", "--allow-feature-loss", "disconnect the databases"]) expect(r.err).toContain(t);
+    for (const t of ["app-stack-links", "--allow-feature-loss", "disconnect the databases from the applications that use them and delete the database applications (MariaDB, PostgreSQL and Valkey; their data volumes are kept)"]) expect(r.err).toContain(t);
     expect(r.err).not.toMatch(/does not know (?!app-stack-links,)/);
     expect(cur(f.root)).toBe("releases/0.2.0");
     expect(readFileSync(f.log, "utf8")).toBe("");
