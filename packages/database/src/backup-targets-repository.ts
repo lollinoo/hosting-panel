@@ -10,6 +10,7 @@ import { getBackupTarget, type BackupTarget } from "./backups-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { decryptSecretAesGcm, encryptSecretAesGcm } from "./secrets-crypto.js";
 import {
+  appStackBackupTargets,
   backupPolicies,
   backupPolicyTargets,
   backupSettings,
@@ -329,7 +330,11 @@ export async function updateBackupTarget(
   return getBackupTargetRow(tx, id);
 }
 
-/** Archives a target (never deletes: copies keep pointing at it) and takes it out of every policy. Idempotent. */
+/**
+ * Archives a target (never deletes: copies keep pointing at it) and takes it out of every policy. Idempotent. The
+ * choices of applications are not touched: an application that chose it keeps the choice and has no destination until
+ * the administrator changes it (ADR-0038 K13), never a silent fall back to the default.
+ */
 export async function archiveBackupTarget(tx: DatabaseExecutor, id: string): Promise<void> {
   await tx
     .update(backupTargets)
@@ -351,8 +356,8 @@ export async function archiveBackupTarget(tx: DatabaseExecutor, id: string): Pro
 export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NULL AND b.status <> 'running')`;
 
 /**
- * Deletes the row of a target nothing refers to (site, application and panel copies, policies, a restore/download in progress
- * or finished). The legacy target never goes. Repository data is not touched: the row only.
+ * Deletes the row of a target nothing refers to (site, application and panel copies, policies, the destinations an
+ * application chose, a restore/download in progress or finished). The legacy target never goes. Repository data is not touched: the row only.
  *
  * An application copy that failed without a snapshot id, of a backup that has ended, does not count: it holds no copy the
  * panel knows of, and a destination that no longer answers could never be cleaned of it (ADR-0038 K7). Those rows go in
@@ -376,6 +381,7 @@ export async function deleteBackupTargetIfUnreferenced(
       WHERE c.target_id = ${id} AND NOT ${NO_SNAPSHOT_COPY})
     OR EXISTS (SELECT 1 FROM panel_backup_copies WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM backup_policy_targets WHERE target_id = ${id})
+    OR EXISTS (SELECT 1 FROM app_stack_backup_targets WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM site_backups WHERE restore_target_id = ${id} OR archive_target_id = ${id})`);
   if (referenced.rows.length > 0) return "in_use";
   await tx.execute(sql`DELETE FROM app_stack_backup_copies c USING app_stack_backups b
@@ -576,11 +582,18 @@ export async function updatePolicySettings(
   }
 }
 
-/** Moves every policy slot of one target to another (the legacy location swap); a policy already on `to` just drops `from`. */
+/**
+ * Moves every policy slot, and every application's choice, of one target to another (the legacy location swap); a policy or a
+ * choice already on `to` just drops `from`.
+ */
 export async function repointPolicyTarget(tx: DatabaseExecutor, fromTargetId: string, toTargetId: string): Promise<void> {
   await tx.execute(sql`DELETE FROM backup_policy_targets WHERE target_id = ${fromTargetId}
     AND policy_id IN (SELECT policy_id FROM backup_policy_targets WHERE target_id = ${toTargetId})`);
   await tx.update(backupPolicyTargets).set({ targetId: toTargetId }).where(eq(backupPolicyTargets.targetId, fromTargetId));
+  // The same destination at its new place: an application that chose it keeps choosing it.
+  await tx.execute(sql`DELETE FROM app_stack_backup_targets WHERE target_id = ${fromTargetId}
+    AND stack_id IN (SELECT stack_id FROM app_stack_backup_targets WHERE target_id = ${toTargetId})`);
+  await tx.update(appStackBackupTargets).set({ targetId: toTargetId }).where(eq(appStackBackupTargets.targetId, fromTargetId));
 }
 
 const sitePolicyId = (siteId: string) => `bpl_${md5(`hp:backup-policy:site:${siteId}`)}`;
@@ -628,9 +641,59 @@ export async function resolveEffectiveTargets(db: DatabaseExecutor, siteId: stri
   return policyTargets(db, own?.id ?? (await scopePolicyId(db, "default_site")), true);
 }
 
-/** The targets a new backup of an application goes to: the usable ones of default_site, no choice per application (ADR-0038). */
-export async function resolveAppStackBackupTargets(db: DatabaseExecutor): Promise<EffectiveTarget[]> {
-  return policyTargets(db, await scopePolicyId(db, "default_site"), true);
+/**
+ * The destinations an administrator chose for one application, in priority order, usable or not (an archived or switched-off
+ * one stays in the list, so the page can say so); null = no choice, the application uses default_site's.
+ */
+export async function getAppStackTargetIds(db: DatabaseExecutor, stackId: string): Promise<string[] | null> {
+  const rows = await db
+    .select({ targetId: appStackBackupTargets.targetId })
+    .from(appStackBackupTargets)
+    .where(eq(appStackBackupTargets.stackId, stackId))
+    .orderBy(asc(appStackBackupTargets.priority));
+  return rows.length === 0 ? null : rows.map((row) => row.targetId);
+}
+
+/**
+ * Replaces the destinations of one application: one or two distinct ids of targets that exist and are not archived at this
+ * moment (a switched-off one is allowed: it is unusable until it is switched on); priority = position + 1. `null` drops
+ * the choice, so the application goes back to default_site's. A refused choice writes nothing and keeps the old one:
+ * run it in the transaction that writes the audit row.
+ */
+export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, targetIds: string[] | null): Promise<void> {
+  if (targetIds !== null) {
+    if (targetIds.length === 0) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "no_targets");
+    if (targetIds.length > 2) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "too_many_targets");
+    if (new Set(targetIds).size !== targetIds.length) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "duplicate_targets");
+    const found = await tx
+      .select({ id: backupTargets.id })
+      .from(backupTargets)
+      .where(and(inArray(backupTargets.id, targetIds), sql`${backupTargets.archivedAt} IS NULL`));
+    if (found.length !== targetIds.length) throw new BackupTargetsRepositoryError("NOT_FOUND", "target_not_found");
+  }
+  await tx.delete(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stackId));
+  if (targetIds !== null) {
+    await tx.insert(appStackBackupTargets).values(targetIds.map((targetId, index) => ({ stackId, targetId, priority: index + 1 })));
+  }
+}
+
+/**
+ * The targets a new backup of an application goes to (ADR-0038 K13). With a choice of its own: the usable ones of those, in
+ * their order, and none when none is usable: never a fall back to default_site, the administrator left it out on purpose.
+ * With no choice: the usable ones of default_site, as before.
+ */
+export async function resolveAppStackBackupTargets(db: DatabaseExecutor, stackId: string): Promise<EffectiveTarget[]> {
+  if ((await getAppStackTargetIds(db, stackId)) === null) return policyTargets(db, await scopePolicyId(db, "default_site"), true);
+  const result = await db.execute(sql`SELECT t.id AS target_id, t.kind, ast.priority
+    FROM app_stack_backup_targets ast JOIN backup_targets t ON t.id = ast.target_id
+    WHERE ast.stack_id = ${stackId} AND (${USABLE_TARGET})
+    ORDER BY ast.priority`);
+  return (result.rows as { target_id: string; kind: BackupTargetKind; priority: number }[]).map((r) => ({
+    targetId: r.target_id,
+    kind: r.kind,
+    priority: Number(r.priority),
+    required: true,
+  }));
 }
 
 export async function resolvePanelTargets(db: DatabaseExecutor): Promise<EffectiveTarget[]> {

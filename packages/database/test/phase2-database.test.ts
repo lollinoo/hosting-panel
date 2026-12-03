@@ -93,6 +93,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0037_app_stack_backup_schedule.sql",
       "0038_app_stack_component_writable_size.sql",
       "0039_app_stack_backup_archive.sql",
+      "0040_app_stack_backup_targets.sql",
     ]);
     await seedPhase1Dataset(client.db);
   });
@@ -143,6 +144,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0037_app_stack_backup_schedule.sql",
       "0038_app_stack_component_writable_size.sql",
       "0039_app_stack_backup_archive.sql",
+      "0040_app_stack_backup_targets.sql",
     ]);
 
     const firstTimestamps = firstRows.map((r) => r.appliedAt.getTime());
@@ -189,6 +191,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0037_app_stack_backup_schedule.sql",
       "0038_app_stack_component_writable_size.sql",
       "0039_app_stack_backup_archive.sql",
+      "0040_app_stack_backup_targets.sql",
     ]);
 
     const secondRows = await client.db.select().from(schemaMigrations);
