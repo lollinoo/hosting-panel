@@ -237,6 +237,8 @@ export const it = {
         last_domain: "Un sito ha bisogno di almeno un indirizzo web. Aggiungi prima il nuovo indirizzo, poi rimuovi questo.",
         primary_domain: "Questo è l'indirizzo principale. Scegli prima un altro indirizzo come principale, poi rimuovi questo.",
         needs_https: "Aspetta che l'HTTPS sia attivo su questo indirizzo, poi rendilo l'indirizzo principale.",
+        domain_not_active: "L'indirizzo non è ancora pronto. Attendi che sia configurato, poi riprova.",
+        too_many_sans: "Questo certificato sarebbe usato da troppi indirizzi. Passa prima alcuni di essi a un altro certificato, poi riprova.",
       },
       state: {
         settingUp: "In preparazione",
@@ -288,6 +290,8 @@ export const it = {
         confirmBodyAcme: "{host} tornerà al certificato automatico di Let's Encrypt. Il certificato importato resta nel tuo elenco. Finché il nuovo non è pronto, l'indirizzo mantiene il certificato che ha adesso.",
         confirm: "Cambia certificato",
         confirming: "Cambio in corso…",
+        addCovered: "Un certificato che hai importato copre già questo indirizzo. Aggiungi l'indirizzo con quel certificato:",
+        addWith: "Aggiungi con questo certificato: {name} — scade il {date}",
         cancel: "Annulla",
         applying: "Applicazione del certificato in corso. L'indirizzo mantiene il precedente finché il server non ha controllato il nuovo; questa pagina si aggiorna da sola.",
         failed: "Non è stato possibile mettere in uso il certificato. Viene ancora servito il certificato precedente.",

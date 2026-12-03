@@ -236,6 +236,8 @@ export const en: Messages = {
         last_domain: "A site needs at least one web address. Add the new address first, then remove this one.",
         primary_domain: "This is the main address. Choose another address as the main one first, then remove this one.",
         needs_https: "Wait until HTTPS is active on this address, then make it the main address.",
+        domain_not_active: "This address is not ready yet. Wait until it is set up, then try again.",
+        too_many_sans: "This certificate would be used by too many addresses. Switch some of them to another certificate first, then try again.",
       },
       state: {
         settingUp: "Getting ready",
@@ -287,6 +289,8 @@ export const en: Messages = {
         confirmBodyAcme: "{host} will go back to the automatic Let's Encrypt certificate. The imported certificate stays in your list. Until the new one is ready, the address keeps the certificate it has now.",
         confirm: "Change certificate",
         confirming: "Changing…",
+        addCovered: "A certificate you imported already covers this address. Add the address with it:",
+        addWith: "Add with this certificate: {name} — expires {date}",
         cancel: "Cancel",
         applying: "Applying the certificate. The address keeps the previous one until the server has checked the new one; this page updates by itself.",
         failed: "The certificate could not be put in use. The previous certificate is still served.",

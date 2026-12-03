@@ -1,9 +1,11 @@
 import {
   certificateExpiryTier,
+  traefikNameMatches,
   TLS_INVENTORY_FILTERS,
   type CertificateExpiryTier,
   type SiteDomainDto,
   type TlsCertificateDto,
+  type TlsCertificateVersionDto,
   type TlsInventoryFilter,
 } from "@hosting-panel/contracts";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -16,6 +18,32 @@ export function tlsModeOf(d: SiteDomainDto): "http-01" | "dns-01" | "manual" {
 /** The certificates the API says cover a domain (`coveredDomains`); names are never matched against SANs here. */
 export function certificatesCovering(list: readonly TlsCertificateDto[], domainId: string): TlsCertificateDto[] {
   return list.filter((c) => c.coveredDomains.some((d) => d.domainId === domainId));
+}
+
+/** The version an address would use for a certificate: the active one, else the pending one. */
+export function usableVersion(c: TlsCertificateDto): TlsCertificateVersionDto | null {
+  return c.versions.find((v) => v.id === c.activeVersionId) ?? c.versions.find((v) => v.status === "pending") ?? null;
+}
+
+/**
+ * The certificates that cover every one of `hostnames` (addresses not on the page yet, so there is no domain id), each
+ * with the version the address would use. The match is the proxy's own (`traefikNameMatches`): a wildcard stands for
+ * one label. The add accepts any version of the organisation that covers the names, so the page offers the same version
+ * it offers for a switch.
+ */
+export function certificatesCoveringHosts(
+  list: readonly TlsCertificateDto[],
+  hostnames: readonly string[],
+): Array<{ certificate: TlsCertificateDto; version: TlsCertificateVersionDto }> {
+  if (hostnames.length === 0) return [];
+  const found: Array<{ certificate: TlsCertificateDto; version: TlsCertificateVersionDto }> = [];
+  for (const certificate of list) {
+    const version = usableVersion(certificate);
+    if (version && hostnames.every((host) => version.sanDns.some((name) => traefikNameMatches(host, name)))) {
+      found.push({ certificate, version });
+    }
+  }
+  return found;
 }
 
 export type ExpiryBadgeVariant = "success" | "secondary" | "warning" | "destructive";
@@ -46,20 +74,23 @@ export function expiryText(m: Messages, notAfter: string | Date, now: Date, loca
   return format(m.site.domains.tls.expiry[v.textKey], { date, n: v.daysLeft });
 }
 
-/** The text for a CERTIFICATE_* API error, or null for any other code (the caller falls back to its own text). */
+/**
+ * The text for a CERTIFICATE_* API error, or null for any other code (the caller falls back to its own text). The reason
+ * of the first detail with a text of its own wins over the code's text, whatever the code (`CERTIFICATE_IN_USE` with
+ * `captures_host` says what would happen, not "still used by a domain"); the PEM shape reasons belong to
+ * `CERTIFICATE_INVALID` only.
+ */
 export function tlsErrorText(
   m: Messages,
   code: string,
   details: ReadonlyArray<{ field?: string; reason?: string }> = [],
 ): string | null {
   if (!code.startsWith("CERTIFICATE_")) return null;
-  if (code === "CERTIFICATE_INVALID") {
-    const t = m.site.domains.tls;
-    for (const { reason } of details) {
-      if (!reason) continue;
-      if (Object.hasOwn(t.pemReason, reason)) return (t.pemReason as Record<string, string>)[reason]!;
-      if (Object.hasOwn(t.reason, reason)) return (t.reason as Record<string, string>)[reason]!;
-    }
+  const t = m.site.domains.tls;
+  for (const { reason } of details) {
+    if (!reason) continue;
+    if (code === "CERTIFICATE_INVALID" && Object.hasOwn(t.pemReason, reason)) return (t.pemReason as Record<string, string>)[reason]!;
+    if (Object.hasOwn(t.reason, reason)) return (t.reason as Record<string, string>)[reason]!;
   }
   return errorMessage(m, code);
 }
