@@ -1599,7 +1599,16 @@ paths:
     post:
       tags: [Organizations]
       operationId: createQuotaReservation
-      summary: Transactionally reserve quota capacity (site.create or quota.manage)
+      summary: Transactionally reserve quota capacity (site.create or quota.manage, then server administrator)
+      description: >-
+        Server administrators only (ADR 0029): the caller needs `site.create` in the organization (`quota.manage`
+        for a hosting administrator) and then the server-administrator permission, as for `createSite`. A member
+        who is not a server administrator, a customer owner included, gets 403 `PERMISSION_DENIED` with a denied
+        audit row; a caller outside the organization gets 404. The panel's own limits do not use reservations.
+        The key is the body `idempotencyKey`, or the `Idempotency-Key` header when the body has none, and both
+        follow one rule: 1 to 255 printable ASCII characters (`!` to `~`), so no space and no control character;
+        any other key gets 400 `VALIDATION_ERROR`. A key replays only inside its organization: another organization
+        that sends a key already in use gets 409 `IDEMPOTENCY_CONFLICT`, never the first organization's reservation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -1623,12 +1632,18 @@ paths:
                 properties:
                   data:
                     $ref: "#/components/schemas/QuotaReservationDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Quota exceeded under concurrency (AC-F1-07)
+          description: >-
+            Quota exceeded under concurrency (AC-F1-07, `QUOTA_EXCEEDED`), or the key is already in use by another
+            organization (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/members:
@@ -11206,6 +11221,10 @@ components:
           default: "0"
         idempotencyKey:
           type: string
+          description: The Idempotency-Key header's rule, printable ASCII with no space.
+          pattern: '^[\x21-\x7E]{1,255}$'
+          minLength: 1
+          maxLength: 255
 
     DomainDto:
       type: object
