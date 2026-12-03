@@ -137,7 +137,7 @@ describe("client side of a refused BFF call", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(refusal), { status: 403, headers: { "Content-Type": "application/json" } }));
     const keys: Record<string, string> = {};
     const out = await keyedSend(keys, "csrf-1", "open", "POST", "/api/admin/firewall/ports/http_alt/open", {});
-    expect(out).toEqual({ ok: false, code: "PASSWORD_CHANGE_REQUIRED" });
+    expect(out).toEqual({ ok: false, code: "PASSWORD_CHANGE_REQUIRED", fields: [] });
     expect(keys).toEqual({});
     expect(out.ok ? "" : errorMessage(en, out.code)).toBe("Choose a new password to go on: reload the page.");
     expect(out.ok ? "" : errorMessage(itMsgs, out.code)).toBe("Per continuare scegli una nuova password: ricarica la pagina.");
