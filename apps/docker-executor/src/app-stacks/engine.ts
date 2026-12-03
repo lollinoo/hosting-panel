@@ -437,6 +437,10 @@ export class AppStackEngine implements StackExecutorPort {
   private createComponents(req: AppStackCreateIpcRequest, beforeFirstChange: () => void): Promise<AppStackCreateIpcResult> {
     const checked = () => {
       const plan = this.check(req.plan);
+      // A recreation names a component of the plan; any other key is refused before the first request.
+      if (req.recreate !== undefined && !plan.components.some((c) => c.key === req.recreate)) {
+        refuse("STACK_PLAN_INVALID", "The component to recreate is not in the plan");
+      }
       // Environment secrets (version 2) live only in this call and in the create bodies built from it.
       return { plan, secretContents: assertAppStackCreateSecretContents(plan, req.secretContents) };
     };
@@ -455,7 +459,9 @@ export class AppStackEngine implements StackExecutorPort {
         const view = await this.get<VolumeView>(`/volumes/${enc(appStackVolumeName(plan.stackId, key))}`, "inspect a stack volume");
         if (view === null || ownVolumeKey(view, plan) !== key) refuse("STACK_COMPONENT_NOT_READY", "A stack volume is not prepared");
       }
-      for (const image of new Set(plan.components.map((c) => c.image))) {
+      // A recreation touches one component, so only its image is needed (and it is never pulled).
+      const touched = plan.components.filter((c) => req.recreate === undefined || c.key === req.recreate);
+      for (const image of new Set(touched.map((c) => c.image))) {
         const found = await this.get<{ RepoDigests?: unknown[] }>(`/images/${enc(image)}/json`, "inspect an application image");
         if (found === null) refuse("STACK_IMAGE_MISSING", "The image is not available on this server");
         if (!appStackImageDigestMatches(image, found.RepoDigests)) {
@@ -471,10 +477,11 @@ export class AppStackEngine implements StackExecutorPort {
         ...(this.deps.allowlist === undefined ? {} : { allowlist: this.deps.allowlist }),
       };
       const bodies = new Map<string, AppStackContainerCreatePayload>();
-      for (const { key } of plan.components) {
+      for (const { key } of touched) {
         const existing = listed.find((c) => c.key === key);
         // An equal hash with an older body version (or none) is replaced, in place, like a changed hash (#96).
-        if (existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
+        // The component of a recreation is replaced even when it is current: that is the point of it (#352).
+        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
         const name = appStackContainerName(plan.stackId, key);
         if (existing === undefined && (await this.get(`/containers/${enc(name)}/json`, "inspect an application container")) !== null) {
           throw conflict();
@@ -486,7 +493,8 @@ export class AppStackEngine implements StackExecutorPort {
       const keys = new Set(plan.components.map((c) => c.key));
       const removedComponents: string[] = [];
       beforeFirstChange();
-      for (const stale of listed.filter((c) => !keys.has(c.key)).sort(byKey)) {
+      // A recreation removes nothing but its own component: a container the plan no longer names stays for a deploy.
+      for (const stale of req.recreate === undefined ? listed.filter((c) => !keys.has(c.key)).sort(byKey) : []) {
         await this.removeContainer(stale.id);
         await purgeAppStackComponentSecrets(this.deps.secretsRootDir, plan.stackId, stale.key);
         removedComponents.push(stale.key);

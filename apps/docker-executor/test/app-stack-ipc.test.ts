@@ -441,6 +441,16 @@ describe("application stack IPC routes", () => {
     expect(fns.resolveAppStackImage).toHaveBeenCalledExactlyOnceWith({ image: lookup });
   });
 
+  it("create carries the one component to recreate, and refuses a key that is not a component key (#352)", async () => {
+    const { executor, fns } = stackStub();
+    const { client, socketPath } = await serve(executor);
+    await expect(client.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual(RESULTS.createAppStackComponents);
+    expect(fns.createAppStackComponents.mock.calls[0]?.[0]).toEqual({ plan, recreate: "web" });
+    const bad = await raw(socketPath, "POST", "/v1/app-stacks/create", { body: { plan, recreate: "Not A Key" } });
+    expect(bad.status).toBe(400);
+    expect(fns.createAppStackComponents).toHaveBeenCalledTimes(1);
+  });
+
   it("create carries the environment secrets of a version 2 plan and nothing of them comes back", async () => {
     const { executor, fns } = stackStub();
     const { client, socketPath } = await serve(executor);

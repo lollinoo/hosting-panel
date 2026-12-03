@@ -409,13 +409,19 @@ export class SimulatedAppStacks implements StackExecutorPort {
   private createComponents(req: AppStackCreateIpcRequest, beforeFirstChange: () => void): Promise<AppStackCreateIpcResult> {
     return this.run("create", { method: "createAppStackComponents", stackId: req.plan.stackId }, true, async () => {
       const plan = this.checkPlan(req.plan);
+      // Like the engine: a recreation names a component of the plan, or it is refused before any change (#352).
+      if (req.recreate !== undefined && !plan.components.some((c) => c.key === req.recreate)) {
+        throw new AppStackExecutorError("STACK_PLAN_INVALID", "The component to recreate is not in the plan");
+      }
       const secretContents = assertAppStackCreateSecretContents(plan, req.secretContents);
       const stack = this.own(plan.stackId, plan.organizationId);
       if (stack === undefined || !stack.networks.has("app_internal") || (plan.ingress.length > 0 && !stack.networks.has("app_edge"))) {
         throw notReady("The stack network is not prepared");
       }
       if (plan.volumes.some(({ key }) => !stack.volumes.has(key))) throw notReady("A stack volume is not prepared");
-      if (plan.components.some((c) => !this.images.has(c.image))) {
+      // A recreation touches one component: only its image is needed, and it is never pulled.
+      const touched = plan.components.filter((c) => req.recreate === undefined || c.key === req.recreate);
+      if (touched.some((c) => !this.images.has(c.image))) {
         throw new AppStackExecutorError("STACK_IMAGE_MISSING", "The image is not available on this server");
       }
       // Like the engine: every body is built and checked before the first removal or create.
@@ -426,15 +432,17 @@ export class SimulatedAppStacks implements StackExecutorPort {
         ...(this.options.allowlist ? { allowlist: this.options.allowlist } : {}),
       };
       const payloads = new Map<string, AppStackContainerCreatePayload>();
-      for (const { key } of plan.components) {
+      for (const { key } of touched) {
         const existing = stack.containers.get(key);
-        if (existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
+        // The component of a recreation is replaced even when it is current (#352).
+        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
         const payload = buildAppStackContainerCreatePayload(plan, key, ctx);
         assertAppStackPayloadHardening(payload, ctx);
         payloads.set(key, payload);
       }
       const keys = new Set(plan.components.map((c) => c.key));
-      const removedComponents = [...stack.containers.keys()].filter((key) => !keys.has(key)).sort();
+      // A recreation removes nothing but its own component.
+      const removedComponents = req.recreate === undefined ? [...stack.containers.keys()].filter((key) => !keys.has(key)).sort() : [];
       beforeFirstChange();
       for (const key of removedComponents) await this.removeComponent(stack, plan.stackId, key);
       const components = plan.components.map(({ key }) => {

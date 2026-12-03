@@ -770,6 +770,114 @@ describe("createAppStackComponents (5.10)", () => {
   });
 });
 
+describe("createAppStackComponents recreating one component (#352)", () => {
+  const plan = appStackTestPlan();
+
+  it("replaces the one component even when it is current, and nothing else: its volume and the other component stay", async () => {
+    const h = await setup();
+    await deployed(h);
+    const oldWeb = idOf(h, WEB);
+    const oldWorker = idOf(h, WORKER);
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual({
+      components: [
+        { componentKey: "web", outcome: "replaced" },
+        { componentKey: "worker", outcome: "unchanged" },
+      ],
+      removedComponents: [],
+    });
+    expect(mutations(h.fake.log)).toEqual([
+      `POST /containers/${oldWeb}/stop?t=10`,
+      `DELETE /containers/${oldWeb}?force=true&v=true`,
+      `POST /containers/create?name=${WEB}`,
+    ]);
+    expect(idOf(h, WEB)).not.toBe(oldWeb);
+    expect(h.fake.containers.get(WEB)?.State.Status).toBe("created");
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+    expect(h.fake.containers.get(WORKER)?.State.Running).toBe(true);
+    expect(h.fake.volumes.has(VOL)).toBe(true);
+    expect(await exists(secretDir(h, "worker"))).toBe(true);
+    // The body is the one the plan gives, as for any create.
+    expect(h.fake.bodies.get(`POST /containers/create?name=${WEB}`)?.at(-1)).toEqual(buildAppStackContainerCreatePayload(plan, "web", { secretsRootDir: h.root }));
+  });
+
+  it("creates a component that is missing, which finishes a recreation that was interrupted", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.delete(WEB);
+    const oldWorker = idOf(h, WORKER);
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual({
+      components: [
+        { componentKey: "web", outcome: "created" },
+        { componentKey: "worker", outcome: "unchanged" },
+      ],
+      removedComponents: [],
+    });
+    expect(mutations(h.fake.log)).toEqual([`POST /containers/create?name=${WEB}`]);
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+  });
+
+  it("leaves a sibling whose hash changed, and a container the plan no longer names, as they are", async () => {
+    const h = await setup();
+    await deployed(h);
+    const oldWorker = idOf(h, WORKER);
+    const oldWeb = idOf(h, WEB);
+    // The worker differs from the plan asked: a deploy would replace it, a recreation of the web does not.
+    const changed = await h.engine.createAppStackComponents({ plan: withWorkerEnv("other"), recreate: "web" });
+    expect(changed.components).toEqual([
+      { componentKey: "web", outcome: "replaced" },
+      { componentKey: "worker", outcome: "unchanged" },
+    ]);
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+    expect(idOf(h, WEB)).not.toBe(oldWeb);
+    h.fake.log.length = 0;
+    // A container of the application that the plan does not name is not removed.
+    const only = appStackTestPlan({ components: [appStackTestPlan().components[0]!], volumes: [] });
+    await expect(h.engine.createAppStackComponents({ plan: only, recreate: "web" })).resolves.toMatchObject({ removedComponents: [] });
+    expect(h.fake.containers.has(WORKER)).toBe(true);
+    expect(await exists(secretDir(h, "worker"))).toBe(true);
+  });
+
+  it("refuses a key the plan does not name, before any request, with the mark of a refusal before a change", async () => {
+    const h = await setup();
+    await deployed(h);
+    const err = await h.engine.createAppStackComponents({ plan, recreate: "cache" }).then(
+      () => null,
+      (e: unknown) => e as { reason?: unknown; beforeChange?: unknown },
+    );
+    expect(err).toMatchObject({ reason: "STACK_PLAN_INVALID", beforeChange: true });
+    expect(h.fake.log).toEqual([]);
+  });
+
+  it("never pulls: a missing image is a refusal and the old container stays", async () => {
+    const h = await setup({ pullMissingImages: true });
+    await deployed(h);
+    const oldWeb = idOf(h, WEB);
+    h.fake.images.delete(IMAGE);
+    h.fake.log.length = 0;
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).rejects.toMatchObject({
+      reason: "STACK_IMAGE_MISSING",
+      beforeChange: true,
+    });
+    expect(h.fake.log.some((line) => line.includes("/images/create"))).toBe(false);
+    expect(mutations(h.fake.log)).toEqual([]);
+    expect(idOf(h, WEB)).toBe(oldWeb);
+  });
+
+  it("is refused while a task or a backup of the application runs, and then nothing is removed", async () => {
+    const h = await setup();
+    await deployed(h);
+    const withDeps = (extra: object) =>
+      new AppStackEngine({ ...h, request: h.fake.request, secretsRootDir: h.root, pullMissingImages: true, allowlist: TEST_ALLOWLIST, ...extra });
+    for (const extra of [{ taskRunning: () => true }, { backupLanes: { holdAppStackLane: () => null } }]) {
+      await expect(withDeps(extra).createAppStackComponents({ plan, recreate: "web" })).rejects.toMatchObject({
+        reason: "STACK_BUSY",
+        beforeChange: true,
+      });
+    }
+    expect(mutations(h.fake.log)).toEqual([]);
+  });
+});
+
 describe("a create refused before its first removal or create says so (#111)", () => {
   const plan = appStackTestPlan();
   type Refusal = { readonly beforeChange?: unknown; readonly reason?: unknown; readonly code?: unknown };
