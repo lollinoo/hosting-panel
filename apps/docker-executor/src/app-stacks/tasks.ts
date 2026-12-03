@@ -111,7 +111,7 @@ interface TaskContainer {
 }
 
 /** `own_mark`: pid 1 carries the mark, so the script killed nothing: no task can run in that component. */
-type KillOutcome = "done" | "gone" | "no_shell" | "own_mark" | "failed";
+export type KillOutcome = "done" | "gone" | "no_shell" | "own_mark" | "failed";
 
 interface RememberedRun {
   readonly stackId: string;
@@ -151,8 +151,9 @@ async function inspectTaskContainer(target: DockerExecTarget, ref: string): Prom
 /**
  * Runs the kill script in one container. `gone`: the container is not there or not running, so nothing is left in it.
  * Only the start of the output is read: the script prints nothing, the engine its message when it cannot start /bin/sh.
+ * Also the way the checks of health by a command (health-exec.ts) clean up: `runId` is then `hchk_` or the mark of one.
  */
-async function killMarkedProcesses(
+export async function killMarkedProcesses(
   target: DockerExecTarget,
   containerId: string,
   runId: string,

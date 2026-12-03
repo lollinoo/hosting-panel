@@ -72,6 +72,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -111,6 +112,7 @@ import {
   type TerminalSessionRecord,
 } from "@hosting-panel/executor-contracts";
 import { AppStackEngine } from "./app-stacks/engine.js";
+import { AppStackHealthExecRunner } from "./app-stacks/health-exec.js";
 import { AppStackTaskRunner, reapAppStackTasks, type AppStackTaskLimits } from "./app-stacks/tasks.js";
 import {
   DEFAULT_PHPMYADMIN_CONFIG_DIR,
@@ -1558,8 +1560,18 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       panelDumpDir: path.resolve(options?.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR),
       localRepoRoot: options?.backupLocalRoot ?? null,
     });
+    // The checks of health by a command (#45): one memory for the whole executor, the same exec path and the same kill as
+    // the tasks (the time limits of a test shorten both).
+    const healthExec = new AppStackHealthExecRunner({
+      target: execTarget,
+      limits: {
+        ...(options?.appStackTaskLimits?.secondMs !== undefined ? { secondMs: options.appStackTaskLimits.secondMs } : {}),
+        ...(options?.appStackTaskLimits?.killTimeoutMs !== undefined ? { killTimeoutMs: options.appStackTaskLimits.killTimeoutMs } : {}),
+      },
+    });
     this.appStackEngine = new AppStackEngine({
       request: (method, endpointPath, body, o) => this.dockerClient.request(method, endpointPath, body, o),
+      healthExec: (req) => healthExec.check(req),
       secretsRootDir: this.secretsRootDir,
       pullMissingImages: this.pullMissingImages,
       ...(options?.appImageAllowlist ? { allowlist: options.appImageAllowlist } : {}),
@@ -1659,7 +1671,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return this.appStackEngine.syncAppStackLinks(req);
   }
 
-  public getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     return this.appStackEngine.getAppStackStatus(req);
   }
 

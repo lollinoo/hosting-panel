@@ -4,6 +4,7 @@ export * from "./plan-check.js";
 export * from "./routes-check.js";
 export * from "./container-payload.js";
 export * from "./secrets.js";
+export * from "./health-exec.js";
 export * from "./health-probe.js";
 export * from "./engine.js";
 export * from "./tasks.js";

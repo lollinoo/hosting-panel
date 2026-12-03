@@ -1,0 +1,419 @@
+import { APP_TEMPLATE_LIMITS } from "@hosting-panel/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  APP_STACK_HEALTH_EXEC_MARK_PREFIX,
+  APP_STACK_STATUS_TIMEOUT_MS,
+  APP_STACK_TASK_KILL_OWN_MARK_EXIT,
+  APP_STACK_TASK_KILL_SCRIPT,
+  APP_STACK_TASK_KILL_TIMEOUT_MS,
+  APP_STACK_TASK_MARK,
+  AppStackHealthExecRunner,
+  appStackContainerName,
+  type AppStackHealthExecRequest,
+} from "../src/index.js";
+import { DockerSocketHttpClient } from "../src/docker-engine-adapter.js";
+import { type MockDockerDaemon, type MockExecPlan, startMockDockerDaemon } from "./mock-docker-daemon.js";
+
+/** A running container of the application, known to the mock engine by this id. */
+function register(daemon: MockDockerDaemon, id: string): void {
+  daemon.containers.set(id, {
+    id,
+    name: WEB,
+    image: "registry.test/acme/web@sha256:" + "c".repeat(64),
+    env: [],
+    labels: {},
+    running: true,
+    status: "running",
+    restartCount: 0,
+    startedAt: STARTED,
+    hostConfig: {},
+    networks: {},
+  });
+}
+
+// ADR-0036 §2.12 (issue #45): a component that checks its health by a command. The executor runs the command the API
+// sent in the existing container, reads only how it ended, and throws the output away.
+
+const STACK = "stk_0123456789abcdef";
+const WEB = appStackContainerName(STACK, "web");
+const WEB_ID = `${WEB}_id`;
+const STARTED = "2026-11-23T01:00:00.000000001Z";
+const CANARY = "CANARY-secret-5b2e91";
+/** What the engine writes when it cannot start /bin/sh in an image that has none (exit 127). */
+const NO_SHELL = 'OCI runtime exec failed: exec failed: unable to start container process: exec: "/bin/sh": stat /bin/sh: no such file or directory: unknown\r\n';
+const COMMAND = ["healthcheck.sh", "--connect", "--innodb_initialized"];
+
+const cleanup: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const task of cleanup.splice(0).reverse()) await task();
+});
+
+interface ExecCall {
+  readonly execId: string;
+  readonly container: string;
+  readonly Cmd: string[];
+  readonly Env: string[];
+}
+const isKill = (call: { readonly Cmd: string[] }) => call.Cmd[2] === APP_STACK_TASK_KILL_SCRIPT;
+/** What the clean-up script is told: "hchk_" before the first command of a container, the run's own mark after one. */
+const killOf = (call: { readonly Cmd: string[] }) => call.Cmd[4];
+const MARK = `${APP_STACK_TASK_MARK}=`;
+
+interface Script {
+  command?: (call: ExecCall, daemon: MockDockerDaemon) => MockExecPlan | undefined;
+  kill?: (call: ExecCall, daemon: MockDockerDaemon) => MockExecPlan | undefined;
+}
+
+async function setup(script: Script = {}, limits?: { readonly remembered?: number }) {
+  const holder: { daemon?: MockDockerDaemon } = {};
+  const daemon = await startMockDockerDaemon({
+    execUpgrade: true,
+    execScript: (call) => (isKill(call) ? script.kill?.(call, holder.daemon!) : (script.command?.(call, holder.daemon!) ?? {})),
+  });
+  holder.daemon = daemon;
+  cleanup.push(() => daemon.close());
+  for (const id of [WEB_ID, `${WEB}_other_id`, ...[0, 1, 2, 3, 4].map((n) => `${WEB}_${String(n)}`)]) register(daemon, id);
+  const client = new DockerSocketHttpClient({ socketPath: daemon.socketPath, apiPrefix: "" });
+  const clock = { ms: 1_000_000 };
+  const runner = new AppStackHealthExecRunner({
+    target: {
+      request: (m, p, b, o) => client.request(m, p, b, o),
+      socketPath: client.socketPath,
+      get apiPrefix() {
+        return client.effectiveApiPrefix;
+      },
+    },
+    // One "second" of a time limit and of an interval lasts 20 ms here.
+    limits: { secondMs: 20, killTimeoutMs: 1_000, ...(limits ?? {}) },
+    nowMs: () => clock.ms,
+  });
+  return { daemon, runner, clock };
+}
+
+const request = (extra: Partial<AppStackHealthExecRequest> = {}): AppStackHealthExecRequest => ({
+  containerId: WEB_ID,
+  startedAt: STARTED,
+  timeoutSeconds: 3,
+  command: COMMAND,
+  intervalSeconds: 10,
+  ...extra,
+});
+
+const cmds = (d: MockDockerDaemon) => d.execBodies.map((body) => body.Cmd as string[]);
+const commandRuns = (d: MockDockerDaemon) => cmds(d).filter((cmd) => cmd[2] !== APP_STACK_TASK_KILL_SCRIPT);
+const killRuns = (d: MockDockerDaemon) => cmds(d).filter((cmd) => cmd[2] === APP_STACK_TASK_KILL_SCRIPT).map((cmd) => cmd[4]);
+
+describe("a check by a command", () => {
+  it("passes on exit 0, with the command as the program, no user, no folder, and a mark of its own", async () => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request())).toBe("passed");
+    expect(commandRuns(daemon)).toEqual([COMMAND]);
+    const body = daemon.execBodies.find((exec) => (exec.Cmd as string[])[0] === "healthcheck.sh");
+    expect(body).toMatchObject({ Cmd: COMMAND, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false });
+    expect(body).not.toHaveProperty("User");
+    expect(body).not.toHaveProperty("WorkingDir");
+    const env = body?.Env as string[];
+    expect(env).toHaveLength(1);
+    expect(env[0]).toMatch(new RegExp(`^${MARK}${APP_STACK_HEALTH_EXEC_MARK_PREFIX}[0-9a-f]{24}$`));
+    // The container is reached by the id the engine gave, never by a name.
+    expect(daemon.execCalls.every((call) => call.container === WEB_ID)).toBe(true);
+  });
+
+  it.each([1, 2, 126, 127, 255])("fails on exit %i", async (exitCode) => {
+    const { runner } = await setup({ command: () => ({ exitCode }) });
+    expect(await runner.check(request())).toBe("failed");
+  });
+
+  it("fails on exit 0 when the engine says no process ever ran", async () => {
+    const { runner } = await setup({ command: () => ({ exitCode: 0, pid: 0 }) });
+    expect(await runner.check(request())).toBe("failed");
+  });
+
+  it("fails when the exec cannot be created: the container is gone or the engine refuses", async () => {
+    const gone = await setup();
+    gone.daemon.containers.clear();
+    expect(await gone.runner.check(request({ containerId: "no_such_id" }))).toBe("failed");
+
+    const refused = await setup({ command: () => ({ failCreate: true }) });
+    expect(await refused.runner.check(request())).toBe("failed");
+    // The engine made no exec, so nothing of the run needs a kill: only the probe before the command ran.
+    expect(killRuns(refused.daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+  });
+
+  it("reads the output and never returns, logs or keeps it", async () => {
+    const written: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void written.push(args.map(String).join(" ")));
+    }
+    const { runner } = await setup({
+      command: () => ({ exitCode: 1, frames: [[1, `out ${CANARY}\n`], [2, `err ${CANARY}\n`]] }),
+    });
+    const outcome = await runner.check(request());
+    expect(outcome).toBe("failed");
+    expect(JSON.stringify(outcome)).not.toContain(CANARY);
+    expect(written.join("\n")).not.toContain(CANARY);
+    // Whatever the runner holds in memory is a flag and a time, never a byte of the output.
+    expect(JSON.stringify(Object.values(runner as unknown as Record<string, unknown>), (_key, value: unknown) => (value instanceof Map ? [...value] : value))).not.toContain(CANARY);
+  });
+
+  it("a command that prints more than any cap still ends with its code", async () => {
+    const big = "x".repeat(256 * 1024);
+    const { runner } = await setup({ command: () => ({ exitCode: 0, frames: [[1, big], [2, big]] }) });
+    expect(await runner.check(request())).toBe("passed");
+  });
+});
+
+describe("what is checked before anything starts", () => {
+  it("fails with no command, and starts nothing, not even the clean-up", async () => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ command: undefined, intervalSeconds: undefined }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+  });
+
+  it.each([
+    ["an empty list", []],
+    ["a shell", ["sh", "-c", "true"]],
+    ["a shell by its path", ["/bin/bash", "-c", "true"]],
+    ["the Docker socket", ["healthcheck.sh", "/var/run/docker.sock"]],
+    ["the mark of the platform", ["healthcheck.sh", "HP_TASK_RUN=srun_x"]],
+    ["an empty program", [""]],
+    ["more than the limit of items", Array.from({ length: APP_TEMPLATE_LIMITS.argvItems + 1 }, () => "a")],
+  ])("fails with %s as the command, and starts nothing", async (_name, command) => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ command }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+  });
+
+  it.each([0, 4, 301, 5.5, Number.NaN])("fails with %s seconds as the interval, and starts nothing", async (intervalSeconds) => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ intervalSeconds }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+  });
+
+  it.each([0, 31, 2.5, Number.NaN])("fails with %s seconds as the time limit, and starts nothing", async (timeoutSeconds) => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ timeoutSeconds }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+  });
+
+  it("fails with a time limit above the interval, and starts nothing", async () => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ timeoutSeconds: 11, intervalSeconds: 10 }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+    expect(await runner.check(request({ timeoutSeconds: 10, intervalSeconds: 10 }))).toBe("passed");
+  });
+
+  it("fails with no container id, and starts nothing", async () => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request({ containerId: "" }))).toBe("failed");
+    expect(daemon.execBodies).toEqual([]);
+  });
+});
+
+describe("the clean-up before the first command of a container", () => {
+  it("runs first, for any check of the platform and no run of a task, once for each container start", async () => {
+    const { daemon, runner, clock } = await setup();
+    expect(await runner.check(request())).toBe("passed");
+    expect(cmds(daemon)[0]?.[2]).toBe(APP_STACK_TASK_KILL_SCRIPT);
+    // Not the empty id: that one is the sweep of the tasks (`srun_`).
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+    expect(commandRuns(daemon)).toHaveLength(1);
+
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+
+    // The same container id with a later start is another container for it: the clean-up runs again.
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request({ startedAt: "2026-11-23T02:00:00.000000001Z" }))).toBe("passed");
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX, APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+  });
+
+  it("never starts the command in an image that has no /bin/sh, reports failed, and does not try again for that start", async () => {
+    const { daemon, runner, clock } = await setup({ kill: () => ({ exitCode: 127, frames: [[1, NO_SHELL]] }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("failed");
+    clock.ms += 600 * 20;
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+    // The probe is not repeated either: the image does not change while the container runs.
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+  });
+
+  it("never starts the command where pid 1 carries the mark itself", async () => {
+    const { daemon, runner } = await setup({ kill: () => ({ exitCode: APP_STACK_TASK_KILL_OWN_MARK_EXIT }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+  });
+
+  it("starts nothing when the clean-up does not finish, and tries it again at the next interval", async () => {
+    const plans: Array<MockExecPlan | undefined> = [{ exitCode: 1 }, { failStart: true }, undefined];
+    const { daemon, runner, clock } = await setup({ kill: () => plans.shift() });
+    expect(await runner.check(request())).toBe("failed");
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+    clock.ms += 10 * 20 + 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(commandRuns(daemon)).toHaveLength(1);
+  });
+
+  it("starts nothing when the exec of the clean-up cannot even be created", async () => {
+    const { daemon, runner } = await setup({ kill: () => ({ failCreate: true }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toEqual([]);
+  });
+});
+
+describe("the time limit", () => {
+  it("kills what the command started by its own mark, and reports failed", async () => {
+    let commandExec = "";
+    let mark = "";
+    const { daemon, runner } = await setup({
+      command: (call) => {
+        commandExec = call.execId;
+        mark = (call.Env[0] ?? "").slice(MARK.length);
+        return { stayOpen: true, frames: [[1, `going ${CANARY}\n`]] };
+      },
+      kill: (call, d) => {
+        if (killOf(call) !== APP_STACK_HEALTH_EXEC_MARK_PREFIX) d.endExec(commandExec, 137);
+        return undefined;
+      },
+    });
+    const startedAt = Date.now();
+    expect(await runner.check(request({ timeoutSeconds: 5 }))).toBe("failed");
+    const took = Date.now() - startedAt;
+    expect(took).toBeGreaterThanOrEqual(95);
+    expect(took).toBeLessThan(5_000);
+    expect(mark).toMatch(/^hchk_[0-9a-f]{24}$/);
+    // The probe, then the kill of this run, by the very mark the command carried; one try only.
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX, mark]);
+  });
+
+  it("answers at the limit also when the output never ends", async () => {
+    const { daemon, runner } = await setup({ command: () => ({ stayOpen: true, frames: [[2, "stuck\n"]] }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+  });
+
+  it("starts no other command in that container once a kill was not confirmed, until the container starts again", async () => {
+    const { daemon, runner, clock } = await setup({
+      command: () => ({ stayOpen: true }),
+      kill: (call) => (killOf(call) === APP_STACK_HEALTH_EXEC_MARK_PREFIX ? undefined : { exitCode: 1 }),
+    });
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(1);
+    // One try of the kill, not six: the answer must fit the time of a status read.
+    expect(killRuns(daemon)).toHaveLength(2);
+
+    for (let n = 0; n < 3; n += 1) {
+      clock.ms += 300 * 20;
+      expect(await runner.check(request())).toBe("failed");
+    }
+    expect(commandRuns(daemon)).toHaveLength(1);
+    expect(killRuns(daemon)).toHaveLength(2);
+
+    // A container that started again has no process of the old one: it is checked again.
+    clock.ms += 10 * 20 + 1;
+    const again = await runner.check(request({ startedAt: "2026-11-23T03:00:00.000000001Z" }));
+    expect(again).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("does not trust a command whose stream broke: the kill decides", async () => {
+    const { daemon, runner } = await setup({ command: () => ({ cut: true }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+  });
+
+  it("kills what an exec whose start failed may have left, and fails", async () => {
+    const { daemon, runner } = await setup({ command: () => ({ failStart: true }) });
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+  });
+});
+
+describe("the interval", () => {
+  it("returns the last result between two starts, and starts the next one only after the interval", async () => {
+    let exitCode = 0;
+    const { daemon, runner, clock } = await setup({ command: () => ({ exitCode }) });
+    expect(await runner.check(request())).toBe("passed");
+    exitCode = 1;
+    clock.ms += 10 * 20 - 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(await runner.check(request())).toBe("passed");
+    expect(commandRuns(daemon)).toHaveLength(1);
+    clock.ms += 1;
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+    exitCode = 0;
+    clock.ms += 10 * 20 - 1;
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("counts the interval of the latest request from the start of the last command", async () => {
+    const { daemon, runner, clock } = await setup({ command: () => ({ exitCode: 0 }) });
+    await runner.check(request());
+    clock.ms += 5 * 20;
+    await runner.check(request({ intervalSeconds: 5 }));
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("lets a read that arrives while the command runs wait for the same result, with one command in all", async () => {
+    let release = (): void => undefined;
+    let commandExec = "";
+    const { daemon, runner } = await setup({
+      command: (call, d) => {
+        commandExec = call.execId;
+        // The exec ends when the test says so.
+        release = () => d.endExec(commandExec, 0);
+        return { stayOpen: true };
+      },
+    });
+    const slow = request({ timeoutSeconds: 30, intervalSeconds: 60 });
+    const first = runner.check(slow);
+    await vi.waitFor(() => expect(commandRuns(daemon)).toHaveLength(1));
+    const second = runner.check(slow);
+    const third = runner.check(slow);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(commandRuns(daemon)).toHaveLength(1);
+    release();
+    expect(await Promise.all([first, second, third])).toEqual(["passed", "passed", "passed"]);
+    expect(commandRuns(daemon)).toHaveLength(1);
+  });
+
+  it("keeps the containers apart", async () => {
+    const { daemon, runner } = await setup();
+    expect(await runner.check(request())).toBe("passed");
+    expect(await runner.check(request({ containerId: `${WEB}_other_id` }))).toBe("passed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("does not remember more containers than its cap, and a forgotten one gets its clean-up again", async () => {
+    const { daemon, runner } = await setup({}, { remembered: 3 });
+    for (let n = 0; n < 5; n += 1) expect(await runner.check(request({ containerId: `${WEB}_${String(n)}` }))).toBe("passed");
+    expect(runner.remembered()).toBe(3);
+    const before = killRuns(daemon).length;
+    // The first container was forgotten with its last result: it is cleaned up and checked again, at once.
+    expect(await runner.check(request({ containerId: `${WEB}_0` }))).toBe("passed");
+    expect(killRuns(daemon)).toHaveLength(before + 1);
+    expect(runner.remembered()).toBe(3);
+  });
+});
+
+describe("the times fit the status read", () => {
+  it("the longest check, with the clean-up before it and the kill after it, ends within the time of a status read", () => {
+    const killMs = APP_STACK_TASK_KILL_TIMEOUT_MS;
+    // The limit of a check (30 s) and the kill after it fit the 60 s of the status read ...
+    expect(APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000 + killMs).toBeLessThan(APP_STACK_STATUS_TIMEOUT_MS);
+    // ... and so does the first check of a container, which starts with a clean-up of its own.
+    expect(APP_TEMPLATE_LIMITS.healthTimeoutMax * 1_000 + 2 * killMs).toBeLessThan(APP_STACK_STATUS_TIMEOUT_MS);
+  });
+});

@@ -31,10 +31,12 @@ import {
   type AppStackPullIpcResult,
   type AppStackRefIpcRequest,
   type AppStackRemoveIpcRequest,
+  type AppStackHealthCommand,
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type AppStackWritableSizesIpcResult,
@@ -56,6 +58,7 @@ import {
   type AppStackContainerCreatePayload,
 } from "./container-payload.js";
 import { AppStackExecutorError, markRefusedBeforeChange } from "./errors.js";
+import type { AppStackHealthExecCheck } from "./health-exec.js";
 import { probeAppStackHealth, type AppStackHealthProbe } from "./health-probe.js";
 import {
   APP_STACK_COMPONENT_ROLE,
@@ -108,6 +111,11 @@ export interface AppStackEngineDeps {
   /** Not called: the stack path reads the raw stream to mask each line before it is cut (S5-M1). */
   readonly readLogs: (containerRef: string, tail: number) => Promise<ServiceLogLine[]>;
   readonly probe?: AppStackHealthProbe;
+  /**
+   * The check of a component whose label says it checks by a command (#45). Without it such a component is unhealthy:
+   * the status never falls back to a port check, and never reports a health it did not check.
+   */
+  readonly healthExec?: AppStackHealthExecCheck;
   readonly now?: () => Date;
   /**
    * The job lanes of the backup runner (ADR-0038 K4). Start, restart, create and remove (of the application or of some
@@ -654,11 +662,13 @@ export class AppStackEngine implements StackExecutorPort {
     }
   }
 
-  public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public async getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     // Sampled before the reads too: a change that ends while they run leaves a listing taken in the middle of it.
     const heldBefore = this.busy.has(req.stackId) || this.linking.has(req.stackId);
     const listed = await this.listAll(req);
-    const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c)));
+    // The commands come with the request and are used only for a component whose own label says it checks by one.
+    const commands = new Map((req.healthCommands ?? []).map((entry) => [entry.componentKey, entry] as const));
+    const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c, commands.get(c.key))));
     const routes = await this.deps.routes.read(req.stackId);
     return {
       stackId: req.stackId,
@@ -1068,13 +1078,18 @@ export class AppStackEngine implements StackExecutorPort {
     });
   }
 
-  private async observe(stackId: string, c: OwnContainer): Promise<AppStackComponentObservation | null> {
+  private async observe(
+    stackId: string,
+    c: OwnContainer,
+    healthCommand: AppStackHealthCommand | undefined,
+  ): Promise<AppStackComponentObservation | null> {
     const inspect = await this.get<ContainerInspect>(`/containers/${enc(c.id)}/json`, "inspect an application container");
     if (inspect === null) return null;
     const s = inspect.State ?? {};
     const labels = inspect.Config?.Labels ?? {};
     const state =
       s.Restarting === true ? "restarting" : s.Running === true ? "running" : s.Status === "created" ? "created" : s.Status === "dead" ? "dead" : "exited";
+    const startedAt = typeof s.StartedAt === "string" && !s.StartedAt.startsWith("0001-") ? s.StartedAt : null;
     let health: AppStackComponentObservation["health"] = state === "restarting" ? "unhealthy" : "stopped";
     let probe: AppStackComponentObservation["probe"] = "not_run";
     if (state === "running") {
@@ -1084,11 +1099,23 @@ export class AppStackEngine implements StackExecutorPort {
           ? "failed"
           : decoded.kind === "none"
             ? "none"
-            : await (this.deps.probe ?? probeAppStackHealth)({
-                address: inspect.NetworkSettings?.Networks?.[appStackInternalNetworkName(stackId)]?.IPAddress ?? "",
-                componentKey: c.key,
-                health: decoded,
-              });
+            : decoded.kind === "exec"
+              ? // The label decides, never the request: a command for a component whose label says tcp or http is not run,
+                // and a label that says exec with no command in the request is a check that failed (nothing is run).
+                healthCommand === undefined
+                ? "failed"
+                : ((await this.deps.healthExec?.({
+                    containerId: c.id,
+                    startedAt,
+                    timeoutSeconds: decoded.timeoutSeconds,
+                    command: healthCommand.command,
+                    intervalSeconds: healthCommand.intervalSeconds,
+                  })) ?? "failed")
+              : await (this.deps.probe ?? probeAppStackHealth)({
+                  address: inspect.NetworkSettings?.Networks?.[appStackInternalNetworkName(stackId)]?.IPAddress ?? "",
+                  componentKey: c.key,
+                  health: decoded,
+                });
       health = outcome === "failed" ? "unhealthy" : "healthy";
       probe = outcome;
     }
@@ -1101,7 +1128,7 @@ export class AppStackEngine implements StackExecutorPort {
       probe,
       componentHash: hash !== undefined && APP_STACK_HASH_PATTERN.test(hash) ? hash : null,
       revisionId: revisionId !== undefined && APP_STACK_ID_PATTERN.test(revisionId) ? revisionId : null,
-      startedAt: typeof s.StartedAt === "string" && !s.StartedAt.startsWith("0001-") ? s.StartedAt : null,
+      startedAt,
       restartCount: inspect.RestartCount ?? 0,
       exitCode: s.Running === true ? null : (s.ExitCode ?? null),
       oomKilled: s.OOMKilled === true,

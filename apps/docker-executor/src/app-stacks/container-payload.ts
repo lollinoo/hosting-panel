@@ -16,7 +16,7 @@ import {
   appStackImageScratchPaths,
   appStackSecretFilePath,
   type AppImageAllowlistEntry,
-  type AppStackHealthcheck,
+  type AppStackHealthcheckV2,
   type AppStackPlanComponent,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
@@ -378,10 +378,14 @@ export function assertAppStackPayloadHardening(
 export type AppStackHealthLabel =
   | { kind: "none" }
   | { kind: "tcp"; port: number; timeoutSeconds: number }
-  | { kind: "http"; port: number; timeoutSeconds: number; path: string };
+  | { kind: "http"; port: number; timeoutSeconds: number; path: string }
+  /** A check by a command (issue #45): the label holds the time limit only; the command comes with each status read. */
+  | { kind: "exec"; timeoutSeconds: number };
 
-export function encodeAppStackHealthLabel(health: AppStackHealthcheck | null): string {
+/** `none`, `tcp:<port>:<timeout>`, `http:<port>:<timeout>:<path>` (unchanged since version 1 of the body) or `exec:<timeout>`. */
+export function encodeAppStackHealthLabel(health: AppStackHealthcheckV2 | null): string {
   if (health === null) return "none";
+  if (health.kind === "exec") return `exec:${health.timeoutSeconds}`;
   return health.kind === "tcp"
     ? `tcp:${health.port}:${health.timeoutSeconds}`
     : `http:${health.port}:${health.timeoutSeconds}:${health.path}`;
@@ -427,6 +431,13 @@ export function decodeAppStackSecretEnvLabel(value: string): AppStackSecretEnvSh
 /** null = malformed. */
 export function decodeAppStackHealthLabel(value: string | undefined): AppStackHealthLabel | null {
   if (value === "none") return { kind: "none" };
+  const exec = /^exec:([0-9]{1,2})$/.exec(value ?? "");
+  if (exec !== null) {
+    const timeoutSeconds = Number(exec[1]);
+    return timeoutSeconds >= APP_TEMPLATE_LIMITS.healthTimeoutMin && timeoutSeconds <= APP_TEMPLATE_LIMITS.healthTimeoutMax
+      ? { kind: "exec", timeoutSeconds }
+      : null;
+  }
   const tcp = /^tcp:([0-9]{1,5}):([0-9]{1,2})$/.exec(value ?? "");
   const match = tcp ?? /^http:([0-9]{1,5}):([0-9]{1,2}):(\/[A-Za-z0-9._~/-]{0,255})$/.exec(value ?? "");
   if (match === null) return null;

@@ -16,6 +16,7 @@ import {
   AppStackRefIpcRequestSchema,
   AppStackRemoveIpcRequestSchema,
   AppStackRoutesIpcRequestSchema,
+  AppStackStatusIpcRequestSchema,
   AppStackStopIpcRequestSchema,
   AppStackTerminalOpenIpcRequestSchema,
   BackupsIpcRequestSchema,
@@ -56,6 +57,7 @@ import {
   verifyIpcRequest,
   type ErrorCode,
   type ErrorDetail,
+  type AppStackStatusIpcRequest,
   type ExecutorHealthResponse,
   type IpcVerificationKeyring,
   type RuntimeBackend,
@@ -837,8 +839,18 @@ export class DockerExecutorIpcServer {
         case "/v1/app-stacks/links":
           return post(AppStackLinksIpcRequestSchema, "links", (s, req) => s.syncAppStackLinks(req));
         default:
-          return null;
+          break;
       }
+      // The status is a read that is a POST (#45): the commands of the checks travel in the body, never in a query.
+      const status = /^\/v1\/app-stacks\/([^/]+)\/status$/.exec(pathname);
+      if (status?.[1] === undefined) return null;
+      let stackId = status[1];
+      try {
+        stackId = decodeURIComponent(stackId);
+      } catch {
+        // A malformed escape stays as sent and fails the id pattern.
+      }
+      return (s) => s.getAppStackStatus(this.parseAppStackStatusRequest(stackId, this.parseJsonBody(rawBody)));
     }
     if (method !== "GET") return null;
     // A name given twice reaches the schema as an array, which it refuses; a malformed escape stays as sent and fails the id pattern.
@@ -855,14 +867,6 @@ export class DockerExecutorIpcServer {
     };
     if (pathname === "/v1/app-stacks/image-digest") {
       return (s) => s.resolveAppStackImage(this.parseAppStackValue(AppStackImageResolveIpcRequestSchema, { image: param("image") }, "image"));
-    }
-    const status = /^\/v1\/app-stacks\/([^/]+)\/status$/.exec(pathname);
-    if (status?.[1] !== undefined) {
-      const stackId = segment(status[1]);
-      return (s) =>
-        s.getAppStackStatus(
-          this.parseAppStackValue(AppStackRefIpcRequestSchema, { stackId, organizationId: param("organizationId") }, "status"),
-        );
     }
     const sizes = /^\/v1\/app-stacks\/([^/]+)\/writable-sizes$/.exec(pathname);
     if (sizes?.[1] !== undefined) {
@@ -887,6 +891,18 @@ export class DockerExecutorIpcServer {
       };
     }
     return null;
+  }
+
+  /** The body of a status read: `{ organizationId, healthCommands? }`. The stack is the path's; a body that names another is refused. */
+  private parseAppStackStatusRequest(stackId: string, body: unknown): AppStackStatusIpcRequest {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new ExecutorCodedError("Invalid application stack status payload: the body must be an object", "VALIDATION_ERROR");
+    }
+    const named = (body as { readonly stackId?: unknown }).stackId;
+    if (named !== undefined && named !== stackId) {
+      throw new ExecutorCodedError("Invalid application stack status payload: the stack does not match the path", "VALIDATION_ERROR");
+    }
+    return this.parseAppStackValue(AppStackStatusIpcRequestSchema, { ...body, stackId }, "status");
   }
 
   /** A failure inside the plan is STACK_PLAN_INVALID (the path only, as the engine says it); any other is the usual refusal. */

@@ -965,6 +965,33 @@ describe("the simulator with a version 2 plan", () => {
     for (const value of VALUES) expect(JSON.stringify(status)).not.toContain(value);
   });
 
+  it("reports a component that checks by a command healthy only when the status request carries its command (#45)", async () => {
+    const root = tempDir();
+    const sim = simulator(root);
+    const [db, web, cache] = plan.components;
+    const checked = rehash({
+      ...plan,
+      components: [{ ...db!, healthcheck: { kind: "exec", intervalSeconds: 10, timeoutSeconds: 3 } }, web!, cache!],
+    } as unknown as ApprovedStackPlanV2);
+    for (const image of [V2_DB, V2_WEB, IMAGE]) await sim.pullAppStackImage({ plan: checked, image });
+    await sim.prepareAppStack({ plan: checked });
+    await sim.createAppStackComponents({ plan: checked, secretContents: [...V2_CREATE_SECRETS] });
+    await sim.startAppStackComponent({ plan: checked, componentKey: "db", secretFileContents: DB_SECRETS });
+    const dbOf = async (req: Parameters<typeof sim.getAppStackStatus>[0]) =>
+      (await sim.getAppStackStatus(req)).components.find((c) => c.componentKey === "db");
+    expect(await dbOf(REF)).toMatchObject({ health: "unhealthy", probe: "failed" });
+    expect(await dbOf({ ...REF, healthCommands: [] })).toMatchObject({ health: "unhealthy", probe: "failed" });
+    expect(await dbOf({ ...REF, healthCommands: [{ componentKey: "db", command: ["healthcheck.sh"], intervalSeconds: 10 }] })).toMatchObject({
+      health: "healthy",
+      probe: "passed",
+    });
+    sim.appStacks.setAppStackComponentProbe(ID, "db", "failed");
+    expect(await dbOf({ ...REF, healthCommands: [{ componentKey: "db", command: ["healthcheck.sh"], intervalSeconds: 10 }] })).toMatchObject({
+      health: "unhealthy",
+      probe: "failed",
+    });
+  });
+
   it("masks the environment secrets like the engine once the secret files are gone, and refuses where it refuses", async () => {
     const root = tempDir();
     const sim = simulator(root);
