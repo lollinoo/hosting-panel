@@ -237,7 +237,7 @@ export const it = {
         last_domain: "Un sito ha bisogno di almeno un indirizzo web. Aggiungi prima il nuovo indirizzo, poi rimuovi questo.",
         primary_domain: "Questo è l'indirizzo principale. Scegli prima un altro indirizzo come principale, poi rimuovi questo.",
         needs_https: "Aspetta che l'HTTPS sia attivo su questo indirizzo, poi rendilo l'indirizzo principale.",
-        domain_not_active: "L'indirizzo non è ancora pronto. Attendi che sia configurato, poi riprova.",
+        domain_not_active: "Il sito non è ancora configurato, quindi i suoi indirizzi non possono usare un certificato importato. Aspetta che il sito sia pronto, poi riprova.",
         too_many_sans: "Questo certificato sarebbe usato da troppi indirizzi. Passa prima alcuni di essi a un altro certificato, poi riprova.",
       },
       state: {

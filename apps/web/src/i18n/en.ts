@@ -236,7 +236,7 @@ export const en: Messages = {
         last_domain: "A site needs at least one web address. Add the new address first, then remove this one.",
         primary_domain: "This is the main address. Choose another address as the main one first, then remove this one.",
         needs_https: "Wait until HTTPS is active on this address, then make it the main address.",
-        domain_not_active: "This address is not ready yet. Wait until it is set up, then try again.",
+        domain_not_active: "This site is not set up yet, so its addresses cannot use an imported certificate. Wait until the site is ready, then try again.",
         too_many_sans: "This certificate would be used by too many addresses. Switch some of them to another certificate first, then try again.",
       },
       state: {

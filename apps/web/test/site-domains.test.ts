@@ -236,6 +236,13 @@ describe("domains UI", () => {
       expect(Object.keys(t.errors).sort()).toEqual(["invalidHostname", ...reasons].sort());
       expect(domainErrorText(t, "INTERNAL_ERROR")).toBeNull();
     }
+    // On the add with a certificate this reason means the site is not published yet and nothing was added (issue #280).
+    expect(en.site.domains.errors.domain_not_active).toBe(
+      "This site is not set up yet, so its addresses cannot use an imported certificate. Wait until the site is ready, then try again.",
+    );
+    expect(itMsgs.site.domains.errors.domain_not_active).toBe(
+      "Il sito non è ancora configurato, quindi i suoi indirizzi non possono usare un certificato importato. Aspetta che il sito sia pronto, poi riprova.",
+    );
     expect(en.site.domains.errors.invalidHostname).toContain("hotel.it");
     expect(itMsgs.site.domains.errors.primary_domain).toContain("principale");
   });
