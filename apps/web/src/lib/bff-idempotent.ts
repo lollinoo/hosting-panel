@@ -1,16 +1,16 @@
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
-import { bffErrorResponse } from "@/lib/bff-response";
+import { bffBodyRefusal, bffErrorResponse, type BodyCheck } from "@/lib/bff-response";
 import { bffUpstreamResponse, readBoundedJsonBody } from "@/lib/bff-proxy";
 import { fetchUpstream } from "@/lib/upstream";
 
-/** Admin mutation pass-through: CSRF + Origin, path segments checked, Idempotency-Key and bounded JSON body required; `opts.body` may veto the parsed body (400, before the API). */
+/** Admin mutation pass-through: CSRF + Origin, path segments checked, Idempotency-Key and bounded JSON body required; `opts.body` may veto the parsed body (400, before the API); a schema's `safeParse` result as its answer names the wrong fields. */
 export async function forwardIdempotent(
   req: Request,
   segments: Record<string, string>,
   upstreamPath: string,
   method: "POST" | "DELETE",
-  opts?: { timeoutMs?: number; headers?: Record<string, string>; body?: (b: unknown) => boolean },
+  opts?: { timeoutMs?: number; headers?: Record<string, string>; body?: (b: unknown) => BodyCheck },
 ) {
   const segmentError = validatePathSegments(segments);
   if (segmentError) return segmentError;
@@ -25,9 +25,8 @@ export async function forwardIdempotent(
   }
   const parsed = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!parsed.ok) return parsed.response;
-  if (opts?.body && !opts.body(parsed.body)) {
-    return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
-  }
+  const refused = opts?.body ? bffBodyRefusal(opts.body(parsed.body)) : null;
+  if (refused) return refused;
   return bffUpstreamResponse(
     await fetchUpstream(upstreamPath, {
       method,

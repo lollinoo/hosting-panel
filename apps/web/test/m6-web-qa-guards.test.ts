@@ -334,13 +334,20 @@ describe("M6 web guards: every BFF route that forwards a mutating call checks it
     expect(bodyChecked(call("{ timeoutMs: 20_000, body: emptyBody }"))).toBe(true);
     expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b).success : emptyBody(b)) }'))).toBe(true);
     expect(bodyChecked('req, { path, method: "POST", body: emptyBody }')).toBe(true);
+    // The check may answer with the parse result itself (#278): the refusal then names the wrong fields.
+    expect(bodyChecked(call("{ timeoutMs: 20_000, body: (b) => Schema.safeParse(b) }"))).toBe(true);
+    expect(bodyChecked(call("{ body: (b) => b === undefined || Schema.safeParse(b) }"))).toBe(true);
+    expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b) : emptyBody(b)) }'))).toBe(true);
+    expect(bodyChecked(call("{ timeoutMs: 20_000, idempotency: true, body: isImportBody }"))).toBe(true);
     // A check for the PATCH only: the DELETE of the same route forwards any body.
     expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b).success } : {}) }'))).toBe(false);
+    expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b) } : {}) }'))).toBe(false);
     expect(bodyChecked(call('method === "PATCH" ? { body: emptyBody } : {}'))).toBe(false);
     // No check at all.
     expect(bodyChecked(call("{ timeoutMs: 20_000 }"))).toBe(false);
     expect(bodyChecked(call("{ body: undefined }"))).toBe(false);
     expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b).success : undefined }'))).toBe(false);
+    expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b) : undefined }'))).toBe(false);
     expect(bodyChecked(call('{ headers: { body: "x" } }'))).toBe(false);
   });
 });
@@ -522,8 +529,17 @@ describe("M6 web guards: every BFF route that calls the API itself checks the bo
     expect(verdicts(handler(`${read}\nif (!emptyBody(body)) return bad();\n${call}`))).toEqual(["POST:true"]);
     expect(verdicts(handler(`const raw = await readBoundedText(req, 10);\nif (!Schema.safeParse(JSON.parse(raw)).success) return bad();\n${call}`))).toEqual(["POST:true"]);
     expect(verdicts(handler(`${read}\nif (!Schema.safeParse(body).success) return bad();\nawait fetchUpstream<{ data: X }>("v1/things", { method: "PATCH", body });`))).toEqual(["PATCH:true"]);
+    // The parse result kept and its failure answered with the details (#259): the same check.
+    const parsed = "const checked = Schema.safeParse(body);\nif (!checked.success) return invalid(checked.error);";
+    expect(verdicts(handler(`${read}\n${parsed}\n${call}`))).toEqual(["POST:true"]);
+    expect(verdicts(handler(`${read}\nconst checked = Schema.safeParse({ ...(body as Record<string, unknown>), hostId });\nif (!checked.success) return invalid(checked.error);\n${call}`))).toEqual(["POST:true"]);
     // No check, or a check that only looks like one.
     expect(verdicts(handler(`${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n// ${parsed.replace("\n", "\n// ")}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nconst why = "const checked = Schema.safeParse(body); invalid(checked.error)";\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${parsed}\n${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n${call}\n${parsed}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n${parsed}`, "GET") + handler(`${read}\n${call}`))).toEqual(["POST:false"]);
     expect(verdicts(handler(`${read}\n// if (!Schema.safeParse(body).success) return bad();\n${call}`))).toEqual(["POST:false"]);
     expect(verdicts(handler(`${read}\n/* Schema.safeParse(body); emptyBody(body); */\n${call}`))).toEqual(["POST:false"]);
     expect(verdicts(handler(`${read}\nconst why = "Schema.safeParse(body) and emptyBody(body)";\n${call}`))).toEqual(["POST:false"]);
