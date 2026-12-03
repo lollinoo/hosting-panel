@@ -41,6 +41,7 @@ import {
   composeNoteText,
   composeOverrides,
   composeParameterRows,
+  composeRawLabelKeys,
   composeReportGroups,
   composeTooLarge,
 } from "@/components/admin/app-template-compose-import";
@@ -96,9 +97,11 @@ const disabledButton = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""
 // Calls the client component once with stand-in hooks; `over` forces the value of a state slot (by call order):
 // 0 compose, 1 name, 2 category, 3 busy, 4 error, 5 answer.
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}) {
+// `refs` forces the first value of a ref (by call order: 0 edited, 1 the labels the importer wrote), and `made` returns them.
+function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}, refs: Record<number, unknown> = {}) {
   let s = 0;
   const sets: Array<[number, unknown]> = [];
+  const made: Array<{ current: unknown }> = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
   const prev = internals.H;
   internals.H = {
@@ -106,12 +109,16 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: 
       const k = s++;
       return [k in over ? over[k] : v, (x: unknown) => void sets.push([k, x])];
     },
-    useRef: (v: unknown) => ({ current: v }),
+    useRef: (v: unknown) => {
+      const ref = { current: made.length in refs ? refs[made.length] : v };
+      made.push(ref);
+      return ref;
+    },
     useEffect: () => {},
     useContext: () => ctx,
   };
   try {
-    return { tree: C(props), sets };
+    return { tree: C(props), sets, made };
   } finally {
     internals.H = prev;
   }
@@ -135,7 +142,8 @@ const click = (tree: ReactNode, label: string) => {
   if (!button) throw new Error(`no button ${label}`);
   return (button.props.onClick as () => Promise<void> | void)();
 };
-const importer = (over: Record<number, unknown> = {}, m: Messages = en) => callHooks(AppTemplateComposeImport, { csrfToken: "csrf" }, m, over);
+const importer = (over: Record<number, unknown> = {}, m: Messages = en, refs: Record<number, unknown> = {}) =>
+  callHooks(AppTemplateComposeImport, { csrfToken: "csrf" }, m, over, refs);
 
 const fetchMock = vi.fn();
 const answer = (status: number, body: unknown) =>
@@ -224,6 +232,14 @@ describe("the choices about the parameters of a draft (#49)", () => {
     expect(canApplyCompose([])).toBe(false);
     expect(canApplyCompose([...rows, { key: "x", label: " \t ", filledBy: null }])).toBe(false);
     expect(canApplyCompose([{ key: "x", label: "", filledBy: "platform" }])).toBe(false);
+  });
+
+  it("the parameters whose label is still one the importer wrote, by key", () => {
+    const raw = new Set(["Database password", "ROOT_PASSWORD"]);
+    expect(composeRawLabelKeys(raw, PARAMETERS)).toEqual(["db_password", "root_password"]);
+    expect(composeRawLabelKeys(new Set(["TITLE"]), PARAMETERS)).toEqual(["title"]);
+    expect(composeRawLabelKeys(new Set(), PARAMETERS)).toEqual([]);
+    expect(composeRawLabelKeys(raw, [])).toEqual([]);
   });
 
   it("the labels of a draft are read from its source, valid or not", () => {
@@ -385,6 +401,7 @@ describe("AppTemplateComposeImport", () => {
       initialSource: DRAFT,
       initialResult: VALID,
       onDirtyChange: expect.any(Function),
+      saveBlockedReason: expect.any(Function),
     });
     const out = html(en, tree);
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${i.draftReady}`));
@@ -525,6 +542,29 @@ describe("AppTemplateComposeImport", () => {
       await apply(tree);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(sets.at(-1)).toEqual([3, false]);
+    });
+
+    // The label of a parameter the customer must not read is the name of a variable of the file, as the importer wrote it.
+    const SOURCE_WITH_LABELS =
+      'x-hp-stack:\n  schemaVersion: 2\nx-hp-parameters:\n  - key: "db_password"\n    label: "DB_PASSWORD"\n    type: string\n  - key: "title"\n    label: "TITLE"\n    type: string\nservices: {}\n';
+
+    it("the first import remembers the labels the importer wrote; a later Apply keeps them", async () => {
+      answer(200, { data: { ...WITH_PARAMETERS, source: SOURCE_WITH_LABELS } });
+      const first = importer({ 0: COMPOSE });
+      await click(first.tree, i.run);
+      expect(first.made[1]!.current).toEqual(new Set(["DB_PASSWORD", "TITLE"]));
+      const later = importer({ 0: COMPOSE, 5: WITH_PARAMETERS }, en, { 1: new Set(["DB_PASSWORD"]) });
+      await (els(later.tree).find((e) => e.type === ComposeParameters)!.props.onApply as (o: unknown) => Promise<void>)([{ key: "title", label: "Title" }]);
+      expect(later.made[1]!.current).toEqual(new Set(["DB_PASSWORD"]));
+    });
+
+    it("the editor is told to hold the save back while a parameter still has one of those labels, and says which", () => {
+      const reason = (raw: string[], parameters = PARAMETERS) =>
+        (els(importer({ 5: WITH_PARAMETERS }, en, { 1: new Set(raw) }).tree).find((e) => e.type === AppTemplateEditor)!.props.saveBlockedReason as (p: unknown) => string | null)(parameters);
+      expect(reason(["Database password", "TITLE"])).toBe(format(i.rawLabels, { keys: "db_password, title" }));
+      expect(reason(["Database password"])).toBe(format(i.rawLabels, { keys: "db_password" }));
+      expect(reason(["DB_PASSWORD"])).toBeNull();
+      expect(reason([])).toBeNull();
     });
 
     it("speaks Italian, with the same texts in both languages", () => {

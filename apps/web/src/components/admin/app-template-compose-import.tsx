@@ -90,6 +90,11 @@ export function composeOverrides(rows: readonly ComposeParameterRow[]): ImportCo
   return rows.map((row) => ({ key: row.key, label: plainText(row.label), ...(row.filledBy === null ? {} : { filledBy: row.filledBy }) }));
 }
 
+/** The parameters whose label is still one the importer wrote (a variable name), by key: the customer must not read it. */
+export function composeRawLabelKeys(raw: ReadonlySet<string>, parameters: readonly DraftParameter[]): string[] {
+  return parameters.filter((p) => raw.has(p.label)).map((p) => p.key);
+}
+
 /** The API refuses a blank label, so the step does not send one. */
 export function canApplyCompose(rows: readonly ComposeParameterRow[]): boolean {
   return rows.length > 0 && rows.every((row) => plainText(row.label) !== "");
@@ -214,6 +219,8 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
   const [answer, setAnswer] = useState<ComposeImportDto | null>(null);
   // Whether the editor holds a source that differs from the draft; it tells us, and a ref needs no render.
   const edited = useRef(false);
+  // The labels the importer wrote for the file as pasted: the variable names. They stay the ones to replace through every Apply.
+  const rawLabels = useRef<ReadonlySet<string>>(new Set());
 
   // A report describes the file it was made for: an edit drops it.
   function edit(next: string) {
@@ -237,8 +244,10 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
         error?: { code?: string; details?: { reason?: string }[] };
       } | null;
       const reason = body?.error?.details?.[0]?.reason;
-      if (res.ok && body?.data) setAnswer(body.data);
-      else setError(composeImportRefusalText(m, res.status, refusalCode(body?.error?.code, reason), reason));
+      if (res.ok && body?.data) {
+        if (parameters === undefined) rawLabels.current = new Set(body.data.source === null ? [] : composeDraftLabels(body.data.source));
+        setAnswer(body.data);
+      } else setError(composeImportRefusalText(m, res.status, refusalCode(body?.error?.code, reason), reason));
     } catch {
       setError(m.errors.generic);
     }
@@ -285,6 +294,10 @@ export function AppTemplateComposeImport({ csrfToken }: { csrfToken: string }) {
             initialResult={answer.validation}
             onDirtyChange={(dirty) => {
               edited.current = dirty;
+            }}
+            saveBlockedReason={(parameters) => {
+              const keys = composeRawLabelKeys(rawLabels.current, parameters);
+              return keys.length === 0 ? null : format(i.rawLabels, { keys: keys.join(", ") });
             }}
           />
         </section>

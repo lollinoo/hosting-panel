@@ -3074,6 +3074,8 @@ x-hp-ingress:
         filledByCustomer: "The customer fills it in",
         notSecret: "Not a secret",
         apply: "Apply",
+        rawLabels:
+          "These parameters still have the name of a variable of the file as their label: {keys}. Write a label the customer can read for each, in the Parameters step above (then Apply) or in the source below.",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Invalid source.",

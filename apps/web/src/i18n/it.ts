@@ -3101,6 +3101,8 @@ x-hp-ingress:
         filledByCustomer: "Lo inserisce il cliente",
         notSecret: "Non è un segreto",
         apply: "Applica",
+        rawLabels:
+          "Questi parametri hanno ancora come etichetta il nome di una variabile del file: {keys}. Scrivi per ognuno un'etichetta che il cliente possa leggere, nel passo «Parametri» qui sopra (poi «Applica») o nel sorgente qui sotto.",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Il sorgente non è valido.",
