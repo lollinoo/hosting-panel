@@ -546,6 +546,12 @@ export interface AppStackRouteEntry {
 const APP_STACK_FILE_PATTERN = /^app_([a-z][a-z0-9_]{0,63})\.yml$/;
 /** What a browser may show when it asks for the password of a protected address: never the name of the proxy. */
 const APP_PROTECTION_REALM = "Restricted";
+/**
+ * The request limit of a protected address (ADR-0037 R9), one source address at a time: 100 requests a minute, with a
+ * burst of 200 for a page of many files. The proxy cannot count only the wrong passwords, so every request counts; a
+ * visitor over the limit gets 429 until the minute is out. Fixed by the platform: the customer chooses no number.
+ */
+const APP_PROTECTION_LIMIT = { average: 100, period: "1m", burst: 200 } as const;
 
 function invalidAppRoute(): never {
   throw new ExecutorCodedError("Invalid application route", "VALIDATION_ERROR");
@@ -703,9 +709,16 @@ export function buildAppStackDynamicTraefikYaml(
       // What every router serving the content of this host goes through, in this order.
       const content: string[] = [];
       if (host.protection !== undefined) {
+        // Before the password is read, so a wrong one costs the guesser a request of the limit.
+        const limit = `${key}_${i}_limit`;
         const auth = `${key}_${i}_auth`;
-        content.push(auth);
+        content.push(limit, auth);
         middlewares.push(
+          `    ${named(limit)}:`,
+          "      rateLimit:",
+          `        average: ${String(APP_PROTECTION_LIMIT.average)}`,
+          `        period: ${APP_PROTECTION_LIMIT.period}`,
+          `        burst: ${String(APP_PROTECTION_LIMIT.burst)}`,
           `    ${named(auth)}:`,
           "      basicAuth:",
           "        users:",

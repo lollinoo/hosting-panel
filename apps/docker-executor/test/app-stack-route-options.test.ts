@@ -68,6 +68,8 @@ const auth = (name: string): string[] => [
   '        realm: "Restricted"',
   "        removeHeader: true",
 ];
+/** The platform's request limit of a protected address (ADR-0037 R9): the same numbers for every customer. */
+const limit = (name: string): string[] => [`    ${name}:`, "      rateLimit:", "        average: 100", "        period: 1m", "        burst: 200"];
 const COMPRESS = ["    app_st1_compress:", "      compress: {}"];
 const file = (routeLines: string[], routers: string[], middlewares: string[], services: string[]): string =>
   [HEADER, ...routeLines, "http:", "  routers:", ...routers, ...(middlewares.length > 0 ? ["  middlewares:", ...middlewares] : []), "  services:", ...services, ""].join("\n");
@@ -129,6 +131,7 @@ describe("application route options", () => {
   it("a protected, compressed address asks for the password where it serves content and never on the plain redirect", () => {
     const yaml = buildAppStackDynamicTraefikYaml("st1", [route([secure(SHOP, { protection: PROTECTION, compress: true })])], OPTS);
     const name = `${K}_${h(SHOP)}_auth`;
+    const cap = `${K}_${h(SHOP)}_limit`;
     expect(yaml).toBe(
       file(
         [
@@ -136,9 +139,9 @@ describe("application route options", () => {
         ],
         [
           ...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [`${K}_https`]),
-          ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [name, "app_st1_compress"]),
+          ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [cap, name, "app_st1_compress"]),
         ],
-        [...auth(name), ...HTTPS, ...COMPRESS],
+        [...limit(cap), ...auth(name), ...HTTPS, ...COMPRESS],
         service("web", 8080),
       ),
     );
@@ -147,20 +150,21 @@ describe("application route options", () => {
   it("without a usable certificate the plain router serves the content, so it carries the protection", () => {
     const pending = buildAppStackDynamicTraefikYaml("st1", [route([host(SHOP, { tls: true, protection: PROTECTION })])], OPTS);
     const name = `${K}_${h(SHOP)}_auth`;
+    const cap = `${K}_${h(SHOP)}_limit`;
     expect(pending).toBe(
       file(
         [
           `# @hp-app-route {"componentKey":"web","internalPort":8080,"hosts":[{"hostname":"${SHOP}","tls":true,"httpsRedirect":false,"redirectTo":null,"protection":{"username":"team","passwordHash":"${VERIFIER}"}}]}`,
         ],
-        [...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [name]), ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [name])],
-        auth(name),
+        [...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [cap, name]), ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [cap, name])],
+        [...limit(cap), ...auth(name)],
         service("web", 8080),
       ),
     );
     // Certificates off for the whole server: one router, protected and compressed.
     const plain = buildAppStackDynamicTraefikYaml("st1", [route([secure(SHOP, { protection: PROTECTION, compress: true })])], NO_ACME);
     expect(plain.split("\n").slice(2)).toEqual(
-      ["http:", "  routers:", ...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [name, "app_st1_compress"]), "  middlewares:", ...auth(name), ...COMPRESS, "  services:", ...service("web", 8080), ""],
+      ["http:", "  routers:", ...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [cap, name, "app_st1_compress"]), "  middlewares:", ...limit(cap), ...auth(name), ...COMPRESS, "  services:", ...service("web", 8080), ""],
     );
   });
 
@@ -168,6 +172,7 @@ describe("application route options", () => {
     const paths = [apiPath(), { pathPrefix: "/media", componentKey: "web", internalPort: 8080, stripPrefix: false }];
     const yaml = buildAppStackDynamicTraefikYaml("st1", [route([secure(SHOP, { protection: PROTECTION, compress: true, paths })])], OPTS);
     const name = `${K}_${h(SHOP)}_auth`;
+    const cap = `${K}_${h(SHOP)}_limit`;
     const api = `app_st1_api_3000_${h(`${SHOP}/api`)}`;
     const media = `${K}_${h(`${SHOP}/media`)}`;
     expect(yaml).toBe(
@@ -177,14 +182,76 @@ describe("application route options", () => {
         ],
         [
           ...router(`${K}_${h(SHOP)}`, "web", shopRule, K, [`${K}_https`]),
-          ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [name, "app_st1_compress"]),
-          ...router(`${api}_tls`, "websecure", `${shopRule} && (Path(\`/api\`) || PathPrefix(\`/api/\`))`, "app_st1_api_3000", [name, "app_st1_compress", `${api}_strip`]),
-          ...router(`${media}_tls`, "websecure", `${shopRule} && (Path(\`/media\`) || PathPrefix(\`/media/\`))`, K, [name, "app_st1_compress"]),
+          ...router(`${K}_${h(SHOP)}_tls`, "websecure", shopRule, K, [cap, name, "app_st1_compress"]),
+          ...router(`${api}_tls`, "websecure", `${shopRule} && (Path(\`/api\`) || PathPrefix(\`/api/\`))`, "app_st1_api_3000", [cap, name, "app_st1_compress", `${api}_strip`]),
+          ...router(`${media}_tls`, "websecure", `${shopRule} && (Path(\`/media\`) || PathPrefix(\`/media/\`))`, K, [cap, name, "app_st1_compress"]),
         ],
-        [...auth(name), `    ${api}_strip:`, "      stripPrefix:", "        prefixes:", '          - "/api"', ...HTTPS, ...COMPRESS],
+        [...limit(cap), ...auth(name), `    ${api}_strip:`, "      stripPrefix:", "        prefixes:", '          - "/api"', ...HTTPS, ...COMPRESS],
         [...service("api", 3000), ...service("web", 8080)],
       ),
     );
+  });
+
+  it("every router that asks for the password is limited first, with the platform's numbers, and no other router is", () => {
+    const ADMIN = "admin.example.org";
+    const yaml = buildAppStackDynamicTraefikYaml(
+      "st1",
+      [
+        route([
+          secure(SHOP, { protection: PROTECTION, compress: true, paths: [apiPath()] }),
+          secure(ADMIN, { protection: PROTECTION }),
+          host(WWW, { compress: true, paths: [apiPath({ pathPrefix: "/x" })] }),
+        ]),
+      ],
+      OPTS,
+    );
+    const middlewaresOf = (): Map<string, string[]> => {
+      const found = new Map<string, string[]>();
+      let name = "";
+      let listing = false;
+      const lines = yaml.split("\n");
+      const end = lines.indexOf("  middlewares:");
+      for (const line of lines.slice(lines.indexOf("  routers:") + 1, end)) {
+        const start = /^ {4}(\S+):$/.exec(line);
+        if (start) {
+          name = start[1]!;
+          found.set(name, []);
+          listing = false;
+        } else if (line.startsWith("      ")) {
+          if (!line.startsWith("        ")) listing = line === "      middlewares:";
+          else if (listing) found.get(name)!.push(/"(.+)"/.exec(line)![1]!);
+        }
+      }
+      return found;
+    };
+    const routers = middlewaresOf();
+    const asking = [...routers].filter(([, use]) => use.some((m) => m.endsWith("_auth")));
+    // SHOP: the secure router and the /api path router; ADMIN: the secure router. The plain routers only redirect.
+    expect(asking).toHaveLength(3);
+    for (const [, use] of asking) {
+      expect(use[0]).toMatch(/_limit$/);
+      expect(use[1]).toMatch(/_auth$/);
+      expect(use.filter((m) => m.endsWith("_limit"))).toHaveLength(1);
+    }
+    // Nothing else is limited: not the redirecting routers, not the unprotected address, with or without a path rule.
+    expect([...routers].filter(([, use]) => use.some((m) => m.endsWith("_limit")))).toHaveLength(3);
+    expect(routers.get(`${K}_${h(SHOP)}`)).toEqual([`${K}_https`]);
+    const unprotected = [...routers].filter(([name]) => name.includes(h(WWW)) || name.includes(h(`${WWW}/x`)));
+    expect(unprotected).toHaveLength(2);
+    for (const [, use] of unprotected) {
+      expect(use).toContain("app_st1_compress");
+      expect(use.filter((m) => /_(auth|limit)$/.test(m))).toEqual([]);
+    }
+    // One limit for each protected address, shared by its routers, with the same numbers everywhere.
+    expect(yaml.match(/^ {6}rateLimit:$/gm)).toHaveLength(2);
+    const numbers = ["        average: 100", "        period: 1m", "        burst: 200"];
+    expect(yaml.split("\n").filter((line) => /^ {8}(average|period|burst):/.test(line))).toEqual([...numbers, ...numbers]);
+    for (const name of [`${K}_${h(SHOP)}_limit`, `${K}_${h(ADMIN)}_limit`]) expect(yaml).toContain(limit(name).join("\n"));
+  });
+
+  it("an address with only compression or a path rule has no limit, and the file stays what it was", () => {
+    const yaml = buildAppStackDynamicTraefikYaml("st1", [route([secure(SHOP, { compress: true, paths: [apiPath()] })])], OPTS);
+    expect(yaml).not.toMatch(/rateLimit|_limit/);
   });
 
   it("a path rule is served on plain HTTP only while the address has no HTTPS redirect", () => {
