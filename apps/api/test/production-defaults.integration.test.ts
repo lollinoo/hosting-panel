@@ -1,5 +1,8 @@
-import { readFileSync } from "node:fs";
-import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { redactSensitiveString } from "@hosting-panel/contracts";
 import {
   createDatabaseClient,
   eq,
@@ -13,6 +16,7 @@ import {
   type CreateControlPlaneAppOptions,
 } from "../src/index.js";
 import { totpCodeAt } from "../src/auth/totp.js";
+import { resolveSecretsMasterKey } from "../src/create-app.js";
 
 const jwtSigningKeyPem = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ type: "pkcs8", format: "pem" })
@@ -114,6 +118,95 @@ describe("Production defaults, persisted signing key and DB-backed sessions", ()
     } finally {
       process.env["NODE_ENV"] = saved;
     }
+  });
+
+  describe("secrets master key under NODE_ENV=production", () => {
+    const names = ["NODE_ENV", "HP_SECRETS_MASTER_KEY", "HP_SECRETS_MASTER_KEY_FILE", "HP_RUNTIME_BACKEND"] as const;
+    const savedNames: Partial<Record<(typeof names)[number], string>> = {};
+    let keyDir: string | undefined;
+
+    beforeEach(() => {
+      for (const name of names) {
+        const value = process.env[name];
+        if (value !== undefined) savedNames[name] = value;
+        else delete savedNames[name];
+        if (name !== "NODE_ENV") delete process.env[name];
+      }
+    });
+
+    afterEach(() => {
+      for (const name of names) {
+        const value = savedNames[name];
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      if (keyDir) rmSync(keyDir, { recursive: true, force: true });
+      keyDir = undefined;
+    });
+
+    async function startMessage(options?: CreateControlPlaneAppOptions): Promise<string> {
+      return boot(options).then(
+        () => "started",
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      );
+    }
+
+    async function expectLive(app: ControlPlaneAppHandle): Promise<void> {
+      expect((await fetch(`${app.baseUrl!}/health/live`)).status).toBe(200);
+    }
+
+    it("refuses to start without a key setting, whatever the backend", async () => {
+      process.env["NODE_ENV"] = "production";
+      for (const options of [{}, { runtimeBackend: "disabled" as const }, { runtimeBackend: "local-simulator" as const }]) {
+        const message = await startMessage(options);
+        expect(message).toMatch(/NODE_ENV=production/);
+        expect(message).toContain("HP_SECRETS_MASTER_KEY_FILE");
+        expect(message).toContain("HP_SECRETS_MASTER_KEY");
+        // The message names the settings and prints no key; the hp-accounts error path prints it as it is.
+        expect(message).not.toMatch(/[0-9a-f]{32}/i);
+        expect(redactSensitiveString(message)).toBe(message);
+      }
+    });
+
+    it("treats an empty key setting as no key", async () => {
+      process.env["NODE_ENV"] = "production";
+      process.env["HP_SECRETS_MASTER_KEY"] = "  ";
+      process.env["HP_SECRETS_MASTER_KEY_FILE"] = "";
+      expect(await startMessage({ runtimeBackend: "disabled" })).toMatch(/HP_SECRETS_MASTER_KEY_FILE/);
+    });
+
+    it("starts with HP_SECRETS_MASTER_KEY set", async () => {
+      process.env["NODE_ENV"] = "production";
+      const key = randomBytes(32);
+      process.env["HP_SECRETS_MASTER_KEY"] = key.toString("hex");
+      await expectLive(await boot({ runtimeBackend: "disabled" }));
+      expect((await resolveSecretsMasterKey("disabled")).equals(key)).toBe(true);
+    });
+
+    it("starts with HP_SECRETS_MASTER_KEY_FILE set", async () => {
+      process.env["NODE_ENV"] = "production";
+      const key = randomBytes(32);
+      keyDir = mkdtempSync(path.join(tmpdir(), "hp-master-key-"));
+      const keyFile = path.join(keyDir, "secrets-master.key");
+      writeFileSync(keyFile, `${key.toString("hex")}\n`, { mode: 0o600 });
+      process.env["HP_SECRETS_MASTER_KEY_FILE"] = keyFile;
+      await expectLive(await boot({ runtimeBackend: "disabled" }));
+      expect((await resolveSecretsMasterKey("disabled")).equals(key)).toBe(true);
+    });
+
+    it("starts with the secretsMasterKey option set", async () => {
+      process.env["NODE_ENV"] = "production";
+      await expectLive(await boot({ runtimeBackend: "disabled", secretsMasterKey: randomBytes(32) }));
+    });
+
+    it("starts without a key setting outside production, with the development key", async () => {
+      for (const nodeEnv of [undefined, "development", "test"]) {
+        if (nodeEnv === undefined) delete process.env["NODE_ENV"];
+        else process.env["NODE_ENV"] = nodeEnv;
+        await expectLive(await boot({ runtimeBackend: "disabled" }));
+        expect((await resolveSecretsMasterKey("disabled")).length).toBe(32);
+      }
+    });
   });
 
   it("no demo data is seeded by default", async () => {
