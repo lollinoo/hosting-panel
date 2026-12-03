@@ -57,6 +57,28 @@ function extractRawCookieValue(res: Response): string {
   return match ? match[1] || "" : "";
 }
 
+/** What the mock API answers to `GET /v1/me` for a token that names a failure: the session read must tell them apart. */
+const ME_ANSWERS: Record<string, { status: number; body: unknown }> = {
+  "mock-revoked-token": {
+    status: 401,
+    body: createErrorEnvelope({ code: "UNAUTHENTICATED", message: "Sessione scaduta", requestId: "req-me-401" }),
+  },
+  "mock-unavailable-token": {
+    status: 503,
+    body: createErrorEnvelope({ code: "INTERNAL_ERROR", message: "Servizio non disponibile", requestId: "req-me-503" }),
+  },
+  "mock-throttled-token": {
+    status: 429,
+    body: createErrorEnvelope({ code: "RATE_LIMITED", message: "Troppe richieste", requestId: "req-me-429" }),
+  },
+  "mock-missing-token": {
+    status: 404,
+    body: createErrorEnvelope({ code: "NOT_FOUND", message: "Non trovato", requestId: "req-me-404" }),
+  },
+  // A 200 whose body has no profile: not a dead session either.
+  "mock-empty-token": { status: 200, body: {} },
+};
+
 const ALLOWLISTED_MAINTENANCE = new Set([
   "collect_diagnostics",
   "verify_storage_posture",
@@ -179,6 +201,13 @@ describe("Next.js 16 Encrypted JWE BFF Security Boundary & 3-Console Integration
                 })
               )
             );
+            return;
+          }
+
+          const failure = Object.entries(ME_ANSWERS).find(([token]) => auth.includes(token));
+          if (failure) {
+            res.writeHead(failure[1].status, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(failure[1].body));
             return;
           }
 
@@ -851,6 +880,101 @@ describe("Next.js 16 Encrypted JWE BFF Security Boundary & 3-Console Integration
     );
     const tamperedBody = (await tamperedSessionRes.json()) as { authenticated: boolean };
     expect(tamperedBody.authenticated).toBe(false);
+  });
+
+  describe("GET /api/session reads the profile and signs out only on a 401", () => {
+    const cookieFor = async (accessToken: string) =>
+      `${SESSION_COOKIE_NAME}=${await encryptSession({
+        accessToken,
+        csrfToken: "csrf-session-read",
+        activeConsole: "customer",
+        activeOrgSlug: null,
+        user: {
+          id: "usr_customer_1",
+          email: "owner@acme.it",
+          name: "Giulia Rossi",
+          globalRoles: [],
+          hostingAdminOrgIds: [],
+          locale: "it",
+          isServerAdmin: false,
+          mustChangePassword: false,
+        },
+      })}`;
+    const read = (cookie?: string) =>
+      getSession(
+        new Request("http://localhost:3000/api/session", {
+          headers: { Host: "localhost:3000", ...(cookie ? { Cookie: cookie } : {}) },
+        })
+      );
+    /** The cookie stays (no Set-Cookie at all) and the page gets the error to report, never "not signed in". */
+    const keptWithError = async (res: Response, status: number, code: string) => {
+      expect(res.status).toBe(status);
+      expect(res.headers.get("set-cookie")).toBeNull();
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).not.toHaveProperty("authenticated");
+      const envelope = ApiErrorEnvelopeSchema.parse(body);
+      expect(envelope.error.code).toBe(code);
+      return envelope.error;
+    };
+
+    it("1b. a 401 from the API is a dead session: not signed in, and the cookie is cleared", async () => {
+      const res = await read(await cookieFor("mock-revoked-token"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ authenticated: false });
+      expect(res.headers.get("set-cookie")).toContain(`${SESSION_COOKIE_NAME}=;`);
+      expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
+      expect(res.headers.get("cache-control")).toContain("no-store");
+    });
+
+    it.each([
+      ["a 503", "mock-unavailable-token", 503, "INTERNAL_ERROR"],
+      ["a 429", "mock-throttled-token", 429, "RATE_LIMITED"],
+      ["a 404", "mock-missing-token", 404, "NOT_FOUND"],
+    ])("1c. %s from the API keeps the cookie and answers that error", async (_name, token, status, code) => {
+      await keptWithError(await read(await cookieFor(token)), status, code);
+    });
+
+    it("1d. a 200 with no profile is a bad answer, not a sign-out: the fixed envelope of an invalid upstream body", async () => {
+      const error = await keptWithError(await read(await cookieFor("mock-empty-token")), 502, "INTERNAL_ERROR");
+      expect(error.requestId).toBe("err-upstream-body");
+    });
+
+    it("1e. an API that cannot be reached keeps the cookie and answers 502", async () => {
+      // A port nobody listens on: the one the mock had a moment ago.
+      const probe = http.createServer();
+      await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+      const deadUrl = `http://127.0.0.1:${(probe.address() as { port: number }).port}`;
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+      process.env.API_INTERNAL_URL = deadUrl;
+      try {
+        const error = await keptWithError(await read(await cookieFor("mock-customer-token")), 502, "OPERATION_AMBIGUOUS");
+        expect(error.retryable).toBe(true);
+      } finally {
+        process.env.API_INTERNAL_URL = serverUrl;
+      }
+    });
+
+    it("1f. an API that does not answer within the budget keeps the cookie and answers 504", async () => {
+      // The abort a timeout raises, without waiting the 8 seconds.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValueOnce(new DOMException("The operation timed out.", "TimeoutError"));
+      try {
+        const error = await keptWithError(await read(await cookieFor("mock-customer-token")), 504, "INTERNAL_ERROR");
+        expect(error.retryable).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it("1g. no cookie is not signed in, and the API is not asked", async () => {
+      const hitsBefore = upstreamRequests.length;
+      const res = await read();
+      expect(await res.json()).toEqual({ authenticated: false });
+      expect(res.headers.get("set-cookie")).toBeNull();
+      expect(upstreamRequests.length).toBe(hitsBefore);
+    });
   });
 
   it("2. Rejects mutating BFF routes with 403 PERMISSION_DENIED when X-CSRF-Token is missing or Origin is cross-site", async () => {
