@@ -29,7 +29,10 @@ tags:
   - name: Auth
     description: Authentication, Dev OIDC token issuance, and token revocation
   - name: Account
-    description: Self-service password, two-factor authentication and language
+    description: >-
+      Self-service password, two-factor authentication and language. A 401 from the password and two-factor routes
+      (`/v1/me/password`, `/v1/me/totp/enable`, `/v1/me/totp/disable`) carries `INVALID_CREDENTIALS` or `TOTP_INVALID`
+      for a wrong answer and `UNAUTHENTICATED` only for an ended session: read `code` before treating it as one.
   - name: Admin Users
     description: Account administration by the server administrator
   - name: Identity
@@ -295,6 +298,8 @@ paths:
                   maxLength: 254
                 password:
                   type: string
+                  minLength: 1
+                  maxLength: 1024
                 totpCode:
                   type: string
                   pattern: "^\\d{6}$"
@@ -328,6 +333,11 @@ paths:
                           status:
                             type: string
                             const: totp_required
+        "400":
+          description: >-
+            `VALIDATION_ERROR`: a malformed address, an empty password or one over 1024 characters, or a `totpCode`
+            that is not six digits
+          $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
@@ -433,8 +443,12 @@ paths:
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong current password; `UNAUTHENTICATED` only when the session has ended.
+            A wrong password does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -485,9 +499,16 @@ paths:
       responses:
         "204":
           description: 2FA enabled
+        "400":
+          description: "`VALIDATION_ERROR`: a body with no `code`, or the second factor is already on"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the session has ended. A wrong code does not
+            end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/me/totp/disable:
@@ -510,11 +531,18 @@ paths:
       responses:
         "204":
           description: 2FA disabled
+        "400":
+          description: "`VALIDATION_ERROR`: a body with no `password` or no `code`"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong password, `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the
+            session has ended. A wrong answer does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: "`ACCOUNT_LOCKED` after too many wrong tries (5 in 15 minutes, as at sign-in). The session has not ended."
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -1256,6 +1284,11 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller is not a server administrator. The list is for server administrators only:
+            `template.read` is checked for the whole platform, and the customer roles hold it only inside an organization.
+          $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Service Templates]
       operationId: createServiceTemplate
@@ -1283,11 +1316,6 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
-          $ref: "#/components/responses/ErrorResponse"
-        "403":
-          description: >-
-            `PERMISSION_DENIED`: the caller is not a server administrator. The list is for server administrators only:
-            `template.read` is checked for the whole platform, and the customer roles hold it only inside an organization.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/audit:
@@ -1395,6 +1423,9 @@ paths:
                     $ref: "#/components/schemas/OrganizationDetailDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Anti-BOLA not found if caller lacks access (AC-F1-02)
           $ref: "#/components/responses/ErrorResponse"
@@ -1422,10 +1453,10 @@ paths:
                     $ref: "#/components/schemas/OrganizationCapabilitiesDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
-        "404":
         "403":
           description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
           $ref: "#/components/responses/ErrorResponse"
+        "404":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/secrets:
@@ -1453,9 +1484,6 @@ paths:
               $ref: "#/components/headers/XRequestId"
           content:
             application/json:
-        "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
-          $ref: "#/components/responses/ErrorResponse"
               schema:
                 type: object
                 required: [data, meta, page]
@@ -1577,6 +1605,11 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator
+            whose support visit ran out
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -1603,12 +1636,10 @@ paths:
                     $ref: "#/components/schemas/ResourceQuotaDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
-        "404":
-          $ref: "#/components/responses/ErrorResponse"
         "403":
-          description: >-
-            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator
-            whose support visit ran out
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/quotas/reservations:
@@ -1636,9 +1667,6 @@ paths:
               $ref: "#/components/schemas/CreateQuotaReservationInput"
       responses:
         "201":
-        "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
-          $ref: "#/components/responses/ErrorResponse"
           description: Quota successfully reserved
           headers:
             X-Request-ID:
@@ -1696,6 +1724,9 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -1724,9 +1755,6 @@ paths:
           description: Member invited
           headers:
             X-Request-ID:
-        "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
-          $ref: "#/components/responses/ErrorResponse"
               $ref: "#/components/headers/XRequestId"
           content:
             application/json:
@@ -1824,6 +1852,12 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller has no `site.read` on the whole organization, as a collaborator. It is checked
+            before the sites are filtered, so a grant on a single site does not help: the caller is refused, not given a
+            shorter list. An administrator whose support visit ran out is refused too.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
     post:
@@ -1852,12 +1886,6 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateSiteInput"
       responses:
-        "403":
-          description: >-
-            `PERMISSION_DENIED`: the caller has no `site.read` on the whole organization, as a collaborator. It is checked
-            before the sites are filtered, so a grant on a single site does not help: the caller is refused, not given a
-            shorter list. An administrator whose support visit ran out is refused too.
-          $ref: "#/components/responses/ErrorResponse"
         "201":
           description: Site created
           headers:
@@ -2180,6 +2208,9 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -2208,9 +2239,6 @@ paths:
             application/json:
               schema:
                 type: object
-        "403":
-          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
-          $ref: "#/components/responses/ErrorResponse"
                 required: [data]
                 properties:
                   data:
