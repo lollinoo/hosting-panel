@@ -131,6 +131,8 @@ export const organizations = pgTable(
     maxAppStacks: integer("max_app_stacks"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // 0035: set when an administrator removes the customer; the row stays so the audit rows that name it keep it. NULL = live.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [index("idx_organizations_slug").on(t.slug)],
 );
