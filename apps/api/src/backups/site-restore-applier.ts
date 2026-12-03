@@ -35,7 +35,7 @@ import {
   type RecoveryOutcome,
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
-import { networkRangeFullFailure } from "../runtime/network-range.js";
+import { networkRangeFullFailure, networkRangeFullFailureOfText } from "../runtime/network-range.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import { findApiSiteType, type ApiSiteType } from "../site-types/index.js";
@@ -992,14 +992,15 @@ export class SiteRestoreApplier {
   ): Promise<ControlPlaneError | null> {
     const db = this.dbClient.db;
     const [existing] = await db
-      .select({ status: operationSteps.status })
+      .select({ status: operationSteps.status, message: operationSteps.message })
       .from(operationSteps)
       .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "start_site")))
       .limit(1);
     if (existing && isTerminalStepStatus(existing.status)) {
-      return existing.status === "failed"
-        ? new ControlPlaneError("INTERNAL_ERROR", START_FAILED_MSG)
-        : null;
+      if (existing.status !== "failed") return null;
+      // The step was written before the operation was failed (#99): a full range of network addresses keeps its words.
+      const rangeFull = networkRangeFullFailureOfText(existing.message);
+      return rangeFull ? new ControlPlaneError(rangeFull.code, rangeFull.text) : new ControlPlaneError("INTERNAL_ERROR", START_FAILED_MSG);
     }
 
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);

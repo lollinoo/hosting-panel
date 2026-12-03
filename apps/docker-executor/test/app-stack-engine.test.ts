@@ -461,11 +461,14 @@ describe("prepareAppStack (5.9)", () => {
     expect([subnet(NET), subnet(EDGE)]).toEqual(["172.16.0.64/27", "172.16.0.48/28"]);
   });
 
-  it("refuses with its own reason, and creates nothing, when a route of the host covers the platform range", async () => {
+  it("creates the networks with no subnet, for Docker to pick, when a route of the host covers the platform range", async () => {
     const h = await setup({ hostRoutes: routesOf("172.16.0.0/12") });
-    const err = await h.engine.prepareAppStack({ plan }).catch((e: unknown) => e);
-    expect(err).toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
-    expect(mutations(h.fake.log)).toEqual([]);
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toMatchObject({ networks: [{ created: true }, { created: true }] });
+    const posted = h.fake.bodies.get("POST /networks/create") ?? [];
+    expect(posted).toHaveLength(2);
+    for (const create of posted) expect("IPAM" in (create as object)).toBe(false);
+    expect(h.fake.networks.get(NET)?.IPAM).toBeUndefined();
+    expect(h.fake.networks.get(EDGE)?.IPAM).toBeUndefined();
   });
 
   it("refuses with its own reason, not as an engine failure, when the platform range has no free block", async () => {

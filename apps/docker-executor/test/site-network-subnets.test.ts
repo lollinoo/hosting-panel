@@ -109,11 +109,13 @@ describe("a site's networks take a small subnet from the platform range (ADR-004
     expect(subnetOf("hp_edge_site_alpha_net")).toBe("172.16.0.48/28");
   });
 
-  it("refuses, with the reason of a full range and before any container, when a route of the host covers the range", async () => {
-    const { daemon, deploy } = await setup(routesOf("172.16.0.0/12"));
-    await expect(deploy("site_alpha")).rejects.toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+  it("creates the networks with no subnet, for Docker to pick, when a route of the host covers the range", async () => {
+    const { daemon, deploy, network } = await setup(routesOf("172.16.0.0/12"));
+    await expect(deploy("site_alpha")).resolves.toMatchObject({ status: "succeeded" });
+    expect(network("hp_site_site_alpha_net")).toBeDefined();
+    expect(network("hp_edge_site_alpha_net")).toBeDefined();
     expect(daemon.createdNetworks.filter((n) => n.IPAM !== undefined)).toEqual([]);
-    expect([...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web")).toEqual([]);
+    expect([...daemon.containers.values()].filter((c) => c.name === "hp-site-alpha-web")).toHaveLength(1);
   });
 
   it("refuses, with the reason of a full range and before any container, when the range has no free block", async () => {

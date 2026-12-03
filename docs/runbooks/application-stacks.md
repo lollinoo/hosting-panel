@@ -92,7 +92,13 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    made for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
    before for that file or line and writes one line to its log (`host_routes_unreadable` or `host_routes_malformed`,
    without the path or the line); the read never stops a deploy. A block that Docker refuses as overlapping (another
-   network created at the same moment) is replaced by the next one, up to 8 times.
+   network created at the same moment) is replaced by the next one, up to 8 times. A route that covers the whole range
+   (a LAN, VPN or VPC route such as `172.16.0.0/12`, `172.16.0.0/16` or `172.0.0.0/8`) does not make it full: when the
+   routes alone leave no free block, the executor creates the network as it did before the range existed, with no
+   subnet, and Docker picks one of its own pools, which avoids the host's routes itself (a `/16` or `/20` of Docker's
+   pools, and a network outside `172.16.0.0/12` when Docker falls back to `192.168.0.0/16`). The executor then writes
+   one line to its log, once per start (`network_range_routed_fallback`, no address, route or name), and that network
+   takes a pool of Docker's like any network made before.
 
 ## 2. A stack or an operation is unknown
 
@@ -227,17 +233,19 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      addresses are in order, the body of a component broke a hardening rule, which is a fault of the executor itself.
      None of these is something the customer did: report it with the operation id.
    - `STACK_NETWORK_RANGE_FULL` (issue #99, ADR-0044): the executor found no free block left in `172.16.0.0/16` for a new
-     network (or Docker refused eight blocks in a row as overlapping with something the network list does not show).
+     network, even when the routes of the host are ignored, so Docker's own networks fill it (or Docker refused eight
+     blocks in a row as overlapping with something the network list does not show).
      The operation ends with `HOST_POLICY_DENIED` (a site that is being made, restored or updated carries the same reason
      and a public message that says the server has no room left), nothing was changed by the refused step, and the
      customer is told that the server has no room left for another application or site and to contact the
      administrator; repeating the action does not help until room is made. The administrator lists the blocks in use
      (procedure 1 step 4): a range this full means about 2000 sites, so first look for networks that nothing uses any
      more (a deleted application or site that left a network behind: procedure 1 step 3 lists what carries the label;
-     remove only what is not an object of the panel's, by the rules at the top), and for a VPN, a LAN or a host network
-     that covers part of `172.16.0.0/16`: the executor skips every block that overlaps such a route (Docker would not
-     refuse it), so a wide one can make the range look full; the log of the executor says when it could not read the
-     routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
+     remove only what is not an object of the panel's, by the rules at the top). A VPN, a LAN or a host network that
+     covers part of `172.16.0.0/16` takes its blocks away (the executor skips every block that overlaps such a route,
+     as Docker would not refuse it), but it does not make the range full: when a route covers all of it, the networks
+     are made with no subnet and the log line `network_range_routed_fallback` says so (procedure 1 step 4); the log
+     also says when the executor could not read the routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
      in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
      the range of the panel is a constant of the executor and changing it needs a release.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
