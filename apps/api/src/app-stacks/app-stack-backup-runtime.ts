@@ -55,6 +55,7 @@ import {
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
+import { discardAppStackArchive } from "./app-stack-archive-discard.js";
 import { appStackBackupRetentionDays, expiredAppStackBackups } from "./app-stack-backup-retention.js";
 import { appStackStopOrder, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
@@ -859,6 +860,13 @@ export class AppStackBackupRuntime {
         if (isAmbiguousFailure(err)) throw err;
         clean = false;
       }
+    }
+    // A backup about to go takes the archive prepared from it along (#61): its job is released before the row goes.
+    const left = await listAppStackBackupCopies(db, expired);
+    const rows = new Map(backups.map((b) => [b.id, b]));
+    for (const id of expired.filter((x) => (left.get(x) ?? []).length === 0)) {
+      const row = rows.get(id);
+      if (row) await discardAppStackArchive(executor, row);
     }
     await deleteAppStackBackupsWithoutCopies(db, expired);
     return clean;

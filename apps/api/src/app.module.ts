@@ -17,6 +17,7 @@ import { AppStackLinksService } from "./app-stacks/app-stack-links.service.js";
 import { AppStackObserverService } from "./app-stacks/app-stack-observer.service.js";
 import { AppStackRuntime } from "./app-stacks/app-stack-runtime.js";
 import { AdminAppStacksService } from "./app-stacks/admin-app-stacks.service.js";
+import { AppStackDownloadsService } from "./app-stacks/app-stack-downloads.service.js";
 import { AppStackTaskRuntime } from "./app-stacks/app-stack-task-runtime.js";
 import { AppStackTaskSchedulerService } from "./app-stacks/app-stack-task-scheduler.service.js";
 import { AppStackTasksService } from "./app-stacks/app-stack-tasks.service.js";
@@ -284,6 +285,7 @@ export class AppModule {
         AppStackBackupScheduleService,
         AppStackNightlyBackupsService,
         AdminAppStacksService,
+        AppStackDownloadsService,
         AppStackDomainsService,
         AppStackLinksApplier,
         AppStackLinksService,

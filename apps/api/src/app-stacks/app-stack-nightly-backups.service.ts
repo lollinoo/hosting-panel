@@ -169,13 +169,14 @@ export class AppStackNightlyBackupsService {
   }
 
   /**
-   * Null when nothing holds the application. Otherwise what the pass does with it: the platform's own clean-up is brief
-   * and asks nobody, so the application waits for it; anything else is an operation of the customer's.
+   * Null when nothing holds the application. Otherwise what the pass does with it: the platform's own clean-up and the
+   * administrator's download of a backup (#61) are brief and ask nobody, so the application waits for them; anything
+   * else is an operation of the customer's.
    */
   async #held(due: DueAppStackBackup, runDay: string): Promise<Dealt | null> {
     const holder = await getAppStackLockHolder(this.dbClient.db, due.stackId);
     if (holder === null) return null;
-    if (holder.kind === "stack.prune") return "later";
+    if (holder.kind === "stack.prune" || holder.kind === "stack.download") return "later";
     return this.#close(due, runDay, "operation_in_progress");
   }
 
