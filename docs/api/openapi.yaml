@@ -5458,7 +5458,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "Another template already has this slug (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
+          description: "Another template already has this slug, or it is the slug of a built-in template, which is reserved even when that built-in is not installed yet (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5587,10 +5587,17 @@ paths:
     patch:
       tags: [App Templates]
       operationId: adminUpdateAppTemplate
-      summary: Rename an application template, change its description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
+      summary: Rename an application template or change its slug, description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
       description: >-
-        `enabled: true` publishes the template to customers; applications already installed keep their version when
-        it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
+        `slug` changes the template's short identifier, which nothing else refers to (applications, links and
+        installations use the template's id); the audit row names the old and the new slug. A slug another template
+        holds, or the slug of a built-in template (reserved, installed or not), is refused with `ALREADY_EXISTS`
+        (`details[0].field: slug`, `details[0].reason: slug_taken`); a built-in template keeps its own slug
+        (`RESOURCE_LOCKED`, `details[0].reason: built_in`). A template that holds the slug of a built-in installed by
+        a later release can be renamed here, and the next start adds the built-in. An archived template accepts an
+        update that changes its `slug` and nothing else (the slug rules above apply; it stays archived and
+        disabled); any other change to it is refused with `template_archived`. `enabled: true` publishes the
+        template to customers; applications already installed keep their version when it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
         of that version with today's checks again (`VALIDATION_ERROR`, "This version does not pass the current
         checks.", positioned `details`; nothing changes) and is audited as `admin.app_template.publish`; the other
         changes as `admin.app_template.update`. The default must be a version of this template
@@ -5625,7 +5632,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`)"
+          description: "The template is archived and the update changes more than its slug (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), or it is a built-in template and `slug` is not its own (`RESOURCE_LOCKED`, `details[0].reason: built_in`), or the slug is taken or reserved (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5716,8 +5723,9 @@ paths:
       operationId: adminArchiveAppTemplate
       summary: Archive an application template (server administrator only; audited as admin.app_template.archive)
       description: >-
-        Nothing is deleted: an archived template is no longer offered and cannot change, and the applications
-        installed from it keep their version. Archiving an archived template answers the same 200 and writes no
+        Nothing is deleted: an archived template is no longer offered and cannot change (except for its slug, which
+        the update route still accepts), and the applications installed from it keep their version. Archiving an
+        archived template answers the same 200 and writes no
         second audit row. A built-in template cannot be archived. Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationTemplatesAvailable` is false.
       parameters:
@@ -14746,6 +14754,7 @@ components:
         slug:
           type: string
           pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`, `valkey`) are reserved
         source:
           type: string
           minLength: 1
@@ -14770,6 +14779,10 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        slug:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: A new slug, with the pattern of the create route; not for a built-in template, and never the slug of a built-in template
         name:
           type: string
           minLength: 1
