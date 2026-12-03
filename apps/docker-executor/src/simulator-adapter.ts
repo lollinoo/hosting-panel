@@ -244,6 +244,8 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
 
   private readonly containersByServiceId = new Map<string, MutableSimulatedContainer>();
   private readonly expectedByServiceId = new Map<string, ExpectedManagedServiceMetadata>();
+  /** Services with a deploy, restart or stop in flight, with how many, as the real adapter keeps them (#331). */
+  private readonly changingServices = new Map<string, number>();
   private readonly virtualSecretFiles = new Map<string, Set<string>>();
   private readonly virtualSiteRoutes = new Map<string, Map<string, SiteIngressRouteEntry>>();
   private readonly serviceToSite = new Map<string, string>();
@@ -1034,8 +1036,25 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     return status.state === "missing" ? { ...status, imageCurrent: null } : status;
   }
 
+  /** Marks the service for as long as `run` takes, also when it throws, so a test can hold a call and read the mark. */
+  private async whileChanging<T>(serviceInstanceId: string, run: () => Promise<T>): Promise<T> {
+    this.changingServices.set(serviceInstanceId, (this.changingServices.get(serviceInstanceId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.changingServices.get(serviceInstanceId) ?? 1) - 1;
+      if (left > 0) this.changingServices.set(serviceInstanceId, left);
+      else this.changingServices.delete(serviceInstanceId);
+    }
+  }
+
   public async deployService(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
+    // Marked before the hook, so a test that holds the deploy there sees it in flight.
+    return this.whileChanging(rawSpec.serviceInstanceId, () => this.deployWithHook(rawSpec));
+  }
+
+  private async deployWithHook(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     await this.onDeploy?.(rawSpec);
     if (this.failDeployOnce) {
       this.failDeployOnce = false;
@@ -1198,6 +1217,13 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   ): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.restartKnownService(serviceInstanceId, resolvedSecrets));
+  }
+
+  private async restartKnownService(
+    serviceInstanceId: string,
+    resolvedSecrets?: Readonly<Record<string, string>>,
+  ): Promise<DockerExecutionResult> {
     const container = this.containersByServiceId.get(serviceInstanceId);
     if (!container) {
       throw new ExecutorCodedError("Managed service container not found", "NOT_FOUND");
@@ -1231,6 +1257,10 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async stopService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     this.assertEngineAvailable();
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.stopKnownService(serviceInstanceId));
+  }
+
+  private async stopKnownService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     const container = this.containersByServiceId.get(serviceInstanceId);
     if (!container) {
       await this.cleanupSecrets(serviceInstanceId);
@@ -1311,6 +1341,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
       observedAt: new Date().toISOString(),
       restartCount: inspect.RestartCount ?? 0,
       internalDockerRef: inspect.Id,
+      changing: this.changingServices.has(serviceInstanceId),
     };
   }
 

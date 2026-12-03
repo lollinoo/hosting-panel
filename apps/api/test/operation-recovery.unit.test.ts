@@ -68,11 +68,11 @@ describe("operation settling and recovery (D15, D16)", () => {
     return rows.length;
   }
 
-  async function enqueueDeploy() {
+  async function enqueueDeploy(kind: "service.deploy" | "service.restart" | "service.stop" = "service.deploy") {
     n += 1;
     return enqueueOperationTransactional(dbClient.db, {
       organizationId: DEMO_IDS.organizations.acme,
-      kind: "service.deploy",
+      kind,
       resourceType: "service",
       resourceId: svcId,
       lockKey: `service:${svcId}`,
@@ -271,8 +271,8 @@ describe("operation settling and recovery (D15, D16)", () => {
   const coded = (code: string) => Object.assign(new Error(`executor said ${code}`), { code });
 
   /** A deploy left in doubt, as the sweep leaves it: unknown, its outbox event still processing. */
-  async function parkedDeploy() {
-    const { operation } = await enqueueDeploy();
+  async function parkedDeploy(kind: "service.deploy" | "service.restart" | "service.stop" = "service.deploy") {
+    const { operation } = await enqueueDeploy(kind);
     await dbClient.db.update(operations).set({ status: "unknown", leaseExpiresAt: null }).where(eq(operations.id, operation.id));
     await dbClient.db
       .update(outboxEvents)
@@ -282,10 +282,11 @@ describe("operation settling and recovery (D15, D16)", () => {
   }
 
   /**
-   * A worker on the simulator whose container read throws `fault.err` while it is set. Every call that reaches the
-   * executor is recorded, and any other than the read throws, so recovery can only read.
+   * A worker on the simulator whose container read throws `fault.err` while it is set, and says the executor is still
+   * changing the service while `fault.changing` is. Every call that reaches the executor is recorded, and any other
+   * than the read throws, so recovery can only read.
    */
-  function boundedWorker(fault: { err: unknown }, clock: { t: number }) {
+  function boundedWorker(fault: { err: unknown; changing?: boolean }, clock: { t: number }) {
     const calls: string[] = [];
     const port = new Proxy(sim, {
       get(target, prop) {
@@ -296,7 +297,8 @@ describe("operation settling and recovery (D15, D16)", () => {
           calls.push(name);
           if (name !== "getObservedState") throw new Error("mutating call during recovery");
           if (fault.err !== null) return Promise.reject(fault.err);
-          return (value as (...a: unknown[]) => unknown).apply(target, args);
+          const answer = (value as (...a: unknown[]) => Promise<object | null>).apply(target, args);
+          return fault.changing ? answer.then((state) => state && { ...state, changing: true }) : answer;
         };
       },
     });
@@ -414,5 +416,99 @@ describe("operation settling and recovery (D15, D16)", () => {
     expect(await audits(operation.id, "operation.recovered.succeeded")).toBe(1);
     expect(await audits(operation.id, RECOVERY_UNCONFIRMED_AUDIT_ACTION)).toBe(0);
     expect(calls).toEqual(["getObservedState", "getObservedState"]);
+  });
+
+  // Issue #331: a deploy, restart or stop the executor still runs is not settled from the half-done state it shows.
+  it("#331: a deploy the executor still changes stays unknown with its lock, and the first read without the flag settles it", async () => {
+    const operation = await parkedDeploy();
+    const before = await serviceRow();
+    const clock = { t: Date.UTC(2026, 10, 24, 12) };
+    const fault: { err: unknown; changing?: boolean } = { err: null, changing: true };
+    const { w, calls } = boundedWorker(fault, clock);
+
+    // Passes spread over more than the 30 minutes a failing read is counted for: a changing service is no failure.
+    for (let pass = 0; pass < 3; pass += 1) {
+      const recovery = await w.recoverUnknownOperations();
+      expect(recovery.recoveryErrors).toBeUndefined();
+      expect(recovery.convergedSucceeded).toBe(0);
+      expect(recovery.convergedFailed).toBe(0);
+      clock.t += 20 * MINUTE;
+    }
+
+    expect(await opRow(operation.id)).toMatchObject({ status: "unknown", lockKey: `service:${svcId}` });
+    await expect(enqueueDeploy()).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(await eventsOf(operation.id)).toEqual(["processing"]);
+    const steps = await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, operation.id));
+    expect(steps.map((s) => s.status)).not.toContain("failed");
+    expect(steps.map((s) => s.status)).not.toContain("succeeded");
+    expect(await audits(operation.id, "operation.recovered.succeeded")).toBe(0);
+    expect(await audits(operation.id, "operation.recovered.failed")).toBe(0);
+    expect(await audits(operation.id, RECOVERY_UNCONFIRMED_AUDIT_ACTION)).toBe(0);
+    expect(await serviceRow()).toEqual(before);
+    expect(w.recoveryReads.size).toBe(0);
+    expect(calls).toEqual(["getObservedState", "getObservedState", "getObservedState"]);
+
+    // The executor has finished: the same read, without the flag, settles it from what the server shows.
+    fault.changing = false;
+    const settled = await w.recoverUnknownOperations();
+    expect(settled.convergedSucceeded).toBe(1);
+    expect(await opRow(operation.id)).toMatchObject({ status: "succeeded" });
+    expect(await audits(operation.id, "operation.recovered.succeeded")).toBe(1);
+    expect(await eventsOf(operation.id)).not.toContain("processing");
+    expect(calls).toHaveLength(4);
+    const next = await enqueueDeploy();
+    expect(next.operation.status).toBe("queued");
+    await dbClient.db.update(operations).set({ status: "failed" }).where(eq(operations.id, next.operation.id));
+  });
+
+  it("#331: a restart the executor still changes stays unknown with its lock, and the first read without the flag settles it", async () => {
+    const operation = await parkedDeploy("service.restart");
+    const clock = { t: Date.UTC(2026, 10, 24, 12) };
+    const fault: { err: unknown; changing?: boolean } = { err: null, changing: true };
+    const { w, calls } = boundedWorker(fault, clock);
+
+    await w.recoverUnknownOperations();
+    await w.recoverUnknownOperations();
+
+    expect(await opRow(operation.id)).toMatchObject({ status: "unknown" });
+    await expect(enqueueDeploy()).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(await audits(operation.id, "operation.recovered.succeeded")).toBe(0);
+
+    fault.changing = false;
+    await w.recoverUnknownOperations();
+    expect(await opRow(operation.id)).toMatchObject({ status: "succeeded" });
+    expect(calls).toEqual(["getObservedState", "getObservedState", "getObservedState"]);
+  });
+
+  it("#331: a stop the executor still changes is not closed as failed while the container still runs", async () => {
+    const operation = await parkedDeploy("service.stop");
+    const clock = { t: Date.UTC(2026, 10, 24, 12) };
+    const fault: { err: unknown; changing?: boolean } = { err: null, changing: true };
+    const { w, calls } = boundedWorker(fault, clock);
+
+    // The container still runs, which for a stop that has not ended is what a stop in flight shows.
+    await w.recoverUnknownOperations();
+    expect(await opRow(operation.id)).toMatchObject({ status: "unknown" });
+    await expect(enqueueDeploy()).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(await audits(operation.id, "operation.recovered.failed")).toBe(0);
+
+    // The stop ends, and the next read shows what it did.
+    await sim.stopService(svcId);
+    fault.changing = false;
+    await w.recoverUnknownOperations();
+    expect(await opRow(operation.id)).toMatchObject({ status: "succeeded" });
+    expect(await audits(operation.id, "operation.recovered.succeeded")).toBe(1);
+    expect(calls).toEqual(["getObservedState", "getObservedState"]);
+  });
+
+  it("#331: a read without the flag settles a deploy as before", async () => {
+    const operation = await parkedDeploy();
+    const clock = { t: Date.UTC(2026, 10, 24, 12) };
+    const fault: { err: unknown; changing?: boolean } = { err: null };
+    const { w, calls } = boundedWorker(fault, clock);
+    // The stop of the test before left the container stopped: the deploy's target (running) is not what the server shows.
+    await w.recoverUnknownOperations();
+    expect(await opRow(operation.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+    expect(calls).toEqual(["getObservedState"]);
   });
 });

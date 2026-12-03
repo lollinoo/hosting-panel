@@ -714,6 +714,7 @@ export class DockerExecutorIpcServer {
           ...(typeof extraState.internalDockerRef === "string"
             ? { internalDockerRef: extraState.internalDockerRef }
             : {}),
+          ...(typeof extraState.changing === "boolean" ? { changing: extraState.changing } : {}),
         });
         writeJson(res, 200, { data: validatedWire });
         return;

@@ -244,6 +244,29 @@ describe("@hosting-panel/executor-contracts — ApprovedServiceSpec Factory (AC-
   });
 });
 
+describe("@hosting-panel/executor-contracts — observed state `changing` (#331)", () => {
+  const answer = {
+    serviceInstanceId: "svc_01",
+    observedStatus: "running",
+    observedRevisionHash: "b".repeat(64),
+    observedAt: "2026-11-07T12:00:00.000Z",
+    restartCount: 0,
+  };
+
+  it("carries whether a call of the executor is changing the service", () => {
+    expect(ObservedServiceStateWireSchema.parse({ ...answer, changing: true }).changing).toBe(true);
+    expect(ObservedServiceStateWireSchema.parse({ ...answer, changing: false }).changing).toBe(false);
+  });
+
+  it("still parses the answer of an older executor, which does not send it", () => {
+    expect(ObservedServiceStateWireSchema.parse(answer).changing).toBeUndefined();
+  });
+
+  it("refuses a value that is not a boolean", () => {
+    expect(ObservedServiceStateWireSchema.safeParse({ ...answer, changing: "yes" }).success).toBe(false);
+  });
+});
+
 describe("@hosting-panel/executor-contracts — Phase1DisabledDockerExecutor", () => {
   it("enforces Phase 1 disabled runtime (NOT_SUPPORTED)", async () => {
     const executor = new Phase1DisabledDockerExecutor();

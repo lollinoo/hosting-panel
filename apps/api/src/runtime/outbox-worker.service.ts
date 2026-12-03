@@ -1304,6 +1304,10 @@ export class OutboxWorkerService {
             continue;
           }
           this.recoveryReads.answered(op.id);
+          // The executor still runs this deploy, restart or stop (a deploy waits up to 840 s for the proxy, longer than
+          // the API's wait): what it shows is half done, so settling now would release the lock under a live call.
+          // Left unknown with its lock; the next pass reads again, and sends nothing (#331).
+          if (obs?.changing) continue;
 
           const targetMatched =
             op.kind === "service.stop"
