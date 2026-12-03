@@ -1691,7 +1691,7 @@ export const en: Messages = {
         unregistered: "This server is not registered with the panel yet (the installer does it in its setup step), so the base rules cannot be applied from here. Log in over SSH and run sudo hp-accounts setup --name NAME --hostname NAME --ipv4 ADDRESS (this server's name and its public IPv4 address), then reload this page.",
         unreadable: "The server's firewall cannot be read now: below are the stored lists, without knowing whether they are in force. Reload the page in a minute; if it persists, type on the server, over SSH: systemctl status hp-host-agent.",
         disabled: "On this server the panel does not manage the firewall.",
-        current: "The base rules are loaded and current.",
+        current: "The base rules are loaded. Apply them again after an update that says they changed, or after a change made by hand to the panel's firewall rules.",
         apply: "Apply base rules",
         applyTitle: "Apply the base rules and close the other incoming ports?",
         applyBody: "Only ports 22 (SSH), 80 and 443 stay open for incoming connections, together with the ports opened on this page; everything else incoming is closed, except site SFTP on port 2222, which goes to a container and does not pass these rules. If SSH on this server listens on another port, do not apply: you would lose it. Then the server loads the blocks stored here. It usually takes less than a minute.",

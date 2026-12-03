@@ -40,7 +40,11 @@ export default async function AdminFirewallPage() {
     return (
       <>
         {fw.baseRules === "current" ? (
-          <p className="text-sm text-muted-foreground">{t.base.current}</p>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{t.base.current}</p>
+            {/* "Current" only says the panel's table exists (ADR 0028 limit 27): the update message sends here to load the file again. */}
+            {apply("firewall:base", t.base.apply)}
+          </div>
         ) : (
           <Alert variant="warning">
             <AlertDescription className="space-y-3">
