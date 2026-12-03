@@ -514,6 +514,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
    * Every kind of site job is a change (#202): an answer that cannot be read leaves the job's outcome unknown, and the
    * callers treat it as a lost one. The few that send a job again do it under a bound: the restore's database-password
    * job on every recovery pass and the import's undo, both ended by #199 after thirty minutes without a readable answer.
+   * The restore's address job is sent again only after the executor refused it as already running (#254); setting the
+   * address twice leaves the same site.
    * The executor runs a job once per send (the id is only a label), so a caller that sends the same id again runs it again.
    */
   public async runSiteJob(req: SiteJobRequest): Promise<SiteJobResult> {
