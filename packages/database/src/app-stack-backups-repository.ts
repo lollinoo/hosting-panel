@@ -667,6 +667,17 @@ export async function clearAppStackArchive(db: DatabaseExecutor, backupId: strin
     .where(and(eq(appStackBackups.id, backupId), eq(appStackBackups.archiveOperationId, operationId)));
 }
 
+/**
+ * Drops the archive mark of a backup whose archive the executor was told to discard (its copy is gone): the five
+ * columns, as the next archive of the application clears the ones it replaces. Only while `operationId` is still the mark.
+ */
+export async function releaseAppStackArchive(db: DatabaseExecutor, backupId: string, operationId: string): Promise<void> {
+  await db
+    .update(appStackBackups)
+    .set({ archiveOperationId: null, archiveStatus: null, archiveProblem: null, archiveReadyUntil: null, archiveTargetId: null })
+    .where(and(eq(appStackBackups.id, backupId), eq(appStackBackups.archiveOperationId, operationId)));
+}
+
 export interface AppStackDownloadableBackup {
   readonly backup: AppStackBackupRow;
   /** The good copies, by priority, with the name the administrator gave the destination. */

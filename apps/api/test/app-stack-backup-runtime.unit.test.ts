@@ -2207,6 +2207,51 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect((await db().select().from(operations).where(eq(operations.resourceId, stackId))).filter((o) => o.status === "queued")).toEqual([]);
     });
 
+    describe("the clean-up that forgets only some copies of an expired backup (#61 review)", () => {
+      /** An expired backup with a good copy on each destination, an archive made from the copy at `from`, and the forgets of `refused`. */
+      async function archived(from: string, refused: "local" | "remote") {
+        await setPolicyTargets(db(), policyId, [LOCAL, remote]);
+        const { stackId } = await stopped();
+        const [oldest] = await backups(stackId, 4);
+        expect((await copiesOf(oldest!)).map((c) => c.targetId)).toEqual([LOCAL, remote]);
+        const { operation } = await ask(stackId, oldest!, from);
+        expect(await apply(operation)).toBeUndefined();
+        expect(await backupOf(oldest!)).toMatchObject({ archiveOperationId: operation.id, archiveStatus: "ready", archiveTargetId: from });
+        const discards: string[] = [];
+        before = (req) => {
+          if (req.action === "discardArchive") discards.push(req.jobId);
+          // The destination that refuses keeps its copy, so the backup and its row stay for the next night.
+          if (req.action === "stackForget" && ("kind" in req.target && req.target.kind === "local") === (refused === "local")) {
+            sim.failNext("unreachable");
+          }
+        };
+        expectFailed(await apply(await prune(stackId)), "INTERNAL_ERROR", "stack.prune");
+        return { stackId, oldest: oldest!, operation, discards };
+      }
+
+      it("the copy the archive was made from is forgotten while the other stays: the archive is released and the row stops offering it", async () => {
+        const { oldest, operation, discards } = await archived(LOCAL, "remote");
+
+        expect((await copiesOf(oldest)).map((c) => c.targetId)).toEqual([remote]);
+        expect(discards).toEqual([operation.id]);
+        expect(await backupOf(oldest)).toMatchObject({
+          archiveOperationId: null,
+          archiveStatus: null,
+          archiveProblem: null,
+          archiveReadyUntil: null,
+          archiveTargetId: null,
+        });
+      });
+
+      it("the copy the archive was made from stays: so does the archive", async () => {
+        const { oldest, operation, discards } = await archived(LOCAL, "local");
+
+        expect((await copiesOf(oldest)).map((c) => c.targetId)).toEqual([LOCAL]);
+        expect(discards).toEqual([]);
+        expect(await backupOf(oldest)).toMatchObject({ archiveOperationId: operation.id, archiveStatus: "ready", archiveTargetId: LOCAL });
+      });
+    });
+
     it("a stopped application is downloaded as it is", async () => {
       const { stackId } = await stopped();
       const { operation, backup } = await request(stackId);

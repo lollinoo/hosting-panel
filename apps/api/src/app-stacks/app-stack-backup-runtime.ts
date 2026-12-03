@@ -27,6 +27,7 @@ import {
   listAppStackBackupCopies,
   listAppStackBackupsForRetention,
   operationSteps,
+  releaseAppStackArchive,
   renewOperationLease,
   resolveDispatchTarget,
   settleAppStackArchive,
@@ -877,12 +878,20 @@ export class AppStackBackupRuntime {
         clean = false;
       }
     }
-    // A backup about to go takes the archive prepared from it along (#61): its job is released before the row goes.
+    // The archive prepared from a backup (#61) lives only as long as the copy it was read from: when that copy is gone
+    // its job is released, whether the backup goes (no copy left) or stays for another night with a copy that failed to
+    // go (the row then stops offering an archive of a snapshot that no longer exists).
     const left = await listAppStackBackupCopies(db, expired);
     const rows = new Map(backups.map((b) => [b.id, b]));
-    for (const id of expired.filter((x) => (left.get(x) ?? []).length === 0)) {
+    for (const id of expired) {
       const row = rows.get(id);
-      if (row) await discardAppStackArchive(executor, row);
+      const held = left.get(id) ?? [];
+      if (!row) continue;
+      // A mark with no destination (it should not exist) cannot name the copy it came from: the last copy ends it.
+      const sourceGone = row.archiveTargetId === null ? held.length === 0 : !held.some((c) => c.targetId === row.archiveTargetId);
+      if (!sourceGone) continue;
+      await discardAppStackArchive(executor, row);
+      if (held.length > 0 && row.archiveOperationId !== null) await releaseAppStackArchive(db, row.id, row.archiveOperationId);
     }
     await deleteAppStackBackupsWithoutCopies(db, expired);
     return clean;

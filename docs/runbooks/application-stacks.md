@@ -1065,7 +1065,7 @@ approval.
       later pass of the day. It is queued in the customer's organization but is not the customer's operation: their
       application page shows no operation to follow and no progress, only the line that the panel is working on the
       application's backups (as during the clean-up of step 7); their list of operations does not hold it, and its read
-      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, and a deleted application, release their archive.
+      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, a deleted application, and a backup that keeps a copy on another destination after the clean-up forgot the copy its archive was made from, release their archive.
     - **Why it can fail.** The page says «Il server non ha abbastanza spazio libero per questo archivio»: the executor's
       folder for archives (`/var/lib/hosting-panel/backups/archives` unless the executor is set otherwise) needs the size of
       a restore plus 1 GiB free; free space there and ask again. A refusal as busy: another action holds the
