@@ -2720,6 +2720,13 @@ describe("backups shared base and IPC", () => {
         return origEmptyArchives.call(this);
       },
     );
+    const origRerender = DockerEngineSocketAdapter.prototype.rerenderAppStackRoutes;
+    vi.spyOn(DockerEngineSocketAdapter.prototype, "rerenderAppStackRoutes").mockImplementation(
+      async function (this: DockerEngineSocketAdapter) {
+        order.push("rerenderAppStackRoutes");
+        return origRerender.call(this);
+      },
+    );
     const origStart = DockerExecutorIpcServer.prototype.start;
     vi.spyOn(DockerExecutorIpcServer.prototype, "start").mockImplementation(
       async function (this: DockerExecutorIpcServer) {
@@ -2751,7 +2758,8 @@ describe("backups shared base and IPC", () => {
     const booted = await bootstrapDockerExecutorDaemon(baseEnv);
     cleanupTasks.push(() => booted.stop());
 
-    expect(order).toEqual(["cleanupOrphanJobs", "settleRestores", "emptyArchives", "server.start"]);
+    // The address files take the rules added since they were written (ADR-0037 R9) before any request is served.
+    expect(order).toEqual(["cleanupOrphanJobs", "settleRestores", "emptyArchives", "rerenderAppStackRoutes", "server.start"]);
     expect(orphanExistsAtStart).toBe(false);
     expect(prepareVolExistsAtStart).toBe(false);
     expect(prepareNoteAtStart).toMatchObject({
@@ -2773,6 +2781,16 @@ describe("backups shared base and IPC", () => {
     expect(await readdir(archivesDir)).toEqual([]);
     expect(
       errSpy.mock.calls.some((call) => String(call[0]).includes('"event":"restore_settle_failed"')),
+    ).toBe(true);
+
+    // A re-render that fails is logged and does not keep the executor from starting.
+    vi.spyOn(DockerEngineSocketAdapter.prototype, "rerenderAppStackRoutes").mockRejectedValueOnce(
+      Object.assign(new Error("boom"), { code: "INTERNAL_ERROR" }),
+    );
+    const booted3 = await bootstrapDockerExecutorDaemon(baseEnv);
+    cleanupTasks.push(() => booted3.stop());
+    expect(
+      errSpy.mock.calls.some((call) => String(call[0]).includes('"event":"app_routes_rerender_failed"')),
     ).toBe(true);
   });
 });

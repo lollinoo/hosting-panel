@@ -1,6 +1,6 @@
 // ADR-0037: redirect, password protection, compression and path rules of an application address, byte by byte.
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AppStackHostRoute } from "@hosting-panel/contracts";
@@ -382,5 +382,41 @@ describe("TraefikIngressFileManager with route options", () => {
     const after = await readFile(manager.getAppStackDynamicFilePath("st1"), "utf8");
     expect(after).toBe(buildAppStackDynamicTraefikYaml("st1", plain, { acmeEnabled: false, dnsChallenge: false, reservedHosts: [] }));
     expect(after).not.toMatch(/apr1|middlewares|compress|stripPrefix/);
+  });
+
+  it("the start re-render gives a protected file written before the limit its limit, and leaves the other files alone", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-route-limit-"));
+    dirs.push(root);
+    const manager = new TraefikIngressFileManager(root);
+    const protectedRoutes = [route([secure(SHOP, { protection: PROTECTION, compress: true, paths: [apiPath()] })])];
+    const plainRoutes = [route([host(WWW, { compress: true })])];
+    await manager.writeAppStackRoutes("st1", protectedRoutes);
+    await manager.writeAppStackRoutes("st2", plainRoutes);
+    const protectedFile = manager.getAppStackDynamicFilePath("st1");
+    const plainFile = manager.getAppStackDynamicFilePath("st2");
+    const current = await readFile(protectedFile, "utf8");
+    // The file a release without the limit wrote: the same lines, minus the limit middleware and its use.
+    const lines = current.split("\n");
+    const at = lines.findIndex((line) => line.endsWith("_limit:"));
+    const earlier = [...lines.slice(0, at), ...lines.slice(at + 5)].filter((line) => !line.endsWith('_limit"')).join("\n");
+    expect(earlier).not.toMatch(/_limit|rateLimit/);
+    await writeFile(protectedFile, earlier);
+    // A file that is not ours (no route lines) is not rewritten either.
+    const foreignFile = manager.getAppStackDynamicFilePath("st3");
+    await writeFile(foreignFile, "http: {}\n");
+    const plainBefore = { text: await readFile(plainFile, "utf8"), ino: (await stat(plainFile)).ino };
+    const foreignBefore = (await stat(foreignFile)).ino;
+
+    await manager.rerenderAppStackRoutes();
+
+    expect(await readFile(protectedFile, "utf8")).toBe(current);
+    expect(await readFile(plainFile, "utf8")).toBe(plainBefore.text);
+    expect((await stat(plainFile)).ino).toBe(plainBefore.ino);
+    expect(await readFile(foreignFile, "utf8")).toBe("http: {}\n");
+    expect((await stat(foreignFile)).ino).toBe(foreignBefore);
+    // Run again, nothing is renamed: every rename makes the proxy reload.
+    const settled = (await stat(protectedFile)).ino;
+    await manager.rerenderAppStackRoutes();
+    expect((await stat(protectedFile)).ino).toBe(settled);
   });
 });

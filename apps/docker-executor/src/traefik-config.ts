@@ -1111,6 +1111,11 @@ export class TraefikIngressFileManager {
       // One bad file must not stop the others: the state is already saved, so no retry would reach them.
       await this.flushSiteDynamicFile(siteId, siteMap).catch(() => undefined);
     }
+    await this.rewriteAppStackFiles(names);
+  }
+
+  /** A file without @hp-app-route lines is not ours to rewrite; one that would not change is not renamed. */
+  private async rewriteAppStackFiles(names: readonly string[]): Promise<void> {
     for (const name of names) {
       const stackId = APP_STACK_FILE_PATTERN.exec(name)?.[1];
       if (!stackId) continue;
@@ -1118,6 +1123,16 @@ export class TraefikIngressFileManager {
       if (routes.length === 0) continue;
       await this.writeAppStackRoutesNow(stackId, routes).catch(() => undefined);
     }
+  }
+
+  /**
+   * At the executor's start: the address files written by an earlier release get a rule the builder has since added
+   * (the request limit of a protected address, ADR-0037 R9). Without it they would wait for the customer's next change.
+   */
+  public rerenderAppStackRoutes(): Promise<void> {
+    return this.inSiteFileLine(async () => {
+      await this.rewriteAppStackFiles(await readdir(this.dynamicDirPath).catch(() => [] as string[]));
+    });
   }
 
   /**

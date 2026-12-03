@@ -406,6 +406,17 @@ export async function bootstrapDockerExecutorDaemon(
         }),
       );
     });
+    // The files of the addresses already published take the rules added since they were written (the request limit).
+    await dockerAdapter.rerenderAppStackRoutes().catch((err: unknown) => {
+      console.error(
+        JSON.stringify({
+          component: "hp-docker-executor",
+          event: "app_routes_rerender_failed",
+          code: (err as { code?: string } | null)?.code ?? "INTERNAL_ERROR",
+          timestamp: new Date().toISOString(),
+        }),
+      );
+    });
   }
 
   const endpoint = await server.start();
