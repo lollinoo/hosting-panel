@@ -1173,3 +1173,33 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, action, timesta
    - A piece of a password is still visible: that is the case for the fallback of issue #304 (the read returns the exit
      code and the step and blanks `outputTail`). Treat that site's database password as seen by every administrator who
      could read the audit, and report the row's `id` (not its text) on the issue.
+
+## 17. Administrator: a built-in template was skipped at start
+
+The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`,
+`valkey`) are reserved: a template an administrator creates or renames cannot take one. A server whose administrator
+had created a template with such a slug before a release gave it to a built-in still holds that template. The API
+then starts anyway, leaves that built-in out (no template row, no version) and writes one warning per slug:
+
+```bash
+sudo journalctl -u hp-api | grep app_template_built_in_skipped
+```
+
+The line names the slug and says that another template holds it. Nothing else is wrong: the other built-ins are
+seeded, the administrator's template and its applications are unchanged, and every start repeats the warning until the
+slug is free.
+
+1. **Find the template.** In **Modelli**, open the application template whose slug is the one in the warning (the slug
+   is shown on its page). The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, slug, name, built_in, archived_at from app_templates where slug = '<slug>'"
+   ```
+2. **Rename it.** Press **Modifica nome, descrizione e categoria**, change the **Slug** to a free one and save. Nothing
+   else refers to the slug (applications, links and installations use the template's id), so installed applications
+   and the template's versions are not touched; the audit row `admin.app_template.update` names the old and the new
+   slug. A slug of another template, or of a built-in, is refused with «Esiste già un modello con questo slug».
+3. **Restart the API** (`sudo systemctl restart hp-api`). The seed now adds the built-in, disabled, as for any new
+   installation; switch it on in **Modelli** when it should be offered. The warning is gone.
+4. **An archived template cannot be renamed.** If the one that holds the slug is archived, the page offers no edit and
+   the update route refuses it (`template_archived`): the built-in stays out and the warning stays. Report it on the
+   issue of the release; do not change the row by hand.
