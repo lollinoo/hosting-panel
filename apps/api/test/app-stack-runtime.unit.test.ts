@@ -2145,8 +2145,8 @@ describe("AppStackRuntime (RT3)", () => {
 
       expect(await run(write)).toBeUndefined();
 
-      expect(started()[0]).toBe("startAppStackComponent:queue");
-      expect([...started()].sort()).toEqual(["startAppStackComponent:consumer", "startAppStackComponent:queue", "startAppStackComponent:web"]);
+      // The website does not wait for the queue; the consumer starts on the first reading that finds the queue ready.
+      expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web", "startAppStackComponent:consumer"]);
       expect((await stackOf(stackId)).status).toBe("running");
       expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
       expect(await healthOf(stackId)).toEqual({ queue: "healthy", consumer: "healthy", web: "healthy" });
@@ -2163,6 +2163,26 @@ describe("AppStackRuntime (RT3)", () => {
       expect(started()).toEqual(["startAppStackComponent:queue", "startAppStackComponent:web"]);
       expect(await healthOf(stackId)).toEqual({ queue: "unhealthy", consumer: "stopped", worker: "stopped", web: "healthy" });
       expect((await stackOf(stackId)).status).toBe("degraded");
+    });
+
+    it("a restart of a chain restarts each component after its dependency, though the old one reads healthy", async () => {
+      const tail = component("worker", { dependsOn: ["consumer"] });
+      const { stackId } = await running([QUEUE, CONSUMER, tail, component("web")]);
+      fake.calls.length = 0;
+      fake.holdUnhealthy("queue", 2);
+      const restart = await enqueue(stackId, "stack.restart");
+
+      expect(await run(restart)).toBeUndefined();
+
+      // The worker's dependency, the consumer, reads healthy from its old process while it waits for the queue.
+      expect(started()).toEqual([
+        "restartAppStackComponent:queue",
+        "restartAppStackComponent:web",
+        "restartAppStackComponent:consumer",
+        "restartAppStackComponent:worker",
+      ]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await deploymentOf(restart)).toMatchObject({ status: "succeeded", problem: null });
     });
 
     it("a website behind the helper stays stopped and the install ends failed, as in A15", async () => {

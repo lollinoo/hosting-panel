@@ -462,7 +462,10 @@ export class AppStackRuntime {
               if (component.dependsOn.length > 0) {
                 observed ??= await this.#poll(ctx, plan, "waiting");
                 const seen = observed;
-                if (!seen || !component.dependsOn.every((d) => appStackComponentReady(appStackObservedComponent(seen, d)))) continue;
+                if (!seen) continue;
+                // A dependency still waiting is not ready, even when its old process reads healthy (a restart): it goes first.
+                const ready = (d: string) => !waiting.some((w) => w.key === d) && appStackComponentReady(appStackObservedComponent(seen, d));
+                if (!component.dependsOn.every(ready)) continue;
               }
               const request = { plan, componentKey: component.key, secretFileContents: mine(component) };
               await this.#renew(ctx);
