@@ -1209,5 +1209,66 @@ describe("AppStackObserverService (PGlite)", () => {
       for (const stack of [stopped, draft, bare]) expect(await deploys(stack.id)).toEqual([]);
       expect(triggerAsync).not.toHaveBeenCalled();
     });
+
+    // Issue #275: a change the route file does not show, saved while a refresh ran or after one that failed.
+    /** A running application whose redirecting address changed its compression after the last publication: the route file is right, the stored fingerprint is not. */
+    const compressionMissed = async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "missed.example.com" }, { hostname: "missed-old.example.com" }] });
+      const target = (await db().select().from(appStackDomains).where(eq(appStackDomains.hostname, "missed.example.com")))[0]!;
+      await db().update(appStackDomains).set({ redirectToDomainId: target.id }).where(eq(appStackDomains.hostname, "missed-old.example.com"));
+      const hostnames = ["missed.example.com", "missed-old.example.com"];
+      const appliedRoutesHash = await routesOf(stack.id, hostnames);
+      await db().update(appStacks).set({ appliedRoutesHash, appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      await db().update(appStackDomains).set({ compression: true }).where(eq(appStackDomains.hostname, "missed-old.example.com"));
+      // A redirect publishes only its destination: the option changes the fingerprint and not the routes.
+      expect(await routesOf(stack.id, hostnames)).toBe(appliedRoutesHash);
+      expect(await fingerprintOf(stack.id, appliedRoutesHash)).not.toBe((await db().select().from(appStacks).where(eq(appStacks.id, stack.id)))[0]!.appliedAddressesHash);
+      return { stack, appliedRoutesHash };
+    };
+
+    it("a saved change that the route file does not show gets one routes-only refresh on the next pass, and no route file is written", async () => {
+      const { stack } = await compressionMissed();
+
+      await observer().reconcileOnce(NOW);
+
+      const [op, ...more] = await deploys(stack.id);
+      expect(more).toEqual([]);
+      expect(op).toMatchObject({ requestedByUserId: null, lockKey: `stack:${stack.id}` });
+      expect(op!.idempotencyKey).toMatch(/^sys_routes_[0-9a-f]{32}$/);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("once that refresh has recorded the fingerprint, the passes after it queue nothing", async () => {
+      const { stack, appliedRoutesHash } = await compressionMissed();
+      await observer().reconcileOnce(NOW);
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      // What the routes-only deploy leaves behind: the same routes, and the fingerprint of the rows it read.
+      await db().update(operations).set({ status: "succeeded", completedAt: at(1) }).where(eq(operations.resourceId, stack.id));
+      await db().update(appStacks).set({ status: "running", appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      for (const minute of [2, 9, 30]) await observer().reconcileOnce(at(minute));
+
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+      expect(triggerAsync).toHaveBeenCalledTimes(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("a refresh of it that failed is retried only after the 10 minutes", async () => {
+      const { stack } = await compressionMissed();
+      const obs = observer();
+      await obs.reconcileOnce(NOW);
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      // The refresh fails on its status read: nothing is recorded and the stack reads degraded.
+      await db().update(operations).set({ status: "failed", completedAt: at(1) }).where(eq(operations.resourceId, stack.id));
+      await db().update(appStacks).set({ status: "degraded" }).where(eq(appStacks.id, stack.id));
+      for (const minute of [2, 10]) await obs.reconcileOnce(at(minute));
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+
+      await obs.reconcileOnce(at(12));
+      expect(await allDeploys(stack.id)).toHaveLength(2);
+      expect(mutatingCalls()).toEqual([]);
+    });
   });
 });

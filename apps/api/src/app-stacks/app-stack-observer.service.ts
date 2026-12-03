@@ -543,10 +543,12 @@ export class AppStackObserverService {
         ),
       );
     const { entries } = appStackRoutePlan({ ...routes, include: new Set(healthy.map((c) => c.componentKey)) });
-    // Routes published before the fingerprint existed (issue #113) match the addresses but do not record them: they are
-    // refreshed once more, only to store it. The refresh that stores it ends the case, so this cannot repeat.
-    const fingerprintUnknown = stack.appliedRoutesHash !== null && stack.appliedAddressesHash === null;
-    if (!removing && !fingerprintUnknown && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
+    // Routes that match the addresses but whose fingerprint is not the saved addresses' (published before the fingerprint
+    // existed, issue #113, or a change the file does not show that a refresh missed or that failed, issue #275) are
+    // refreshed once more, only to record it: the executor is called only when the routes differ. The refresh that
+    // records it ends the case, so this cannot repeat.
+    const pending = appStackRoutesPending({ ...stack, domains: routes.domains });
+    if (!removing && !pending && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
     // A flapping target is refreshed at most every five minutes; a change of the addresses (one removed) or of their
     // options never waits (a new path to a target the published routes leave out would otherwise read as a health change).
     if (

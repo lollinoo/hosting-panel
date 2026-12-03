@@ -313,6 +313,104 @@ describe("the backup-targets predicate on the real schema (#223)", () => {
   });
 });
 
+// The query that panel_features_in_use sends for 'app-stack-links', run on the real schema (#277): the PATH stub above
+// only answers by feature name, so it cannot tell which rows make the feature count. A release without databases
+// refuses the plan of a database application whether or not a link exists (the image allowlist has no row for it).
+describe("the app-stack-links predicate on the real schema (#277)", () => {
+  interface Pg {
+    exec(sql: string): Promise<unknown>;
+    query(sql: string): Promise<{ rows: object[] }>;
+    close(): Promise<void>;
+  }
+  const databaseDir = resolve(__dirname, "../../packages/database");
+  let pg: Pg;
+  let sent: string;
+
+  /** The text of the -c argument of the calls that ask for 'app-stack-links': at most one line, whichever condition holds. */
+  const linksQueries = () =>
+    run({})
+      .calls.split("\n")
+      .filter((l) => l.includes("'app-stack-links'"))
+      .map((line) => line.slice(line.indexOf(" -c ") + " -c ".length));
+  const rows = async () => (await pg.query(sent)).rows.length;
+
+  beforeAll(async () => {
+    const queries = linksQueries();
+    expect(queries).toHaveLength(1);
+    sent = queries[0]!;
+    const { PGlite } = createRequire(join(databaseDir, "package.json"))("@electric-sql/pglite") as { PGlite: new () => Pg };
+    pg = new PGlite();
+    const migrations = join(databaseDir, "migrations");
+    for (const file of readdirSync(migrations).filter((f) => f.endsWith(".sql")).sort()) {
+      await pg.exec(readFileSync(join(migrations, file), "utf8"));
+    }
+    // Only the template, the application and the link rows matter here: what they hang on is not seeded.
+    await pg.exec("SET session_replication_role = replica");
+  }, 120_000);
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  const template = (category: string) =>
+    pg.exec(`INSERT INTO app_templates (id, slug, name, category) VALUES ('atpl_${category}', '${category}', '${category}', '${category}');
+      INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
+        VALUES ('atv_${category}_1', 'atpl_${category}', 1, 'x', 1, '{}', repeat('a', 64))`);
+  const stack = (id: string, category: string, deleted = false) =>
+    pg.exec(`INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status, deleted_at)
+      VALUES ('${id}', 'org_a', 'alloc_a', 'atpl_${category}', 'atv_${category}_1', '${id}', '${deleted ? "deleted" : "running"}', ${deleted ? "now()" : "NULL"})`);
+  const link = (consumer: string, provider: string) =>
+    pg.exec(`INSERT INTO app_stack_links (id, organization_id, consumer_stack_id, provider_stack_id)
+      VALUES ('lnk_${consumer}', 'org_a', '${consumer}', '${provider}')`);
+  afterEach(async () => {
+    for (const table of ["app_stack_links", "app_stacks", "app_template_versions", "app_templates"]) await pg.exec(`DELETE FROM ${table}`);
+  });
+
+  it("asks nothing of a panel with no link and no database application", async () => {
+    expect(await rows()).toBe(0);
+    await template("web");
+    await stack("stk_web", "web");
+    expect(await rows()).toBe(0);
+  });
+
+  it("counts a database application that has no link", async () => {
+    await template("database");
+    await stack("stk_db", "database");
+    expect(await rows()).toBe(1);
+  });
+
+  it("does not count a database application that is deleted", async () => {
+    await template("database");
+    await stack("stk_db", "database", true);
+    expect(await rows()).toBe(0);
+  });
+
+  it("does not count an application of another category that has no link", async () => {
+    for (const category of ["web", "content", "cache"]) {
+      await template(category);
+      await stack(`stk_${category}`, category);
+    }
+    expect(await rows()).toBe(0);
+  });
+
+  it("still counts a link, and answers with one line when both a link and a database are there", async () => {
+    await template("web");
+    await stack("stk_web", "web");
+    await stack("stk_web_2", "web");
+    await link("stk_web", "stk_web_2");
+    expect(await rows()).toBe(1);
+    await template("database");
+    await stack("stk_db", "database");
+    await link("stk_web_2", "stk_db");
+    expect(await rows()).toBe(1);
+  });
+
+  it("is asked once, with no value written into the text", () => {
+    expect(linksQueries()).toEqual([sent]);
+    expect(sent).toContain("category = 'database'");
+    expect(sent).not.toMatch(/[$`]/);
+  });
+});
+
 describe("release_features", () => {
   const parse = (json: string) => {
     const r = spawnSync("bash", ["-c", `source "${COMMON}"; release_features`], { encoding: "utf8", input: json });

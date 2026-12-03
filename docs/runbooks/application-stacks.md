@@ -256,9 +256,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 6. **Extended format (`app-format-v2`, `ADR-0036`).** A target release from `0.10.0` on that lists `app-stacks` but not
    `app-format-v2` knows the stacks but cannot read a plan of the extended template format (`HCP-STACK/v2`): the same
    command exits with **code 8** while a stack that is not deleted is on a template version of that format, or keeps a
-   revision written in it. Stacks of the first format do not block, and neither does a template of the extended format
-   that no stack uses (the built-in WordPress template is such a row on every panel). A `0.9` release also lists
-   `app-stacks` without `app-format-v2`, but step 1 applies to it: every stack blocks. See what blocks:
+   revision written in it. Stacks of the first format do not block this feature (a database application blocks
+   another one, step 9), and neither does a template of the extended format that no stack uses (the built-in
+   WordPress template is such a row on every panel). A `0.9` release also lists `app-stacks` without
+   `app-format-v2`, but step 1 applies to it: every stack blocks. See what blocks:
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.organization_id, s.name, s.status from app_stacks s where s.deleted_at is null and (exists (select 1 from app_template_versions v where v.id = s.template_version_id and v.spec_version >= 2) or exists (select 1 from app_stack_revisions r where r.stack_id = s.id and r.plan->>'schemaVersion' <> '1'))"
    ```
@@ -286,16 +287,24 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    period, or keep the current release. With `--allow-feature-loss` the older release has no code for these backups: it
    does not list, restore or remove them. Their rows stay in the database and their copies on the destinations, and
    the database still refuses to delete a destination that holds one.
-9. The links between a database and an application (procedure 12) are a feature of their own, `app-stack-links`:
-   the same command exits with **code 8** while a row exists in `app_stack_links`, whatever its state, and the
-   target release does not list that feature. See what blocks:
+9. The databases (procedure 12) are a feature of their own, `app-stack-links`: the same command exits with **code 8**
+   while a row exists in `app_stack_links`, whatever its state, or while an application that is not deleted is on a
+   template of the category `database` (MariaDB, PostgreSQL, Valkey), linked or not, and the target release does not
+   list that feature. A release without databases has no image row for MariaDB or PostgreSQL: its executor refuses the
+   plan of such an application (`STACK_IMAGE_NOT_ALLOWED`) when it next starts or restarts a component, so after a stop,
+   a backup or a restart the database does not start again.
+   See what blocks, the links first and then the databases:
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, consumer_stack_id, provider_stack_id, state from app_stack_links"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.organization_id, s.name, s.status, t.slug from app_stacks s join app_template_versions v on v.id = s.template_version_id join app_templates t on t.id = v.template_id where s.deleted_at is null and t.category = 'database'"
    ```
-   To go back without forcing: the customer presses **Scollega** on each link, and the query lists nothing once the
-   server has confirmed. With `--allow-feature-loss` the older release does not know the links: a database stays
-   attached only until its container is replaced, nothing attaches it again, and an application cannot be deleted
-   while a running database is still attached to its private network (`STACK_NAMESPACE_CONFLICT`).
+   To go back without forcing: the customer presses **Scollega** on each link, and the first query lists nothing once the
+   server has confirmed; the database applications are deleted (procedure 3; the data volumes stay unless the box is
+   ticked), and the second query lists nothing. With `--allow-feature-loss` the older release does not know the links
+   or the databases: a database stays attached only until its container is replaced, nothing attaches it again, and
+   an application cannot be deleted while a running database is still attached to its private network
+   (`STACK_NAMESPACE_CONFLICT`); a database that is stopped or restarted does not start again until the panel is
+   upgraded.
 10. **Addresses being removed (issue #112).** Before installing an older release, wait until no address is being
     removed (the query in procedure 10, step 1 lists none): an older release reads such an address as a live one and
     publishes it again. No gate checks it. The state normally lasts one route refresh (about a minute, ten after a
