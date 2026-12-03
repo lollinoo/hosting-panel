@@ -79,6 +79,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "DEPENDS_ON_OPTIONAL_KEPT", // changed
   // healthcheck, command, limits
   "HEALTHCHECK_CONVERTED", // changed
+  "HEALTHCHECK_KEPT", // changed: a command check kept as a command, without its retries and its start period
   "HEALTHCHECK_TIMING_ADJUSTED", // changed
   "HEALTHCHECK_ADDED", // info
   "HEALTHCHECK_DROPPED", // dropped

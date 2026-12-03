@@ -396,6 +396,101 @@ describe("a service that Compose starts only when asked", () => {
   });
 });
 
+describe("healthcheck by a command (ADR-0036 section 2.12)", () => {
+  const HEALTH = ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"];
+  const check = (test: readonly string[], ...lines: string[]): ComposeImportResult => run(web("healthcheck:", `  test: ${JSON.stringify(test)}`, ...lines));
+  const expectPortCheck = (result: ComposeImportResult): void => {
+    expect(serviceOf(result).healthcheck).toMatchObject({ kind: "tcp" });
+    expect(notes(result).filter((note) => note.includes("HEALTHCHECK"))).toContain("changed HEALTHCHECK_CONVERTED services.web.healthcheck");
+  };
+
+  it("keeps a CMD command that is no shell and no HTTP client, with the timing of the file, and adds no port", () => {
+    const result = check(HEALTH, "  interval: 20s", "  timeout: 5s", "  retries: 5");
+    expect(serviceOf(result)).toMatchObject({
+      expose: [],
+      healthcheck: { kind: "exec", command: ["healthcheck.sh", "--connect", "--innodb_initialized"], intervalSeconds: 20, timeoutSeconds: 5 },
+    });
+    expect(notes(result).filter((note) => note.includes("HEALTH") || note.includes("EXPOSE"))).toEqual(["changed HEALTHCHECK_KEPT services.web.healthcheck"]);
+    expect(messageOf(result, "HEALTHCHECK_KEPT")).toBe(
+      "The health check is kept as a command run inside the container, at most every 20 s with a timeout of 5 s: the platform keeps neither the retries nor the start period.",
+    );
+  });
+
+  it("writes the check in the key order of the format, and the draft passes the validator", () => {
+    const result = check(["CMD", "probe-it", "--ready"]);
+    if (!result.ok) throw new Error("refused");
+    expect(result.source).toContain(
+      '    healthcheck:\n      kind: exec\n      command:\n        - "probe-it"\n        - "--ready"\n      intervalSeconds: 10\n      timeoutSeconds: 3\n',
+    );
+    expect(serviceOf(result).healthcheck).toEqual({ kind: "exec", command: ["probe-it", "--ready"], intervalSeconds: 10, timeoutSeconds: 3 });
+  });
+
+  it("brings the timing within the bounds, with the same lines as for a port check", () => {
+    const result = check(HEALTH, "  interval: 2s", "  timeout: 2m");
+    expect(serviceOf(result).healthcheck).toMatchObject({ kind: "exec", intervalSeconds: 5, timeoutSeconds: 5 });
+    expect(notes(result).filter((note) => note.includes("HEALTHCHECK"))).toEqual([
+      "changed HEALTHCHECK_KEPT services.web.healthcheck",
+      "changed HEALTHCHECK_TIMING_ADJUSTED services.web.healthcheck.interval",
+      "changed HEALTHCHECK_TIMING_ADJUSTED services.web.healthcheck.timeout",
+    ]);
+  });
+
+  it("keeps the check of a service that receives traffic: the route waits for the command", () => {
+    const result = run(web("environment:", "  APP_URL: ${SERVICE_FQDN_WEB_3000}", "healthcheck:", '  test: ["CMD", "probe-it"]'));
+    expect(serviceOf(result)).toMatchObject({ expose: [3000], healthcheck: { kind: "exec", command: ["probe-it"] } });
+    expect(notes(result).filter((note) => note.includes("HEALTHCHECK"))).toEqual(["changed HEALTHCHECK_KEPT services.web.healthcheck"]);
+  });
+
+  it("reads a number in the list as the text of that number", () => {
+    const result = run(web("healthcheck:", '  test: ["CMD", "probe-it", 5]'));
+    expect(serviceOf(result).healthcheck).toMatchObject({ kind: "exec", command: ["probe-it", "5"] });
+  });
+
+  it("keeps an HTTP client on a readable address as an http check, and any other address as a port check", () => {
+    expect(serviceOf(run(web("healthcheck:", '  test: ["CMD", "curl", "-f", "http://localhost:8080/up"]'))).healthcheck).toMatchObject({ kind: "http", port: 8080, path: "/up" });
+    expectPortCheck(run(web("expose:", "  - 8080", "healthcheck:", '  test: ["CMD", "curl", "-f", "https://localhost:8080/up"]')));
+    expectPortCheck(run(web("expose:", "  - 8080", "healthcheck:", '  test: ["CMD", "wget", "-qO-", "http://status.example.invalid/up"]')));
+  });
+
+  it.each([
+    ["a shell form", "CMD-SHELL", ["probe-it"]],
+    ["a shell as the program", "CMD", ["sh", "-c", "probe-it"]],
+    ["a shell as an argument", "CMD", ["probe-it", "bash"]],
+    ["a launcher", "CMD", ["env", "probe-it"]],
+    ["a dollar sign", "CMD", ["mysqladmin", "ping", "-p$$MYSQL_ROOT_PASSWORD"]],
+    ["a variable", "CMD", ["probe-it", "${TARGET}"]],
+  ])("converts a command with %s, as before", (_title, form, words) => {
+    expectPortCheck(run(web("expose:", "  - 8443", "healthcheck:", `  test: ${JSON.stringify([form, ...words])}`)));
+  });
+
+  it("converts the string form of a test, which a shell runs", () => {
+    expectPortCheck(run(web("expose:", "  - 8443", "healthcheck:", "  test: probe-it --ready")));
+  });
+
+  it("converts a command with no program, one the format does not accept and one with a secret, and never writes the secret", () => {
+    const secret = "hunter2hunter2hunter2";
+    for (const words of [[], ["probe-it", "x".repeat(1025)], ["probe-it", ...Array.from({ length: 64 }, (_unused, index) => `a${index}`)], ["probe-it", `--password=${secret}`], ["probe-it", "--password", secret]]) {
+      const result = run(web("expose:", "  - 8443", "healthcheck:", `  test: ${JSON.stringify(["CMD", ...words])}`));
+      expectPortCheck(result);
+      if (result.ok) expect(result.source).not.toContain(secret);
+      expect(JSON.stringify(result.report)).not.toContain(secret);
+    }
+  });
+
+  it("converts a command with a secret the file also writes in its environment", () => {
+    const secret = "correct-horse-battery-staple";
+    const result = run(web("environment:", `  DB_PASSWORD: ${secret}`, "expose:", "  - 8443", "healthcheck:", `  test: ["CMD", "probe-it", "${secret}"]`));
+    expectPortCheck(result);
+    if (result.ok) expect(result.source).not.toContain(`- "${secret}"`);
+  });
+
+  it("drops a command check with no port to fall back to only when it is not kept", () => {
+    const result = run(web("healthcheck:", '  test: ["CMD-SHELL", "probe-it"]'));
+    expect(serviceOf(result).healthcheck).toBeNull();
+    expect(notes(result)).toContain("dropped HEALTHCHECK_DROPPED services.web.healthcheck");
+  });
+});
+
 describe("healthcheck", () => {
   it("turns curl on localhost into an http check, and exposes its port", () => {
     const result = run(web("expose:", "  - 8080", "healthcheck:", '  test: ["CMD", "curl", "-f", "http://localhost/"]'));
@@ -468,27 +563,27 @@ describe("healthcheck", () => {
     ["redis:7.4", 6379],
     ["valkey/valkey:8", 6379],
     ["mongo:8", 27017],
-  ])("turns a command check of %s into a tcp check on its usual port %i", (image, port) => {
-    const result = run(file("services:", ...serviceLines("web", image, "healthcheck:", '  test: ["CMD", "probe-it"]', "  interval: 20s")));
+  ])("turns a shell command check of %s into a tcp check on its usual port %i", (image, port) => {
+    const result = run(file("services:", ...serviceLines("web", image, "healthcheck:", '  test: ["CMD-SHELL", "probe-it"]', "  interval: 20s")));
     expect(serviceOf(result)).toMatchObject({ expose: [port], healthcheck: { kind: "tcp", port, intervalSeconds: 20, timeoutSeconds: 3 } });
     expect(notes(result)).toContain("changed HEALTHCHECK_CONVERTED services.web.healthcheck");
   });
 
   it("falls back to the first exposed port, also for a URL that is https or on another host", () => {
-    for (const test of ['["CMD", "probe-it"]', '["CMD", "curl", "https://localhost/"]', '["CMD", "curl", "http://status.example.invalid/"]']) {
+    for (const test of ['["CMD-SHELL", "probe-it"]', '["CMD", "curl", "https://localhost/"]', '["CMD", "curl", "http://status.example.invalid/"]']) {
       const result = run(web("expose:", "  - 8443", "  - 9000", "healthcheck:", `  test: ${test}`));
       expect(serviceOf(result).healthcheck).toMatchObject({ kind: "tcp", port: 8443 });
     }
   });
 
   it("uses the ingress port before any other for a check it cannot read", () => {
-    const result = run(web("environment:", "  APP_URL: ${SERVICE_FQDN_WEB_3000}", "expose:", "  - 8443", "healthcheck:", '  test: ["CMD", "probe-it"]'));
+    const result = run(web("environment:", "  APP_URL: ${SERVICE_FQDN_WEB_3000}", "expose:", "  - 8443", "healthcheck:", '  test: ["CMD-SHELL", "probe-it"]'));
     expect(serviceOf(result).healthcheck).toMatchObject({ kind: "tcp", port: 3000 });
     expect(notes(result)).toContain("changed HEALTHCHECK_CONVERTED services.web.healthcheck");
   });
 
   it("drops a check when no port can be found for it", () => {
-    for (const lines of [['  test: ["CMD", "probe-it"]'], ['  test: ["CMD", "curl", "http://status.example.invalid/"]'], ["  interval: 10s"]]) {
+    for (const lines of [['  test: ["CMD-SHELL", "probe-it"]'], ['  test: ["CMD", "curl", "http://status.example.invalid/"]'], ["  interval: 10s"]]) {
       const result = run(web("healthcheck:", ...lines));
       expect(serviceOf(result)).toMatchObject({ healthcheck: null, expose: [] });
       expect(notes(result)).toContain("dropped HEALTHCHECK_DROPPED services.web.healthcheck");

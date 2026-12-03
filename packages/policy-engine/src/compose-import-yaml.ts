@@ -91,7 +91,8 @@ export function emitDraft(draft: Draft): string {
     if (check !== null) {
       put(2, "healthcheck:");
       put(3, `kind: ${check.kind}`);
-      put(3, `port: ${check.port}`);
+      if (check.kind === "exec") list(3, "command", check.command);
+      else put(3, `port: ${check.port}`);
       if (check.kind === "http") put(3, `path: ${quote(check.path)}`);
       put(3, `intervalSeconds: ${check.intervalSeconds}`);
       put(3, `timeoutSeconds: ${check.timeoutSeconds}`);

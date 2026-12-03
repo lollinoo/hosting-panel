@@ -116,9 +116,9 @@ describe("WordPress with MariaDB", () => {
       image: { name: "mariadb", tag: "11.4", digest: digest(2) },
       command: null,
       volumes: [{ volumeKey: "mariadb-data", containerPath: "/var/lib/mysql", readOnly: false }],
-      expose: [3306],
+      expose: [],
       dependsOn: [],
-      healthcheck: { kind: "tcp", port: 3306, intervalSeconds: 10, timeoutSeconds: 5 },
+      healthcheck: { kind: "exec", command: ["healthcheck.sh", "--connect", "--innodb_initialized"], intervalSeconds: 10, timeoutSeconds: 5 },
       limits: DEFAULT_LIMITS,
     });
   });
@@ -138,9 +138,8 @@ describe("WordPress with MariaDB", () => {
       "info LIMITS_DEFAULTED services.wordpress",
       "changed IMAGE_PINNED services.mariadb.image",
       "info SECRET_FROM_VARIABLE services.mariadb.environment.MARIADB_ROOT_PASSWORD",
-      "changed HEALTHCHECK_CONVERTED services.mariadb.healthcheck",
+      "changed HEALTHCHECK_KEPT services.mariadb.healthcheck",
       "info LIMITS_DEFAULTED services.mariadb",
-      "info EXPOSE_ADDED services.mariadb.expose",
     ]);
   });
 
