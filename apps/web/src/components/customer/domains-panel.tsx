@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AdminSetDomainTlsRequest, SiteDomainDto, SiteDomainsDto, TlsCertificateDto } from "@hosting-panel/contracts";
-import { SiteDomainsDtoSchema, suggestWwwPair } from "@hosting-panel/contracts";
+import { SiteDomainsDtoSchema, suggestWwwPair, wwwPartner } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { refusalCode } from "@/lib/csrf-stale";
 import { domainErrorText, domainView, type DomainLabel } from "@/lib/domain-view";
 import { keyedSend } from "@/lib/keyed-send";
-import { certificatesCovering, expiryText, tlsErrorText } from "@/lib/tls-view";
+import { certificatesCovering, certificatesCoveringHosts, expiryText, tlsErrorText, usableVersion } from "@/lib/tls-view";
 
 export { domainView };
 
@@ -51,11 +51,6 @@ export function postTlsSwitch(keys: Record<string, string>, csrfToken: string, b
 /** Poll while the routes are pending, a name is being set up or secured, or a certificate change is applying. */
 export function needsPoll(d: SiteDomainsDto, labels: readonly DomainLabel[]): boolean {
   return d.routesPending || d.domains.some((x) => x.tls.state === "applying") || labels.some((l) => l === "securing" || l === "settingUp");
-}
-
-/** The version a domain would use for a certificate: the active one, else the pending one. */
-function usableVersion(c: TlsCertificateDto) {
-  return c.versions.find((v) => v.id === c.activeVersionId) ?? c.versions.find((v) => v.status === "pending") ?? null;
 }
 
 type Pending =
@@ -93,6 +88,8 @@ export function DomainsPanel({
   const [choosing, setChoosing] = useState<Set<string>>(new Set()); // rows whose "imported certificate" radio is picked but not confirmed
   const [pending, setPending] = useState<Pending | null>(null);
   const [typed, setTyped] = useState("");
+  // The add the API refused because an imported certificate of the organisation would take the address over (`captures_host`).
+  const [captured, setCaptured] = useState<{ hostname: string; includeWww: boolean } | null>(null);
   const [importing, setImporting] = useState<{ domain: SiteDomainDto; certificate?: TlsCertificateDto } | null>(null);
   const tlsKeys = useRef<Record<string, string>>({});
   const siteBase = basePath.replace(/\/domains$/, "");
@@ -124,6 +121,7 @@ export function DomainsPanel({
     url: string,
     body?: unknown,
     errorText?: (code: string, details: { reason?: string }[]) => string | null,
+    onRefused?: (code: string, details: { field?: string; reason?: string }[]) => void,
   ): Promise<boolean> {
     setBusy(name);
     setError(null);
@@ -141,7 +139,8 @@ export function DomainsPanel({
       }
       const details = json?.error?.details ?? [];
       const code = refusalCode(json?.error?.code, details[0]?.reason);
-      setError(errorText?.(code, details) ?? domainErrorText(t, code, details) ?? errorMessage(m, code));
+      setError(errorText?.(code, details) ?? tlsErrorText(m, code, details) ?? domainErrorText(t, code, details) ?? errorMessage(m, code));
+      onRefused?.(code, details);
     } catch {
       setError(m.errors.generic);
     } finally {
@@ -197,17 +196,51 @@ export function DomainsPanel({
     }
     startedAt.current = Date.now();
     setChoosing((c) => (c.delete(p.domain.id), new Set(c)));
-    const parsed = SiteDomainsDtoSchema.safeParse((res.data as { data?: unknown } | null)?.data);
+    await takeDomains(res.data);
+    void refreshCertificates();
+  };
+  // The domains an accepted change answered with; when the answer is not the expected shape, the list is read again.
+  const takeDomains = async (answer: unknown) => {
+    const parsed = SiteDomainsDtoSchema.safeParse((answer as { data?: unknown } | null)?.data);
     if (parsed.success) setData(parsed.data);
     else {
       const again = await fetch(basePath, { cache: "no-store" }).catch(() => null);
       const json = await again?.json().catch(() => null);
       if (again?.ok && json?.data) setData(json.data);
     }
-    void refreshCertificates();
   };
   const suggested = suggestWwwPair(hostname.trim().toLowerCase());
   const includeWww = www ?? suggested;
+  const day = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(iso));
+  // The way out of that refusal (issue #280): the certificates that cover the refused address, and its www partner when
+  // that was asked for. Only while the form still holds the address that was refused.
+  const offers =
+    manualOn && captured && captured.hostname === hostname.trim().toLowerCase() && captured.includeWww === includeWww
+      ? certificatesCoveringHosts(certificates, [captured.hostname, ...(captured.includeWww ? [wwwPartner(captured.hostname)] : [])].filter((h): h is string => h !== null), Date.now())
+      : [];
+  // The same add with the version of the chosen certificate. One Idempotency-Key per address, www choice and version.
+  const addWithCertificate = async (versionId: string) => {
+    const { hostname: host, includeWww: withWww } = captured!;
+    setBusy("add");
+    setError(null);
+    const res = await keyedSend(tlsKeys.current, csrfToken, `add:${host}:${withWww}:${versionId}`, "POST", basePath, {
+      hostname: host,
+      includeWww: withWww,
+      tlsVersionId: versionId,
+    });
+    setBusy(null);
+    if (!res.ok) {
+      const details = res.reason || res.field ? [{ field: res.field, reason: res.reason }] : [];
+      setError(tlsErrorText(m, res.code, details) ?? domainErrorText(t, res.code, details) ?? errorMessage(m, res.code));
+      return;
+    }
+    startedAt.current = Date.now();
+    setCaptured(null);
+    setHostname("");
+    setWww(null);
+    await takeDomains(res.data);
+    void refreshCertificates();
+  };
 
   return (
     <div className="space-y-6">
@@ -386,7 +419,12 @@ export function DomainsPanel({
             className="space-y-3"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await send("add", "POST", basePath, { hostname: hostname.trim().toLowerCase(), includeWww })) {
+              const body = { hostname: hostname.trim().toLowerCase(), includeWww };
+              setCaptured(null);
+              const refused = (code: string, details: { reason?: string }[]) => {
+                if (code === "CERTIFICATE_IN_USE" && details.some((x) => x.reason === "captures_host")) setCaptured(body);
+              };
+              if (await send("add", "POST", basePath, body, undefined, refused)) {
                 setHostname("");
                 setWww(null);
               }
@@ -405,6 +443,18 @@ export function DomainsPanel({
               {busy === "add" ? t.adding : t.add}
             </Button>
           </form>
+          {offers.length > 0 && (
+            <div className="mt-4 space-y-2">
+              <p className="text-sm">{t.tls.addCovered}</p>
+              <div className="flex flex-wrap gap-2">
+                {offers.map(({ certificate, version }) => (
+                  <Button key={certificate.id} type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => addWithCertificate(version.id)}>
+                    {format(t.tls.addWith, { name: certificate.name, date: day(version.notAfter) })}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
