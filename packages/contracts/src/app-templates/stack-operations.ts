@@ -110,6 +110,8 @@ export const APP_AUDIT_ACTIONS = Object.freeze({
   domainUpdate: "app.stack.domain.update",
   backupCreate: "app.stack.backup.create",
   backupRestore: "app.stack.backup.restore",
+  backupScheduleChange: "app.stack.backup.schedule",
+  backupScheduled: "app.stack.backup.scheduled",
   linkCreate: "app.stack.link.create",
   linkRemove: "app.stack.link.remove",
   taskRun: "app.task.run",

@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import {
+  ALERT_KINDS,
+  ALERT_SEVERITY,
+  APP_AUDIT_ACTIONS,
+  APP_STACK_BACKUP_KINDS,
+  APP_STACK_BACKUP_SKIP_REASONS,
+  APP_STACK_STATUSES,
+  AppStackBackupDtoSchema,
+  AppStackBackupScheduleDtoSchema,
+  UpdateAppStackBackupScheduleInputSchema,
+  appStackScheduledBackupSkip,
+  findForbiddenPublicDtoKeys,
+  findPemValues,
+  findPlaintextSecretKeys,
+} from "../src/index.js";
+
+const guards = (value: unknown): string[][] => [
+  findPlaintextSecretKeys(value),
+  findForbiddenPublicDtoKeys(value),
+  findPemValues(value),
+];
+
+describe("application backups every night (#59): kinds and skips", () => {
+  it("a backup the nightly phase made has a kind of its own", () => {
+    expect(APP_STACK_BACKUP_KINDS).toEqual(["manual", "pre_restore", "scheduled"]);
+    const dto = {
+      id: "sbak_0123456789abcdef01234567",
+      kind: "scheduled",
+      status: "succeeded",
+      problem: null,
+      sizeBytes: 10,
+      volumeKeys: ["data"],
+      copies: [{ priority: 1, status: "succeeded", problem: null }],
+      startedAt: "2026-12-03T02:00:00.000Z",
+      finishedAt: "2026-12-03T02:01:00.000Z",
+      restore: null,
+      restorable: true,
+      incompleteData: false,
+      lacksCurrentData: false,
+    };
+    expect(AppStackBackupDtoSchema.parse(dto).kind).toBe("scheduled");
+  });
+
+  it("only a running or a stopped application is saved, and every other status has its reason", () => {
+    const answers = Object.fromEntries(APP_STACK_STATUSES.map((status) => [status, appStackScheduledBackupSkip(status)]));
+    expect(answers).toEqual({
+      draft: "not_ready",
+      queued: "operation_in_progress",
+      deploying: "operation_in_progress",
+      running: null,
+      degraded: "degraded",
+      failed: "failed",
+      unknown: "unknown",
+      stopping: "operation_in_progress",
+      stopped: null,
+      starting: "operation_in_progress",
+      updating: "operation_in_progress",
+      deleting: "not_ready",
+      deleted: "not_ready",
+      delete_failed: "not_ready",
+    });
+    for (const reason of Object.values(answers)) {
+      if (reason !== null) expect(APP_STACK_BACKUP_SKIP_REASONS).toContain(reason);
+    }
+    expect(APP_STACK_BACKUP_SKIP_REASONS).toEqual(["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready"]);
+  });
+});
+
+describe("application backups every night (#59): the switch", () => {
+  it("the DTO says whether it is on, the last night that was skipped and whether this viewer may change it", () => {
+    const dto = { enabled: true, lastSkip: { night: "2026-12-02", reason: "no_space" }, canChange: false };
+    expect(AppStackBackupScheduleDtoSchema.parse(dto)).toEqual(dto);
+    expect(AppStackBackupScheduleDtoSchema.parse({ enabled: false, lastSkip: null, canChange: true }).lastSkip).toBeNull();
+    expect(guards(dto)).toEqual([[], [], []]);
+    expect(AppStackBackupScheduleDtoSchema.safeParse({ ...dto, lastSkip: { night: "yesterday", reason: "no_space" } }).success).toBe(false);
+    expect(AppStackBackupScheduleDtoSchema.safeParse({ ...dto, lastSkip: { night: "2026-12-02", reason: "a path" } }).success).toBe(false);
+    expect(AppStackBackupScheduleDtoSchema.safeParse({ ...dto, enabled: "yes" }).success).toBe(false);
+  });
+
+  it("the input is one boolean and nothing else", () => {
+    expect(UpdateAppStackBackupScheduleInputSchema.parse({ enabled: true })).toEqual({ enabled: true });
+    for (const bad of [{}, { enabled: "true" }, { enabled: true, targetId: "x" }, { enabled: null }]) {
+      expect(UpdateAppStackBackupScheduleInputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("names the audit rows of the switch and of a backup the phase queued", () => {
+    expect(APP_AUDIT_ACTIONS.backupScheduleChange).toBe("app.stack.backup.schedule");
+    expect(APP_AUDIT_ACTIONS.backupScheduled).toBe("app.stack.backup.scheduled");
+  });
+});
+
+describe("application backups every night (#59): the alert", () => {
+  it("app_backup_failed is a warning, listed with the other kinds", () => {
+    expect(ALERT_KINDS).toContain("app_backup_failed");
+    expect(ALERT_SEVERITY.app_backup_failed).toBe("warning");
+  });
+});
