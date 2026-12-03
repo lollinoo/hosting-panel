@@ -720,7 +720,9 @@ export const CreateQuotaReservationInputSchema = z.object({
   cpuMilli: z.number().int().nonnegative().optional().default(0),
   memoryBytes: z.string().regex(/^\d+$/).optional().default("0"),
   storageBytes: z.string().regex(/^\d+$/).optional().default("0"),
-  idempotencyKey: z.string().min(1),
+  // The Idempotency-Key header's rule (SAFE_IDEMPOTENCY_KEY_PATTERN in apps/api/src/common/control-plane.error.ts): 1 to
+  // 255 printable ASCII characters, no space and no control character.
+  idempotencyKey: z.string().regex(/^[\x21-\x7E]{1,255}$/),
 });
 export type CreateQuotaReservationInput = z.infer<typeof CreateQuotaReservationInputSchema>;
 
