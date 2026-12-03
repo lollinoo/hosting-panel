@@ -33,6 +33,7 @@ import AdminHostsPage from "@/app/admin/hosts/page";
 import AdminUsersPage from "@/app/admin/users/page";
 import AdminHostDetailPage from "@/app/admin/hosts/[hostId]/page";
 import { LoadError } from "@/components/shared/load-error";
+import { HostDetailActions } from "@/components/admin/host-detail-actions";
 
 const ok = (data: unknown) => ({ ok: true, status: 200, data: { data } });
 const failure = (status: number) => ({ ok: false, status, data: null, error: null });
@@ -183,5 +184,75 @@ describe("a host's allocation tab", () => {
     expect(countOf(tree, LoadError)).toBe(0);
     expect(textOf(tree)).toContain("alloc_1");
     expect(textOf(tree)).not.toContain(en.admin.host.allocEmpty);
+  });
+});
+
+describe("a host's runtime section", () => {
+  const page = () => AdminHostDetailPage({ params: Promise.resolve({ hostId: "host_1" }) }) as Promise<ReactElement>;
+  const base = { "v1/hosts/host_1": ok(host("host_1")), "v1/hosts/host_1/allocations": ok([]) };
+  const me = (runtimeBackend: string) => ok({ platformCapabilities: { runtimeBackend } });
+  const overview = (runtimeBackend: string) => ok({ hostId: "host_1", runtimeBackend, telemetry: null, daemons: [] });
+  const texts = (node: ReactNode) => {
+    const out: string[] = [];
+    walk(node, () => undefined, (s) => out.push(s));
+    return out;
+  };
+  const t = en.admin.host;
+  const backendOfActions = (node: ReactNode) => {
+    let backend: unknown = "unset";
+    walk(node, (e) => void (e.type === HostDetailActions && (backend = (e.props as { runtimeBackend?: unknown }).runtimeBackend)), () => undefined);
+    return backend;
+  };
+
+  it.each(FAILURES)("the account and the telemetry both failing (%s) say the read failed, not that the backend is disabled", async (_name, status) => {
+    route({ ...base, "v1/me": failure(status), "v1/hosts/host_1/telemetry": failure(status) });
+    const tree = await page();
+    const all = texts(tree);
+    expect(countOf(tree, LoadError)).toBeGreaterThanOrEqual(1);
+    expect(all).not.toContain(t.disabled);
+    expect(all).not.toContain(t.runtimePlanned);
+    expect(all).not.toContain(t.waiting);
+    expect(all.join(" ")).not.toContain("backend: disabled");
+    expect(backendOfActions(tree)).toBeNull();
+  });
+
+  it("the account failing while the telemetry was read keeps today's page: the telemetry's backend, no load failure", async () => {
+    route({ ...base, "v1/me": failure(500), "v1/hosts/host_1/telemetry": overview("linux-systemd") });
+    const tree = await page();
+    expect(countOf(tree, LoadError)).toBe(0);
+    expect(texts(tree).join(" ")).toContain("backend: linux-systemd");
+    expect(texts(tree)).toContain(t.waiting);
+    expect(backendOfActions(tree)).toBe("linux-systemd");
+  });
+
+  it("the telemetry failing while the account was read keeps today's page: the account's backend, no load failure", async () => {
+    route({ ...base, "v1/me": me("linux-systemd"), "v1/hosts/host_1/telemetry": failure(504) });
+    const tree = await page();
+    expect(countOf(tree, LoadError)).toBe(0);
+    expect(texts(tree).join(" ")).toContain("backend: linux-systemd");
+    expect(texts(tree)).toContain(t.waiting);
+  });
+
+  it("both reads answering a disabled backend still say it is disabled", async () => {
+    route({ ...base, "v1/me": me("disabled"), "v1/hosts/host_1/telemetry": overview("disabled") });
+    const tree = await page();
+    expect(countOf(tree, LoadError)).toBe(0);
+    expect(texts(tree).join(" ")).toContain("backend: disabled");
+    expect(texts(tree)).toContain(t.disabled);
+    expect(texts(tree)).toContain(t.runtimePlanned);
+  });
+});
+
+describe("the host actions' backend badge", () => {
+  const render = (runtimeBackend?: "disabled" | "linux-systemd" | null) =>
+    html(createElement(HostDetailActions, { hostId: "host_1", csrfToken: "csrf", runtimeBackend }));
+
+  it("names the backend it is given, and 'disabled' when it is given none", () => {
+    expect(render("linux-systemd")).toContain("backend: linux-systemd");
+    expect(render()).toContain("backend: disabled");
+  });
+
+  it("names no backend when it is unknown", () => {
+    expect(render(null)).not.toContain("backend:");
   });
 });
