@@ -1674,6 +1674,126 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
     );
   });
 
+  describe("a resume key another request took first (#354)", () => {
+    /** What a request left behind that took the key `resume:<action>` before the key was reserved: another target of the organisation. */
+    async function takeResumeKey(operationId: string): Promise<string> {
+      const other = await running();
+      n += 1;
+      await enqueueAppStackOperationTransactional(db(), {
+        organizationId: ORG,
+        stackId: other.stackId,
+        kind: "stack.stop",
+        requestedByUserId: null,
+        idempotencyKey: `resume:${operationId}`,
+        requestHash: hex(`taken ${String(n)}`),
+        revision: null,
+        destroyData: false,
+      });
+      return other.stackId;
+    }
+
+    /** The starts and restarts the application was given: none, because the one the action would queue is refused. */
+    const startsOf = async (stackId: string) =>
+      (await db().select().from(operations).where(eq(operations.resourceId, stackId))).filter((o) => o.kind === "stack.start" || o.kind === "stack.restart");
+
+    /** An action asked now is queued: the lock of the application is free. */
+    async function expectFree(stackId: string) {
+      n += 1;
+      const queued = await enqueueAppStackOperationTransactional(db(), {
+        organizationId: ORG,
+        stackId,
+        kind: "stack.start",
+        requestedByUserId: null,
+        idempotencyKey: `bk-${String(n)}`,
+        requestHash: hex(`lifecycle ${String(n)}`),
+        revision: null,
+        destroyData: false,
+      });
+      expect(queued.operation).toMatchObject({ kind: "stack.start", status: "queued" });
+    }
+
+    async function warned<T>(work: () => Promise<T>): Promise<{ result: T; lines: string[] }> {
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const result = await work();
+        return { result, lines: spy.mock.calls.map((call) => call.map(String).join(" ")) };
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    function expectOneWarning(lines: string[], stackId: string, ...secrets: string[]) {
+      expect(lines.map((line) => JSON.parse(line))).toEqual([{ event: "app_stack_resume_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId }]);
+      // The error's own message carries the key, and the key carries the operation's id.
+      for (const secret of [...secrets, "resume:"]) expect(lines.join("\n")).not.toContain(secret);
+    }
+
+    it("a backup that succeeded still settles, releases the lock and leaves the application stopped", async () => {
+      const { stackId } = await running();
+      const { operation: op, backup } = await request(stackId);
+      const taker = await takeResumeKey(op.id);
+
+      const { result, lines } = await warned(() => apply(op));
+
+      expect(result).toBeUndefined();
+      expect(await opOf(op.id)).toMatchObject({ status: "succeeded", errorCode: null });
+      expect(await stepsOf(op.id)).toEqual(done("stack.backup"));
+      expect(await backupOf(backup.id)).toMatchObject({ status: "succeeded", problem: null });
+      expect((await stackOf(stackId)).status).toBe("stopped");
+      expect(await startsOf(stackId)).toEqual([]);
+      // The key is still the other request's: nothing stored was touched.
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.stop", resourceId: taker });
+      expectOneWarning(lines, stackId, op.id);
+      await expectFree(stackId);
+    });
+
+    it("a backup that failed still settles as failed and releases the lock", async () => {
+      const { stackId } = await running();
+      const { operation: op, backup } = await request(stackId);
+      const taker = await takeResumeKey(op.id);
+      sim.failNext("no_space");
+
+      const { result, lines } = await warned(() => apply(op));
+
+      expectFailed(result, "INTERNAL_ERROR", "stack.backup");
+      expect(await opOf(op.id)).toMatchObject({ status: "failed" });
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "no_space" });
+      expect((await stackOf(stackId)).status).toBe("stopped");
+      expect(await startsOf(stackId)).toEqual([]);
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.stop", resourceId: taker });
+      expectOneWarning(lines, stackId, op.id);
+      await expectFree(stackId);
+    });
+
+    it("a restore that succeeded still settles with its rows and releases the lock", async () => {
+      const { stackId, source } = await withBackup();
+      const { operation: op, backup: safety } = await request(stackId, "stack.restore", source.id);
+      await takeResumeKey(op.id);
+
+      const { result, lines } = await warned(() => apply(op));
+
+      expect(result).toBeUndefined();
+      expect(await opOf(op.id)).toMatchObject({ status: "succeeded" });
+      expect(await backupOf(source.id)).toMatchObject({ status: "succeeded", restoreStatus: "succeeded", restoreProblem: null });
+      expect((await backupOf(safety.id)).status).toBe("succeeded");
+      expect((await stackOf(stackId)).status).toBe("stopped");
+      expect((await startsOf(stackId)).filter((o) => o.idempotencyKey === `resume:${op.id}`)).toEqual([]);
+      expectOneWarning(lines, stackId, op.id);
+      await expectFree(stackId);
+    });
+
+    it("a resume nobody took is queued as before, with no warning", async () => {
+      const { stackId } = await running();
+      const { operation: op } = await request(stackId);
+
+      const { result, lines } = await warned(() => apply(op));
+
+      expect(result).toBeUndefined();
+      expect(lines).toEqual([]);
+      expect(await resumeOf(op.id)).toMatchObject({ kind: "stack.start", status: "queued", resourceId: stackId });
+    });
+  });
+
   describe("stack.prune", () => {
     it("the fourth manual backup lets the oldest go: its copy leaves the destination, then its rows; the application is not touched", async () => {
       const { stackId } = await stopped();
@@ -1984,6 +2104,33 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await backupOf(sourceId!)).toMatchObject({ status: "succeeded", restoreStatus: "failed", restoreProblem: "interrupted" });
       expect((await stackOf(stackId)).status).toBe("stopped");
       expect(await listAppStackPruneCandidates(db(), new Date(START))).not.toContain(stackId);
+    });
+
+    it("a key another request already took fails only that application's clean-up, with one line and no key (#354)", async () => {
+      const first = await stopped();
+      const second = await stopped();
+      const key = `app-prune:${first.stackId}:2026-11-15`;
+      expect(await enqueueAppStackPrune(db(), first.stackId, key)).toBe(true);
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        // The key names the clean-up of another application: the repository refuses it, and the night goes on.
+        expect(await enqueueAppStackPrune(db(), second.stackId, key)).toBe(false);
+        expect(spy.mock.calls.map((call) => JSON.parse(String(call[0])))).toEqual([
+          { event: "app_stack_prune_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId: second.stackId },
+        ]);
+        expect(spy.mock.calls.flat().join("\n")).not.toContain("app-prune:");
+        // A replay of its own key is not a conflict: nothing new is queued and nothing is written.
+        spy.mockClear();
+        expect(await enqueueAppStackPrune(db(), first.stackId, key)).toBe(false);
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      const platformOps = () => db().select().from(operations).where(and(eq(operations.resourceId, second.stackId), eq(operations.organizationId, PLATFORM_OPS_ORG_ID)));
+      expect(await platformOps()).toEqual([]);
+      // Another night's key for the same application is free.
+      expect(await enqueueAppStackPrune(db(), second.stackId, `app-prune:${second.stackId}:2026-11-16`)).toBe(true);
+      expect(await platformOps()).toHaveLength(1);
     });
 
     it("is not queued while a backup holds the application, and an interrupted clean-up simply fails", async () => {

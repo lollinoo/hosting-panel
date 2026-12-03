@@ -7,6 +7,7 @@ import {
   AppStackBackupsDtoSchema,
   MANUAL_BACKUPS_KEPT,
   PLATFORM_OPS_ORG_ID,
+  RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   isTerminalOperationStatus,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
@@ -443,8 +444,23 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(await rowsOf(stackId)).toHaveLength(0);
     expectRefusal(await act(h.a.token, stackId, "backups", {}, "app-backup:"), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
     expectRefusal(await restore(stackId, "sbak_none", "chiave-riservata", h.a.token, reserved), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
+    // Every key the server builds for its own work is kept the same way (#354): the clean-up, the panel copy, the resume.
+    for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES) {
+      const own = `${prefix}${stackId}:2099-01-01`;
+      for (const verb of ["backups", "stop"]) {
+        expectRefusal(await act(h.a.token, stackId, verb, {}, own), 400, "VALIDATION_ERROR", { field: "Idempotency-Key", reason: "INVALID_IDEMPOTENCY_KEY" });
+      }
+    }
     expect(await h.counts()).toEqual(before);
-    // A key that only contains the prefix is a key like any other.
+    // A key that only contains a prefix is a key like any other.
+    for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES.slice(1)) {
+      const other = await act(h.a.token, stackId, "stop", {}, `mine-${prefix}${stackId}`);
+      expect(other.status, other.raw).toBe(202);
+      expect(await settle(stackId)).toBe("stopped");
+      const start = await act(h.a.token, stackId, "start");
+      expect(start.status, start.raw).toBe(202);
+      expect(await settle(stackId)).toBe("running");
+    }
     const fine = await backup(stackId, h.a.token, `mine-app-backup:${stackId}`);
     expect(fine.status, fine.raw).toBe(202);
     expect(await settle(stackId)).toBe("running");

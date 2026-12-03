@@ -9,6 +9,7 @@ import {
   APP_STACK_STATUSES,
   AppStackBackupDtoSchema,
   AppStackBackupScheduleDtoSchema,
+  RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   UpdateAppStackBackupScheduleInputSchema,
   appStackScheduledBackupSkip,
   findForbiddenPublicDtoKeys,
@@ -69,6 +70,16 @@ describe("application backups every night (#59): kinds and skips", () => {
 
   it("the key of the night has a prefix of its own, which a customer's key never takes (ADR-0038 K12)", () => {
     expect(APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX).toBe("app-backup:");
+  });
+
+  it("the keys the server builds for its own work are one reserved list, and the night's prefix is in it (#354)", () => {
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toEqual(["app-backup:", "app-prune:", "panel-backup:", "resume:"]);
+    expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES).toContain(APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX);
+    // Every prefix ends with the separator and no prefix starts another, so a key matches one prefix at most.
+    for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES) {
+      expect(prefix).toMatch(/^[a-z][a-z-]*:$/);
+      expect(RESERVED_IDEMPOTENCY_KEY_PREFIXES.filter((other) => other.startsWith(prefix))).toEqual([prefix]);
+    }
   });
 });
 

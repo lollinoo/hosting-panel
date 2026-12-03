@@ -49,6 +49,11 @@ function isResourceLockedError(err: unknown): boolean {
   );
 }
 
+/** The key names another request of the same organisation: the repository refuses it, and its message carries the key. */
+function isIdempotencyConflictError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "IDEMPOTENCY_CONFLICT";
+}
+
 /**
  * Schedules nightly UTC site backups one site at a time, then queues orphan prunes, the clean-up of application backups
  * and the panel copy. Once the sites' run is over, the applications that have their switch on are saved, one after
@@ -304,7 +309,11 @@ export class BackupSchedulerService {
     return { listed: true, queued: (await enqueueAppStackPrunes(tx, now, today)) > 0 };
   }
 
-  /** Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never fails the run. */
+  /**
+   * Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never
+   * fails the run, and neither does a key another request already took (#354): that fails the panel copy of the night
+   * alone, and the run is finished like any other.
+   */
   async #enqueuePanelBackup(tx: DatabaseExecutor, date: string): Promise<boolean> {
     if (!this.config.panelDump || (await resolvePanelTargets(tx)).length === 0) {
       return false;
@@ -336,6 +345,12 @@ export class BackupSchedulerService {
       return true;
     } catch (err: unknown) {
       if (isResourceLockedError(err)) {
+        return false;
+      }
+      if (isIdempotencyConflictError(err)) {
+        // The code only: the error's message carries the key. The enqueue ran in a savepoint of its own, so the tick's
+        // transaction is intact and the run still finishes.
+        console.warn(JSON.stringify({ event: "panel_backup_not_queued", code: "IDEMPOTENCY_CONFLICT" }));
         return false;
       }
       throw err;
