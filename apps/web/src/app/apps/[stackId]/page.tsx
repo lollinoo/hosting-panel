@@ -19,6 +19,7 @@ import { getRequestLocale } from "@/i18n/server";
 import {
   fetchServerOrgAppStack,
   fetchServerOrgAppStackBackups,
+  fetchServerOrgAppStackBackupSchedule,
   fetchServerOrgAppStackDeployments,
   fetchServerOrgAppStackDomains,
   fetchServerOrgAppStackLinks,
@@ -53,10 +54,11 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
     return r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" /> : <LoadError m={m} />;
   }
   const s = r.data;
-  const [deployments, domains, backups, links, tasks] = await Promise.all([
+  const [deployments, domains, backups, backupSchedule, links, tasks] = await Promise.all([
     fetchServerOrgAppStackDeployments(orgId, stackId),
     fetchServerOrgAppStackDomains(orgId, stackId),
     fetchServerOrgAppStackBackups(orgId, stackId),
+    fetchServerOrgAppStackBackupSchedule(orgId, stackId),
     fetchServerOrgAppStackLinks(orgId, stackId),
     fetchServerOrgAppStackTasks(orgId, stackId),
   ]);
@@ -174,6 +176,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           actions={s.allowedActions}
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
+          schedule={backupSchedule}
           database={s.isDatabase}
           linkedDatabases={hasLinkedDatabases(links)}
         />

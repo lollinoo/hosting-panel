@@ -69,12 +69,18 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
     case "operation_unknown":
     case "operation_stuck":
       return format(t.alerts[a.kind], { id: a.details.operationId, what: what(a.details.kind, a.details.siteName), date: date(a.since) });
+    case "app_backup_failed":
+      return format(t.alerts.app_backup_failed, {
+        app: a.details.stackName,
+        customer: a.details.organizationName ?? t.unassigned,
+        why: format(t.appBackupWhy[a.details.reason], { date: date(a.details.at) }),
+      });
     default:
       return t.unknownAlert; // a kind newer than this page
   }
 }
 
-export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" };
+export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp" };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
 export function alertLink(a: AdminAlertDto): AlertLink | null {
@@ -96,6 +102,9 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
     case "restore_undo_incomplete":
     case "restore_stuck":
       return { href: "/admin/backups", label: "openBackups" };
+    case "app_backup_failed":
+      // The application's own page: its backups are not on the Backups page, which lists the sites'.
+      return { href: `/admin/apps/${a.details.stackId}`, label: "openApp" };
     case "site_container_down":
       return { href: `/admin/logs?source=site:${a.details.siteId}`, label: "openLog" };
     case "component_down":

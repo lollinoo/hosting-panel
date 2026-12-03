@@ -26,7 +26,8 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
   a stack from the panel, and the procedures below do not apply.
 - **First release scope:** images only (no build, no Git), Dedicated allocations only, HTTP ingress only, Let's Encrypt
   (ACME) certificates only for stack domains, no public TCP/UDP port. An application's data is backed up only when
-  someone creates a backup from its page (procedure 11); no backup of an application runs on a schedule.
+  someone creates a backup from its page (procedure 11), or while the nightly switch of that application is on (off until
+  someone turns it on; procedure 11 step 10).
 - **Who acts on a stack:** a customer owner or a hosting administrator of the organisation (permissions `app.read`,
   `app.create`, `app.update`, `app.control`, `app.delete`). The server administrator's console has the template catalog
   (**Modelli**, kind «Applicazione multi-servizio») and the list of every stack in **Applicazioni**. A row opens the
@@ -35,9 +36,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
   and support access have no stack permission.
 - **Never run `docker rm`, `docker volume rm`, `docker network rm` or any `prune` on a stack's objects by hand**, except
   where a step below says so. The panel owns them; removing one by hand leaves the panel's view wrong.
-- **Stack data is in no backup unless someone creates one.** The site and panel backups (S3 or local) do not include
-  stacks or their volumes. A customer owner or a hosting administrator of the organisation creates a backup of one
-  application from its page (procedure 11, `ADR-0038`); nothing does it automatically.
+- **Stack data is in no backup unless someone creates one or turns on the nightly switch.** The site and panel backups
+  (S3 or local) do not include stacks or their volumes. A customer owner or a hosting administrator of the organisation
+  creates a backup of one application from its page (procedure 11, `ADR-0038`), or switches its nightly backup on
+  (procedure 11 step 10); no application is saved at night until someone does.
 - **Known limits** (`ADR-0035` §4): manual TLS certificates are not available on stack domains; the downgrade gate does
   not see the retained volumes of deleted stacks; after a forced downgrade the stack containers keep running without
   management; the panel console (`hp-web`, tcp 3000) is reachable from every Docker bridge, stack networks included, and
@@ -847,9 +849,10 @@ approval.
 
 1. **Who and where.** A customer owner or a hosting administrator of the organisation, on the application page
    (`/apps/<stackId>`), section **Backup**: the list needs `app.read`, **Crea backup** and **Ripristina** need
-   `app.control`. The server administrator's console has no command for it, and nothing runs on a schedule. A customer
-   starts at most six backups or restores of one application per hour (`QUOTA_EXCEEDED`); the requests of a server
-   administrator are not counted.
+   `app.control`. The server administrator's console has no command for it. Nothing runs on a schedule unless the
+   application's nightly switch is on (step 10). A customer starts at most six backups or restores of one application per
+   hour (`QUOTA_EXCEEDED`); the requests of a server administrator are not counted, and neither are the nightly
+   backups.
 2. **When the section offers no command**, it says why:
    - backups cannot run on this server (the executor is not available, or the sites' backups are not available on
      it): the routes answer `NOT_SUPPORTED`;
@@ -935,8 +938,8 @@ approval.
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, kind, operation_id, status, started_at, incomplete_data, left_incomplete from app_stack_backups where stack_id = '<stackId>' order by started_at desc"
    ```
 7. **What is kept.** For each application the three newest good backups made by hand and the three newest good safety
-   backups, whatever their age; a failed backup until the retention period of the sites' backup policy is over (14 days
-   unless changed). While the data are half written now (step 6), the safety backup the section names to go back to
+   backups, whatever their age; a failed backup, and every nightly backup (step 10), until the retention period of the
+   sites' backup policy is over (14 days unless changed). A nightly backup takes no place of the three made by hand. While the data are half written now (step 6), the safety backup the section names to go back to
    is kept too, whatever the count of newer ones; once an action takes the data as they are, it is kept like any other. The backups of a **deleted**
    application stay for that period, then every copy and row goes. The
    clean-up runs with the nightly backup run (`stack.prune`, «Pulizia dei backup»), so the list can show more than
@@ -975,10 +978,63 @@ approval.
    lost track of a job the executor had accepted (no answer, an answer the panel could not read, or the database
    failed while the job ran): until the job's end is read, the application keeps its lock and nothing can start it,
    because the job may still be reading or writing its data.
-10. **Limits.** No scheduled backup, no restore into another application, no download of a backup, no backup without
-    stopping, no destination per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended
-    attributes, file capabilities, device files, an S3 destination, two destinations at once. A copy is taken with the
-    application stopped, so a database inside it is saved as its files on disk.
+10. **The nightly backup** (`ADR-0038` K12).
+    - **The switch.** In the **Backup** section, **Salva questa applicazione ogni notte**. It is off for every
+      application, those that exist and the new ones. Anyone who may control the application (`app.control`) changes it
+      (`PUT /v1/organizations/<orgId>/app-stacks/<stackId>/backup-schedule`); a change writes the audit row
+      `app.stack.backup.schedule`, a repeat of what is set writes none. While it is off the application is saved only by
+      hand. **While it is on, the application is stopped for the length of its backup** and starts again by itself (an
+      application that was stopped stays stopped), until a backup without stopping exists (issue #58); the section says so.
+    - **When.** After the sites' nightly run is over (the row of the sites' run in the audit log is written), for that
+      run's day, and only when a usable destination exists. One application at a time: the next is queued only when no
+      backup or restore of an application is waiting or running on the server. The backup is of kind «Notturno»
+      (`scheduled`), has no user, so the customer's hourly limit does not count it, and its key is
+      `app-backup:<stackId>:<day>`, so a day never queues one application twice. No request of a user can take a key that
+      starts with `app-backup:` (400 `VALIDATION_ERROR` on `Idempotency-Key`), so a customer cannot use up a night's key
+      in advance. An application whose switch was turned on today is first saved the next night.
+    - **What is skipped.** The application is not stopped, and the section says the night and the reason of the last
+      skip: a customer operation in progress; a status other than running or stopped (degraded, failed, unknown, or
+      still being created or deleted); no data volume; or no room: before it queues an application the panel asks each
+      destination the check the backup itself would run first, and a destination that would refuse the copy for lack of
+      space skips the night (`no_space`) instead of stopping the application for nothing. An application held for a
+      moment by the nightly clean-up (`stack.prune`) is asked again on a later pass of the same day, and the check of the
+      destinations is not run for it. An error while queuing one application that none of these names never stops the
+      night: the application is closed for the day with the skip `queue_failed`, the log of `hp-api` gets one line
+      `app_nightly_backup_queue_failed` with the application and the code of the error, and the next application is
+      asked (a log line and the count of the record, no alert). One record,
+      `backups.app_nightly_run`, says per day how many were queued and how many skipped and why; the sites' record
+      `backups.nightly_run` is not changed.
+    - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
+      link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
+      the night was skipped for lack of space. **A failed backup clears only when a later backup of the application
+      succeeds**: a night that queues the application does not clear it. A skipped night (`no_space`) clears when a later
+      night queues the application or skips it for another reason. Both clear when the switch is turned off, and a failed
+      backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
+      backup left as «Da verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one.
+      Open the application, check the destinations in **Backup** with **Prova la connessione** and free space. See the
+      nights and the last skip, and the nights that could not be queued:
+      ```bash
+      cd / && sudo journalctl -u hp-api --since "2 days ago" | grep app_nightly_backup_queue_failed
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.stack_id, s.enabled, s.enabled_at, s.last_run_on, s.last_skip, s.updated_at from app_stack_backup_schedules s order by s.updated_at desc"
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, details from audit_events where action = 'backups.app_nightly_run' order by timestamp desc limit 10"
+      ```
+    - **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+      `app-backup-schedule` and a switch is on for an application that is not deleted, or a backup of the nightly kind
+      exists: an older release never saves an application at night and counts that kind as a backup before an update.
+      Turning the switches off is not enough: the nightly backups already made keep the gate shut, switch on or off, and
+      go only with the clean-up (as for any backup of an application, step 7). Those of a live application never age
+      out: it keeps its newest good backups, and the manual and safety ones take at most 6 of those places. So the ways
+      out are to delete the application (its nightly backups age out once the retention period is over) or to force it
+      with `--allow-feature-loss`. The migration
+      `0037` is additive, so the automatic rollback of a failed update stays ungated.
+    - **Limits.** There is no quota for the nightly backups: an application with the switch on is saved every night, and
+      the copies of every application count on the destination. The estimate of the space in the administrator's backup
+      page leaves the applications out. The list of backups shows the newest 100 of an application, so after about three
+      months of nightly copies the oldest are not listed (they are still kept until their retention period is over).
+11. **Limits.** No restore into another application, no download of a backup, no backup without stopping, no destination
+    per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
+    device files, an S3 destination, two destinations at once, the nightly phase. A copy is taken with the application
+    stopped, so a database inside it is saved as its files on disk.
 
 ## 12. Databases and private links
 

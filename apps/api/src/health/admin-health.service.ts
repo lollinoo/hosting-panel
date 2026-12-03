@@ -36,6 +36,7 @@ import {
   inArray,
   latestPanelBackupOutcome,
   listAdminBackupStatus,
+  listAppStackBackupAlerts,
   listBackupTargets,
   listUnsettledOperations,
   lte,
@@ -194,6 +195,16 @@ export class AdminHealthService {
       if (r?.status === "failed" && r.problem === "undo_incomplete") {
         push({ kind: "restore_undo_incomplete", subject: r.backupId, since: r.finishedAt, details: { siteId: b.siteId, siteName: b.siteName, backupId: r.backupId, failedAt: r.finishedAt } });
       }
+    }
+    // An application whose nightly backup is switched on and whose newest night failed, or was skipped for lack of room.
+    for (const a of await listAppStackBackupAlerts(db)) {
+      const at = a.at.toISOString();
+      push({
+        kind: "app_backup_failed",
+        subject: a.stackId,
+        since: at,
+        details: { stackId: a.stackId, stackName: a.stackName, organizationName: a.organizationName, at, reason: a.reason },
+      });
     }
     // Panel copies are the source once any panel backup has settled; backup_settings only covers a panel that never wrote copies.
     const panelOutcome = await latestPanelBackupOutcome(db);

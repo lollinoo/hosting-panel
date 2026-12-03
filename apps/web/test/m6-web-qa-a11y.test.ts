@@ -1158,9 +1158,11 @@ describe("words, not colours", () => {
                 ? { ...LINKS, links: [] }
                 : p.endsWith("/backups")
                   ? { backups: [], unavailableReason: null, goBackTo: null }
-                  : p.endsWith("/tasks")
-                    ? { tasks: [], run: { allowed: true, reason: null } }
-                    : [],
+                  : p.endsWith("/backup-schedule")
+                    ? { enabled: false, lastSkip: null, canChange: true }
+                    : p.endsWith("/tasks")
+                      ? { tasks: [], run: { allowed: true, reason: null } }
+                      : [],
             ),
       );
       const h = html(await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) }), m);

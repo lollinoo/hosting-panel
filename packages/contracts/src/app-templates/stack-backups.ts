@@ -72,7 +72,8 @@ export function appStackBackupEnqueueRefusal(stored: AppStackStatus, locked: boo
   return appStackBackupEnqueueTarget(stored) === null ? "status" : null;
 }
 
-export const APP_STACK_BACKUP_KINDS = ["manual", "pre_restore"] as const;
+/** `scheduled`: made by the nightly phase when the application's switch is on (ADR-0038 K12). */
+export const APP_STACK_BACKUP_KINDS = ["manual", "pre_restore", "scheduled"] as const;
 export type AppStackBackupKind = (typeof APP_STACK_BACKUP_KINDS)[number];
 export const APP_STACK_BACKUP_STATUSES = ["running", "succeeded", "partial", "failed"] as const;
 export type AppStackBackupStatus = (typeof APP_STACK_BACKUP_STATUSES)[number];
@@ -86,6 +87,55 @@ export const APP_STACK_PRE_RESTORE_BACKUPS_KEPT = 3;
 /** Backups and restores a customer may start per application per hour; administrators are not limited. */
 export const APP_STACK_BACKUP_ACTIONS_PER_HOUR = 6;
 export const APP_STACK_BACKUP_ACTION_WINDOW_MS = 3_600_000;
+
+/**
+ * The idempotency keys of an organisation are one list, whoever asks. The nightly phase names its backup by this prefix
+ * (`app-backup:<application>:<run day>`), so a key a customer sends never starts with it: the night's key is never taken
+ * first by a request that is not the night's (ADR-0038 K12).
+ */
+export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
+
+/**
+ * Why the nightly phase did not save an application on its night (ADR-0038 K12). A closed list: the tab words each one,
+ * and none names an object. `no_space`: the destination would refuse the copy, so the application was not stopped.
+ * `queue_failed`: queuing its backup failed for a reason the phase does not know; the phase goes on with the next one.
+ */
+export const APP_STACK_BACKUP_SKIP_REASONS = [
+  "operation_in_progress",
+  "degraded",
+  "failed",
+  "unknown",
+  "no_data",
+  "no_space",
+  "not_ready",
+  "queue_failed",
+] as const;
+export type AppStackBackupSkipReason = (typeof APP_STACK_BACKUP_SKIP_REASONS)[number];
+
+/**
+ * What the nightly phase does with an application by its stored status: null = it is saved (a running one is stopped
+ * for its copy and started again, a stopped one stays stopped), a reason = it is skipped and the night is recorded.
+ * One entry per status, so a status added later fails the typecheck here instead of being saved or skipped by chance.
+ */
+const SCHEDULED_BACKUP_SKIP_BY_STATUS: Readonly<Record<AppStackStatus, AppStackBackupSkipReason | null>> = Object.freeze({
+  draft: "not_ready",
+  queued: "operation_in_progress",
+  deploying: "operation_in_progress",
+  running: null,
+  degraded: "degraded",
+  failed: "failed",
+  unknown: "unknown",
+  stopping: "operation_in_progress",
+  stopped: null,
+  starting: "operation_in_progress",
+  updating: "operation_in_progress",
+  deleting: "not_ready",
+  deleted: "not_ready",
+  delete_failed: "not_ready",
+});
+export function appStackScheduledBackupSkip(status: AppStackStatus): AppStackBackupSkipReason | null {
+  return SCHEDULED_BACKUP_SKIP_BY_STATUS[status];
+}
 
 /** Why «Create backup» is not offered; null when it is. */
 export const APP_STACK_BACKUP_UNAVAILABLE_REASONS = ["not_available", "no_destination", "no_data"] as const;
@@ -140,3 +190,21 @@ export const AppStackBackupsDtoSchema = z.object({
   goBackTo: AppEntityIdSchema.nullable(),
 });
 export type AppStackBackupsDto = z.infer<typeof AppStackBackupsDtoSchema>;
+
+/**
+ * The nightly switch of an application (ADR-0038 K12). `lastSkip`: the night the application was not saved and why,
+ * until a later night is handled. `canChange`: the viewer holds `app.control` on this application.
+ */
+export const AppStackBackupScheduleDtoSchema = z
+  .object({
+    enabled: z.boolean(),
+    lastSkip: z
+      .object({ night: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), reason: z.enum(APP_STACK_BACKUP_SKIP_REASONS) })
+      .strict()
+      .nullable(),
+    canChange: z.boolean(),
+  })
+  .strict();
+export type AppStackBackupScheduleDto = z.infer<typeof AppStackBackupScheduleDtoSchema>;
+export const UpdateAppStackBackupScheduleInputSchema = z.object({ enabled: z.boolean() }).strict();
+export type UpdateAppStackBackupScheduleInput = z.infer<typeof UpdateAppStackBackupScheduleInputSchema>;

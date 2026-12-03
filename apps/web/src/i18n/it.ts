@@ -1567,8 +1567,12 @@ export const it = {
       unassigned: "Non assegnato", never: "Mai", noDrift: "Nessuna", unknownDate: "una data sconosciuta",
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
       usedPercent: "{percent}% usato",
-      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati",
+      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati", openApp: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
+      appBackupWhy: {
+        failed: "il backup notturno non è riuscito il {date}.",
+        no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
+      },
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
       components: {
@@ -1623,6 +1627,7 @@ export const it = {
         restore_stuck: "{site}: un ripristino avviato il {date} non è ancora finito dopo 8 ore. Controlla l'esecutore sul server (systemctl status hp-docker-executor), poi usa sudo systemctl restart hp-docker-executor: all'avvio porta a termine il ripristino, e il pannello ne mostra l'esito entro un minuto.",
         operation_unknown: "L'operazione {id} ({what}) è in uno stato indeterminato dal {date}: il pannello non sa se è finita. Riprova da solo ogni pochi secondi; se resta, controlla che l'esecutore sia attivo (systemctl status hp-docker-executor), poi segnala l'operazione come non riuscita sul server: sudo hp-break-glass unlock --operation-id {id} --reason \"<motivo>\".",
         operation_stuck: "L'operazione {id} ({what}) è ferma dal {date}. Controlla che hp-api sia attivo sul server (systemctl status hp-api), poi usa sudo systemctl restart hp-api: all'avvio il pannello la riprende; se poi qui compare come indeterminata, segui quell'avviso.",
+        app_backup_failed: "{app} ({customer}): {why} Apri Backup, controlla le destinazioni e usa Prova la connessione, libera spazio se serve: la notte successiva l'applicazione viene salvata di nuovo da sola.",
       },
       services: {
         title: "Servizi del server",
@@ -3524,7 +3529,7 @@ x-hp-ingress:
       keptNote: "Quando elimini l'applicazione i dati sono conservati, a meno che tu non chieda di eliminarli.",
     },
     backups: {
-      intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
+      intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Puoi crearne uno da qui in qualsiasi momento.",
       linkedDatabases:
         "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
@@ -3550,7 +3555,27 @@ x-hp-ingress:
           "I backup non sono ancora attivi su questo server: l'amministratore deve prima indicare dove salvarli. Contatta il tuo fornitore di hosting.",
         no_data: "Questa applicazione non ha dati da salvare.",
       },
-      kind: { manual: "Fatto a mano", pre_restore: "Prima di un ripristino" },
+      kind: { manual: "Fatto a mano", pre_restore: "Prima di un ripristino", scheduled: "Notturno" },
+      // Il backup notturno (ADR-0038 K12): spento finché chi controlla l'applicazione non lo accende.
+      schedule: {
+        label: "Salva questa applicazione ogni notte",
+        off: "Spento: l'applicazione viene salvata solo quando crei un backup a mano.",
+        on: "Acceso: ogni notte, finiti i backup del server, l'applicazione viene fermata per la durata del suo backup e riparte da sola; se è ferma, resta ferma. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        onDatabase:
+          "Acceso: ogni notte, finiti i backup del server, il database viene fermato per la durata del suo backup e riparte da solo, e nel frattempo le applicazioni collegate non riescono a raggiungerlo; se è fermo, resta fermo. I backup notturni vengono tolti dopo il numero di giorni per cui il server conserva i suoi backup e non prendono il posto dei {kept} fatti a mano.",
+        notAllowed: "Il tuo account non può cambiarlo: serve il diritto di controllare questa applicazione.",
+        lastSkip: "Non salvata la notte del {night}: {reason}.",
+        skip: {
+          operation_in_progress: "un'altra operazione sull'applicazione era in corso",
+          degraded: "l'applicazione non funzionava correttamente",
+          failed: "l'applicazione era in stato di errore",
+          unknown: "non è stato possibile leggere lo stato dell'applicazione",
+          no_data: "l'applicazione non ha dati da salvare",
+          no_space: "il server non aveva abbastanza spazio libero (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
+          not_ready: "l'applicazione era in creazione o in eliminazione",
+          queue_failed: "non è stato possibile mettere in coda il backup: contatta il tuo fornitore di hosting",
+        },
+      },
       status: { running: "In corso", succeeded: "Completato", partial: "Parziale", failed: "Non riuscito" },
       copies: "{good} di {total} copie riuscite",
       partialNote: "Una copia non è riuscita: puoi comunque ripristinare da quella riuscita.",

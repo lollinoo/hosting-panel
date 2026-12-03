@@ -1542,8 +1542,12 @@ export const en: Messages = {
       unassigned: "Unassigned", never: "Never", noDrift: "None", unknownDate: "an unknown date",
       stale: "Not seen recently: this state may be old.",
       usedPercent: "{percent}% used",
-      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates",
+      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates", openApp: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
+      appBackupWhy: {
+        failed: "the nightly backup failed on {date}.",
+        no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
+      },
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
       components: {
@@ -1598,6 +1602,7 @@ export const en: Messages = {
         restore_stuck: "{site}: a restore started on {date} is still not finished after 8 hours. Check the executor on the server (systemctl status hp-docker-executor), then use sudo systemctl restart hp-docker-executor: at start it brings the restore to an end, and the panel shows the result within a minute.",
         operation_unknown: 'Operation {id} ({what}) has been in an undetermined state since {date}: the panel cannot tell whether it finished. It retries by itself every few seconds; if this stays, check that the executor runs (systemctl status hp-docker-executor), then mark it failed on the server: sudo hp-break-glass unlock --operation-id {id} --reason "<why>".',
         operation_stuck: "Operation {id} ({what}) has not moved since {date}. Check that hp-api runs on the server (systemctl status hp-api), then use sudo systemctl restart hp-api: at start the panel picks it up; if it then shows here as undetermined, follow that alert.",
+        app_backup_failed: "{app} ({customer}): {why} Open Backups, check the destinations and use Test connection, and free up space if needed: the next night the application is saved again by itself.",
       },
       services: {
         title: "Server services",
@@ -3496,7 +3501,7 @@ x-hp-ingress:
       keptNote: "When you delete the application its data is kept, unless you ask to delete it.",
     },
     backups: {
-      intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
+      intro: "A backup is a copy of the application's data that you can go back to. You can create one from here at any time.",
       // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
       linkedDatabases:
         "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
@@ -3523,7 +3528,27 @@ x-hp-ingress:
           "Backups are not active on this server yet: the administrator must first choose where to store them. Contact your hosting provider.",
         no_data: "This application has no data to save.",
       },
-      kind: { manual: "Made by hand", pre_restore: "Before a restore" },
+      kind: { manual: "Made by hand", pre_restore: "Before a restore", scheduled: "Nightly" },
+      // The nightly backup (ADR-0038 K12): off until someone who controls the application turns it on.
+      schedule: {
+        label: "Save this application every night",
+        off: "Off: the application is saved only when you create a backup by hand.",
+        on: "On: every night, once the server's own backups are done, the application is stopped for the length of its backup and starts again by itself; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        onDatabase:
+          "On: every night, once the server's own backups are done, the database is stopped for the length of its backup and starts again by itself, and the applications connected to it cannot reach it meanwhile; if it is stopped, it stays stopped. Nightly backups are removed after the number of days the server keeps its backups, and do not take the place of the {kept} made by hand.",
+        notAllowed: "Your account cannot change this: it needs the right to control this application.",
+        lastSkip: "Not saved on the night of {night}: {reason}.",
+        skip: {
+          operation_in_progress: "another operation on the application was running",
+          degraded: "the application was not working properly",
+          failed: "the application was in a failed state",
+          unknown: "the state of the application could not be read",
+          no_data: "the application has no data to save",
+          no_space: "the server did not have enough free space (the application was not stopped): contact your hosting provider",
+          not_ready: "the application was being created or deleted",
+          queue_failed: "the backup could not be queued: contact your hosting provider",
+        },
+      },
       status: { running: "In progress", succeeded: "Completed", partial: "Partial", failed: "Failed" },
       copies: "{good} of {total} copies succeeded",
       partialNote: "One copy failed: you can still restore from the one that succeeded.",

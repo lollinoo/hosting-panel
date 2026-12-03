@@ -270,6 +270,7 @@ beforeEach(() => {
     [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
     [`${UP}/domains`]: ok([DOMAIN]),
     [`${UP}/backups`]: ok(BACKUPS),
+    [`${UP}/backup-schedule`]: ok({ enabled: true, lastSkip: { night: "2026-11-20", reason: "no_space" }, canChange: true }),
     [`${UP}/links`]: ok(LINKS),
   });
 });
@@ -442,9 +443,28 @@ describe("detail page", () => {
     expect(h).toContain(en.apps.backups.notAllowed);
   });
 
+  it("the backups section shows the nightly switch as the API read it, with the last skipped night, and none when that read failed", async () => {
+    const t = en.apps.backups.schedule;
+    const h = await page();
+    expect(h).toContain(t.label);
+    expect(h).toMatch(/<input[^>]*id="app-backup-schedule"[^>]*checked=""/);
+    expect(h).toContain(format(t.on, { kept: 3 }));
+    expect(h).toContain(format(t.lastSkip, { night: "November 20, 2026", reason: t.skip.no_space }));
+    answer({
+      [UP]: ok(DETAIL),
+      [`${UP}/deployments?limit=20`]: ok(DEPLOYMENTS),
+      [`${UP}/domains`]: ok([DOMAIN]),
+      [`${UP}/backups`]: ok(BACKUPS),
+      [`${UP}/links`]: ok(LINKS),
+    });
+    const without = await page();
+    expect(without).not.toContain(t.label);
+    expect(without).toContain(`>${en.apps.backups.create}</button>`);
+  });
+
   it("reads the application, its history, its addresses, its backups and its databases and renders every section in order", async () => {
     const h = await page();
-    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/links`, `${UP}/tasks`]);
+    expect(reads()).toEqual([UP, `${UP}/deployments?limit=20`, `${UP}/domains`, `${UP}/backups`, `${UP}/backup-schedule`, `${UP}/links`, `${UP}/tasks`]);
     expect(h).toMatch(/<h1[^>]*>team-notes<\/h1>/);
     expect(h).toContain(en.apps.status.degraded);
     expect(h).toContain(format(en.apps.detail.versionLine, { name: "Notes", n: 2 }));
