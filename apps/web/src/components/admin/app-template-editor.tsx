@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  APP_TEMPLATE_LIMITS,
   APP_TEMPLATE_SLUG_PATTERN,
   appTemplateSecretGenerate,
   parseTemplateYaml,
@@ -25,6 +26,11 @@ import { keyedSend } from "@/lib/keyed-send";
 export type AppEditorTarget = { kind: "create" } | { kind: "version"; templateId: string; archived: boolean };
 
 type EditorMessages = Messages["admin"]["appTemplates"]["editor"];
+
+/** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
+export function appSourceTooLarge(source: string): boolean {
+  return new TextEncoder().encode(source).length > APP_TEMPLATE_LIMITS.sourceBytes;
+}
 
 /** Gutter markers of the server issues that carry a line. */
 export function appIssueMarkers(issues: readonly AppTemplateIssue[]): CodeEditorMarker[] {
@@ -131,6 +137,7 @@ export function AppTemplateEditor({
 
   const parsed = parseTemplateYaml(source);
   const syntaxError = parsed.ok ? null : parsed.errors[0];
+  const tooLarge = appSourceTooLarge(source);
   const archived = target.kind === "version" && target.archived;
   const slugTaken = error === t.reasons.slug_taken;
   const slugInvalid = slugTaken || (slug !== "" && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
@@ -145,6 +152,11 @@ export function AppTemplateEditor({
 
   /** Asks the server to validate the source; keeps its answer on the page, or the reason it could not. Resolves to the answer, or null. */
   async function check() {
+    // The schema refuses it, so sending it only brings back a sentence that does not say why.
+    if (tooLarge) {
+      setError(e.tooLarge);
+      return null;
+    }
     try {
       const res = await fetch("/api/admin/app-templates/validate", {
         method: "POST",
@@ -212,8 +224,9 @@ export function AppTemplateEditor({
     setBusy(null);
   }
 
+  // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
   const markers = [
-    ...(syntaxError ? [{ line: syntaxError.line, message: syntaxError.message }] : []),
+    ...(tooLarge ? [{ line: 1, message: e.tooLarge }] : syntaxError ? [{ line: syntaxError.line, message: syntaxError.message }] : []),
     ...(result ? appIssueMarkers(result.issues) : []),
   ];
 
@@ -260,9 +273,11 @@ export function AppTemplateEditor({
           readOnly={archived || busy !== null}
         />
         <p id="app-template-source-status" role="status" className="text-sm text-muted-foreground">
-          {syntaxError
-            ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
-            : e.syntaxOk}
+          {tooLarge
+            ? e.tooLarge
+            : syntaxError
+              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
+              : e.syntaxOk}
         </p>
       </div>
       {target.kind === "version" &&

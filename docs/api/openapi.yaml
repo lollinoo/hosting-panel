@@ -479,6 +479,7 @@ paths:
                       otpauthUri:
                         type: string
         "400":
+          description: "Two-step verification is already on (`VALIDATION_ERROR`, `details[0].reason: totp_already_enabled`, no field)"
           $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
@@ -502,7 +503,7 @@ paths:
         "204":
           description: 2FA enabled
         "400":
-          description: "`VALIDATION_ERROR`: a body with no `code`, or the second factor is already on"
+          description: "Two-step verification is already on (`VALIDATION_ERROR`, `details[0].reason: totp_already_enabled`, no field), also when another tab switched it on while this request was checked; or the body has no `code`, or an empty one (`VALIDATION_ERROR`, `details[0].field: code`)"
           $ref: "#/components/responses/ErrorResponse"
         "401":
           description: >-
@@ -6640,6 +6641,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "429":
+          description: "The application already had 10 new values in the last hour (`RATE_LIMITED`, `details[0].reason: secret_hourly_limit`, retryable); `Retry-After` is the wait, up to an hour. Nothing is stored."
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/app-stacks/{stackId}/backups:

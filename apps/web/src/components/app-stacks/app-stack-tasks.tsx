@@ -18,7 +18,7 @@ import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
-import { appStackRefusalText } from "./app-stack-view";
+import { appStackReadRefusalText, appStackRefusalText } from "./app-stack-view";
 
 type Frequency = AppStackTaskSchedule["frequency"];
 const FREQUENCIES: readonly Frequency[] = ["never", "hourly", "daily", "weekly"];
@@ -184,7 +184,7 @@ export function AppStackTasks({
       const res = await fetch(`${base}/${encodeURIComponent(taskKey)}/runs`, { cache: "no-store" });
       const body = await res.json().catch(() => null);
       if (res.ok && Array.isArray(body?.data?.runs)) setRuns(body.data.runs as AppStackTaskRunDto[]);
-      else setRunsError(t.runs.error);
+      else setRunsError(appStackReadRefusalText(m, res.status, body) ?? t.runs.error);
     } catch {
       setRunsError(t.runs.error);
     }

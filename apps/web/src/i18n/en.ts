@@ -65,6 +65,7 @@ export const en: Messages = {
     totpDisable: "Turn off",
     totpDisableHint: "To turn it off, enter your password and a code from the app.",
     totpAdminRequired: "As an administrator you must always keep it on.",
+    totpAlreadyOn: "Two-step verification is already on. Reload the page.",
     languageTitle: "Language",
     back: "Back",
     loadError: "We couldn't load your security settings. Reload the page in a minute; if it keeps happening, contact your administrator.",
@@ -401,6 +402,13 @@ export const en: Messages = {
           doneTitle: "Sent to the server",
           done: "The server is applying the certificate and checking it. This can take a minute; the addresses update by themselves.",
           doneKept: "The certificate is saved and ready. It is not in use for any address yet.",
+          // The import dialog's own sentences for two codes whose shared sentence would not say enough (#311).
+          // A new certificate only meets the first limit, a new version of one only the second.
+          quotaCertificates:
+            "Your account has reached its limit of 100 imported certificates. Delete one you no longer use and try again.",
+          quotaVersions: "This certificate has reached its limit of 20 versions. Import this one as a new certificate instead.",
+          rateLimited:
+            "Too many certificate requests right now. Wait a few minutes and try again. If you imported many certificates in the last hour, the next import can be accepted within the hour.",
         },
       },
     },
@@ -686,6 +694,8 @@ export const en: Messages = {
             "SFTP access couldn't be updated right now. Wait a minute and try again.",
           ORGANIZATION_SUSPENDED:
             "Your account is suspended, so SFTP access cannot be managed. Contact your hosting provider.",
+          RATE_LIMITED:
+            "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
         },
       },
     },
@@ -2155,6 +2165,7 @@ export const en: Messages = {
         source: "Definition (YAML, Docker Compose-like)",
         keyboardHint: "Tab inserts two spaces, Shift+Tab removes them. Press Esc then Tab to leave the editor.",
         syntaxOk: "Syntax is correct.",
+        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         moreErrors: "and {count} more errors",
         errorAt: "Line {line}, column {column}",
@@ -2467,7 +2478,7 @@ export const en: Messages = {
           adding: "Adding…",
           name: "Name",
           defaultName: "This server",
-          alreadyExists: "A local destination already exists: only one is allowed.",
+          alreadyExists: "A local destination already exists: only one is allowed. Reload the page to see it.",
           addFailed: "We couldn't add the destination. Try again.",
           root: "Folder managed by the panel",
           rootHint: "Read only. To use an external disk, mount it on this folder before initialising.",
@@ -2924,6 +2935,7 @@ export const en: Messages = {
         source: "Template source",
         sourceHint: "HCP-STACK/v1 or HCP-STACK/v2 format, in restricted YAML: no aliases, tags or multiple documents; at most 64 KiB.",
         syntaxOk: "Syntax OK.",
+        tooLarge: "The template is larger than 64 KB. Shorten it and try again.",
         syntaxError: "Line {line}, column {column}: {message}",
         validate: "Validate",
         validating: "Validating…",
@@ -3172,8 +3184,8 @@ x-hp-ingress:
     NOT_FOUND: "We couldn't find what you're looking for. Go back and try again.",
     VALIDATION_ERROR: "Some details aren't valid. Check the highlighted fields and try again.",
     INTERNAL_ERROR: "Something went wrong on our side. Please try again in a few minutes.",
-    RESOURCE_LOCKED: "This site is finishing another change. Try again in a moment.",
-    RATE_LIMITED: "Too many requests right now. Wait a minute and try again; after many changes to SFTP accounts the wait can be up to an hour.",
+    RESOURCE_LOCKED: "Another change is still running. Wait a minute and try again.",
+    RATE_LIMITED: "Too many requests right now. Wait a minute and try again.",
     ALREADY_EXISTS: "That name is already in use. Choose another one.",
     LAST_ADMINISTRATOR_PROTECTED: "This is the last active administrator: it cannot be disabled. Create or enable another administrator first.",
     PASSWORD_RESET_INVALID: "This link is not valid any more: it has expired or was already used. Ask for a new one.",
@@ -3189,6 +3201,12 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
     BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
+    // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
+    ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
+    // The session is gone: trying again gets the same answer (#311).
+    UNAUTHENTICATED: "Your session has ended. Sign in again to continue.",
+    QUOTA_EXCEEDED: "A limit has been reached. Remove something you no longer need, or ask your administrator.",
+    OPERATION_AMBIGUOUS: "We don't know how this ended. Reload the page to see the result before you try again.",
     generic: "Something went wrong. Try again, and contact support if it keeps happening.",
   },
   apps: {
@@ -3763,6 +3781,8 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "A required private value is missing: set it and try again.",
       STACK_VOLUME_IN_USE: "This application's data is still in use: try again shortly.",
       STACK_UNSUPPORTED_FEATURE: "This feature is not available on this server.",
+      secret_hourly_limit:
+        "This application's private values were changed 10 times in the last hour. You can change them again within the hour.",
       STACK_PARAMETER_INVALID: "Check the highlighted settings.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",

@@ -271,7 +271,8 @@ describe("createErrorView", () => {
         expect(v.refresh).toBe(false);
         expect(v.error).not.toBe(m.site.create.limitReachedSubmit);
       }
-      expect(view(m, "QUOTA_EXCEEDED").error).toBe(m.errors.generic);
+      // A limit other than the site limit reads as the shared sentence (#311).
+      expect(view(m, "QUOTA_EXCEEDED").error).toBe(m.errors.QUOTA_EXCEEDED);
     }
   });
 

@@ -5,11 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   SITE_TYPE_KEYS,
+  TEMPLATE_SOURCE_MAX_BYTES,
   parseTemplateYaml,
   type SiteTemplateValidationDto,
   type SiteTypeKey,
 } from "@hosting-panel/contracts";
 import { CodeEditor, type CodeEditorMarker } from "@/components/admin/code-editor";
+import { templateRefusalText } from "@/components/admin/site-template-detail";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +35,11 @@ const markersOf = (parsed: ReturnType<typeof parseTemplateYaml>): CodeEditorMark
 /** The client syntax pass: the parser's error as a marker, nothing when the source parses. */
 export function syntaxMarkers(source: string): CodeEditorMarker[] {
   return markersOf(parseTemplateYaml(source));
+}
+
+/** The schema's bound on the source, counted the way the schema counts it: UTF-8 bytes, not characters. */
+export function sourceTooLarge(source: string): boolean {
+  return new TextEncoder().encode(source).length > TEMPLATE_SOURCE_MAX_BYTES;
 }
 
 /** The server's errors that have a line become markers; the others only appear in the list. */
@@ -87,7 +94,9 @@ export function SiteTemplateEditor({
   const [error, setError] = useState<string | null>(null);
 
   const parsed = parseTemplateYaml(source);
-  const syntax = markersOf(parsed);
+  const tooLarge = sourceTooLarge(source);
+  // The parser refuses a source over the bound too, in English: the editor says it in the reader's language.
+  const syntax = tooLarge ? [{ line: 1, message: e.tooLarge }] : markersOf(parsed);
   const syntaxOk = parsed.ok;
   const archived = target.kind === "version" && target.archived;
 
@@ -100,6 +109,11 @@ export function SiteTemplateEditor({
 
   /** Asks the server to validate the source; keeps its answer on the page, or the reason it could not. Resolves to the answer, or null. */
   async function check() {
+    // The schema refuses it, so sending it only brings back a sentence that does not say why.
+    if (tooLarge) {
+      setError(e.tooLarge);
+      return null;
+    }
     try {
       const res = await fetch("/api/admin/site-templates/validate", {
         method: "POST",
@@ -157,7 +171,7 @@ export function SiteTemplateEditor({
       if (sent.code === "VALIDATION_ERROR") await check();
       // The name is taken by the template the lost attempt created, most likely: not a clash to fix by renaming (that would add a copy).
       else if (target.kind === "create" && retried && sent.code === "ALREADY_EXISTS" && sent.reason === "name_taken") setError(e.createRetried);
-      else setError(errorMessage(m, sent.code));
+      else setError(templateRefusalText(m, sent));
     }
     setBusy(null);
   }
@@ -216,9 +230,11 @@ export function SiteTemplateEditor({
           readOnly={archived || busy !== null}
         />
         <p id="template-source-status" role="status" className="text-sm text-muted-foreground">
-          {syntaxError
-            ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
-            : e.syntaxOk}
+          {tooLarge
+            ? e.tooLarge
+            : syntaxError
+              ? format(e.syntaxError, { line: syntaxError.line, column: syntaxError.column, message: syntaxError.message })
+              : e.syntaxOk}
         </p>
       </div>
       {target.kind === "version" && (

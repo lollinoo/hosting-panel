@@ -64,6 +64,7 @@ export const it = {
     totpDisable: "Disattiva",
     totpDisableHint: "Per disattivarla inserisci la tua password e un codice dall'app.",
     totpAdminRequired: "Come amministratore devi tenerla sempre attiva.",
+    totpAlreadyOn: "La verifica in due passaggi è già attiva. Ricarica la pagina.",
     languageTitle: "Lingua",
     back: "Indietro",
     loadError:
@@ -402,6 +403,13 @@ export const it = {
           doneTitle: "Inviato al server",
           done: "Il server sta applicando il certificato e lo controlla. Può servire un minuto; gli indirizzi si aggiornano da soli.",
           doneKept: "Il certificato è salvato e pronto. Non è ancora in uso per nessun indirizzo.",
+          // Le frasi proprie della finestra di importazione per due codici la cui frase comune direbbe troppo poco (#311).
+          // Un nuovo certificato incontra solo il primo limite, una nuova versione solo il secondo.
+          quotaCertificates:
+            "Il tuo account ha raggiunto il limite di 100 certificati importati. Eliminane uno che non usi più e riprova.",
+          quotaVersions: "Questo certificato ha raggiunto il limite di 20 versioni. Importa questo come nuovo certificato.",
+          rateLimited:
+            "Troppe richieste sui certificati in questo momento. Attendi qualche minuto e riprova. Se hai importato molti certificati nell'ultima ora, la prossima importazione può essere accettata entro un'ora.",
         },
       },
     },
@@ -688,6 +696,8 @@ export const it = {
             "Al momento non è stato possibile aggiornare l'accesso SFTP. Attendi un minuto e riprova.",
           ORGANIZATION_SUSPENDED:
             "Il tuo account è sospeso: non è possibile gestire l'accesso SFTP. Contatta il tuo fornitore di hosting.",
+          RATE_LIMITED:
+            "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
         },
       },
     },
@@ -2180,6 +2190,7 @@ export const it = {
         source: "Definizione (YAML, simile a Docker Compose)",
         keyboardHint: "Tab inserisce due spazi, Maiusc+Tab li toglie. Premi Esc e poi Tab per uscire dall'editor.",
         syntaxOk: "Sintassi corretta.",
+        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         moreErrors: "e altri {count} errori",
         errorAt: "Riga {line}, colonna {column}",
@@ -2492,7 +2503,7 @@ export const it = {
           adding: "Aggiunta in corso…",
           name: "Nome",
           defaultName: "Questo server",
-          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola.",
+          alreadyExists: "Esiste già una destinazione locale: ne è ammessa una sola. Ricarica la pagina per vederla.",
           addFailed: "Non siamo riusciti ad aggiungere la destinazione. Riprova.",
           root: "Cartella gestita dal pannello",
           rootHint: "Sola lettura. Per usare un disco esterno montalo su questa cartella prima di inizializzare.",
@@ -2951,6 +2962,7 @@ export const it = {
         source: "Sorgente del modello",
         sourceHint: "Formato HCP-STACK/v1 o HCP-STACK/v2, in YAML ristretto: niente alias, tag o documenti multipli; massimo 64 KiB.",
         syntaxOk: "Sintassi corretta.",
+        tooLarge: "Il modello supera i 64 KB. Accorcialo e riprova.",
         syntaxError: "Riga {line}, colonna {column}: {message}",
         validate: "Valida",
         validating: "Validazione…",
@@ -3200,8 +3212,8 @@ x-hp-ingress:
     NOT_FOUND: "Non abbiamo trovato quello che cerchi. Torna indietro e riprova.",
     VALIDATION_ERROR: "Alcuni dati non sono validi. Controlla i campi evidenziati e riprova.",
     INTERNAL_ERROR: "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
-    RESOURCE_LOCKED: "Il sito sta completando un'altra modifica. Riprova tra qualche istante.",
-    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova; dopo molte modifiche agli account SFTP l'attesa può arrivare a un'ora.",
+    RESOURCE_LOCKED: "Un'altra modifica è ancora in corso. Attendi un minuto e riprova.",
+    RATE_LIMITED: "Troppe richieste in questo momento. Attendi un minuto e riprova.",
     ALREADY_EXISTS: "Questo nome è già in uso. Scegline un altro.",
     LAST_ADMINISTRATOR_PROTECTED: "È l'ultimo amministratore attivo: non può essere disattivato. Prima crea o riattiva un altro amministratore.",
     PASSWORD_RESET_INVALID: "Questo link non è più valido: è scaduto o è già stato usato. Chiedine uno nuovo.",
@@ -3217,6 +3229,12 @@ x-hp-ingress:
     CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
     BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
+    // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
+    ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
+    // La sessione non c'è più: riprovare dà la stessa risposta (#311).
+    UNAUTHENTICATED: "La sessione è scaduta. Accedi di nuovo per continuare.",
+    QUOTA_EXCEEDED: "È stato raggiunto un limite. Elimina qualcosa che non ti serve più oppure chiedi al tuo amministratore.",
+    OPERATION_AMBIGUOUS: "Non sappiamo come è finita. Ricarica la pagina per vedere il risultato prima di riprovare.",
     generic: "Si è verificato un errore. Riprova; se il problema continua contatta l'assistenza.",
   },
   apps: {
@@ -3792,6 +3810,8 @@ x-hp-ingress:
       STACK_SECRET_MISSING: "Manca un valore riservato obbligatorio: impostalo e riprova.",
       STACK_VOLUME_IN_USE: "I dati di questa applicazione sono ancora in uso: riprova tra poco.",
       STACK_UNSUPPORTED_FEATURE: "Questa funzione non è disponibile su questo server.",
+      secret_hourly_limit:
+        "I valori riservati di questa applicazione sono stati cambiati 10 volte nell'ultima ora. Potrai cambiarli di nuovo entro un'ora.",
       STACK_PARAMETER_INVALID: "Controlla le impostazioni evidenziate.",
       STACK_IMAGE_VOLUME_UNCOVERED:
         "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",

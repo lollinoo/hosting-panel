@@ -46,8 +46,10 @@ export function targetStateText(m: Messages, target: AdminBackupTargetDto, local
     : `${base} · ${format(s.testFailed, { when })} ${backupProblemText(m.admin.backups, test.problem)}`;
 }
 
-export function targetErrorText(m: Messages, code: string): string {
+export function targetErrorText(m: Messages, code: string, reason?: string): string {
   if (code === "BACKUP_TARGET_IN_USE") return m.admin.backups.targets.inUse;
+  // Another tab added the local destination first: nothing is highlighted, the page only needs to be read again.
+  if (code === "VALIDATION_ERROR" && reason === "local_target_exists") return m.admin.backups.targets.local.alreadyExists;
   return code ? errorMessage(m, code) : m.admin.backups.targets.saveFailed;
 }
 
@@ -96,7 +98,9 @@ export function BackupTargets({
     busyRef.current = false;
     setBusy(null);
     if (!sent.ok) {
-      setNotice({ ok: false, text: action.startsWith("test:") && sent.code === "" ? t.test.ambiguous : targetErrorText(m, sent.code) });
+      // A test whose result is not known: the answer was lost (no code) or the API could not tell (OPERATION_AMBIGUOUS).
+      const unknown = action.startsWith("test:") && (sent.code === "" || sent.code === "OPERATION_AMBIGUOUS");
+      setNotice({ ok: false, text: unknown ? t.test.ambiguous : targetErrorText(m, sent.code, sent.reason) });
       return false;
     }
     setNotice(done === null ? null : { ok: true, text: done });

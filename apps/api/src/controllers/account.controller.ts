@@ -33,6 +33,14 @@ const LocaleBody = z.object({ locale: z.enum(["it", "en"]) });
 
 const BAD_PASSWORD = "Password non corretta.";
 const BAD_CODE = "Codice di verifica non valido.";
+const TOTP_ALREADY_ENABLED = "L'autenticazione a due fattori è già attiva.";
+
+/** One detail with no field, because the web reads `details[0].reason`: there is nothing to highlight, only a page to reload. */
+function totpAlreadyEnabled(): ControlPlaneError {
+  return new ControlPlaneError("VALIDATION_ERROR", TOTP_ALREADY_ENABLED, {
+    details: [{ message: TOTP_ALREADY_ENABLED, reason: "totp_already_enabled" }],
+  });
+}
 
 @Controller("v1/me")
 export class AccountController {
@@ -79,7 +87,7 @@ export class AccountController {
   ): Promise<{ data: { secretBase32: string; otpauthUri: string } }> {
     const { auth, user } = await this.load(req);
     if (user.totpEnabledAt !== null) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
     const secret = generateTotpSecret();
     const env = encryptSecretAesGcm({
@@ -101,7 +109,7 @@ export class AccountController {
       .where(and(eq(users.id, user.id), isNull(users.totpEnabledAt)))
       .returning({ id: users.id });
     if (written.length === 0) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.setup", targetType: "user", targetId: user.id });
     return { data: { secretBase32: secret, otpauthUri: buildOtpauthUri(secret, user.email, "Hosting Panel") } };
@@ -113,14 +121,21 @@ export class AccountController {
     const { auth, user } = await this.load(req);
     const body = EnableBody.parse(raw ?? {});
     if (user.totpEnabledAt !== null) {
-      throw new ControlPlaneError("VALIDATION_ERROR", "L'autenticazione a due fattori è già attiva.");
+      throw totpAlreadyEnabled();
     }
     await this.reserveTotp(auth, req, "account.totp.enable", user.id);
     const result = checkUserTotp(user, body.code, Date.now(), this.config.secretsMasterKey);
     // Final write only if the secret we verified against is still the stored one.
     const sameSecret = and(isNull(users.totpEnabledAt), eq(users.totpCiphertextBase64, user.totpCiphertextBase64 ?? ""));
     const extra = { totpEnabledAt: new Date(), totpFailedCount: 0 };
-    if (!result.ok || !(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+    if (!result.ok) {
+      return this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
+    }
+    if (!(await saveTotpStep(this.dbClient.db, user.id, result.step, extra, sameSecret))) {
+      // A right code that saved nothing: another tab switched it on after this request read the account. That is not a
+      // wrong code, and it is not counted as one.
+      const [now] = await this.dbClient.db.select({ enabledAt: users.totpEnabledAt }).from(users).where(eq(users.id, user.id)).limit(1);
+      if (now?.enabledAt) throw totpAlreadyEnabled();
       await this.fail(auth, req, "account.totp.enable", "TOTP_INVALID", BAD_CODE);
     }
     await this.authz.recordAudit(auth, req, { action: "account.totp.enable", targetType: "user", targetId: user.id });
