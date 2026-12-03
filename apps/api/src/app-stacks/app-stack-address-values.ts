@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { APP_AUDIT_ACTIONS, StoredStackPlanSchema } from "@hosting-panel/contracts";
+import {
+  APP_AUDIT_ACTIONS,
+  StoredStackPlanSchema,
+  appStackComponentSecretRefs,
+  type AppTemplateParameterEntry,
+  type ApprovedStackPlan,
+} from "@hosting-panel/contracts";
 import {
   enqueueAppStackOperationTransactional,
   getAppStackRevision,
@@ -74,6 +80,46 @@ export async function addressRevision(
     revision: compiled.revision,
     privateValuesOnly: onlyPrivateValuesDiffer(desiredPlan.data, compiled.plan, compiled.platformEnvironment),
   };
+}
+
+/**
+ * The revision a way back to `old` installs for a template that reads the address of the application (ADR-0036 section
+ * 8.12, issue #46). A stored plan holds the address of its own time, which the application may not have any more: that
+ * address can be removed and given to someone else. So the plan is compiled again as the address deploy compiles it,
+ * from the version and the parameters of the revision, with the primary address of today. The private values are the
+ * ones the plan pins, because a way back restores the values it had; every other part of the plan comes out as it was.
+ * A template that does not read the address never comes here: its way back queues the stored plan as it is.
+ */
+export function addressWayBack(
+  validation: AppTemplateValidationOptions,
+  input: {
+    readonly source: string;
+    readonly old: ApprovedStackPlan;
+    readonly parameters: readonly AppTemplateParameterEntry[];
+    readonly host: string | null;
+  },
+): ReturnType<typeof compileRevision> {
+  const { old } = input;
+  const secretVersions = new Map<string, number>();
+  for (const component of old.components) {
+    for (const { parameterKey, version } of appStackComponentSecretRefs(component)) secretVersions.set(parameterKey, version);
+  }
+  return compileRevision(
+    {
+      source: input.source,
+      parameters: input.parameters,
+      secretVersions,
+      ids: {
+        stackId: old.stackId,
+        organizationId: old.organizationId,
+        hostAllocationId: old.hostAllocationId,
+        templateVersionId: old.templateVersionId,
+        revisionId: newAppEntityId("srev"),
+      },
+      platform: { applicationHost: input.host },
+    },
+    validation,
+  );
 }
 
 /**

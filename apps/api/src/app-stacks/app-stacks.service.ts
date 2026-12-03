@@ -95,7 +95,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { appTemplateEnvironmentSecretKeys, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { appTemplateEnvironmentSecretKeys, appTemplateUsesPlatformValues, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError, type PaginationParams } from "../common/control-plane.error.js";
@@ -117,6 +117,7 @@ import {
   secretVersionsOf,
   validatedSpec,
 } from "./app-stack-compile.js";
+import { addressWayBack } from "./app-stack-address-values.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
 import { isDatabaseCategory } from "./app-stack-links-applier.js";
@@ -900,7 +901,7 @@ export class AppStacksService {
     if (!revision) throw refusal("revisionId", "unknown_revision", "Choose an earlier version of this application.");
     if (revision.id === stack.desiredRevisionId) throw refusal("revisionId", "already_current", "This is the current version.");
     const version = await this.#version(stack, revision.templateVersionId);
-    validatedSpec(version.source, this.validation);
+    const spec = validatedSpec(version.source, this.validation);
     // The stored reading tells a damaged revision from one that today's rule refuses (issue #135, ADR-0041): a way back
     // runs the plan, so a revision that holds the mark of a platform feature is named as unusable, not reported as damaged.
     const old = StoredStackPlanSchema.safeParse(revision.plan);
@@ -910,6 +911,13 @@ export class AppStacksService {
     }
     if (appStackPlanImageProblems(old.data, this.validation.allowlist ?? APP_IMAGE_ALLOWLIST).length > 0) {
       throw refusal("revisionId", "STACK_IMAGE_NOT_ALLOWED", "A component of that revision uses software that is no longer allowed.");
+    }
+    // A plan of a template that reads the address of the application holds the address of its own time, which may be gone
+    // (removed, and free for another organisation to take): it is built as the address deploy builds it, with today's primary.
+    if (appTemplateUsesPlatformValues(spec)) {
+      const host = await this.#applicationHost(stack);
+      const compiled = addressWayBack(this.validation, { source: version.source, old: old.data, parameters: revision.parameters, host });
+      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true };
     }
     const plan = { ...old.data, revisionId: newAppEntityId("srev") };
     return { version, plan, revision: revisionFromPlan(plan, revision.parameters), entries: revision.parameters, newRevision: true };

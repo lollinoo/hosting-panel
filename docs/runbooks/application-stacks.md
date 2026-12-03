@@ -1596,13 +1596,14 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    the empty URL and settles failed, and its first address is what repairs it. An application that was never installed takes
    the address and queues nothing, its first deploy reads it. An installed version that no longer compiles keeps the earlier
    behaviour: the address is changed and no revision is queued.
-5. **Install, redeploy, upgrade.** Each of them reads the primary when it compiles, so a new revision always has the current
+5. **Install, redeploy, upgrade, way back.** Each of them reads the primary when it compiles, so a new revision always has the current
    address. A version that was unpublished since can still be redeployed when the new plan differs from the running one
    only in private values or in the address.
 6. **Known limits.**
-   - A return to a previous version (rollback) restores the plan of that revision, host included. If the primary changed in
-     the meantime the application holds the older address until the next deploy; press **Reinstalla** on the application
-     page to give it the current one.
+   - A return to a previous version (rollback) of an application whose template reads the address is built again with the
+     primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
+     an address the application has since removed. Every other part of the revision, the private values it pinned
+     included, is restored as it was. A template that does not read the address queues the stored plan as it is.
    - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
      It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
      other case, and an upgrade is protected by its reviewed plan hash.

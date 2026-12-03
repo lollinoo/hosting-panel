@@ -867,29 +867,100 @@ x-hp-ingress:
       expect(siteEnv(stackId)).toEqual(["SITE_HOST=up.reader.test", "SITE_URL=https://up.reader.test"]);
     });
 
-    it("a way back restores the address of the old revision, and a deploy gives the current one, even when the template is out of the catalog", async () => {
+    it("a way back installs the current primary address, even when the template is out of the catalog", async () => {
       const own = await h.publish(ADDRESS_SOURCE, `address-back-${randomUUID().slice(0, 8)}`);
       const stackId = await running(own.versionId);
       expect((await add(stackId, appDomain("back.reader.test"))).status).toBe(201);
       await settle(stackId);
       const [first] = await revisionsOf(stackId);
+      // The first revision was compiled before the application had an address.
+      expect(planEnv(first!)).toEqual([
+        { name: "SITE_HOST", value: "" },
+        { name: "SITE_URL", value: "" },
+      ]);
+      const archived = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {});
+      expect(archived.status, archived.raw).toBe(200);
       const shown = await planOf(stackId, { revisionId: first!.id });
       expect(shown.status, shown.raw).toBe(200);
       expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
-      await settle(stackId);
-      // The revision of the way back is the old plan as it was: the limit the runbook states.
-      expect(siteEnv(stackId)).toEqual(["SITE_HOST=", "SITE_URL="]);
-
-      const archived = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {});
-      expect(archived.status, archived.raw).toBe(200);
-      const deployed = await queue(stackId, "deploy", {});
-      expect(deployed.status, deployed.raw).toBe(202);
       const revisions = await revisionsOf(stackId);
-      expect(revisions).toHaveLength(4);
-      expect(revisions[3]!.templateVersionId).toBe(own.versionId);
-      expect(planEnv(revisions[3]!)).toContainEqual({ name: "SITE_URL", value: "https://back.reader.test" });
+      expect(revisions).toHaveLength(3);
+      expect(revisions[2]!.templateVersionId).toBe(own.versionId);
+      expect(revisions[2]!.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(revisions[2]!)).toEqual([
+        { name: "SITE_HOST", value: "back.reader.test" },
+        { name: "SITE_URL", value: "https://back.reader.test" },
+      ]);
       await settle(stackId);
       expect(siteEnv(stackId)).toEqual(["SITE_HOST=back.reader.test", "SITE_URL=https://back.reader.test"]);
+    });
+
+    // Issue #46 review: the plan of an earlier revision holds the address of its own time, which may have been removed since
+    // and given to someone else; a way back never installs it.
+    it("a way back to a revision made under an address that was removed installs the primary address of today", async () => {
+      const created = await h.call(
+        h.a.token,
+        "POST",
+        `/v1/organizations/${h.a.orgId}/app-stacks`,
+        { templateVersionId: reader.versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true, domains: [appDomain("old.reader.test")] },
+        { "Idempotency-Key": randomUUID() },
+      );
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      expect(planEnv(first!)).toContainEqual({ name: "SITE_URL", value: "https://old.reader.test" });
+
+      const added = await add(stackId, appDomain("new.reader.test"));
+      expect(added.status, added.raw).toBe(201);
+      await settle(stackId);
+      expect((await patch(stackId, idOf(added, "new.reader.test"), { ...OFF, primary: true })).status).toBe(200);
+      await settle(stackId);
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(added, "old.reader.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      await settle(stackId);
+      expect((await revisionsOf(stackId)).at(-1)!.id).not.toBe(first!.id);
+
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      const back = await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash });
+      expect(back.status, back.raw).toBe(202);
+      const wayBack = (await revisionsOf(stackId)).at(-1)!;
+      expect(wayBack.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(wayBack)).toEqual([
+        { name: "SITE_HOST", value: "new.reader.test" },
+        { name: "SITE_URL", value: "https://new.reader.test" },
+      ]);
+      expect(JSON.stringify(wayBack.plan)).not.toContain("old.reader.test");
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=new.reader.test", "SITE_URL=https://new.reader.test"]);
+    });
+
+    it("a way back for a template that does not read the address queues the stored plan unchanged", async () => {
+      const plain = ADDRESS_SOURCE.replace("${HP_APP_URL}", "https://fixed.example.test")
+        .replace("${HP_APP_HOST}", "fixed.example.test")
+        .replace(
+          "services:\n",
+          'x-hp-parameters:\n  - key: title\n    label: Title\n    type: string\n    default: "Notes"\n    customer: true\nservices:\n',
+        )
+        .replace("    environment:\n", '    environment:\n      - name: SITE_TITLE\n        value: "${title}"\n');
+      const own = await h.publish(plain, `address-plain-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("plain-back.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      expect((await queue(stackId, "deploy", { parameters: [{ key: "title", value: "Other" }] })).status).toBe(202);
+      await settle(stackId);
+      const [first, second] = await revisionsOf(stackId);
+      expect(second!.planHash).not.toBe(first!.planHash);
+
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      const wayBack = (await revisionsOf(stackId)).at(-1)!;
+      expect(wayBack.id).not.toBe(first!.id);
+      expect(wayBack.plan).toEqual({ ...(first!.plan as Json), revisionId: wayBack.id });
+      expect(wayBack.planHash).toBe(first!.planHash);
+      expect(shown.body.data.planHash).toBe(first!.planHash);
     });
 
     it("a deploy that changes more than the address is still refused when the template is out of the catalog", async () => {
