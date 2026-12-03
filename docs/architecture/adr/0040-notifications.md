@@ -33,7 +33,7 @@ Gli avvisi della pagina **Stato**, quando si aprono e quando si chiudono. Nient'
 Due ambiti, ognuno con impostazioni sue:
 
 - **Server**, dell'amministratore: tutti i 20 tipi.
-- **Cliente**: sette tipi, e solo per i siti di quel cliente — il sito non è in funzione, un backup è fallito o è incompleto, un ripristino ha lasciato il sito non ripristinato, un certificato sta per scadere o non è stato emesso, un certificato caricato a mano sta per scadere. Gli altri undici (disco, componenti del pannello, destinazioni dei backup, operazioni bloccate…) sono lavoro dell'amministratore e il cliente non li riceve.
+- **Cliente**: sette tipi, e solo per i siti di quel cliente — il sito non è in funzione, un backup è fallito o è incompleto, un ripristino ha lasciato il sito non ripristinato, un certificato sta per scadere o non è stato emesso, un certificato caricato a mano sta per scadere. Gli altri tredici (disco, componenti del pannello, destinazioni dei backup, operazioni bloccate…) sono lavoro dell'amministratore e il cliente non li riceve.
 
 Gli avvisi sono divisi in quattro **gruppi**, e ogni canale sceglie quali vuole: *disponibilità*, *backup*, *certificati*, *server*. L'ultimo esiste solo nell'ambito server.
 
