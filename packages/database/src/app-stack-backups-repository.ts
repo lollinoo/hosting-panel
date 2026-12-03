@@ -8,6 +8,7 @@ import {
   appStackBackupEnqueueTarget,
   appStackBackupOperationSteps,
   appStackLockKey,
+  appStackScheduledBackupSkip,
   canTransitionAppStack,
   type AppStackBackupOperationKind,
   type AppStackBackupStatus,
@@ -77,6 +78,11 @@ export interface EnqueueAppStackBackupInput extends StackScope {
   readonly requestHash: string;
   /** Customers are limited per hour; server administrators are not. */
   readonly limited: boolean;
+  /**
+   * `scheduled`: the backup is the nightly phase's (ADR-0038 K12). It saves only an application that is running or
+   * stopped, and has no user, so no customer's hourly limit counts it. Only a backup can be scheduled.
+   */
+  readonly backupKind?: "scheduled";
 }
 
 export interface AppStackBackupWriteResult {
@@ -161,7 +167,9 @@ export async function enqueueAppStackBackupTransactional(
       throw codedError(`Resource lock '${lockKey}' is currently held by active operation '${active?.id}'`, "RESOURCE_LOCKED");
     }
     const target = appStackBackupEnqueueTarget(stack.status);
-    if (refused === "status" || target === null) {
+    // The night saves a running or a stopped application only: a degraded or a failed one is left for a person to look at.
+    const refusedByNight = input.backupKind === "scheduled" && appStackScheduledBackupSkip(stack.status) !== null;
+    if (refused === "status" || target === null || refusedByNight) {
       throw new AppStackRepositoryError(
         "INVALID_TRANSITION",
         `This action is not available while the application is ${stack.status}.`,
@@ -240,7 +248,7 @@ export async function enqueueAppStackBackupTransactional(
         id: backupId,
         stackId: stack.id,
         organizationId: stack.organizationId,
-        kind: source ? "pre_restore" : "manual",
+        kind: source ? "pre_restore" : (input.backupKind ?? "manual"),
         status: "running",
         operationId: operation.id,
         revisionId: stack.appliedRevisionId,
