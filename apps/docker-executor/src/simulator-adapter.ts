@@ -99,6 +99,7 @@ import {
   isServiceHttpExposed,
   MANAGED_DOCKER_LABELS,
   mapContainerStateToObservedStatus,
+  observedStateOfMissingContainer,
   plainHostRoute,
   purgeServiceSecrets,
   validateExecutorServiceSpec,
@@ -1310,7 +1311,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
     const inspect = this.getSimulatedContainerInspect(serviceInstanceId);
     if (!inspect) {
-      return null;
+      return observedStateOfMissingContainer(serviceInstanceId, this.changingServices.has(serviceInstanceId));
     }
 
     const expected = this.expectedByServiceId.get(serviceInstanceId);

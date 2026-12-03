@@ -16,6 +16,9 @@ import { startMockDockerDaemon } from "./mock-docker-daemon.js";
 const SVC = "svc_inflight";
 const SITE = "site_inflight";
 
+/** A service that has no container yet: its deploy has to pull, then create. */
+const FRESH = { serviceInstanceId: "svc_fresh", containerName: "hp-site-fresh", host: "fresh.hosting.example" };
+
 const specFor = (revision: number, own: { serviceInstanceId: string; containerName: string; host: string } = {
   serviceInstanceId: SVC,
   containerName: "hp-site-inflight",
@@ -188,6 +191,103 @@ describe("a deploy, restart or stop that still runs in the executor is reported 
     await adapter.deleteService(SVC);
     await expect(adapter.stopService(SVC)).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(await adapter.getObservedState(SVC)).toBeNull();
+    // With no container the answer cannot show a mark left behind; the next deploy shows it.
+    await adapter.deployService(specFor(2));
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ observedRevisionHash: "hash_rev_2", changing: false });
+  });
+
+  it("a service without a container that nobody is changing is not there", async () => {
+    const { adapter } = await setup();
+    expect(await adapter.getObservedState("svc_never_deployed")).toBeNull();
+    await adapter.deleteService(SVC);
+    expect(await adapter.getObservedState(SVC)).toBeNull();
+  });
+
+  it("a deploy of a service with no container, held before its create, reports it missing and changing until it ends", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/create/);
+
+    const deploy = adapter.deployService(specFor(1, FRESH));
+    await held.reached;
+    // Recovery reads this while the deploy runs: null would let it fail a deploy that still goes on.
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).toEqual({
+      serviceInstanceId: FRESH.serviceInstanceId,
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      outOfBandModified: false,
+      observedAt: expect.any(String),
+      restartCount: 0,
+      changing: true,
+    });
+
+    held.open();
+    await deploy;
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
+  });
+
+  it("a deploy held while its image is made available (a pull) reports the service missing and changing", async () => {
+    const { adapter } = await setup();
+    const held = gate();
+    const original = adapter["ensureImageAvailable"].bind(adapter);
+    adapter["ensureImageAvailable"] = async (image: string) => {
+      held.reachedNow();
+      await held.opened;
+      return original(image);
+    };
+
+    const deploy = adapter.deployService(specFor(1, FRESH));
+    await held.reached;
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).toMatchObject({
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      changing: true,
+    });
+
+    held.open();
+    await deploy;
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
+  });
+
+  it("a deploy that replaces a container is missing and changing between the removal of the old one and the create of the new one", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/create/);
+
+    const deploy = adapter.deployService(specFor(2));
+    await held.reached;
+    expect(await adapter.getObservedState(SVC)).toMatchObject({
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      changing: true,
+    });
+
+    held.open();
+    await deploy;
+    expect(await adapter.getObservedState(SVC)).toMatchObject({ observedRevisionHash: "hash_rev_2", changing: false });
+  });
+
+  it("a deploy of a service with no container that fails leaves it not there and not changing", async () => {
+    const { adapter, mockDaemon } = await setup();
+    mockDaemon.failStarts.remaining = 1;
+    await expect(adapter.deployService(specFor(1, FRESH))).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    // A container created and then removed by the failed start is not there; a mark left behind would answer "missing".
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).not.toMatchObject({ changing: true });
+  });
+
+  it("a read that began while a deploy ran says changing though the deploy ended before the read did", async () => {
+    const { adapter } = await setup();
+    const held = holdRequest(adapter, /\/containers\/create/);
+    const deploy = adapter.deployService(specFor(1, FRESH));
+    await held.reached;
+
+    // The lookup saw no container; by the time its answer is used, the deploy has created one and ended.
+    const lookup = adapter["findContainerSummaryByServiceId"].bind(adapter);
+    adapter["findContainerSummaryByServiceId"] = async (id: string) => {
+      const seen = await lookup(id);
+      held.open();
+      await deploy;
+      return seen;
+    };
+    expect(await adapter.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "missing", changing: true });
   });
 
   it("the service stays changing until the last call on it ends", async () => {
@@ -244,6 +344,36 @@ describe("the simulator marks a service the same way", () => {
     release.open();
     await deploy;
     expect(await sim.getObservedState(SVC)).toMatchObject({ observedRevisionHash: "hash_rev_2", changing: false });
+  });
+
+  it("a deploy of a service with no container, held in flight, reports it missing and changing until it ends", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    expect(await sim.getObservedState(FRESH.serviceInstanceId)).toBeNull();
+    const release = gate();
+    const held = gate();
+    sim.onDeploy = async () => {
+      held.reachedNow();
+      await release.opened;
+    };
+
+    const deploy = sim.deployService(specFor(1, FRESH));
+    await held.reached;
+    expect(await sim.getObservedState(FRESH.serviceInstanceId)).toMatchObject({
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      changing: true,
+    });
+
+    release.open();
+    await deploy;
+    expect(await sim.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
+  });
+
+  it("a deploy of a service with no container that throws leaves it not there", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    sim.onDeploy = () => Promise.reject(new Error("the hook failed"));
+    await expect(sim.deployService(specFor(1, FRESH))).rejects.toThrow("the hook failed");
+    expect(await sim.getObservedState(FRESH.serviceInstanceId)).toBeNull();
   });
 
   it("a deploy that throws is not changing any more", async () => {
@@ -310,5 +440,39 @@ describe("the executor's answer carries the mark to the API", () => {
     release.open();
     await deploy;
     expect(await client.getObservedState(SVC)).toMatchObject({ observedRevisionHash: "hash_rev_2", changing: false });
+  });
+
+  it("a signed read of a service with no container whose deploy is held answers missing and changing, not null", async () => {
+    const sim = new InMemoryDockerSimulatorAdapter();
+    const socketPath = `/tmp/hp-inflight-${randomBytes(5).toString("hex")}.sock`;
+    const server = new DockerExecutorIpcServer({
+      executor: sim,
+      keyring: { "hmac-v1": verificationKey },
+      transport: "uds",
+      socketPath,
+      runtimeBackend: "local-simulator",
+    });
+    stops.push(() => server.stop());
+    await server.start();
+    const client = new SignedDockerExecutorIpcClient({ signingKey, transport: "uds", socketPath });
+    expect(await client.getObservedState(FRESH.serviceInstanceId)).toBeNull();
+
+    const release = gate();
+    const held = gate();
+    sim.onDeploy = async () => {
+      held.reachedNow();
+      await release.opened;
+    };
+    const deploy = sim.deployService(specFor(1, FRESH));
+    await held.reached;
+    expect(await client.getObservedState(FRESH.serviceInstanceId)).toMatchObject({
+      observedStatus: "missing",
+      observedRevisionHash: null,
+      changing: true,
+    });
+
+    release.open();
+    await deploy;
+    expect(await client.getObservedState(FRESH.serviceInstanceId)).toMatchObject({ observedStatus: "running", changing: false });
   });
 });
