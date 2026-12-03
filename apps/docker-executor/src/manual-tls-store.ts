@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { traefikCertificateNames } from "@hosting-panel/contracts";
+import { fsyncPath } from "./fsync-path.js";
 import { ExecutorCodedError } from "./traefik-config.js";
 
 // Manual TLS certificate store (HCP-SPEC-004, arch-tls-ingress D2-D4, D7, D12).
@@ -178,15 +179,6 @@ function parseState(raw: string): ManualTlsState {
     lastVerified: lv === null ? null : { generation: lv.generation as number, entries: entriesOf(lv.entries) },
     updatedAt: s.updatedAt,
   };
-}
-
-async function fsyncPath(target: string): Promise<void> {
-  const handle = await open(target, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
 }
 
 export class ManualTlsStore {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import {
@@ -26,6 +26,7 @@ import {
   parseDnsProviderState,
   type DnsProviderState,
 } from "./dns-provider.js";
+import { fsyncPath } from "./fsync-path.js";
 
 export const INGRESS_PROXY_CONTAINER_NAME = "hp_ingress_proxy" as const;
 export const SITE_JOB_ROLE = "site_job" as const;
@@ -150,10 +151,18 @@ export async function writeFileAtomically(
   const tmpPath = path.join(parentDir, tmpName);
 
   try {
-    await writeFile(tmpPath, content, { mode: fileMode });
+    // The data is flushed before the rename and the directory after it, so a power loss never brings back the old file.
+    const handle = await open(tmpPath, "w", fileMode);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await chmod(tmpPath, fileMode);
     await rename(tmpPath, targetPath);
     await chmod(targetPath, fileMode);
+    await fsyncPath(parentDir);
   } catch (err) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     throw err;
@@ -1082,9 +1091,10 @@ export class TraefikIngressFileManager {
     for (const name of names) {
       const siteId = /^site_(.+)\.yml$/.exec(name)?.[1];
       if (!siteId || siteId.includes("..") || !SAFE_IDENTIFIER_PATTERN.test(siteId)) continue;
-      const siteMap = await this.getOrHydrateSiteMap(siteId);
+      // A file that cannot be read is left as it is, and nothing is cached for it.
+      const siteMap = await this.getOrHydrateSiteMap(siteId).catch(() => null);
       // A file without @hp-route lines is not ours to rewrite or delete.
-      if (siteMap.size === 0) continue;
+      if (siteMap === null || siteMap.size === 0) continue;
       // One bad file must not stop the others: the state is already saved, so no retry would reach them.
       await this.flushSiteDynamicFile(siteId, siteMap).catch(() => undefined);
     }
@@ -1232,14 +1242,16 @@ export class TraefikIngressFileManager {
 
     existing = new Map<string, SiteIngressRouteEntry>();
     const filePath = this.getSiteDynamicFilePath(siteId);
+    let diskYaml = "";
     try {
-      const diskYaml = await readFile(filePath, "utf8");
-      for (const route of parsePersistedRoutesFromYaml(diskYaml)) {
-        existing.set(route.serviceInstanceId, route);
-        this.serviceToSite.set(route.serviceInstanceId, siteId);
-      }
-    } catch {
-      // No pre-existing dynamic site file
+      diskYaml = await readFile(filePath, "utf8");
+    } catch (err) {
+      // Only a missing file means no routes. Any other error is thrown before anything is cached, so the next call reads the file again.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    for (const route of parsePersistedRoutesFromYaml(diskYaml)) {
+      existing.set(route.serviceInstanceId, route);
+      this.serviceToSite.set(route.serviceInstanceId, siteId);
     }
 
     this.siteRoutes.set(siteId, existing);
