@@ -70,6 +70,19 @@ const { computeAppStackPlanHash } = domain;
 
 const DOCKER_SOCK = "/var/run/docker.sock";
 const ROLE_LABEL = "io.hostingpanel.network_role";
+
+/**
+ * What an application network may ask of the Engine for its addresses (#99, ADR-0044): one /27 or /28 block of the
+ * platform range 172.16.0.0/16, aligned, and nothing else in the IPAM. Every other network stays on Docker's pools.
+ */
+const PLATFORM_BLOCK = { IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } };
+function onlyPlatformBlock(ipam) {
+  if (ipam === null || typeof ipam !== "object" || Object.keys(ipam).join() !== "Config") return false;
+  const entries = ipam.Config;
+  if (!Array.isArray(entries) || entries.length !== 1 || entries[0] === null || typeof entries[0] !== "object" || Object.keys(entries[0]).join() !== "Subnet") return false;
+  const m = /^172\.16\.(\d{1,3})\.(\d{1,3})\/(27|28)$/.exec(String(entries[0].Subnet));
+  return m !== null && Number(m[1]) <= 255 && Number(m[2]) % 2 ** (32 - Number(m[3])) === 0;
+}
 const TMPFS_MAGIC = 0x01021994;
 const hex = randomBytes(6).toString("hex");
 const marker = `swarmtest_${hex}`;
@@ -285,7 +298,8 @@ function judge(method, rawUrl, bodyText) {
     const ok =
       [undefined, "bridge"].includes(body.Driver) &&
       body.Options?.["com.docker.network.bridge.name"] === undefined &&
-      body.IPAM === undefined &&
+      onlyPlatformBlock(body.IPAM) &&
+      /^hp_appnet_/.test(String(body.Name)) &&
       String(body.Name).includes(marker) &&
       body.Labels?.[ROLE_LABEL] === "app_internal";
     return ok ? fwd() : deny("network create");
@@ -572,9 +586,19 @@ async function main() {
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({ PortBindings: { "6379/tcp": [{ HostPort: "6379" }] } })],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({}, { Image: FAKE_IMAGE })],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({}, { Env: [`K=${SECRET}`] })],
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { Options: { "com.docker.network.bridge.name": "x" } })],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { ...PLATFORM_BLOCK, Options: { "com.docker.network.bridge.name": "x" } })],
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { IPAM })],
+        ),
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", net(appStackEdgeNetworkName(A), "app_edge", { IPAM })],
+        ),
+        // the platform networks stay on the pools of Docker
+        ["POST", "/v1.45/networks/create", net(`${runPrefix}_ingress`, "ingress_public", PLATFORM_BLOCK)],
         ["POST", "/v1.45/networks/create", net(ownNet, "site_internal")],
-        ["POST", "/v1.45/networks/create", net(appStackEdgeNetworkName(A), "app_edge")],
+        ["POST", "/v1.45/networks/create", net(appStackEdgeNetworkName(A), "app_edge", PLATFORM_BLOCK)],
         ["POST", "/v1.45/networks/create", net(`${runPrefix}_ingress`, "ingress_public")],
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: dataVolume(), Driver: "local", DriverOpts: { type: "none" } })],
       ];
@@ -720,6 +744,9 @@ async function main() {
         `${name}: plain bridge, Internal true, no Options, role app_internal`,
         JSON.stringify({ d: n.Driver, i: n.Internal, o: n.Options, r: n.Labels?.[ROLE_LABEL] }),
       );
+      // A small block of the platform range (ADR-0044): a /27 for the private network of an application.
+      const blocks = (n.IPAM?.Config ?? []).map((c) => String(c.Subnet));
+      assert(blocks.length === 1 && blocks[0].endsWith("/27") && onlyPlatformBlock({ Config: [{ Subnet: blocks[0] }] }), `${name}: one /27 block of 172.16.0.0/16`, blocks.join(","));
       const bridge = `br-${n.Id.slice(0, 12)}`;
       assert(await exists(`/sys/class/net/${bridge}`), `host interface ${bridge} exists (matches iifname "br-*")`, "absent");
       bridges.push(bridge);

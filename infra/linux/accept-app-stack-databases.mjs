@@ -77,6 +77,19 @@ const { APP_BUILT_IN_TEMPLATES, ApprovedStackPlanSchema, appStackLinkAlias } = c
 
 const DOCKER_SOCK = "/var/run/docker.sock";
 const ROLE_LABEL = "io.hostingpanel.network_role";
+
+/**
+ * What an application network may ask of the Engine for its addresses (#99, ADR-0044): one /27 or /28 block of the
+ * platform range 172.16.0.0/16, aligned, and nothing else in the IPAM. Every other network stays on Docker's pools.
+ */
+const PLATFORM_BLOCK = { IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } };
+function onlyPlatformBlock(ipam) {
+  if (ipam === null || typeof ipam !== "object" || Object.keys(ipam).join() !== "Config") return false;
+  const entries = ipam.Config;
+  if (!Array.isArray(entries) || entries.length !== 1 || entries[0] === null || typeof entries[0] !== "object" || Object.keys(entries[0]).join() !== "Subnet") return false;
+  const m = /^172\.16\.(\d{1,3})\.(\d{1,3})\/(27|28)$/.exec(String(entries[0].Subnet));
+  return m !== null && Number(m[1]) <= 255 && Number(m[2]) % 2 ** (32 - Number(m[3])) === 0;
+}
 const TMPFS_MAGIC = 0x01021994;
 const hex = randomBytes(6).toString("hex");
 const marker = `swarmtest_${hex}`;
@@ -287,7 +300,7 @@ function judge(method, rawUrl, bodyText) {
     const ok =
       [undefined, "bridge"].includes(body.Driver) &&
       body.Options?.["com.docker.network.bridge.name"] === undefined &&
-      body.IPAM === undefined &&
+      onlyPlatformBlock(body.IPAM) &&
       body.Internal === true &&
       /^hp_appnet_/.test(String(body.Name)) &&
       String(body.Name).includes(marker) &&
@@ -682,7 +695,7 @@ async function main() {
       const allowedCases = [
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({})],
         ["POST", `/v1.45/containers/create?name=${DB(P)}`, createWith({ Tmpfs: { "/tmp": "", "/run/postgresql": "" } }, { Image: PG_IMAGE })],
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal")],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", PLATFORM_BLOCK)],
         ["POST", `/v1.45/networks/${ownNet}/connect`, attach(database, [aliasOf(V)])],
         ["POST", `/v1.45/networks/${ownNet}/disconnect`, JSON.stringify({ Container: database, Force: true })],
         ["GET", `/v1.45/images/${someImage}/json`, ""],
@@ -736,13 +749,17 @@ async function main() {
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({ Tmpfs: {} })],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({}, { Image: `${repo}@sha256:${"e".repeat(64)}` })],
         ...Object.values(PASSWORDS).map((value) => ["POST", `/v1.45/containers/create?name=${storage}`, createWith({}, { Env: [`K=${value}`] })]),
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { Options: { "com.docker.network.bridge.name": "x" } })],
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { Internal: false })],
-        ["POST", "/v1.45/networks/create", net(`hp_appedge_${A}`, "app_edge", { Internal: false })],
-        ["POST", "/v1.45/networks/create", net(`hp_appedge_${A}`, "app_edge")],
-        ["POST", "/v1.45/networks/create", net(ownNet, "app_edge")],
-        ["POST", "/v1.45/networks/create", net(ownNet, "site_internal")],
-        ["POST", "/v1.45/networks/create", net(`${runPrefix}_ingress`, "ingress_public")],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { ...PLATFORM_BLOCK, Options: { "com.docker.network.bridge.name": "x" } })],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { ...PLATFORM_BLOCK, Internal: false })],
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", net(ownNet, "app_internal", { IPAM })],
+        ),
+        ["POST", "/v1.45/networks/create", net(`hp_appedge_${A}`, "app_edge", { ...PLATFORM_BLOCK, Internal: false })],
+        ["POST", "/v1.45/networks/create", net(`hp_appedge_${A}`, "app_edge", PLATFORM_BLOCK)],
+        ["POST", "/v1.45/networks/create", net(ownNet, "app_edge", PLATFORM_BLOCK)],
+        ["POST", "/v1.45/networks/create", net(ownNet, "site_internal", PLATFORM_BLOCK)],
+        ["POST", "/v1.45/networks/create", net(`${runPrefix}_ingress`, "ingress_public", PLATFORM_BLOCK)],
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: dataVolume, Driver: "local", DriverOpts: { type: "none" } })],
       ];
       const allowed = cases.filter(([method, url, body]) => judge(method, url, body).kind !== "deny");
