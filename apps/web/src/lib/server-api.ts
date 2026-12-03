@@ -56,6 +56,7 @@ import type {
   AppStackDetailDto,
   AppStackDeploymentDto,
   AppStackDomainDto,
+  AppStackBackupScheduleDto,
   AppStackBackupsDto,
   AppStackLinksDto,
   AppStackTasksDto,
@@ -430,6 +431,12 @@ export async function fetchServerOrgAppStackDomains(orgId: string, stackId: stri
 export async function fetchServerOrgAppStackBackups(orgId: string, stackId: string): Promise<AppStackBackupsDto | null> {
   if (!segments(stackId)) return null;
   return orNull(await serverGet<AppStackBackupsDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/backups`));
+}
+
+/** Whether the application is saved every night and the last night that skipped it; null = could not be loaded. */
+export async function fetchServerOrgAppStackBackupSchedule(orgId: string, stackId: string): Promise<AppStackBackupScheduleDto | null> {
+  if (!segments(stackId)) return null;
+  return orNull(await serverGet<AppStackBackupScheduleDto>(`v1/organizations/${enc(orgId)}/app-stacks/${enc(stackId)}/backup-schedule`));
 }
 
 /** The databases an application uses, or the applications that use a database. */

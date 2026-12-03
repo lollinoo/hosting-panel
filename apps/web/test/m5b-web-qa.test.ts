@@ -126,6 +126,7 @@ const FULL: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: T, kind: "restore_stuck", details: { operationId: "op1", ...site, startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: T, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
   operation_stuck: { severity: "warning", subject: "op1", since: T, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "no_space" } },
 };
 const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
@@ -146,6 +147,7 @@ const EMPTY: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: null, kind: "restore_stuck", details: { operationId: "op1", siteId: null, siteName: null, startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: null, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: null, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: null, at: T, reason: "failed" } },
 };
 const parse = (r: Record<AlertKind, unknown>) =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
