@@ -383,17 +383,15 @@ describe("QA: GET /v1/organizations/:orgId/managed-sites never leaks and never l
   });
 
   describe("inputs the route must ignore", () => {
-    it("a query string changes nothing, whatever it says", async () => {
+    it("a query string changes nothing but the page, whatever else it says", async () => {
       await addSite(orgId, "Alpha", ["alpha.it"]);
       await addSite(orgId, "Beta", ["beta.it"]);
       const plain = await list();
       for (const qs of [
-        "?limit=1",
-        "?cursor=abc&limit=0",
+        "?limit=100",
         "?organizationId=org_other",
         "?siteType=nodejs",
         "?status=stopped&q=zzz",
-        "?limit=-1&limit=2",
         "?__proto__[x]=1",
       ]) {
         const res = await call("GET", `/v1/organizations/${orgId}/managed-sites${qs}`, ownerToken);
@@ -449,7 +447,7 @@ describe("QA: GET /v1/organizations/:orgId/managed-sites never leaks and never l
 
       const res = await list();
       expect(res.status).toBe(200);
-      expect(Object.keys(res.body)).toEqual(["data"]);
+      expect(Object.keys(res.body).sort()).toEqual(["data", "page"]);
       expect(res.body.data).toHaveLength(2);
       // `phpVersions` (issue #274) belongs to the answer for one site: a list would read one template version per row.
       const listed = Object.keys(ManagedSiteDtoSchema.shape).filter((key) => key !== "phpVersions");

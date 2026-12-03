@@ -2280,24 +2280,31 @@ paths:
       operationId: listManagedSites
       summary: List the organization's managed sites with their primary web address (site.read)
       description: >-
-        Read-only. At most 200 sites, ordered by name then id; `primaryDomain` is null for a site without one.
-        A member sees only the sites it may read, as on `GET /v1/organizations/{orgId}/sites`.
+        Read-only, ordered by name then id; `primaryDomain` is null for a site without one. A member sees only the
+        sites it may read, as on `GET /v1/organizations/{orgId}/sites`: the rights apply to every site of the
+        organization before the page is cut, so no readable site is left out. At most 100 sites a page (50 unless
+        `limit` says otherwise); follow `page.nextCursor` while `page.hasMore` is true. A `limit` outside 1..100 is
+        refused (`VALIDATION_ERROR`); an unknown `cursor` gives an empty page.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/CursorQuery"
+        - $ref: "#/components/parameters/LimitQuery"
       responses:
         "200":
-          description: Managed sites
+          description: A page of managed sites
           content:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [data, page]
                 properties:
                   data:
                     type: array
-                    maxItems: 200
+                    maxItems: 100
                     items:
                       $ref: "#/components/schemas/ManagedSiteDto"
+                  page:
+                    $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
