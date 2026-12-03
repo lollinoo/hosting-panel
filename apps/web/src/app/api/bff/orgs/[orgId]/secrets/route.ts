@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { UpsertEncryptedSecretInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
 import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
@@ -74,6 +75,7 @@ export async function POST(
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  if (!UpsertEncryptedSecretInputSchema.safeParse(body).success) return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
 
   const rawIdempotencyKey = req.headers.get("idempotency-key")?.trim();
   const idempotencyKey =

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { HostMaintenanceInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
-import { bffJsonResponse } from "@/lib/bff-response";
+import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
 import { fetchUpstream } from "@/lib/upstream";
 import { readBoundedJsonBody } from "@/lib/bff-proxy";
 
@@ -20,6 +21,7 @@ export async function POST(
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  if (!HostMaintenanceInputSchema.safeParse(body).success) return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
 
   const rawIdempotencyKey = req.headers.get("idempotency-key")?.trim();
   const idempotencyKey =

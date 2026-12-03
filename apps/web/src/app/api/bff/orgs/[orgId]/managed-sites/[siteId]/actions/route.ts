@@ -1,3 +1,4 @@
+import { SiteActionInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
 import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
@@ -23,6 +24,7 @@ export async function POST(req: Request, context: { params: Promise<{ orgId: str
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  if (!SiteActionInputSchema.safeParse(body).success) return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
 
   const upstreamRes = await fetchUpstream(`v1/organizations/${orgId}/managed-sites/${siteId}/actions`, {
     method: "POST",

@@ -33,11 +33,21 @@ import { NewSite, createErrorView, isLimitFull } from "@/components/customer/new
 import { SiteForm, buildParameterValues } from "@/components/customer/site-form";
 import NewSitePage from "@/app/sites/new/page";
 
-const request = (url: string, headers: Record<string, string> = {}) =>
+// What the form sends: the BFF checks the body with the API's schema before it forwards it (#259).
+const newSiteBody = {
+  name: "Hotel",
+  domain: "hotel.example",
+  includeWww: false,
+  title: "Hotel",
+  adminUser: "owner",
+  adminEmail: "owner@hotel.example",
+  adminPassword: "a-long-password-1",
+};
+const request = (url: string, headers: Record<string, string> = {}, body: unknown = newSiteBody) =>
   new Request(`http://localhost:3000${url}`, {
     method: "POST",
     headers: { Host: "localhost:3000", Origin: "http://localhost:3000", "X-CSRF-Token": "csrf", "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ name: "Hotel" }),
+    body: JSON.stringify(body),
   });
 
 describe("managed-sites BFF", () => {
@@ -53,17 +63,17 @@ describe("managed-sites BFF", () => {
     expect(res.status).toBe(202);
     expect(fetchUpstream).toHaveBeenCalledWith(
       "v1/organizations/org-1/managed-sites",
-      expect.objectContaining({ method: "POST", idempotencyKey: "k1", accessToken: "tok" }),
+      expect.objectContaining({ method: "POST", idempotencyKey: "k1", accessToken: "tok", body: newSiteBody }),
     );
   });
 
   it("forwards site actions with the same key", async () => {
     fetchUpstream.mockResolvedValue({ ok: true, status: 202, data: {} });
     const params = { params: Promise.resolve({ orgId: "org-1", siteId: "s1" }) };
-    await siteAction(request("/x", { "Idempotency-Key": "k2" }), params);
+    await siteAction(request("/x", { "Idempotency-Key": "k2" }, { action: "restart" }), params);
     expect(fetchUpstream).toHaveBeenCalledWith(
       "v1/organizations/org-1/managed-sites/s1/actions",
-      expect.objectContaining({ idempotencyKey: "k2" }),
+      expect.objectContaining({ idempotencyKey: "k2", body: { action: "restart" } }),
     );
   });
 });

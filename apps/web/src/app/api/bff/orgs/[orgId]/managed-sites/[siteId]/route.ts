@@ -1,3 +1,4 @@
+import { DeleteSiteInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
 import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
@@ -23,6 +24,7 @@ export async function DELETE(req: Request, context: { params: Promise<{ orgId: s
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  if (!DeleteSiteInputSchema.safeParse(body).success) return bffErrorResponse("VALIDATION_ERROR", "Dati della richiesta non validi", 400);
 
   const upstreamRes = await fetchUpstream(`v1/organizations/${orgId}/managed-sites/${siteId}`, {
     method: "DELETE",
