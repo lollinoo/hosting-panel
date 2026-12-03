@@ -14,10 +14,10 @@ import {
   type operations,
 } from "@hosting-panel/database";
 import {
-  APP_STACK_FAILURE,
   APP_STACK_STEP_DONE_TEXT,
   APP_STACK_STEP_FAILED_TEXT,
   APP_STACK_STEP_SKIPPED_TEXT,
+  appStackFailureOf,
   appStackSettleTarget,
   type AppStackRuntimeProblem,
 } from "./app-stack-runtime-policy.js";
@@ -70,10 +70,9 @@ export function settleAppStackOperation(
   s: AppStackSettlement,
 ): Promise<boolean> {
   const problem = settledProblem(s);
+  const failure = s.outcome === "failed" ? appStackFailureOf(problem!, op.kind, s.failedStep) : null;
   const outcome =
-    s.outcome === "succeeded"
-      ? ({ status: "succeeded" } as const)
-      : ({ status: "failed", errorCode: APP_STACK_FAILURE[problem!].code, errorMessage: APP_STACK_FAILURE[problem!].text } as const);
+    failure === null ? ({ status: "succeeded" } as const) : ({ status: "failed", errorCode: failure.code, errorMessage: failure.text } as const);
   return settleOperation(db, op.id, outcome, (tx) => writeAppStackSettlement(tx, op, deploymentId, s));
 }
 

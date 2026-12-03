@@ -29,6 +29,7 @@ import {
   appStackCreateRefusedBeforeChange,
   appStackDisplayStatus,
   appStackEssentialKeys,
+  appStackFailureOf,
   appStackHealthRows,
   appStackProblemOf,
   appStackRecordedHealth,
@@ -217,6 +218,42 @@ describe("fixed texts, problems and codes", () => {
     expect(text).not.toMatch(/not allowed|does not allow|try again|retry/i);
     expect(text).not.toMatch(BANNED);
     expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+  });
+
+  describe("a delete that was refused after it began (#325)", () => {
+    const ADMIN_REFUSALS = ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH", "STACK_SAFETY_REFUSED"] as const;
+
+    it.each(ADMIN_REFUSALS)("tells a delete refused at its stop or its removal with %s that it may be stopped and that asking again finishes it", (problem) => {
+      for (const step of ["stop", "remove"] as const) {
+        const { code, text } = appStackFailureOf(problem, "stack.delete", step);
+        expect(code).toBe(APP_STACK_FAILURE[problem].code);
+        expect(text).toMatch(/already be stopped or unreachable/i);
+        expect(text).toMatch(/asking for the delete again finishes it/i);
+        expect(text).toMatch(/contact the server administrator/i);
+        expect(text).not.toMatch(/this action was not done/i);
+        expect(text).not.toMatch(/not allowed|does not allow/i);
+        expect(text).not.toMatch(BANNED);
+        expect(text).not.toBe(APP_STACK_FAILURE[problem].text);
+      }
+    });
+
+    it.each(ADMIN_REFUSALS)("keeps %s as it is for a delete refused before it did anything, and for every other action", (problem) => {
+      const base = APP_STACK_FAILURE[problem];
+      for (const step of ["validate", "unpublish", "settle", null, undefined] as const) {
+        expect(appStackFailureOf(problem, "stack.delete", step)).toEqual(base);
+      }
+      for (const kind of ["stack.deploy", "stack.upgrade", "stack.rollback", "stack.start", "stack.restart", "stack.stop"]) {
+        for (const step of ["stop", "remove", "create"] as const) expect(appStackFailureOf(problem, kind, step)).toEqual(base);
+      }
+      expect(base.text).toMatch(/this action was not done/i);
+    });
+
+    it("changes no other problem: a busy application already says it for itself, and an engine that failed says nothing of what was done", () => {
+      for (const problem of APP_STACK_RUNTIME_PROBLEMS) {
+        if ((ADMIN_REFUSALS as readonly string[]).includes(problem)) continue;
+        for (const step of ["stop", "remove"] as const) expect(appStackFailureOf(problem, "stack.delete", step)).toEqual(APP_STACK_FAILURE[problem]);
+      }
+    });
   });
 
   it("maps every problem to a well-formed code and an existing error code", () => {

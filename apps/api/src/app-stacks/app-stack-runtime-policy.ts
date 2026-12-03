@@ -92,6 +92,24 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
 ] as const;
 export type AppStackRuntimeProblem = (typeof APP_STACK_RUNTIME_PROBLEMS)[number];
 
+/**
+ * What the executor refused, for the four refusals that only the server administrator can look into (#325, #335). They
+ * are told twice: as the action that was not done, and, for a delete that had gone on to stop or remove the application,
+ * as the delete that did not finish (appStackFailureOf).
+ */
+const ADMIN_REFUSAL_CAUSE = {
+  STACK_NAMESPACE_CONFLICT: "Something else on this server is using a name this application needs",
+  STACK_IMAGE_DIGEST_MISMATCH: "The software downloaded for this application is not the one that was approved",
+  STACK_PLAN_HASH_MISMATCH: "The settings of this application did not reach the server intact",
+  STACK_SAFETY_REFUSED: "This server refused the change for its own safety checks",
+} as const;
+type AdminRefusal = keyof typeof ADMIN_REFUSAL_CAUSE;
+const refusedText = (problem: AdminRefusal) => `${ADMIN_REFUSAL_CAUSE[problem]}, so this action was not done. Contact the server administrator.`;
+// Said by the delete, which has withdrawn the web addresses before its stop and stopped the application before its removal,
+// and whose removal takes the containers before it looks at a network or a volume: it is never "as it was" (#325).
+const deleteUnfinishedText = (problem: AdminRefusal) =>
+  `${ADMIN_REFUSAL_CAUSE[problem]}, so the delete did not finish. The application may already be stopped or unreachable. Contact the server administrator: once it is fixed, asking for the delete again finishes it.`;
+
 /** Operation errorCode (an existing ErrorCode, L9) and errorMessage for each problem. */
 export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readonly code: ErrorCode; readonly text: string }>> =
   Object.freeze({
@@ -124,24 +142,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     },
     // The executor's three policy refusals that are not about the software's list (#325). Each one is a fault of this
     // server that only its administrator can look into: never "not allowed", never "try again".
-    STACK_NAMESPACE_CONFLICT: {
-      code: "HOST_POLICY_DENIED",
-      text: "Something else on this server is using a name this application needs, so this action was not done. Contact the server administrator.",
-    },
-    STACK_IMAGE_DIGEST_MISMATCH: {
-      code: "HOST_POLICY_DENIED",
-      text: "The software downloaded for this application is not the one that was approved, so this action was not done. Contact the server administrator.",
-    },
-    STACK_PLAN_HASH_MISMATCH: {
-      code: "HOST_POLICY_DENIED",
-      text: "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
-    },
+    STACK_NAMESPACE_CONFLICT: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_NAMESPACE_CONFLICT") },
+    STACK_IMAGE_DIGEST_MISMATCH: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_IMAGE_DIGEST_MISMATCH") },
+    STACK_PLAN_HASH_MISMATCH: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_PLAN_HASH_MISMATCH") },
     // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
     // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
-    STACK_SAFETY_REFUSED: {
-      code: "HOST_POLICY_DENIED",
-      text: "This server refused the change for its own safety checks, so this action was not done. Contact the server administrator.",
-    },
+    STACK_SAFETY_REFUSED: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_SAFETY_REFUSED") },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",
@@ -174,6 +180,22 @@ export function appStackProblemOf(err: unknown): AppStackRuntimeProblem {
   const reason: unknown = wired ?? e?.reason;
   if (isRuntimeProblem(reason)) return reason;
   return (typeof e?.code === "string" ? PROBLEM_BY_CODE[e.code] : undefined) ?? "DOCKER_ENGINE_UNAVAILABLE";
+}
+
+/**
+ * The code and the sentence an operation ends with for a problem. A delete refused at its stop step has withdrawn the web
+ * addresses, one refused at its removal step has stopped the application and may have removed its containers, so a
+ * refusal of the administrator's kind says that and that the delete can be asked again, not that the action was not done
+ * (#325). Every other case reads APP_STACK_FAILURE (STACK_BUSY already carries the delete's sentence for itself, #324).
+ */
+export function appStackFailureOf(
+  problem: AppStackRuntimeProblem,
+  kind: string,
+  failedStep: AppStackStepKey | null | undefined,
+): { readonly code: ErrorCode; readonly text: string } {
+  const failure = APP_STACK_FAILURE[problem];
+  const unfinishedDelete = kind === "stack.delete" && (failedStep === "stop" || failedStep === "remove");
+  return unfinishedDelete && Object.hasOwn(ADMIN_REFUSAL_CAUSE, problem) ? { code: failure.code, text: deleteUnfinishedText(problem as AdminRefusal) } : failure;
 }
 
 /**

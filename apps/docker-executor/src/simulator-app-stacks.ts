@@ -74,8 +74,10 @@ export type AppStackSimStep =
   | "pull" | "prepare" | "create" | "start" | "restart" | "stop" | "routes" | "unpublish" | "remove" | "remove_components" | "links"
   | "status" | "logs" | "resolve";
 /**
- * What the next call of a step meets. The last three are the engine's refusals as a policy denial (#325): the call is
- * refused before it changes anything, with the reason of the same name.
+ * What the next call of a step meets. The three policy faults are the engine's refusals as a policy denial (#325): the
+ * call is refused before it changes anything, with the reason of the same name. `network_in_use` is for the remove step
+ * only: the engine's refusal at the removal of a stack network, which comes after the containers and their secrets are
+ * gone (#325), so the application is left with its networks and its data and nothing that ran.
  */
 export type AppStackSimFault =
   | "engine_unavailable"
@@ -84,7 +86,8 @@ export type AppStackSimFault =
   | "ambiguous_after"
   | "namespace_conflict"
   | "image_digest_mismatch"
-  | "plan_hash_mismatch";
+  | "plan_hash_mismatch"
+  | "network_in_use";
 
 const POLICY_FAULTS = {
   namespace_conflict: ["STACK_NAMESPACE_CONFLICT", "An object on this server uses the name or label of this application stack"],
@@ -501,7 +504,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
   }
 
   public removeAppStack(req: AppStackRemoveIpcRequest): Promise<AppStackRemoveIpcResult> {
-    return this.run("remove", { method: "removeAppStack", stackId: req.stackId }, true, async () => {
+    return this.run("remove", { method: "removeAppStack", stackId: req.stackId }, true, async (fault) => {
       const stack = this.own(req.stackId, req.organizationId);
       await this.removeRoutes(req.stackId, stack);
       const result: AppStackRemoveIpcResult = { removedComponents: [], removedNetworks: [], removedVolumes: [], retainedVolumes: [] };
@@ -514,6 +517,10 @@ export class SimulatedAppStacks implements StackExecutorPort {
         result.removedComponents.push(key);
       }
       stack.secrets.clear();
+      // Like the engine, which asks the networks to go only after the containers and their secrets are gone.
+      if (fault === "network_in_use") {
+        throw new AppStackExecutorError("STACK_NAMESPACE_CONFLICT", "A stack network is still used by another container");
+      }
       for (const role of ["app_edge", "app_internal"] as const) {
         // The databases linked to this application are detached before its private network goes (ADR-0039).
         if (role === "app_internal" && stack.networks.has(role)) this.detachLinked(req.stackId);

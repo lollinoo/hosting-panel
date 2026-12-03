@@ -171,15 +171,21 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    - `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_PLAN_HASH_MISMATCH` (issue #325): the executor
      refused the action as a policy denial (the operation ends with `HOST_POLICY_DENIED`, as it did before) and the
      customer is told to contact the server administrator; before this change all three read as «the software is not
-     allowed». Nothing the customer does fixes them, and repeating the action does not either. The administrator reads
-     what the executor refused in its journal (`sudo journalctl -u hp-docker-executor --since "1 hour ago"`): for
-     `STACK_NAMESPACE_CONFLICT`, an object on the server (a container, a network or a volume) uses the name or the
-     `io.hostingpanel.stack_id` label of the application, or a private network is still used by another container
+     allowed». Nothing the customer does fixes them, and repeating the action does not either. The executor does not log
+     a refusal, so the administrator reads the problem on the deployment of the history (with the operation id and the
+     kind of action) and looks at the server: for `STACK_NAMESPACE_CONFLICT`, an object on the server (a container, a
+     network or a volume) uses the name or the `io.hostingpanel.stack_id` label of the application, or a private network
+     is still used by another container
      (procedure 2 step 3 lists what carries the label; remove or rename what is not the application's); for
      `STACK_IMAGE_DIGEST_MISMATCH`, the software the server holds under the pinned reference is not the one the
      template pins (pull it again, or republish the template with the right fingerprint); for
      `STACK_PLAN_HASH_MISMATCH`, the plan that reached the executor does not match its own hash, which is a fault of the
      panel or of the connection between the two, not of the application: report it with the operation id.
+     A delete refused this way is not «not done»: refused at its stop it has withdrawn the web addresses, refused at its
+     removal it has stopped the application, and refused at a private network (`STACK_NAMESPACE_CONFLICT` above) it has
+     already removed the containers, so it ends `delete_failed` and the customer reads that the application may already
+     be stopped or unreachable and that asking for the delete again finishes it, once the administrator has fixed the
+     cause (issue #325). `STACK_SAFETY_REFUSED` below reads the same way for a delete.
    - `STACK_SAFETY_REFUSED` (issue #335): the executor refused the action with `HOST_POLICY_DENIED` and sent no reason,
      which is what its own safety checks do. There are three: the check that every body it creates keeps the hardening
      it requires, the check of the names and identifiers it uses, and the check of the web addresses it publishes
@@ -187,9 +193,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, «software this server does not allow», which sent the customer and
      the administrator looking at the software's list for a fault that is not there; `STACK_IMAGE_NOT_ALLOWED` is now
      only the refusal of the software itself, which the executor sends with its reason. The operation still ends with
-     `HOST_POLICY_DENIED` (the HTTP status is the same), nothing was changed, and the customer is told that the server
-     refused the change and to contact the administrator; repeating the action does not help. The executor does not log
-     a refusal and does not tell the panel which of the three checks refused, so there is no journal line to read. What
+     `HOST_POLICY_DENIED` (the HTTP status is the same), nothing was changed (a delete refused at its stop or its removal
+     is the exception, see above), and the customer is told that the server refused the change and to contact the
+     administrator; repeating the action does not help. The executor does not log a refusal and does not tell the panel
+     which of the three checks refused, so there is no journal line to read. What
      the administrator can see is the operation's problem (`STACK_SAFETY_REFUSED` on the deployment of the history, with
      the operation id and the kind of action) and what the checks judge: the names, keys and web addresses of the
      application's template version and the compose file it was imported from. Look there for a name or key that is

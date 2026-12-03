@@ -346,6 +346,23 @@ describe("SimulatedAppStacks test hooks", () => {
     expect((await sim.removeAppStack({ ...ref, removeVolumes: true })).removedComponents.sort()).toEqual(["web", "worker"]);
   });
 
+  it("network_in_use refuses one remove at the networks, as the engine does: the containers are gone and nothing else is, and it is not marked (#325)", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const before = sim.appStacks.getAppStackSnapshot(ID)!;
+    sim.appStacks.failNextAppStackStep("remove", "network_in_use");
+    const err = await failure(sim.removeAppStack({ ...ref, removeVolumes: true }));
+    expect(err).toBeInstanceOf(AppStackExecutorError);
+    expect(err).toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT", code: "HOST_POLICY_DENIED" });
+    expect((err as { beforeChange?: unknown }).beforeChange === true).toBe(false);
+    const after = sim.appStacks.getAppStackSnapshot(ID)!;
+    expect(after.containers).toEqual({});
+    expect(after.networks).toEqual(before.networks);
+    expect(after.volumes).toEqual(before.volumes);
+    expect(await sim.removeAppStack({ ...ref, removeVolumes: true })).toMatchObject({ removedComponents: [] });
+    expect(sim.appStacks.getAppStackSnapshot(ID)).toBeNull();
+  });
+
   it("engine_unavailable refuses one step before doing anything", async () => {
     const sim = simulator();
     sim.appStacks.failNextAppStackStep("prepare", "engine_unavailable");

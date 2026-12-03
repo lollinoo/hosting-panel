@@ -57,6 +57,7 @@ import {
   APP_STACK_STEP_SKIPPED_TEXT,
   APP_STACK_START_INCOMPLETE_TEXT,
   APP_STACK_UNCERTAIN_TEXT,
+  appStackFailureOf,
   appStackRoutesHash,
 } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
@@ -206,6 +207,20 @@ describe("AppStackRuntime (RT3)", () => {
     expect(err).toBeInstanceOf(ControlPlaneError);
     expect((err as ControlPlaneError).code).toBe(APP_STACK_FAILURE[problem].code);
     expect((err as ControlPlaneError).message).toBe(APP_STACK_FAILURE[problem].text);
+  };
+  /**
+   * A delete refused at its removal has withdrawn the addresses and stopped the application, and the engine takes the
+   * containers before it looks at a network: it says the delete did not finish, never "this action was not done" (#325).
+   */
+  const expectDeleteUnfinished = (err: unknown, problem: keyof typeof APP_STACK_FAILURE) => {
+    const { code, text } = appStackFailureOf(problem, "stack.delete", "remove");
+    expect(err).toBeInstanceOf(ControlPlaneError);
+    expect((err as ControlPlaneError).code).toBe(code);
+    expect((err as ControlPlaneError).message).toBe(text);
+    expect(text).toMatch(/already be stopped or unreachable/i);
+    expect(text).toMatch(/asking for the delete again finishes it/i);
+    expect(text).not.toMatch(/this action was not done/i);
+    return text;
   };
 
   /** A first deploy brought to running (with a web address on `web`), the fake's trace cleared afterwards. */
@@ -1925,6 +1940,17 @@ describe("AppStackRuntime (RT3)", () => {
       expect(fake.stack(stackId).routes).toHaveLength(1);
     });
 
+    it("a delete refused before anything of it was done says so, as every other action does (#325)", async () => {
+      const { stackId } = await running();
+      fake.failNext("unpublishAppStackRoutes", "definite", "STACK_NAMESPACE_CONFLICT");
+      const del = await enqueue(stackId, "stack.delete");
+
+      expectFailure(await run(del), "STACK_NAMESPACE_CONFLICT");
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(trace()).toEqual(["unpublishAppStackRoutes"]);
+    });
+
     it("delete without data keeps the volumes; with destroyData it asks the executor to remove them", async () => {
       const kept = await running();
       const del = await enqueue(kept.stackId, "stack.delete");
@@ -2023,13 +2049,12 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await opOf(upgrade.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
     });
 
-    it.each(REASONS)("%s: a delete ends delete_failed with that problem and can be asked again", async (reason) => {
-      const text = toldAsIs(reason);
+    it.each(REASONS)("%s: a delete ends delete_failed with that problem, says it did not finish, and can be asked again", async (reason) => {
       const { stackId } = await running([CACHE, WEB]);
       fake.failNext("removeAppStack", "definite", reason);
       const del = await enqueue(stackId, "stack.delete");
 
-      expectFailure(await run(del), reason);
+      const text = expectDeleteUnfinished(await run(del), reason);
 
       expect((await stackOf(stackId)).status).toBe("delete_failed");
       expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: reason });
@@ -2089,13 +2114,12 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await opOf(write.operation!.id)).toMatchObject({ errorMessage: APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text });
     });
 
-    it("a delete ends delete_failed with that problem and can be asked again", async () => {
-      const text = told();
+    it("a delete ends delete_failed with that problem, says it did not finish, and can be asked again", async () => {
       const { stackId } = await running([CACHE, WEB]);
       fake.failNext("removeAppStack", "definite", undefined, NO_REASON);
       const del = await enqueue(stackId, "stack.delete");
 
-      expectFailure(await run(del), PROBLEM);
+      const text = expectDeleteUnfinished(await run(del), PROBLEM);
 
       expect((await stackOf(stackId)).status).toBe("delete_failed");
       expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: PROBLEM });
