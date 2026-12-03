@@ -105,7 +105,8 @@ export async function listAppStackPruneCandidates(db: DatabaseExecutor, now: Dat
  * Queues the clean-up of one application's backups. It belongs to the platform, like the clean-up of a deleted site,
  * so it also works once the application is gone; the platform organisation must exist. With a key, a request the key
  * already names (whatever became of it) is not queued again. False = nothing new was queued: the application is busy
- * (a backup or a restore holds its lock) or the key's request exists; the next night asks again.
+ * (a backup or a restore holds its lock), the key's request exists, or the key was taken by another request (one warn
+ * line, never a failure of the night's tick); the next night asks again.
  */
 export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string, idempotencyKey?: string): Promise<boolean> {
   try {
@@ -126,7 +127,14 @@ export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string
     });
     return queued;
   } catch (err: unknown) {
-    if (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "RESOURCE_LOCKED") return false;
+    const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    if (code === "RESOURCE_LOCKED") return false;
+    if (code === "IDEMPOTENCY_CONFLICT") {
+      // The key names another request (taken before the key was reserved, #354): this application is not cleaned tonight
+      // and the others are. The code and the application's id only: the error's message carries the key.
+      console.warn(JSON.stringify({ event: "app_stack_prune_not_queued", code, stackId }));
+      return false;
+    }
     throw err;
   }
 }

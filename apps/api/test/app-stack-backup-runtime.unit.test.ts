@@ -2106,6 +2106,33 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await listAppStackPruneCandidates(db(), new Date(START))).not.toContain(stackId);
     });
 
+    it("a key another request already took fails only that application's clean-up, with one line and no key (#354)", async () => {
+      const first = await stopped();
+      const second = await stopped();
+      const key = `app-prune:${first.stackId}:2026-11-15`;
+      expect(await enqueueAppStackPrune(db(), first.stackId, key)).toBe(true);
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        // The key names the clean-up of another application: the repository refuses it, and the night goes on.
+        expect(await enqueueAppStackPrune(db(), second.stackId, key)).toBe(false);
+        expect(spy.mock.calls.map((call) => JSON.parse(String(call[0])))).toEqual([
+          { event: "app_stack_prune_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId: second.stackId },
+        ]);
+        expect(spy.mock.calls.flat().join("\n")).not.toContain("app-prune:");
+        // A replay of its own key is not a conflict: nothing new is queued and nothing is written.
+        spy.mockClear();
+        expect(await enqueueAppStackPrune(db(), first.stackId, key)).toBe(false);
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      const platformOps = () => db().select().from(operations).where(and(eq(operations.resourceId, second.stackId), eq(operations.organizationId, PLATFORM_OPS_ORG_ID)));
+      expect(await platformOps()).toEqual([]);
+      // Another night's key for the same application is free.
+      expect(await enqueueAppStackPrune(db(), second.stackId, `app-prune:${second.stackId}:2026-11-16`)).toBe(true);
+      expect(await platformOps()).toHaveLength(1);
+    });
+
     it("is not queued while a backup holds the application, and an interrupted clean-up simply fails", async () => {
       const { stackId } = await stopped();
       const { operation: held } = await request(stackId);
