@@ -8297,9 +8297,12 @@ paths:
         `HOST_JOB_FAILED` ("The job ended with an error. Read its log on the Logs page, then try
         again."). One that was older than a minute when the worker reached it, or whose run did not
         start within two minutes, is `failed` with `OPERATION_INTERRUPTED` ("The job did not start.
-        Check Health, then try again."); one the host agent refused because a job was already
-        running, or did not answer when asked to start it, is `failed` with the same sentence and
-        `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`. The finer result (`updated`, `already_current`,
+        Check Health, then try again."); when the host agent had answered the request and the job
+        is gone after a server restart, it is `failed` with `OPERATION_INTERRUPTED` too, with the
+        sentence "The job stopped before it ended, for example because the server restarted. Read
+        its log on the Logs page and check Health before you try again."; one the host agent
+        refused because a job was already running, or did not answer when asked to start it, is
+        `failed` with the first sentence and `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`. The finer result (`updated`, `already_current`,
         `rolled_back`, `rollback_unhealthy`, `not_started`, ...) is in the job's end row in the audit
         log, and the last panel update's result is in `GET /v1/admin/updates`.
       parameters:
