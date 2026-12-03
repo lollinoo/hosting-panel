@@ -296,6 +296,8 @@ interface Rig {
   adapter: DockerEngineSocketAdapter;
   docker: string[];
   serve(host: string, cert: { pem: string; keyPem: string } | null): void;
+  /** The names the TLS server was asked for (the SNI of each connection), in order: a probe that connects shows here. */
+  sniSeen: string[];
   acmePath: string;
   startStatuses: number[];
 }
@@ -333,9 +335,15 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
   cleanup.push(() => new Promise((r) => dockerServer.close(() => r())));
 
   const contexts = new Map<string, SecureContext>();
+  const sniSeen: string[] = [];
   const defaultCert = issueCert({ dns: ["default.test"] });
   const tls: TlsServer = createTlsServer(
-    { SNICallback: (name, cb) => cb(null, contexts.get(name) ?? createSecureContext({ cert: defaultCert.pem, key: defaultCert.keyPem })) },
+    {
+      SNICallback: (name, cb) => {
+        sniSeen.push(name);
+        cb(null, contexts.get(name) ?? createSecureContext({ cert: defaultCert.pem, key: defaultCert.keyPem }));
+      },
+    },
     (socket) => {
       socket.on("error", () => undefined);
       socket.end();
@@ -362,6 +370,7 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
     adapter,
     docker,
     startStatuses,
+    sniSeen,
     acmePath: path.join(ingress, "acme", "acme.json"),
     serve: (host, cert) => {
       if (cert) contexts.set(host, createSecureContext({ cert: cert.pem, key: cert.keyPem }));
@@ -576,7 +585,9 @@ describe("manual TLS on the Docker adapter", () => {
     await r.adapter.manualTls(put(m));
     const publish = r.adapter.manualTls({ action: "publish", baseGeneration: 0, entries: entriesOf(m, ["shop.test"]), expect: [{ hostname: "shop.test", fingerprintSha256: m.fingerprintSha256 }] });
     const manifestPath = path.join(r.ingress, "dynamic", MANIFEST_NAME);
-    for (let i = 0; i < 100 && !(await readdir(path.join(r.ingress, "dynamic"))).includes(MANIFEST_NAME); i += 1) await new Promise((res) => setTimeout(res, 10));
+    // The sign the test means: the publish has written its manifest and is asking the proxy for the host (the probe has
+    // started). A deadline in time, and a message of its own when the publish never gets there.
+    await vi.waitFor(() => expect(r.sniSeen, "the publish never reached its probe").toContain("shop.test"), { timeout: 5_000, interval: 10 });
     await (r.adapter as unknown as { recoverManualTlsOnce(): Promise<void> }).recoverManualTlsOnce(); // the first ensure lands during the probe
     expect(await readFile(manifestPath, "utf8")).toContain(m.versionId); // not rewritten to the (empty) last verified set
     expect(JSON.parse(await readFile(path.join(r.ingress, "manual-tls-state.json"), "utf8"))).toMatchObject({ generation: 1, verified: false });
