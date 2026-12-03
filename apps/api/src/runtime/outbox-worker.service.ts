@@ -699,6 +699,11 @@ export class OutboxWorkerService {
     }
 
     const db = this.dbClient.db;
+    // A site whose delete ever started is not rebuilt, even when the delete failed halfway (R195 1.2, #322).
+    const [owner] = await db.select({ siteId: serviceInstances.siteId }).from(serviceInstances).where(eq(serviceInstances.id, op.resourceId)).limit(1);
+    if (owner && (await latestSiteOperation(db, { siteId: owner.siteId, kind: "site.delete" }))) {
+      throw new ControlPlaneError("NOT_FOUND", "Requested organization or resource was not found.");
+    }
     const spec = await buildApprovedServiceSpec(db, this.config, {
       organizationId: op.organizationId,
       serviceInstanceId: op.resourceId,

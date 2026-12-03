@@ -1,4 +1,4 @@
-// R195 repairs: a failed Stop, a restart after a half-failed delete, the owner change of a stopped site, the restart's audit row.
+// R195 repairs: a failed Stop, a restart or a change after a half-failed delete, the owner change of a stopped site, the restart's audit row.
 import { randomUUID } from "node:crypto";
 import { PLATFORM_OPS_ORG_ID } from "@hosting-panel/contracts";
 import {
@@ -7,7 +7,9 @@ import {
   eq,
   operations,
   serviceInstances,
+  sites,
   sql,
+  stackRevisions,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { ExecutorCodedError, ExecutorIpcClientError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -205,6 +207,136 @@ describe("1.2 Restart after a delete that failed halfway", () => {
     expect(await opOf(restart.body.data.operationId as string)).toMatchObject({ status: "failed", errorCode: "NOT_FOUND" });
     expect(sim.deployedSpecs.length).toBe(deploys);
     expect(sim.getSimulatedContainerInspect(svcId)).toBeNull();
+  });
+});
+
+describe("1.2 a change after a delete that failed halfway (#322)", () => {
+  const phpUrl = (siteId: string) => `/v1/organizations/${PLATFORM_OPS_ORG_ID}/managed-sites/${siteId}/runtime`;
+  const revisionCount = async (svcId: string) =>
+    (await dbClient.db.select().from(stackRevisions).where(eq(stackRevisions.serviceInstanceId, svcId))).length;
+  const kindCount = async (kind: "service.deploy" | "site.reassign") =>
+    (await dbClient.db.select().from(operations).where(eq(operations.kind, kind))).length;
+  const reasonOf = (res: { body: Json }) => [res.body.error?.code, res.body.error?.details?.[0]?.reason];
+  const supportVisit = async (siteId: string) =>
+    expect((await call("POST", `/v1/admin/sites/${siteId}/support-access`)).status).toBeLessThan(300);
+  async function failedDelete(): Promise<{ siteId: string; svcId: string }> {
+    const site = await start();
+    await supportVisit(site.siteId);
+    vi.spyOn(sim, "purgeSite").mockRejectedValueOnce(engineDown());
+    const del = await call("DELETE", `/v1/admin/sites/${site.siteId}`, { confirmName: SITE.name });
+    expect(del.status).toBe(202);
+    await run();
+    expect((await opOf(del.body.data.operationId as string)).status).toBe("failed");
+    expect(sim.getSimulatedContainerInspect(site.svcId)).toBeNull();
+    return site;
+  }
+  /** A delete that was asked and failed, written as the worker would find it when a change was queued before it. */
+  const askedToDelete = (siteId: string) =>
+    dbClient.db.insert(operations).values({
+      id: `op_delete_${randomUUID().slice(0, 8)}`,
+      organizationId: PLATFORM_OPS_ORG_ID,
+      kind: "site.delete",
+      status: "failed",
+      resourceType: "site",
+      resourceId: siteId,
+    });
+
+  it("refuses a PHP change, an image update and an owner change, and builds nothing", async () => {
+    const { siteId, svcId } = await failedDelete();
+    const deploys = sim.deployedSpecs.length;
+    const revisions = await revisionCount(svcId);
+
+    const php = await call("PATCH", phpUrl(siteId), { phpVersion: "8.5" });
+    expect([php.status, ...reasonOf(php)]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.phpVersion).toBe("8.4");
+
+    // The site is behind the pinned image of its PHP version, so only the delete stands in the way.
+    await dbClient.db.update(sites).set({ phpVersion: "8.5" }).where(eq(sites.id, siteId));
+    const image = await call("POST", `/v1/admin/sites/${siteId}/image-update`);
+    expect([image.status, ...reasonOf(image)]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+
+    const created = await call("POST", "/v1/admin/customer-account", {
+      organizationName: "Customer B",
+      ownerEmail: "owner-b@example.test",
+      ownerName: "Owner B",
+    });
+    expect(created.status).toBe(201);
+    const move = await call("POST", `/v1/admin/sites/${siteId}/owner`, { ownerOrganizationId: created.body.data.organizationId as string });
+    expect([move.status, ...reasonOf(move)]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+
+    await run();
+    expect([await kindCount("service.deploy"), await kindCount("site.reassign")]).toEqual([0, 0]);
+    expect(await revisionCount(svcId)).toBe(revisions);
+    expect(sim.deployedSpecs.length).toBe(deploys);
+    expect(sim.getSimulatedContainerInspect(svcId)).toBeNull();
+  });
+
+  it("a repeat with the key of a change accepted before the delete still answers that change", async () => {
+    const { siteId, svcId } = await start();
+    await supportVisit(siteId);
+    const key = randomUUID();
+    const first = await call("PATCH", phpUrl(siteId), { phpVersion: "8.5" }, key);
+    expect(first.status).toBe(202);
+    await run();
+    vi.spyOn(sim, "purgeSite").mockRejectedValueOnce(engineDown());
+    const del = await call("DELETE", `/v1/admin/sites/${siteId}`, { confirmName: SITE.name });
+    expect(del.status).toBe(202);
+    await run();
+    expect((await opOf(del.body.data.operationId as string)).status).toBe("failed");
+    const revisions = await revisionCount(svcId);
+
+    const again = await call("PATCH", phpUrl(siteId), { phpVersion: "8.5" }, key);
+
+    expect([again.status, again.body.data?.operationId]).toEqual([202, first.body.data.operationId]);
+    expect(await revisionCount(svcId)).toBe(revisions);
+    expect(await kindCount("service.deploy")).toBe(1);
+  });
+
+  it("a site with no delete request still changes its PHP version", async () => {
+    const { siteId, svcId } = await start();
+    await supportVisit(siteId);
+    const revisions = await revisionCount(svcId);
+    const php = await call("PATCH", phpUrl(siteId), { phpVersion: "8.5" });
+    expect(php.status).toBe(202);
+    await run();
+    expect((await opOf(php.body.data.operationId as string)).status).toBe("succeeded");
+    expect(await revisionCount(svcId)).toBe(revisions + 1);
+    expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.phpVersion).toBe("8.5");
+  });
+
+  it("a deploy queued before the delete was asked builds nothing", async () => {
+    const { siteId } = await start();
+    await supportVisit(siteId);
+    const php = await call("PATCH", phpUrl(siteId), { phpVersion: "8.5" });
+    expect(php.status).toBe(202);
+    await askedToDelete(siteId);
+    const deploys = sim.deployedSpecs.length;
+
+    await run();
+
+    expect(await opOf(php.body.data.operationId as string)).toMatchObject({ status: "failed", errorCode: "NOT_FOUND" });
+    expect(sim.deployedSpecs.length).toBe(deploys);
+  });
+
+  it("an owner change queued before the delete was asked moves and builds nothing", async () => {
+    const { siteId, svcId } = await start();
+    const created = await call("POST", "/v1/admin/customer-account", {
+      organizationName: "Customer B",
+      ownerEmail: "owner-b@example.test",
+      ownerName: "Owner B",
+    });
+    expect(created.status).toBe(201);
+    const move = await call("POST", `/v1/admin/sites/${siteId}/owner`, { ownerOrganizationId: created.body.data.organizationId as string });
+    expect(move.status).toBe(202);
+    await askedToDelete(siteId);
+    const deploys = sim.deployedSpecs.length;
+
+    await run();
+
+    expect(await opOf(move.body.data.operationId as string)).toMatchObject({ status: "failed", errorCode: "NOT_FOUND" });
+    expect((await dbClient.db.select().from(sites).where(eq(sites.id, siteId)))[0]!.organizationId).toBe(PLATFORM_OPS_ORG_ID);
+    expect(sim.deployedSpecs.length).toBe(deploys);
+    expect(running(svcId)).toBe(true);
   });
 });
 

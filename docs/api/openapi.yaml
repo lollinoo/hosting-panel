@@ -2371,6 +2371,10 @@ paths:
       tags: [Managed Sites]
       operationId: changeManagedSiteRuntime
       summary: Change the PHP version of a site (service.deploy)
+      description: >-
+        A site whose delete was asked is not rebuilt, even when the delete failed halfway: any `site.delete`
+        operation of the site refuses the change with `409` `RESOURCE_LOCKED` and `details[0].reason`
+        `delete_requested`. A replayed key answers the first operation before that check.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/SiteIdParam"
@@ -4687,9 +4691,10 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Conflict, or the new owner's site limit is reached (`QUOTA_EXCEEDED`,
-            `details[0].reason: site_limit_reached`); the move is also checked again when it runs, and
-            stays with the old owner if the limit is reached by then
+            Conflict, the site's delete was asked, even if it failed halfway (`RESOURCE_LOCKED`,
+            `details[0].reason: delete_requested`), or the new owner's site limit is reached
+            (`QUOTA_EXCEEDED`, `details[0].reason: site_limit_reached`); the move is also checked again when
+            it runs, and stays with the old owner if the limit is reached by then
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/organizations/{orgId}/site-limit:
@@ -5086,8 +5091,9 @@ paths:
         site must not be stopped. Refusals are `VALIDATION_ERROR` with
         `details[0].reason` `stopped`, `other_template`, `already_current`, `not_newer`, or
         `parameters.<key>` (a stored value the new version refuses, or a new parameter without a default);
-        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). The audit row is
-        written with the operation and only when the operation is new.
+        nothing changes then. An unknown version is `NOT_FOUND` (`unknown_version`). A site whose delete
+        was asked is refused with `RESOURCE_LOCKED` and `delete_requested`, even when the delete failed
+        halfway. The audit row is written with the operation and only when the operation is new.
       parameters:
         - $ref: "#/components/parameters/SiteIdParam"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -5115,8 +5121,8 @@ paths:
         "409":
           description: >-
             The target template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), the
-            stored source no longer passes today's policy (`details[0].reason: template_invalid`), or another
-            operation holds the site
+            stored source no longer passes today's policy (`details[0].reason: template_invalid`), the site's
+            delete was asked (`details[0].reason: delete_requested`), or another operation holds the site
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/site-types:
@@ -9055,8 +9061,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "409":
           description: >-
-            Another operation holds the site (`RESOURCE_LOCKED`), or the key was used for another
-            request (`IDEMPOTENCY_CONFLICT`)
+            Another operation holds the site (`RESOURCE_LOCKED`), the site's delete was asked, even if it
+            failed halfway (`RESOURCE_LOCKED`, `details[0].reason: delete_requested`), or the key was used
+            for another request (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: The container runtime is disabled (`NOT_SUPPORTED`)

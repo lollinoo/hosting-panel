@@ -135,6 +135,12 @@ const refusal = (message: string, reason: string, field?: string): ControlPlaneE
 const lockedDelete = (message: string, reason: "restore_settling" | "backup_running"): ControlPlaneError =>
   new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason }] });
 
+/** A change refused because the site's delete was asked, even if it failed halfway: 409 with the reason (R195 1.2, #322). */
+const deleteRequested = (): ControlPlaneError => {
+  const message = "This site was asked to be deleted. Delete it again to finish; it is not changed in the meantime.";
+  return new ControlPlaneError("RESOURCE_LOCKED", message, { details: [{ field: "siteId", message, reason: "delete_requested" }] });
+};
+
 /** The transaction has rolled back cleanly: a template that cannot render for these values is a refusal, not a crash. */
 const renderRefusal = (err: unknown): unknown =>
   err instanceof SiteTemplateRenderError
@@ -1030,6 +1036,8 @@ export class ManagedSitesService {
         steps: SITE_REASSIGN_STEPS,
         outboxPayload: { fromOrganizationId: from, toOrganizationId },
       });
+      // After the enqueue, so a repeat of a move accepted before the delete still answers it; a new move aborts the transaction.
+      if (!enqueued.idempotentReplay) await this.#assertNoDeleteAsked(t, siteId);
       if (!enqueued.idempotentReplay && redeployOnly) {
         await updateOperationStepTransactional(t, enqueued.operation.id, "move_ownership", "skipped", "Already done");
       }
@@ -1059,8 +1067,15 @@ export class ManagedSitesService {
     return this.act(siteId, owner, "retry", actorId, idempotencyKey, write);
   }
 
+  /** A site somebody asked to delete is not rebuilt or moved, even when the delete failed halfway (R195 1.2, #322). */
+  async #assertNoDeleteAsked(db: HostingPanelDatabase, siteId: string): Promise<void> {
+    if (await latestSiteOperation(db, { siteId, kind: "site.delete" })) throw deleteRequested();
+  }
+
   /** The current revision of a service that is meant to run: what a redeploy builds on. */
   async #runningRevision(svc: typeof serviceInstances.$inferSelect, whenStopped: ControlPlaneError) {
+    // A deploy would build again a site whose delete failed halfway: Restart and Start are not allowed to either (R195 1.2).
+    await this.#assertNoDeleteAsked(this.dbClient.db, svc.siteId);
     // A deploy would start a site its owner stopped.
     if (svc.desiredStatus === "stopped") throw whenStopped;
     const [current] = svc.currentRevisionId

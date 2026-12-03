@@ -15,8 +15,8 @@ import {
   stackRevisions,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ExecutorCodedError, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
@@ -255,6 +255,28 @@ describe("move a site to a newer template version", () => {
     const archived = await upgrade(siteId, v2.id);
     expect([archived.status, archived.body.error.code, reason(archived)?.reason]).toEqual([409, "RESOURCE_LOCKED", "template_archived"]);
     expect((await revisions(siteId)).length).toBe(before);
+    expect(await auditRows("admin.site.template_version")).toHaveLength(0);
+  });
+
+  it("refuses a site whose delete failed halfway, and builds nothing (#322)", async () => {
+    const { template, siteId } = await customSite();
+    const v2 = await addVersion(template.id, customSource({ debug: "1" }));
+    vi.spyOn(sim, "purgeSite").mockRejectedValueOnce(new ExecutorCodedError("engine unreachable", "DOCKER_ENGINE_UNAVAILABLE"));
+    const del = await call(admin, "DELETE", `/v1/admin/sites/${siteId}`, { confirmName: SITE.name });
+    expect(del.status, del.raw).toBe(202);
+    await run();
+    const [svc] = await dbClient.db.select().from(serviceInstances).where(eq(serviceInstances.siteId, siteId));
+    expect(sim.getSimulatedContainerInspect(svc!.id)).toBeNull();
+    const before = { revisions: (await revisions(siteId)).length, row: await siteRow(siteId), deploys: sim.deployedSpecs.length };
+
+    const res = await upgrade(siteId, v2.id);
+
+    expect([res.status, res.body.error.code, res.body.error.details?.[0]?.reason]).toEqual([409, "RESOURCE_LOCKED", "delete_requested"]);
+    await run();
+    expect((await revisions(siteId)).length).toBe(before.revisions);
+    expect(await siteRow(siteId)).toEqual(before.row);
+    expect(sim.deployedSpecs.length).toBe(before.deploys);
+    expect(sim.getSimulatedContainerInspect(svc!.id)).toBeNull();
     expect(await auditRows("admin.site.template_version")).toHaveLength(0);
   });
 
