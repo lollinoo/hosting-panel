@@ -3346,6 +3346,8 @@ x-hp-ingress:
       required: "Campo obbligatorio.",
       secretHint: "Valore riservato: non verrà mai mostrato, nemmeno a te.",
       secretKept: "Già inserito: lascia vuoto per mantenerlo.",
+      databaseSecretHint: "Il pannello non potrà più mostrare questa password: copiala adesso e conservala, ti servirà per collegare un'applicazione.",
+      databaseSecretSuggested: "Nel campo c'è una nuova password, mostrata solo ora. Copiala prima di continuare: il pannello non potrà più mostrarla.",
       valueReserved: "Il valore contiene un testo che il pannello riserva per sé: una parola che comincia con «HP_» seguita da «=». Toglila e riprova.",
       secretSet: "Impostato",
       secretUnset: "Non impostato",

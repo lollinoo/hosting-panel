@@ -145,8 +145,15 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
         {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
-            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
-        <AppStackSecrets {...ids} secrets={s.secretParameters} canUpdate={s.can.update} database={s.isDatabase && s.status !== "draft"} />
+            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). For the same
+            reason a draft database is offered a suggested password, and an installed one is not. */}
+        <AppStackSecrets
+          {...ids}
+          secrets={s.secretParameters}
+          canUpdate={s.can.update}
+          database={s.isDatabase && s.status !== "draft"}
+          suggest={s.isDatabase && s.status === "draft"}
+        />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />

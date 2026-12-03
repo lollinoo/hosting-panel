@@ -943,6 +943,71 @@ describe("private values", () => {
     },
   );
 
+  describe("a password suggested for a database not installed yet (#68)", () => {
+    const o = en.apps.domains.options;
+    const draft = { ...props, suggest: true };
+    const suggestOf = (tree: unknown) => els(tree).find((e) => e.type === RoutePasswordSuggest);
+    const field = () => ({ value: "", type: "password" });
+
+    it("the dialog of a database still to install offers it, beside the one field, for any of its private values", () => {
+      const { out } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD" });
+      const suggest = suggestOf(out)!;
+      expect(suggest.props.fieldRef).toBe(byId(out, "app-secret-value")!.props.ref);
+      expect(suggest.props.id).toBe("app-secret-value");
+      const h = html(out);
+      expect(h).toContain(o.suggest);
+      expect(h).toContain(en.apps.secrets.writeOnly);
+      // Still the one write-only field: no value of its own and no state that could hold the password.
+      const input = byId(out, "app-secret-value")!;
+      expect(input.props.type).toBe("password");
+      for (const key of ["value", "defaultValue", "onChange"]) expect(input.props, key).not.toHaveProperty(key);
+    });
+
+    it("an application, and a database already installed, are offered none: a new value changes nothing in a database that exists", () => {
+      for (const over of [{}, { suggest: false }, { database: true }, { database: true, suggest: false }]) {
+        const { out } = callHooks(AppStackSecrets, { ...props, ...over }, en, { 0: "ADMIN_PASSWORD" });
+        expect(suggestOf(out), JSON.stringify(over)).toBeUndefined();
+        expect(html(out), JSON.stringify(over)).not.toContain(o.suggest);
+      }
+      // Nothing is offered before a value is chosen to be replaced either.
+      expect(suggestOf(callHooks(AppStackSecrets, draft).out)).toBeUndefined();
+    });
+
+    it("the suggested password is written into the field, and the save reads it from there", async () => {
+      const { out, sets } = callHooks(AppStackSecrets, draft, en, { 0: "ADMIN_PASSWORD" });
+      const box = field();
+      (byId(out, "app-secret-value")!.props.ref as { current: unknown }).current = box;
+      const child = callHooks(RoutePasswordSuggest, suggestOf(out)!.props as never);
+      clickOn(child.out, o.suggest)();
+      expect(box.value).toHaveLength(20);
+      expect(appRoutePasswordProblem(box.value, "guest")).toBeNull();
+      expect(box.type).toBe("text");
+      const password = box.value;
+      keyedSend.mockImplementation(async () => ({ ok: true, data: { data: { key: "ADMIN_PASSWORD", isSet: true, version: 2, setAt: NOW } } }));
+      await submit(out);
+      expect(keyedSend).toHaveBeenCalledTimes(1);
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ parameterKey: "ADMIN_PASSWORD", value: password });
+      expect(box.value).toBe("");
+      // It lives in the field and in the request, and nowhere else.
+      expect(JSON.stringify([sets, child.sets])).not.toContain(password);
+    });
+
+    it("the page offers it to a draft database only", async () => {
+      const read = async (detail: unknown) => {
+        answer({ [UP]: ok(detail), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]), [`${UP}/links`]: ok(DATABASE_LINKS) });
+        const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+        const secrets = els(tree).find((e) => e.type === AppStackSecrets)!.props;
+        return { database: secrets.database, suggest: secrets.suggest };
+      };
+      const never = { revisionNumber: null, installed: null } as const;
+      expect(await read({ ...DETAIL, isDatabase: true, status: "draft", ...never })).toEqual({ database: false, suggest: true });
+      for (const status of ["running", "degraded", "stopped"] as const)
+        expect(await read({ ...DETAIL, isDatabase: true, status, installed: null }), status).toEqual({ database: true, suggest: false });
+      expect(await read({ ...DETAIL, isDatabase: false, status: "draft", ...never })).toEqual({ database: false, suggest: false });
+      expect(await read(DETAIL)).toEqual({ database: false, suggest: false });
+    });
+  });
+
   it("an empty field is a field error and sends nothing", async () => {
     const { out, sets } = callHooks(AppStackSecrets, props, en, { 0: "ADMIN_PASSWORD" });
     (byId(out, "app-secret-value")!.props.ref as { current: unknown }).current = { value: "" };
@@ -1669,71 +1734,6 @@ describe("databases", () => {
     expect(closed).not.toContain(en.apps.links.addressHint);
   });
 
-  it("null → section error; no link → the empty line; four links → the limit and no form; no other database → the catalog", () => {
-    expect(html(callHooks(AppStackLinks, props({ initial: null })).out)).toContain(en.apps.detail.sectionError);
-    expect(html(callHooks(AppStackLinks, props({ initial: { ...LINKS, links: [] } })).out)).toContain(en.apps.links.none);
-    const four = Array.from({ length: 4 }, (_, i) => ({ ...LINK, id: `slnk_${i}`, databaseStackId: `stk_db${i}` }));
-    const full = html(callHooks(AppStackLinks, props({ initial: { ...LINKS, links: four } })).out);
-    expect(full).toContain(format(en.apps.links.limit, { n: 4 }));
-    expect(full).not.toContain("app-link-database");
-    const alone = html(callHooks(AppStackLinks, props({ initial: { ...LINKS, candidates: [] } })).out);
-    expect(alone).toContain(en.apps.links.noCandidates);
-    expect(alone).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.links.catalog}<`));
-    expect(alone).not.toContain("app-link-database");
-  });
-
-  it("a link that waits says it becomes active by itself; one being disconnected offers no button; no address reads as a dash", () => {
-    const waiting = { ...LINKS, links: [{ ...LINK, state: "pending" as const }] };
-    const w = html(callHooks(AppStackLinks, props({ initial: waiting })).out);
-    expect(w).toContain(en.apps.links.state.pending);
-    expect(w).toContain(en.apps.links.pendingHint);
-    const leaving = { ...LINKS, links: [{ ...LINK, state: "removing" as const, connection: null }] };
-    const { out } = callHooks(AppStackLinks, props({ initial: leaving }));
-    expect(html(out)).toContain(en.apps.links.state.removing);
-    expect(html(out)).toContain(`<p class="text-muted-foreground">${en.apps.links.noAddress}</p>`);
-    expect(rowButtons(out)).toEqual([]);
-    expect(html(callHooks(AppStackLinks, props({ initial: leaving }), itMsgs).out, itMsgs)).toContain("Scollegamento in corso");
-  });
-
-  it("connect sends the chosen database, the first one when none was chosen; the answer replaces the section", async () => {
-    const next = { ...LINKS, links: [LINK, { ...LINK, id: "slnk_2", databaseStackId: "stk_db3", databaseName: "reports-db", databaseKind: "Database PostgreSQL" }], candidates: [LINKS.candidates[0]!] };
-    keyedSend.mockResolvedValue({ ok: true, data: { data: next } });
-    const chosen = callHooks(AppStackLinks, props(), en, { 1: "stk_db3" });
-    await submit(chosen.out);
-    expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "connect:stk_db3", "POST", `${BASE}/links`, { databaseStackId: "stk_db3" });
-    expect(chosen.sets).toContainEqual([0, next]);
-    expect(chosen.sets).toContainEqual([1, ""]);
-    expect(router.refresh).toHaveBeenCalledOnce();
-
-    keyedSend.mockClear();
-    // A choice that is no longer offered falls back to the first one, like no choice at all.
-    for (const state of [{}, { 1: "stk_gone" }]) await submit(callHooks(AppStackLinks, props(), en, state).out);
-    expect(keyedSend.mock.calls.map((c) => c[5])).toEqual([{ databaseStackId: "stk_db2" }, { databaseStackId: "stk_db2" }]);
-  });
-
-  it("an answer that is not the section is not shown, and nothing is sent while a call is running", async () => {
-    keyedSend.mockResolvedValue({ ok: true, data: { data: { ...LINKS, role: "proxy" } } });
-    const odd = callHooks(AppStackLinks, props());
-    await submit(odd.out);
-    expect(odd.sets.filter(([slot]) => slot === 0)).toEqual([]);
-    expect(router.refresh).toHaveBeenCalledOnce();
-
-    keyedSend.mockClear();
-    await submit(callHooks(AppStackLinks, props(), en, { 2: true }).out);
-    expect(keyedSend).not.toHaveBeenCalled();
-  });
-
-  it("the limit of links has its own sentence; the other refusals read as their reason", async () => {
-    for (const [refusal, text] of [
-      [{ code: "VALIDATION_ERROR", reason: "STACK_QUOTA_EXCEEDED" }, quota],
-      [{ code: "VALIDATION_ERROR", reason: "database_not_linkable" }, en.apps.reasons.database_not_linkable],
-      [{ code: "VALIDATION_ERROR", reason: "not_a_database" }, en.apps.reasons.not_a_database],
-      [{ code: "VALIDATION_ERROR", reason: "database_as_application" }, en.apps.reasons.database_as_application],
-      [{ code: "RESOURCE_LOCKED", reason: "deploying" }, format(en.apps.reasons.status, { status: en.apps.status.deploying })],
-    ] as const) {
-      keyedSend.mockResolvedValue({ ok: false, ...refusal });
-      const { out, sets } = callHooks(AppStackLinks, props());
-      await submit(out);
   describe("what to copy (#68)", () => {
     const L = en.apps.links;
     // The section hands the values to a helper component of its own: open each one, as the renderer would, and keep the copy buttons.
@@ -1828,6 +1828,71 @@ describe("databases", () => {
     });
   });
 
+  it("null → section error; no link → the empty line; four links → the limit and no form; no other database → the catalog", () => {
+    expect(html(callHooks(AppStackLinks, props({ initial: null })).out)).toContain(en.apps.detail.sectionError);
+    expect(html(callHooks(AppStackLinks, props({ initial: { ...LINKS, links: [] } })).out)).toContain(en.apps.links.none);
+    const four = Array.from({ length: 4 }, (_, i) => ({ ...LINK, id: `slnk_${i}`, databaseStackId: `stk_db${i}` }));
+    const full = html(callHooks(AppStackLinks, props({ initial: { ...LINKS, links: four } })).out);
+    expect(full).toContain(format(en.apps.links.limit, { n: 4 }));
+    expect(full).not.toContain("app-link-database");
+    const alone = html(callHooks(AppStackLinks, props({ initial: { ...LINKS, candidates: [] } })).out);
+    expect(alone).toContain(en.apps.links.noCandidates);
+    expect(alone).toMatch(new RegExp(`<a[^>]*href="/apps/new"[^>]*>${en.apps.links.catalog}<`));
+    expect(alone).not.toContain("app-link-database");
+  });
+
+  it("a link that waits says it becomes active by itself; one being disconnected offers no button; no address reads as a dash", () => {
+    const waiting = { ...LINKS, links: [{ ...LINK, state: "pending" as const }] };
+    const w = html(callHooks(AppStackLinks, props({ initial: waiting })).out);
+    expect(w).toContain(en.apps.links.state.pending);
+    expect(w).toContain(en.apps.links.pendingHint);
+    const leaving = { ...LINKS, links: [{ ...LINK, state: "removing" as const, connection: null }] };
+    const { out } = callHooks(AppStackLinks, props({ initial: leaving }));
+    expect(html(out)).toContain(en.apps.links.state.removing);
+    expect(html(out)).toContain(`<p class="text-muted-foreground">${en.apps.links.noAddress}</p>`);
+    expect(rowButtons(out)).toEqual([]);
+    expect(html(callHooks(AppStackLinks, props({ initial: leaving }), itMsgs).out, itMsgs)).toContain("Scollegamento in corso");
+  });
+
+  it("connect sends the chosen database, the first one when none was chosen; the answer replaces the section", async () => {
+    const next = { ...LINKS, links: [LINK, { ...LINK, id: "slnk_2", databaseStackId: "stk_db3", databaseName: "reports-db", databaseKind: "Database PostgreSQL" }], candidates: [LINKS.candidates[0]!] };
+    keyedSend.mockResolvedValue({ ok: true, data: { data: next } });
+    const chosen = callHooks(AppStackLinks, props(), en, { 1: "stk_db3" });
+    await submit(chosen.out);
+    expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "connect:stk_db3", "POST", `${BASE}/links`, { databaseStackId: "stk_db3" });
+    expect(chosen.sets).toContainEqual([0, next]);
+    expect(chosen.sets).toContainEqual([1, ""]);
+    expect(router.refresh).toHaveBeenCalledOnce();
+
+    keyedSend.mockClear();
+    // A choice that is no longer offered falls back to the first one, like no choice at all.
+    for (const state of [{}, { 1: "stk_gone" }]) await submit(callHooks(AppStackLinks, props(), en, state).out);
+    expect(keyedSend.mock.calls.map((c) => c[5])).toEqual([{ databaseStackId: "stk_db2" }, { databaseStackId: "stk_db2" }]);
+  });
+
+  it("an answer that is not the section is not shown, and nothing is sent while a call is running", async () => {
+    keyedSend.mockResolvedValue({ ok: true, data: { data: { ...LINKS, role: "proxy" } } });
+    const odd = callHooks(AppStackLinks, props());
+    await submit(odd.out);
+    expect(odd.sets.filter(([slot]) => slot === 0)).toEqual([]);
+    expect(router.refresh).toHaveBeenCalledOnce();
+
+    keyedSend.mockClear();
+    await submit(callHooks(AppStackLinks, props(), en, { 2: true }).out);
+    expect(keyedSend).not.toHaveBeenCalled();
+  });
+
+  it("the limit of links has its own sentence; the other refusals read as their reason", async () => {
+    for (const [refusal, text] of [
+      [{ code: "VALIDATION_ERROR", reason: "STACK_QUOTA_EXCEEDED" }, quota],
+      [{ code: "VALIDATION_ERROR", reason: "database_not_linkable" }, en.apps.reasons.database_not_linkable],
+      [{ code: "VALIDATION_ERROR", reason: "not_a_database" }, en.apps.reasons.not_a_database],
+      [{ code: "VALIDATION_ERROR", reason: "database_as_application" }, en.apps.reasons.database_as_application],
+      [{ code: "RESOURCE_LOCKED", reason: "deploying" }, format(en.apps.reasons.status, { status: en.apps.status.deploying })],
+    ] as const) {
+      keyedSend.mockResolvedValue({ ok: false, ...refusal });
+      const { out, sets } = callHooks(AppStackLinks, props());
+      await submit(out);
       expect(sets, refusal.reason).toContainEqual([3, text]);
       expect(sets.filter(([slot]) => slot === 0), refusal.reason).toEqual([]);
     }

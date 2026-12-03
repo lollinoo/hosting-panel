@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   appFirstRunInBrowser,
+  APP_DATABASE_TEMPLATE_CATEGORY,
   APP_STACK_PROCESS_MARK_PATTERN,
   APP_STACK_SECRET_MIN_LENGTH,
   APP_TEMPLATE_LIMITS,
@@ -24,6 +25,7 @@ import { useLocale, useMessages } from "@/i18n/provider";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { renewKeyAfter } from "@/lib/site-setup";
 import { appStackRefusalText, formatCpu, formatMemory } from "./app-stack-view";
+import { RoutePasswordSuggest } from "./route-password-suggest";
 import { WIZARD_STEPS, WizardSteps, type WizardStep } from "./wizard-steps";
 
 export type ParameterInputs = Record<string, string | boolean>;
@@ -148,6 +150,9 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
   const keys = useRef<Record<string, string>>({});
   // Typed again after the application exists; an empty field keeps the value typed before.
   const retyped = useRef(new Map<string, string>());
+  // The password field of each private value of a built-in database: what «Suggest a password» writes into (#68). Created
+  // when the field is first drawn; it holds the field, never the password.
+  const fields = useRef(new Map<string, { current: HTMLInputElement | null }>());
   useEffect(() => {
     const values = secretValues.current;
     const again = retyped.current;
@@ -313,11 +318,33 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
     const label = <Label htmlFor={id}>{p.label}</Label>;
     let control: ReactNode;
     let note: string;
+    // The password of a built-in database is one the customer sets, and the panel cannot show it later (#68, ADR-0039): it
+    // offers to suggest one, the same way the address forms do, and says to copy it now.
+    let suggest: ReactNode = null;
     if (p.type === "secret") {
-      note = typedSecrets.includes(p.key) ? `${t.secretHint} ${t.secretKept}` : t.secretHint;
+      const database = entry.category === APP_DATABASE_TEMPLATE_CATEGORY;
+      const hint = database ? t.databaseSecretHint : t.secretHint;
+      note = typedSecrets.includes(p.key) ? `${hint} ${t.secretKept}` : hint;
+      let field: { current: HTMLInputElement | null } | undefined;
+      if (database) {
+        field = fields.current.get(p.key);
+        if (!field) fields.current.set(p.key, (field = { current: null }));
+        const own = field;
+        suggest = (
+          <RoutePasswordSuggest
+            id={id}
+            fieldRef={own}
+            busy={busy}
+            suggestedText={t.databaseSecretSuggested}
+            // The field was written to, not typed into: the value goes where a typed one does.
+            onSuggest={() => (finishing ? retypeSecret : typeSecret)(p.key, own.current?.value ?? "")}
+          />
+        );
+      }
       control = (
         <Input
           {...common}
+          ref={field}
           type="password"
           autoComplete="new-password"
           spellCheck={false}
@@ -357,6 +384,7 @@ export function AppWizard({ orgId, csrfToken, entry }: { orgId: string; csrfToke
           <>
             {label}
             {control}
+            {suggest}
           </>
         )}
         <p id={`${id}-note`} className={noteClass(fieldError)}>

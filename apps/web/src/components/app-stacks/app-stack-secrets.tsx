@@ -19,6 +19,7 @@ import { format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 import { appStackRefusalText, appStackSecretRefusalText } from "./app-stack-view";
+import { RoutePasswordSuggest } from "./route-password-suggest";
 
 /** Private values are write-only: a row says whether one is set; the typed value lives only in the field until it is stored or the dialog closes. */
 export function AppStackSecrets({
@@ -28,6 +29,7 @@ export function AppStackSecrets({
   secrets,
   canUpdate,
   database = false,
+  suggest = false,
 }: {
   orgId: string;
   stackId: string;
@@ -37,6 +39,8 @@ export function AppStackSecrets({
   canUpdate: boolean;
   /** The application is a database (`isDatabase` of its detail): it keeps the password it was created with, whatever is stored here. */
   database?: boolean;
+  /** The application is a database that was never installed: its first install takes the value, so the dialog can suggest one (#68). */
+  suggest?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.secrets;
@@ -143,6 +147,9 @@ export function AppStackSecrets({
                     aria-describedby={database ? "app-secret-value-note app-secret-database-note" : "app-secret-value-note"}
                     aria-invalid={fieldError !== null || undefined}
                   />
+                  {suggest && (
+                    <RoutePasswordSuggest id="app-secret-value" fieldRef={inputRef} busy={busy} suggestedText={m.apps.wizard.databaseSecretSuggested} />
+                  )}
                   <p id="app-secret-value-note" className="text-sm text-muted-foreground">
                     {t.writeOnly}
                   </p>

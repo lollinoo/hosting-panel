@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   APP_BUILT_IN_TEMPLATES,
+  APP_STACK_PROCESS_MARK_PATTERN,
   APP_STACK_PROCESS_MARKS,
   APP_STACK_SECRET_ENV_LIMITS,
   APP_STACK_SECRET_MIN_LENGTH,
@@ -39,6 +40,7 @@ import { format, type Messages } from "@/i18n";
 import { I18nProvider } from "@/i18n/provider";
 import AppWizardPage from "@/app/apps/new/[templateId]/page";
 import { appStackRefusalText } from "@/components/app-stacks/app-stack-view";
+import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppWizard, buildAppParameterEntries, buildDomainEntries, missingSecretKeys, wizardErrorView } from "@/components/app-stacks/app-wizard";
 
 const NOW = "2026-11-22T10:00:00.000Z";
@@ -1103,6 +1105,132 @@ describe("AppWizard when the create's outcome is unknown", () => {
     expect(raw()[2]).toBe(raw()[0]);
     expect(calls()[3]!.body.name).toBe("team-notes-2");
     expect(router.push).toHaveBeenCalledWith("/apps/stk_a1");
+  });
+});
+
+describe("AppWizard of a built-in database (#68)", () => {
+  // A database's password is one the customer sets: the install form offers to suggest it, the same way the address forms do (#347).
+  const DATABASE: CustomerAppTemplateDto = {
+    ...ENTRY,
+    id: "atpl_mariadb",
+    name: "Database MariaDB",
+    category: "database",
+    hasIngress: false,
+    ingress: [],
+    componentCount: 1,
+    components: [{ key: "mariadb", cpuMilli: 500, memoryBytes: String(256 * 2 ** 20) }],
+    parameters: [
+      { key: "database_password", label: "Database password", type: "secret", required: true, customer: true },
+      { key: "admin_password", label: "Administrator password", type: "secret", required: true, customer: true },
+    ],
+  };
+  const suggestions = (tree: ReactNode) => els(tree).filter((e) => e.type === RoutePasswordSuggest);
+  /** A stand-in for the password field of the page: what the suggestion writes into. */
+  const field = () => ({ value: "", type: "password" });
+
+  it("every private value of a database is offered a suggestion beside its field, with the line that says to copy it now", () => {
+    const { tree } = wizard({}, {}, DATABASE);
+    const found = suggestions(tree);
+    expect(found.map((e) => e.props.id)).toEqual(["app-param-database_password", "app-param-admin_password"]);
+    // Each field has its own reference, so a suggestion lands in its own field only.
+    const refs = found.map((e) => e.props.fieldRef);
+    expect(refs[0]).not.toBe(refs[1]);
+    for (const [i, key] of ["database_password", "admin_password"].entries()) {
+      const input = els(tree).find((e) => e.props.id === `app-param-${key}`)!;
+      expect(input.props.ref).toBe(refs[i]);
+      expect(input.props.type).toBe("password");
+    }
+    const out = html(tree);
+    for (const key of ["database_password", "admin_password"]) {
+      expect(out).toContain(`id="app-param-${key}-suggest"`);
+      expect(out).toMatch(new RegExp(`id="app-param-${key}-note"[^>]*>${t.databaseSecretHint}<`));
+      expect(out).toMatch(new RegExp(`aria-describedby="app-param-${key}-note"`));
+    }
+    expect(out.match(new RegExp(`>${en.apps.domains.options.suggest}<`, "g"))).toHaveLength(2);
+    expect(t.databaseSecretHint).toMatch(/cannot show|can't show/);
+    expect(t.databaseSecretHint).toMatch(/copy/i);
+    expect(t.databaseSecretHint).not.toBe(t.secretHint);
+    // A private value typed before a step back keeps its «kept» sentence after the new line.
+    expect(html(wizard({ 3: ["database_password"] }, {}, DATABASE).tree)).toContain(`${t.databaseSecretHint} ${t.secretKept}`);
+  });
+
+  it("the other applications keep the sentence they had and offer no suggestion", () => {
+    const { tree } = wizard();
+    expect(suggestions(tree)).toEqual([]);
+    const out = html(tree);
+    expect(out).not.toContain(en.apps.domains.options.suggest);
+    expect(out).not.toContain(t.databaseSecretHint);
+    expect(out).toMatch(new RegExp(`id="app-param-admin_password-note"[^>]*>${t.secretHint}<`));
+    for (const key of ["admin_password", "api_token"]) {
+      expect(els(tree).find((e) => e.props.id === `app-param-${key}`)!.props.ref).toBeUndefined();
+    }
+  });
+
+  it("a suggestion is written into its field and into the reference of private values, never into state", () => {
+    const values = secretsRef({});
+    const { tree, sets } = wizard({}, { 0: values }, DATABASE);
+    const [first, second] = suggestions(tree);
+    // The real component, called once with stand-in hooks: its button writes the password into the field the wizard gave it.
+    const box = field();
+    (first!.props.fieldRef as { current: unknown }).current = box;
+    const own = callHooks(RoutePasswordSuggest as (p: Record<string, unknown>) => ReactNode, first!.props, {}, {}, en);
+    const suggest = els(own.tree).find((e) => e.props.id === "app-param-database_password-suggest")!;
+    (suggest.props.onClick as () => void)();
+    expect(box.value).toMatch(/^[A-HJ-NP-Za-km-z2-9]{20}$/);
+    expect(box.type).toBe("text");
+    expect(values.current.get("database_password")).toBe(box.value);
+    expect(values.current.has("admin_password")).toBe(false);
+    expect(sets).toEqual([[3, ["database_password"]]]);
+    expect(JSON.stringify(sets)).not.toContain(box.value);
+
+    // The other field is suggested its own password; the first one is not touched.
+    const other = field();
+    (second!.props.fieldRef as { current: unknown }).current = other;
+    const again = callHooks(RoutePasswordSuggest as (p: Record<string, unknown>) => ReactNode, second!.props, {}, {}, en);
+    (els(again.tree).find((e) => e.props.id === "app-param-admin_password-suggest")!.props.onClick as () => void)();
+    expect(other.value).toMatch(/^[A-HJ-NP-Za-km-z2-9]{20}$/);
+    expect(other.value).not.toBe(box.value);
+    expect(values.current.get("admin_password")).toBe(other.value);
+    expect(values.current.get("database_password")).toBe(box.value);
+    // A suggestion is a password like any typed one: the length and mark checks of Next apply, and it passes them.
+    expect(box.value.length).toBeGreaterThanOrEqual(APP_STACK_SECRET_MIN_LENGTH);
+    expect(box.value).not.toMatch(APP_STACK_PROCESS_MARK_PATTERN);
+  });
+
+  it("a password suggested for a private value left to type again goes into the values typed again, as a typed one", () => {
+    const retyped = { current: new Map<string, string>() };
+    const values = secretsRef({ database_password: "kept-before" });
+    const state = { 0: "install", 1: "orders-db", 3: ["database_password", "admin_password"], 6: t.secretFailed, 8: "stk_a1", 9: ["admin_password"] };
+    const { tree, sets } = wizard(state, { 0: values, 2: retyped }, DATABASE);
+    const [only] = suggestions(tree);
+    expect(only!.props.id).toBe("app-param-database_password");
+    const box = field();
+    (only!.props.fieldRef as { current: unknown }).current = box;
+    // The suggestion component writes the password into the field, then calls onSuggest with the field's value.
+    box.value = "Qk7mP3xT9wRz4vNc8bHs";
+    (only!.props.onSuggest as () => void)();
+    expect(retyped.current.get("database_password")).toBe("Qk7mP3xT9wRz4vNc8bHs");
+    expect(values.current.get("database_password")).toBe("kept-before");
+    expect(sets).toEqual([]);
+  });
+
+  it("a suggestion cannot be asked for while a request runs", () => {
+    const { tree } = wizard({ 0: "install", 3: ["database_password", "admin_password"], 7: true, 8: "stk_a1" }, {}, DATABASE);
+    for (const e of suggestions(tree)) expect(e.props.busy).toBe(true);
+    expect(suggestions(wizard({}, {}, DATABASE).tree).map((e) => e.props.busy)).toEqual([false, false]);
+  });
+
+  it("the sentences exist in both languages, with the same keys, and the Italian one is Italian", () => {
+    for (const key of ["databaseSecretHint", "databaseSecretSuggested"] as const) {
+      expect(en.apps.wizard[key], key).toMatch(/\S/);
+      expect(itMsgs.apps.wizard[key], key).toMatch(/\S/);
+      expect(itMsgs.apps.wizard[key], key).not.toBe(en.apps.wizard[key]);
+    }
+    expect(itMsgs.apps.wizard.databaseSecretHint).toMatch(/copia/i);
+    const out = html(wizard({}, {}, DATABASE, itMsgs).tree, itMsgs);
+    expect(out).toContain(itMsgs.apps.wizard.databaseSecretHint);
+    expect(out).toContain(itMsgs.apps.domains.options.suggest);
+    expect(out).not.toContain(en.apps.wizard.databaseSecretHint);
   });
 });
 

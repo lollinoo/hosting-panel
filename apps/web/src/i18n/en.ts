@@ -3318,6 +3318,8 @@ x-hp-ingress:
       required: "Required field.",
       secretHint: "Private value: it will never be shown, not even to you.",
       secretKept: "Already entered: leave empty to keep it.",
+      databaseSecretHint: "The panel cannot show this password again, so copy it now and keep it safe: you will need it to connect an application.",
+      databaseSecretSuggested: "A new password is in the field, shown only now. Copy it before you continue: the panel cannot show it again.",
       valueReserved: "The value holds a text the panel keeps for itself: a word that starts with «HP_» followed by «=». Remove it and try again.",
       secretSet: "Set",
       secretUnset: "Not set",
