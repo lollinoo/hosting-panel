@@ -189,6 +189,17 @@ describe("BackupTargets (destinations tab)", () => {
     expect(targetErrorText(en, "RATE_LIMITED")).toBe(en.errors.RATE_LIMITED);
   });
 
+  it("says that a destination chosen for an application cannot be deleted and leaves it without backups (#62)", () => {
+    for (const text of [en.admin.backups.targets.inUse, en.errors.BACKUP_TARGET_IN_USE]) {
+      expect(text).toContain("chosen for an application");
+      expect(text).toContain("no backups until an administrator chooses again");
+    }
+    for (const text of [itMsgs.admin.backups.targets.inUse, itMsgs.errors.BACKUP_TARGET_IN_USE]) {
+      expect(text).toContain("scelta per un'applicazione");
+      expect(text).toContain("senza backup finché un amministratore non sceglie di nuovo");
+    }
+  });
+
   it("flags low space like the health alert: under 1 GiB or under a tenth of the disk", () => {
     const test = (a: number | null, t: number | null) => ({ at: NOW, outcome: "ok" as const, problem: null, availableBytes: a, totalBytes: t });
     expect(isLowSpace(null)).toBe(false);
