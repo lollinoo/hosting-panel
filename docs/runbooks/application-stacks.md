@@ -130,7 +130,7 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    admin **Stato** page shows the `operation_unknown` alert), and only the hand unlock below ends it. To close it
    earlier, `sudo hp-break-glass unlock --operation-id <id> --reason "<reason>"` closes it by hand as the recovery does
    when it gives up (issue #201): `failed` with `OPERATION_AMBIGUOUS`, the deployment failed, the stack `unknown` (a
-   delete: `delete_failed`) and a backup, restore or task interrupted, in one transaction, with nothing sent to the
+   delete: `delete_failed`; a delete that had already committed stays `deleted` with its deployment closed) and a backup, restore or task interrupted, in one transaction, with nothing sent to the
    executor. What it writes for every kind of operation, and what to check afterwards, is in
    `docs/runbooks/break-glass-unlock.md`.
 4. **When to retry.** Only after the operation has settled (its line in the history no longer reads «Da verificare»):

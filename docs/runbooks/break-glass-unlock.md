@@ -17,7 +17,10 @@ Only for an operation that stays `unknown` (its history line reads «Da verifica
 page shows `operation_unknown`) and that the recovery does not close. The command accepts nothing else: an operation in
 another status is refused. Check the executor and the host first. The recovery retries every few seconds by itself, and
 closes the operation after 30 minutes of answers it cannot read, so an operation that is only waiting for an executor
-that is down needs the executor, not the unlock.
+that is down needs the executor, not the unlock. An import is the exception to the 30 minutes: its recovery never counts
+an honest wait (an executor that is down, a site that is busy, a call without an answer), and a finish or undo that
+keeps answering "ambiguous" or "locked" is a wait too, so such an import can stay `unknown` and keep the lock of the
+site until someone closes it. The unlock is how.
 
 ## What every unlock writes
 
@@ -42,7 +45,7 @@ leaves the settled state alone.
 | Operation kinds | What the unlock writes | What you check |
 |---|---|---|
 | `stack.deploy`, `start`, `stop`, `restart`, `upgrade`, `rollback` | The deployment fails with `OPERATION_AMBIGUOUS`; the application is left `unknown`, and every action is offered again. | The components on the application page and the containers on the host, before anyone acts again. |
-| `stack.delete` | As above, but the application is left `delete_failed`: its only action is to delete it again, which removes what is left and passes over what is already gone. | What is left of the application on the host. |
+| `stack.delete` | As above, but the application is left `delete_failed`: its only action is to delete it again, which removes what is left and passes over what is already gone. When the delete had already committed (the application reads `deleted`), it stays deleted and its deployment is closed as the recovery closes it (`succeeded`), so nothing stays open. | What is left of the application on the host. |
 | `stack.backup` | The backup and its copies fail as `interrupted`; an application left `stopping` becomes `unknown`. | Whether a copy exists on the target. |
 | `stack.restore` | As a backup, and when the restore job had been sent the pre-restore safety copy is marked as possibly half written. | The data of the application before you start it; the safety copy is the way back. |
 | `stack.task` | The run is `unknown` with `outcome_lost`. | What the task changed, from its own output on the host. |
@@ -51,28 +54,15 @@ leaves the settled state alone.
 | `site.delete` | The site is `degraded`; the delete was asked, so Try again is refused and deleting again stays possible. | What is left of the site, before you delete it again. |
 | `site.reassign` | The site is `degraded`. | Which customer and which host the site is on. The owner may be half moved. |
 | `site.tls.apply` | The desired generation of the certificates is raised, so the publisher converges again. | The certificate of the site on the **Stato** page after a few minutes. |
-| `site.wordpress.update` | The last update of the site reads `failed` with `outcome_unknown`; the copy taken before it fails as `interrupted`. | The WordPress version the site runs. |
+| `site.wordpress.update` | The last update of the site reads `failed`: `outcome_unknown` when the update had started, `interrupted` when the copy before it was still open. A copy that was still running fails as `interrupted`, so none stays `running`. | The WordPress version the site runs. |
+| `site.wordpress.import` | The import is closed as the recovery closes it when it gives up: the open steps fail, the later ones are skipped, and the site records the outcome. With the copy step open the copies fail as `interrupted` and the outcome is `nothing_changed`; otherwise it is `unconfirmed` (with the copy it took, if any). Nothing is undone and the files, tables and the gate of the site are not touched. | The site, before anything else: its files, its database tables and the gate that closes it to visitors, as `docs/architecture/adr/0024-wordpress-import.md` §4.26 lists them. The copy taken before the import is the way back. |
 | `site.backups.create`, `prune` | The backup and its copies fail as `interrupted`. | The copies on the target, then run the backup again. |
 | `site.backups.restore` | The restore reads `failed` with `outcome_unconfirmed`, its steps fail. Nothing is undone: the site may be half switched. | The site and its files, then the backup list. The executor still refuses a new restore while it holds an earlier one it did not settle (`earlier_restore_unsettled`). |
 | `site.backups.download` | The archive fails as `interrupted` and is no longer offered. | Nothing; ask for the archive again. |
-| `panel.backups.create` | The copies and the outcome of the panel backup fail as `interrupted`. The dump file `<operation id>.dump` is left on the server. | The target for a copy. The next start of the API removes the dump of an operation that is no longer active; to remove it earlier, delete that file by hand. |
+| `panel.backups.create` | The copies and the outcome of the panel backup fail as `interrupted`. The command then removes the dump file `<operation id>.dump`, only after the unlock committed. | The target for a copy. If the file cannot be removed the command says so (without the path) and the unlock stays: the next start of the API removes the dump of an operation that is no longer active, or delete that file by hand. |
 | `service.deploy`, `restart`, `stop` | Only the operation. The state of the service stays the one it was last observed in. | The state of the service on the site page and its container on the host. |
 | `host.job` | Only the operation. | The job on the host itself: it may still run, and nothing reads it after the unlock. |
 | `host.maintenance`, `host.security`, `panel.container.*`, `site.domains`, `site.files.*`, `site.wordpress.inspect` | Only the operation; they have no resource row to settle. | What the action was meant to do, on the host. |
-
-## Refused: the WordPress import
-
-`site.wordpress.import` is not closed by the unlock. The command prints a sentence and writes nothing: the operation
-stays `unknown` and keeps the lock of the site. An import leaves its files, its database tables and the lock that
-closes the site as they are, and only someone who looks at them can settle them; the unlock cannot, because the undo
-of an import talks to the executor. It also leaves the operation to the import's own recovery, which closes it with the
-outcome `unconfirmed` and the operation `failed` with `OPERATION_AMBIGUOUS` after 30 minutes of answers it cannot read,
-or as soon as the executor answers.
-
-What you settle by hand is the site, not the operation: files, database tables and the lock, as
-`docs/architecture/adr/0024-wordpress-import.md` §4.26 lists them (a copy first, then the database, the files, the two
-saved files that remove the lock). There is no unlock path for the operation itself: until the recovery closes it, the
-site stays locked for other actions.
 
 ## Check afterwards
 
