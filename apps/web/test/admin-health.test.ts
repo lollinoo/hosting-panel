@@ -78,11 +78,11 @@ const raw: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: T, kind: "restore_stuck", details: { operationId: "op1", siteId: "s1", siteName: "wp-a.example.test", startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: T, kind: "operation_unknown", details: op },
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { ...op, siteId: null, siteName: null } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "failed" } },
   app_writable_layer_large: {
     severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large",
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T },
   },
-  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "failed" } },
 };
 const A = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
 
@@ -169,7 +169,6 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(alertText(en, A.app_writable_layer_large)).not.toMatch(/stop it from/);
     expect(alertText(itMsgs, A.app_writable_layer_large)).toMatch(/chiedi al cliente di arrestarla/);
     expect(alertText(itMsgs, A.app_writable_layer_large)).not.toMatch(/arrestala dalla/);
-    expect(itMsgs.admin.health.openApplication).not.toBe(en.admin.health.openApplication);
     expect(itMsgs.admin.health.openApp).not.toBe(en.admin.health.openApp);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
     // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
@@ -225,7 +224,7 @@ describe("alert sentences and links (a, b, c)", () => {
       restore_stuck: { href: "/admin/backups", label: "openBackups" },
       operation_unknown: null,
       operation_stuck: null,
-      app_writable_layer_large: { href: "/admin/apps/stk_1", label: "openApplication" },
+      app_writable_layer_large: { href: "/admin/apps/stk_1", label: "openApp" },
       app_backup_failed: { href: "/admin/apps/stk_1", label: "openApp" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });

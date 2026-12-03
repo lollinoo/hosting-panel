@@ -1543,7 +1543,6 @@ export const en: Messages = {
       stale: "Not seen recently: this state may be old.",
       usedPercent: "{percent}% used",
       openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates", openApp: "Open the application",
-      openApplication: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",

@@ -1568,7 +1568,6 @@ export const it = {
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
       usedPercent: "{percent}% usato",
       openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati", openApp: "Apri l'applicazione",
-      openApplication: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",

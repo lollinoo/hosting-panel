@@ -86,7 +86,7 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
 
 export type AlertLink = {
   href: string;
-  label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApplication" | "openApp";
+  label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp";
 };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
@@ -100,7 +100,7 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
     case "manual_certificate_expiring":
       return { href: "/admin/certificates?filter=expiring", label: "openCertificates" };
     case "app_writable_layer_large":
-      return { href: `/admin/apps/${a.details.stackId}`, label: "openApplication" };
+      return { href: `/admin/apps/${a.details.stackId}`, label: "openApp" };
     case "backup_failed":
     case "panel_backup_failed":
     case "backup_storage_test_failed":
