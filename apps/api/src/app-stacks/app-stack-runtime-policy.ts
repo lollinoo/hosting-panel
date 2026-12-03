@@ -86,6 +86,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_IMAGE_DIGEST_MISMATCH",
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
+  "STACK_NETWORK_RANGE_FULL",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -148,6 +149,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
     // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
     STACK_SAFETY_REFUSED: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_SAFETY_REFUSED") },
+    // The range of addresses for the networks of sites and applications has no free block left (#99). Only the server
+    // administrator can make room, so no "try again". Sites read the same sentence (runtime/network-range.ts).
+    STACK_NETWORK_RANGE_FULL: {
+      code: "HOST_POLICY_DENIED",
+      text: "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
+    },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",

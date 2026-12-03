@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import http from "node:http";
 import type { Duplex } from "node:stream";
 import type { DockerContainerInspectPayload } from "../src/index.js";
+import { ipamOverlaps, POOL_OVERLAP_MESSAGE } from "./support/ipam.js";
 
 export interface MockDockerContainerRecord {
   id: string;
@@ -57,6 +58,8 @@ export interface MockDockerDaemon {
   readonly holdRestarts: { until: Promise<void> | null };
   /** The next `remaining` container restarts answer 500 (or drop the socket with `drop`). */
   readonly failRestarts: { remaining: number; drop?: boolean };
+  /** The next `remaining` network creates that name a subnet answer 403 "Pool overlaps ..." and create nothing (a lost race). */
+  readonly overlapNetworkCreates: { remaining: number };
   /** The next `remaining` container creates answer 500. */
   readonly failCreates: { remaining: number };
   /** The next `remaining` container starts answer 500. */
@@ -161,6 +164,7 @@ export async function startMockDockerDaemon(options?: {
   const execPlans = new Map<string, { plan: MockExecPlan; ended: boolean; exitCode: number | null; socket: Duplex | null }>();
   const holdRestarts: { until: Promise<void> | null } = { until: null };
   const failRestarts: { remaining: number; drop?: boolean } = { remaining: 0 };
+  const overlapNetworkCreates = { remaining: 0 };
   const failCreates = { remaining: 0 };
   const failStarts = { remaining: 0 };
   const failInspects = { remaining: 0 };
@@ -355,7 +359,14 @@ export async function startMockDockerDaemon(options?: {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify(
-            matches.map((n) => ({ Name: n.Name, Labels: n.Labels ?? {}, Internal: n.Internal ?? false, Driver: "bridge", Options: {} })),
+            matches.map((n) => ({
+              Name: n.Name,
+              Labels: n.Labels ?? {},
+              Internal: n.Internal ?? false,
+              Driver: "bridge",
+              Options: {},
+              IPAM: { Driver: "default", Config: n.IPAM?.Config ?? [] },
+            })),
           ),
         );
         return;
@@ -370,7 +381,14 @@ export async function startMockDockerDaemon(options?: {
           const record = createdNetworks.findLast((n) => n.Name === netName);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
-            JSON.stringify({ Name: netName, Labels: record?.Labels ?? {}, Internal: record?.Internal ?? false, Driver: "bridge", Options: {} }),
+            JSON.stringify({
+              Name: netName,
+              Labels: record?.Labels ?? {},
+              Internal: record?.Internal ?? false,
+              Driver: "bridge",
+              Options: {},
+              IPAM: { Driver: "default", Config: record?.IPAM?.Config ?? [] },
+            }),
           );
         } else {
           res.writeHead(404, { "Content-Type": "application/json" });
@@ -387,6 +405,16 @@ export async function startMockDockerDaemon(options?: {
           Labels?: Record<string, string>;
           IPAM?: { Config?: Array<{ Subnet?: string }> };
         };
+        const names = body.IPAM?.Config?.some((c) => c.Subnet !== undefined) === true;
+        const lostRace = names && overlapNetworkCreates.remaining > 0;
+        if (lostRace) overlapNetworkCreates.remaining -= 1;
+        // A name that was deleted holds no subnet (its record stays in the list); a re-create of the same name is no overlap.
+        const holding = createdNetworks.filter((n) => n.Name !== body.Name && (networkNames.has(n.Name) || !deletedNetworks.includes(n.Name)));
+        if (lostRace || ipamOverlaps(body.IPAM, holding.map((n) => n.IPAM))) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ message: POOL_OVERLAP_MESSAGE }));
+          return;
+        }
         networkNames.add(body.Name);
         createdNetworks.push(body);
         res.writeHead(201, { "Content-Type": "application/json" });
@@ -778,6 +806,7 @@ export async function startMockDockerDaemon(options?: {
     execStreams,
     holdRestarts,
     failRestarts,
+    overlapNetworkCreates,
     failCreates,
     failStarts,
     failInspects,

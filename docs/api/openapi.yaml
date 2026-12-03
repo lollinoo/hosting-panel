@@ -14357,7 +14357,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL]
         message:
           type: string
           minLength: 1
@@ -15776,6 +15776,11 @@ components:
             refused the change for its own safety checks, that the action was not done, and to contact the server
             administrator. Until this problem existed such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, which still
             stands for the executor's refusal of the software itself.
+            `STACK_NETWORK_RANGE_FULL` (issue #99): the executor found no free block in the range it takes the addresses
+            of the private networks of the sites and applications from (`172.16.0.0/16`), so a network could not be made
+            (the operation fails with `HOST_POLICY_DENIED`, nothing was changed); the customer is told that the server
+            has no room left for another application or site, that the action was not done, and to contact the server
+            administrator. A site whose setup or change meets the same limit fails with the same code and sentence.
             A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
             refused at its removal has already stopped the application, and one refused at a private network has
             already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
@@ -18028,6 +18033,10 @@ components:
         errorCode:
           type: string
           nullable: true
+          description: >-
+            `HOST_POLICY_DENIED` also reads for an application or a site whose private network found no free block
+            left in the range of the server (issue #99): `errorMessage` then says that the server has no room left for
+            another application or site.
         errorMessage:
           type: string
           nullable: true

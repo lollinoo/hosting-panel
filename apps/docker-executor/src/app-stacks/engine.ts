@@ -43,6 +43,8 @@ import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import type { ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
 import { LOG_READ_MAX_BYTES } from "../docker-logs.js";
+import type { HostRouteReader } from "../host-routes.js";
+import { APP_INTERNAL_NETWORK_PREFIX, SMALL_NETWORK_PREFIX, createNetworkInRange } from "../network-subnets.js";
 import { ExecutorCodedError, type AppStackRouteEntry } from "../traefik-config.js";
 import {
   appStackBodyIsCurrent,
@@ -113,6 +115,8 @@ export interface AppStackEngineDeps {
   readonly backupLanes?: { holdAppStackLane(stackId: string): (() => void) | null };
   /** A task of the application runs in this executor (ADR-0042): its containers are not created, started or removed. */
   readonly taskRunning?: (stackId: string) => boolean;
+  /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
+  readonly hostRoutes?: HostRouteReader;
 }
 
 export const APP_STACK_PULL_ENGINE_TIMEOUT_MS = 240_000;
@@ -921,13 +925,19 @@ export class AppStackEngine implements StackExecutorPort {
       return view !== null;
     };
     if (await present()) return false;
-    const res = await this.deps.request("POST", "/networks/create", {
-      Name: name,
-      Driver: "bridge",
-      Internal: role === "app_internal",
-      CheckDuplicate: true,
-      Labels: appStackNetworkLabels(plan, role),
-    });
+    // The subnet comes from the platform range (ADR-0044); a network that exists keeps the one it has.
+    const res = await createNetworkInRange(
+      this.deps.request,
+      {
+        Name: name,
+        Driver: "bridge",
+        Internal: role === "app_internal",
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, role),
+      },
+      role === "app_internal" ? APP_INTERNAL_NETWORK_PREFIX : SMALL_NETWORK_PREFIX,
+      this.deps.hostRoutes,
+    );
     if (res.statusCode === 201) return true;
     if (res.statusCode === 409 && (await present())) return false;
     throw engineError("create a stack network", res.statusCode);

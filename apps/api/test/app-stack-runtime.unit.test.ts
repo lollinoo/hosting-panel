@@ -2101,6 +2101,34 @@ describe("AppStackRuntime (RT3)", () => {
     });
   });
 
+  // The executor found no free block in the range of the site and application networks (#99): the server's fault, told
+  // as it is, and a deploy that never started leaves nothing behind.
+  describe("a refusal because the range of network addresses is full is told as it is (#99)", () => {
+    const PROBLEM = "STACK_NETWORK_RANGE_FULL";
+    const told = () => {
+      const { code, text } = APP_STACK_FAILURE[PROBLEM];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/no room left/i);
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again|network|address|docker/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_SAFETY_REFUSED.text);
+      return text;
+    };
+
+    it("a first deploy fails with that problem and its own code at the preparation of the networks", async () => {
+      const text = told();
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("prepareAppStack", "definite", PROBLEM);
+
+      expectFailure(await run(write), PROBLEM);
+
+      expect(trace()).toEqual(["pullAppStackImage", "pullAppStackImage", "prepareAppStack"]);
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+  });
+
   // The executor's hardening check and its name check refuse with the code and no reason (#335): the refusal is a fault of
   // this server, not of the software's list.
   describe("a refusal of the executor's own safety checks, with no reason, is told as it is (#335)", () => {

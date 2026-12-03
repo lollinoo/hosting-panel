@@ -3101,6 +3101,7 @@ x-hp-ingress:
         STACK_IMAGE_DIGEST_MISMATCH: "L'immagine scaricata non corrisponde all'impronta fissata.",
         STACK_PLAN_HASH_MISMATCH: "Il piano non corrisponde alla sua impronta.",
         STACK_SAFETY_REFUSED: "Il server ha rifiutato la modifica per i propri controlli di sicurezza.",
+        STACK_NETWORK_RANGE_FULL: "Sul server non resta nessun blocco libero di indirizzi di rete per un'altra applicazione o un altro sito.",
         slug_taken: "Esiste già un modello con questo slug.",
         template_archived: "Il modello è archiviato.",
         built_in: "I modelli di sistema non si archiviano.",
@@ -3898,6 +3899,8 @@ x-hp-ingress:
         "Le impostazioni di questa applicazione non sono arrivate integre al server, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       STACK_SAFETY_REFUSED:
         "Questo server ha rifiutato la modifica per i propri controlli di sicurezza, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_NETWORK_RANGE_FULL:
+        "Questo server non ha più spazio per configurare un'altra applicazione o un altro sito, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       name_taken: "Hai già un'applicazione con questo nome.",
       status: "Non è possibile ora: l'applicazione è nello stato «{status}».",
       notNow: "Questa azione non è disponibile in questo momento. Ricarica la pagina per vedere le azioni che puoi usare ora.",
