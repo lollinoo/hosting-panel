@@ -56,6 +56,7 @@ import {
   membershipRoles,
   memberships,
   not,
+  observedStates,
   operations,
   or,
   organizations,
@@ -88,10 +89,12 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
-import { assertNoDeleteAsked } from "./delete-requested.js";
+import { assertNoDeleteAsked, deleteRequested } from "./delete-requested.js";
 import { LogReadGate } from "./log-read-gate.js";
 import { coverageError, heldNameError, restoreCertificateThrottle } from "./site-domains.service.js";
 import { siteLimitError } from "./site-limit.js";
+import { readServiceObservation } from "./service-observation.js";
+import { siteRetryChecks } from "./site-retry.js";
 import {
   assertTemplateUsable,
   loadTemplateForCreate,
@@ -150,16 +153,40 @@ export function shownSiteStatus(status: SiteStatus, allStopped: boolean): SiteSt
   return status === "ready" && allStopped ? "stopped" : status;
 }
 
-/** Ids of the given sites whose every service is wanted stopped. */
-export async function stoppedSiteIds(db: HostingPanelDatabase, siteIds: readonly string[]): Promise<Set<string>> {
-  if (siteIds.length === 0) return new Set();
+/**
+ * The one status a site shows in the customer's list, the managed-site list and page, the administrator's list and the
+ * site page (issue #341), from one read of the services and their observations for all the sites given. In order: a stored
+ * status other than ready is shown as it is; every service wanted stopped is stopped; a service wanted running that a
+ * fresh observation finds not running, missing, degraded or restarting makes the site degraded (the health page's
+ * reading); otherwise the stored status. A stale or missing observation changes nothing: the health page counts it
+ * unseen, not down. Keyed by site id.
+ */
+export async function siteDisplayStatuses(
+  db: HostingPanelDatabase,
+  shownSites: readonly { readonly id: string; readonly status: SiteStatus }[],
+  now: Date,
+): Promise<ReadonlyMap<string, SiteStatus>> {
+  const shown = new Map<string, SiteStatus>(shownSites.map((s) => [s.id, s.status]));
+  const readySiteIds = shownSites.filter((s) => s.status === "ready").map((s) => s.id);
+  if (readySiteIds.length === 0) return shown;
   const rows = await db
-    .select({ siteId: serviceInstances.siteId })
+    .select({ siteId: serviceInstances.siteId, desired: serviceInstances.desiredStatus, obs: observedStates })
     .from(serviceInstances)
-    .where(inArray(serviceInstances.siteId, [...siteIds]))
-    .groupBy(serviceInstances.siteId)
-    .having(sql`bool_and(${serviceInstances.desiredStatus} = 'stopped')`);
-  return new Set(rows.map((r) => r.siteId));
+    .leftJoin(observedStates, eq(observedStates.serviceInstanceId, serviceInstances.id))
+    .where(inArray(serviceInstances.siteId, readySiteIds));
+  const servicesBySite = new Map<string, typeof rows>();
+  for (const row of rows) servicesBySite.set(row.siteId, [...(servicesBySite.get(row.siteId) ?? []), row]);
+  for (const [siteId, services] of servicesBySite) {
+    const stored = shown.get(siteId)!;
+    const wantedStopped = services.every((s) => s.desired === "stopped");
+    const down = services.some((s) => {
+      if (s.desired !== "running") return false;
+      const reading = readServiceObservation(s.obs, now);
+      return !reading.stale && reading.observed !== "running";
+    });
+    shown.set(siteId, wantedStopped ? shownSiteStatus(stored, true) : down ? "degraded" : stored);
+  }
+  return shown;
 }
 
 const ADDRESS_TAKEN =
@@ -413,7 +440,7 @@ export class ManagedSitesService {
       hostAllocationId: site.hostAllocationId,
       name: site.name,
       slug: site.slug,
-      status: shownSiteStatus(site.status, (await stoppedSiteIds(this.dbClient.db, [site.id])).has(site.id)),
+      status: (await siteDisplayStatuses(this.dbClient.db, [site], new Date())).get(site.id) ?? site.status,
       phpVersion: site.phpVersion,
       siteType: siteTypeKeyOf(site.siteType),
       primaryDomain: primary?.hostname ?? null,
@@ -432,14 +459,14 @@ export class ManagedSitesService {
       .leftJoin(domains, and(eq(domains.siteId, sites.id), eq(domains.isPrimary, true)))
       .where(and(eq(sites.organizationId, organizationId), inArray(sites.siteType, [...SITE_TYPE_KEYS])))
       .orderBy(asc(sites.name), asc(sites.id));
-    const stopped = await stoppedSiteIds(db, rows.map(({ site }) => site.id));
+    const shown = await siteDisplayStatuses(db, rows.map(({ site }) => site), new Date());
     return rows.map(({ site, primaryDomain }) => ({
       id: site.id,
       organizationId: site.organizationId,
       hostAllocationId: site.hostAllocationId,
       name: site.name,
       slug: site.slug,
-      status: shownSiteStatus(site.status, stopped.has(site.id)),
+      status: shown.get(site.id) ?? site.status,
       phpVersion: site.phpVersion,
       siteType: siteTypeKeyOf(site.siteType),
       primaryDomain: primaryDomain ?? null,
@@ -464,16 +491,12 @@ export class ManagedSitesService {
       ? await this.#replay(organizationId, idempotencyKey, siteId)
       : null;
     if (replay) return replay;
-    // A failed delete leaves the site degraded, which Try again accepts: it would build the site again (#322).
-    await assertNoDeleteAsked(this.dbClient.db, siteId);
-
     const db = this.dbClient.db;
-    const type = findApiSiteType(site.siteType);
-    const latest = await latestSiteOperation(db, {
-      siteId,
-      kind: "site.provision",
-    });
-    if (!type || site.status !== "degraded" || latest?.status !== "failed") {
+    // A failed delete leaves the site degraded, which Try again accepts: it would build the site again (#322).
+    const check = (await siteRetryChecks(db, [site])).get(siteId)!;
+    if (check.deleteAsked) throw deleteRequested();
+    const type = check.type;
+    if (!type) {
       throw new ControlPlaneError(
         "VALIDATION_ERROR",
         "There is nothing to retry.",
@@ -897,7 +920,8 @@ export class ManagedSitesService {
       .leftJoin(domains, and(eq(domains.siteId, sites.id), eq(domains.isPrimary, true)))
       .where(inArray(sites.siteType, [...SITE_TYPE_KEYS]))
       .orderBy(asc(sites.name), asc(sites.id));
-    const stopped = await stoppedSiteIds(db, rows.map(({ site }) => site.id));
+    const shown = await siteDisplayStatuses(db, rows.map(({ site }) => site), new Date());
+    const retry = await siteRetryChecks(db, rows.map(({ site }) => site));
     const templates = await listSiteTemplateRefs(db, rows.map(({ site }) => site));
     const customers = await db
       .selectDistinct({
@@ -928,7 +952,8 @@ export class ManagedSitesService {
         hostAllocationId: site.hostAllocationId,
         name: site.name,
         slug: site.slug,
-        status: shownSiteStatus(site.status, stopped.has(site.id)),
+        status: shown.get(site.id) ?? site.status,
+        retryable: retry.get(site.id)?.type != null,
         phpVersion: site.phpVersion,
         siteType: siteTypeKeyOf(site.siteType),
         primaryDomain: primaryDomain ?? null,

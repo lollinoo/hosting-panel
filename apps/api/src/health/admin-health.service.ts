@@ -15,7 +15,6 @@ import {
   PLATFORM_OPS_ORG_ID,
   PanelContainerStatusWireSchema,
   SITE_CONTAINER_DOWN_GRACE_MS,
-  SITE_CONTAINER_STATES,
   SITE_RESTART_QUIET_MS,
   isTerminalOperationStatus,
   type AdminAlertDto,
@@ -59,6 +58,7 @@ import { z } from "zod";
 import { manualExpiryAlerts } from "../certificates/tls-expiry.js";
 import { SITE_RESTORE_POLL_DEADLINE_MS } from "../backups/site-backups-applier.js";
 import { ManagedSitesService } from "../sites/managed-sites.service.js";
+import { readServiceObservation } from "../sites/service-observation.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, HOST_AGENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 
 type Part = AdminHealthDto["components"][number];
@@ -346,13 +346,8 @@ export class AdminHealthService {
       const reason = obs
         ? evaluateServiceDrift(s.desired, s.specHash ?? "", { observedStatus: obs.observedStatus, observedRevisionHash: obs.observedRevisionHash, outOfBandModified: obs.outOfBandModified, observedAt: obs.observedAt }, { now }).reason
         : "";
-      const raw = (obs?.rawState ?? {}) as { restartCount?: unknown; notRunningSince?: unknown; lastRestartAt?: unknown };
-      const stale = !obs || now.getTime() - obs.observedAt.getTime() > HEALTH_STALE_AFTER_MS;
-      const since = typeof raw.notRunningSince === "string" ? raw.notRunningSince : null;
+      const { raw, stale, since, observed } = readServiceObservation(obs, now);
       if (stale || s.siteStatus === "deploying" || s.siteStatus === "maintenance") unseenSites.push(s.siteId);
-      // R189 1.3: seen running while the clock runs means restarting.
-      const observed = obs?.observedStatus === "running" && since !== null ? "degraded"
-        : SITE_CONTAINER_STATES.find((x) => x === obs?.observedStatus) ?? "unknown";
       if (
         s.desired === "running" && !stale &&
         s.siteStatus !== "deploying" && s.siteStatus !== "maintenance" &&

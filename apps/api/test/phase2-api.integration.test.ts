@@ -1124,7 +1124,7 @@ describe("Control-Plane /v1 API Phase 2 Runtime, Outbox, Signed UDS IPC, Secrets
     expect(inspectAfter?.Config?.Image).toBe("wordpress:tampered-out-of-band");
     expect(inspectAfter?.RestartCount).toBe(0);
 
-    // Site aggregate reflects drifted + degraded state
+    // The drift shows in the drift summary; the status follows what runs and what is wanted (issue #341), and this one still runs.
     const siteAfter = await requestJson<{ data: SiteDetailDto }>(
       `/v1/organizations/${DEMO_IDS.organizations.acme}/sites/${DEMO_IDS.sites.acmeShop}`,
       { token: tokens["usr_elena"] },
@@ -1132,7 +1132,7 @@ describe("Control-Plane /v1 API Phase 2 Runtime, Outbox, Signed UDS IPC, Secrets
     expect(siteAfter.status).toBe(200);
     expect(siteAfter.body.data.driftSummary.overallDriftStatus).toBe("drifted");
     expect(siteAfter.body.data.driftSummary.driftedCount).toBeGreaterThanOrEqual(1);
-    expect(siteAfter.body.data.status).toBe("degraded");
+    expect(siteAfter.body.data.status).toBe("ready");
 
     // System audit event recorded for drift detection
     const auditRes = await requestJson<{ data: AuditEventDto[] }>(
