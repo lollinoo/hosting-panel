@@ -2223,9 +2223,9 @@ paths:
             a host). Repeat the parameter for more than one value. At most 100 values, each an id of up
             to 128 letters, digits, `_` or `-`; more, or any other value, is refused
             (`VALIDATION_ERROR`). The whole request line also counts against the server's header size
-            limit (16 KiB, Node's default), so how many values fit depends on their length: 100 ids of
-            128 characters do not, and a request past that limit is refused with `431` before the route
-            reads it.
+            limit (16 KiB, Node's default): 100 ids of 128 characters take about 14 KB of it, so long
+            other headers can push such a request past the limit, and a request past it is refused with
+            `431` before the route reads it.
           style: form
           explode: true
           schema:
