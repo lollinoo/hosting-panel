@@ -807,6 +807,24 @@ describe("managed WordPress sites API", () => {
     expect(spy.mock.calls.map((c) => c[1])).toEqual([2, 500, 1, 200]);
   });
 
+  it("a log line reaches the customer and the administrator without control or direction characters (#283)", async () => {
+    const { siteId } = await createAndRun();
+    const at = "2026-11-08T10:00:00.000Z";
+    // An override (U+202E), an isolate (U+2066), ESC, NUL and an unpaired surrogate, then a line that must stay as it is.
+    const hostile = "open ‮gpj.exe ⁦x\u001B[31m red\u0000 end\uD83D";
+    const kept = "family 👨‍👩‍👧 and\ttab, zero width non-joiner a‌b";
+    sim.setServiceLogs((await webService(siteId)).id, [
+      { at, stream: "stdout", text: hostile },
+      { at, stream: "stderr", text: kept },
+    ]);
+    const expected = [
+      { at, stream: "stdout", text: "open gpj.exe x[31m red end" },
+      { at, stream: "stderr", text: kept },
+    ];
+    expect((await call("GET", siteUrl(siteId, "/logs"))).body.data).toEqual(expected);
+    expect((await call("GET", `/v1/admin/sites/${siteId}/logs`, undefined, {}, adminToken)).body.data).toEqual(expected);
+  });
+
   it("a third log read of one organisation at once gets 429 RATE_LIMITED without reaching the executor", async () => {
     const { siteId } = await createAndRun();
     type Lines = Awaited<ReturnType<typeof sim.getServiceLogs>>;

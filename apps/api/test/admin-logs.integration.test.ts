@@ -216,6 +216,24 @@ describe("administrator log routes", () => {
     expect((await allAudits()).slice(before)).toEqual([]);
   });
 
+  it("a panel container's log line reaches the administrator without control or direction characters (#283)", async () => {
+    const at = "2026-11-08T10:00:00.000Z";
+    // An override (U+202E), an isolate (U+2066), ESC, NUL and an unpaired surrogate, then a line that must stay as it is.
+    const hostile = "open ‮gpj.exe ⁦x\u001B[31m red\u0000 end\uD83D";
+    const kept = "family 👨‍👩‍👧 and\ttab, zero width non-joiner a‌b";
+    sim.setPanelContainer("sftp", { state: "running", expected: true });
+    sim.setPanelContainerLogs("sftp", [
+      { at, stream: "stdout", text: hostile },
+      { at, stream: "stderr", text: kept },
+    ]);
+    const res = await get("/v1/admin/logs/sftp");
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual([
+      { at, stream: "stdout", text: "open gpj.exe x[31m red end" },
+      { at, stream: "stderr", text: kept },
+    ]);
+  });
+
   it("answers 404 for a panel container that is not there and 503 when the Engine is down, from the simulator", async () => {
     const missing = await get("/v1/admin/logs/phpmyadmin");
     expect(missing.status).toBe(404);

@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query, Req } from "@nestjs/common";
-import { HOST_JOURNAL_SOURCES, LogSourceSchema, type HostJournalSource, type SiteLogLineDto } from "@hosting-panel/contracts";
+import { appStackDisplayText, HOST_JOURNAL_SOURCES, LogSourceSchema, type HostJournalSource, type SiteLogLineDto } from "@hosting-panel/contracts";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import type { FastifyRequest } from "fastify";
@@ -78,7 +78,7 @@ export class AdminLogsController {
     if (!this.executor.isRuntimeAvailable) throw unavailable();
     try {
       const lines = await this.executor.getPanelContainerLogs({ component, tail });
-      return { data: lines.map((l) => ({ at: l.at, stream: l.stream, text: l.text })) };
+      return { data: lines.map((l) => ({ at: l.at, stream: l.stream, text: appStackDisplayText(l.text) })) };
     } catch (err) {
       throw publicLogError(err);
     }
