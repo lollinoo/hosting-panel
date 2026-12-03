@@ -2415,9 +2415,13 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       const logged = errSpy.mock.calls
         .map((c) => String(c[0]))
         .filter((l) => l.includes("restore_schema_drop_failed"))
-        .map((l) => JSON.parse(l) as { jobId: string; exitCode?: number });
+        .map((l) => JSON.parse(l) as { jobId: string; exitCode?: number; skipped?: string });
       expect(logged.map((l) => l.jobId)).toEqual([hangs, gateOff, leftover]);
       expect(logged[0]!.exitCode).toBe(124);
+      // The drop that ran and failed says so by its exit code; the notes that were not tried say the budget was spent.
+      expect(logged.map((l) => l.skipped)).toEqual([undefined, "budget", "budget"]);
+      expect(logged[1]!.exitCode).toBeUndefined();
+      expect(logged[2]!.exitCode).toBeUndefined();
       // Nothing holds the site: the delete goes on past the marked notes.
       expect(await first.runner.run({ action: "siteIdle", siteId: "site1" })).toEqual({ busy: null });
 

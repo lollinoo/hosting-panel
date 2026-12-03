@@ -3692,12 +3692,13 @@ export class BackupRunner {
       if (isGateOffNote(note) || isUndoIncompleteNote(note)) {
         // Its schemas are the only record of the site's data left in the shared database. When the drop fails, the delete
         // goes on and the note stays, marked, for the next start to retry (#261, #264).
-        const dropped =
-          dropsEndAtMs - this.nowMs() > 0 ? await this.dropRestoreSchemas(note, dropsEndAtMs) : { ok: false };
+        const budgetSpent = dropsEndAtMs - this.nowMs() <= 0;
+        const dropped = budgetSpent ? { ok: false } : await this.dropRestoreSchemas(note, dropsEndAtMs);
         if (!dropped.ok) {
           this.logRunnerError("restore_schema_drop_failed", {
             jobId: note.jobId,
             ...(dropped.exitCode === undefined ? {} : { exitCode: dropped.exitCode }),
+            ...(budgetSpent ? { skipped: "budget" } : {}),
           });
           await writeRestoreNote(this.restoresDir, { ...note, siteDeleted: true }).catch((err: unknown) =>
             this.logRunnerError("restore_note_write_failed", {
