@@ -5,7 +5,7 @@ import {
   ERROR_CODES,
   type AppStackComponentHealth,
   type AppStackComponentObservation,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type AppStackStatus,
   type AppStackStatusIpcResult,
   type ApprovedStackPlan,
@@ -47,7 +47,7 @@ import { ControlPlaneError } from "../src/common/control-plane.error.js";
 const NOW = new Date("2026-11-22T12:00:00.000Z");
 const IMAGE = `registry.test/acme/web@sha256:${"c".repeat(64)}`;
 
-function component(key: string, dependsOn: string[] = [], patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, dependsOn: string[] = [], patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: IMAGE,
@@ -64,7 +64,7 @@ function component(key: string, dependsOn: string[] = [], patch: Partial<AppStac
   };
 }
 
-function plan(components: AppStackPlanComponent[], ingress: ApprovedStackPlan["ingress"] = []): ApprovedStackPlan {
+function plan(components: AppStackPlanComponentV1[], ingress: ApprovedStackPlan["ingress"] = []): ApprovedStackPlan {
   return {
     schemaVersion: 1,
     stackId: "stk_0123456789abcdef",
@@ -425,9 +425,9 @@ describe("replaced and restarted components", () => {
   });
 
   it("identical plans change nothing; a new component is replaced", () => {
-    expect(appStackReplacedComponents(chain, plan([...chain.components]))).toEqual([]);
+    expect(appStackReplacedComponents(chain, plan([...(chain.components as AppStackPlanComponentV1[])]))).toEqual([]);
     expect(appStackRestartSet(chain, [])).toEqual([]);
-    const grown = plan([...chain.components, component("worker", ["db"])]);
+    const grown = plan([...(chain.components as AppStackPlanComponentV1[]), component("worker", ["db"])]);
     expect(appStackReplacedComponents(chain, grown)).toEqual(["worker"]);
   });
 });

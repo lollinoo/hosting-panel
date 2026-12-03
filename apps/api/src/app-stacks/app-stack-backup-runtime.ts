@@ -58,6 +58,7 @@ import {
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { discardAppStackArchive } from "./app-stack-archive-discard.js";
 import { appStackBackupRetentionDays, expiredAppStackBackups } from "./app-stack-backup-retention.js";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { appStackStopOrder, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
@@ -379,7 +380,8 @@ export class AppStackBackupRuntime {
       }
       let read: ObservedAppStack;
       try {
-        read = await port.getAppStackStatus(scope);
+        // What runs and what is published, no health is judged: no command of a health check goes with this read.
+        read = await readAppStackStatus(this.#deps, port, scope, null);
       } catch (err) {
         await parkAppStackOperationUnknown(db, op, null);
         return unread(err);

@@ -6,7 +6,7 @@ import {
   APP_STACK_TASK_STEPS,
   ApprovedStackPlanSchema,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type ApprovedStackPlan,
   type OperationKind,
   appStackBackupOperationSteps,
@@ -84,7 +84,7 @@ const START = Date.UTC(2026, 11, 3, 12);
 const REASON = "checked by hand";
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
-function component(key: string): AppStackPlanComponent {
+function component(key: string): AppStackPlanComponentV1 {
   return {
     key,
     image: NGINX,

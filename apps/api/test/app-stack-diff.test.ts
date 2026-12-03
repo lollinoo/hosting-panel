@@ -1,11 +1,11 @@
-import { ApprovedStackPlanSchema, type AppStackPlanComponent, type AppTemplateParameterEntry, type ApprovedStackPlan } from "@hosting-panel/contracts";
+import { ApprovedStackPlanSchema, type AppStackPlanComponentV1, type AppTemplateParameterEntry, type ApprovedStackPlan } from "@hosting-panel/contracts";
 import { describe, expect, it } from "vitest";
 import { diffAppStackPlans } from "../src/app-stacks/app-stack-diff.js";
 
 const IMAGE = `registry.test/acme/web@sha256:${"c".repeat(64)}`;
 const OTHER_IMAGE = `registry.test/acme/web@sha256:${"d".repeat(64)}`;
 
-function component(key: string, patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: IMAGE,
@@ -217,7 +217,7 @@ describe("diffAppStackPlans", () => {
   describe("a component that keeps data gets another image (#214)", () => {
     const marked = (result: ReturnType<typeof diff>) => result.components.filter((c) => c.newImageOnData).map((c) => c.key);
     const newDb = { ...db, image: OTHER_IMAGE };
-    const stateless = (parts: AppStackPlanComponent[]) => plan({ components: parts, volumes: [] });
+    const stateless = (parts: AppStackPlanComponentV1[]) => plan({ components: parts, volumes: [] });
     const dbWithoutData = { ...db, volumes: [] };
 
     it("marks a component that mounts a volume and runs another image, and only that one", () => {

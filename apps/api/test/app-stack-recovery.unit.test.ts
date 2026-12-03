@@ -3,7 +3,7 @@ import {
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type AppStackStepKey,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
@@ -80,7 +80,7 @@ const READS = new Set(["getAppStackStatus", "getAppStackComponentLogs"]);
 const INTERRUPTED = APP_STACK_FAILURE.OPERATION_INTERRUPTED;
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
-function component(key: string, patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: NGINX,
@@ -144,7 +144,7 @@ describe("recoverAppStackOperation (RT4)", () => {
     }) as DockerExecutorPort;
   }
 
-  function revision(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+  function revision(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
     const revisionId = newAppEntityId("srev");
     const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
     const base = { schemaVersion: 1 as const, stackId, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: versionId, revisionId, components, volumes, ingress };

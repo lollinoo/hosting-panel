@@ -37,12 +37,15 @@ import {
 } from "@hosting-panel/database";
 import { isStackExecutor, type DockerExecutorPort, type StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { computeAppStackComponentHash, verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
+import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { discardAppStackArchives } from "./app-stack-archive-discard.js";
 import { AppStackBackupRuntime, isAppStackBackupKind } from "./app-stack-backup-runtime.js";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import { recoverAppStackOperation } from "./app-stack-recovery.js";
 import {
@@ -102,6 +105,8 @@ export interface AppStackRuntimeDeps {
   readonly executor: DockerExecutorPort;
   readonly config: ControlPlaneRuntimeConfig;
   readonly clock: AppStackRuntimeClock;
+  /** The checks a template source passes today, for the command of a health check (issue #45); none: the code allowlist. */
+  readonly validation?: AppTemplateValidationOptions;
 }
 
 /** The stack port when usable: isStackExecutor(executor) && executor.isRuntimeAvailable && config.runtimeBackend !== "disabled". */
@@ -195,8 +200,9 @@ export class AppStackRuntime {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) config: ControlPlaneRuntimeConfig,
     @Optional() @Inject(APP_STACK_RUNTIME_CLOCK) clock?: AppStackRuntimeClock,
     @Optional() @Inject(AppStackLinksApplier) links?: AppStackLinksApplier,
+    @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) validation?: AppTemplateValidationOptions,
   ) {
-    this.#deps = { db: dbClient.db, executor, config, clock: clock ?? SYSTEM_APP_STACK_CLOCK };
+    this.#deps = { db: dbClient.db, executor, config, clock: clock ?? SYSTEM_APP_STACK_CLOCK, ...(validation ? { validation } : {}) };
     this.#links = links ?? new AppStackLinksApplier(dbClient, executor, config);
     this.#backups = new AppStackBackupRuntime(this.#deps);
   }
@@ -281,12 +287,12 @@ export class AppStackRuntime {
     return result;
   }
 
-  /** One GET under a renewed lease; any error is null. */
-  async #status(ctx: StackContext): Promise<ObservedAppStack | null> {
+  /** One status read under a renewed lease; any error is null. `plan` is the one whose health is judged (its commands go with the read). */
+  async #status(ctx: StackContext, plan: ApprovedStackPlan | null): Promise<ObservedAppStack | null> {
     if (!ctx.port) return null;
     try {
       await this.#renew(ctx);
-      return await ctx.port.getAppStackStatus(ctx.ref);
+      return await readAppStackStatus(this.#deps, ctx.port, ctx.ref, plan);
     } catch {
       return null;
     }
@@ -294,7 +300,7 @@ export class AppStackRuntime {
 
   /** A readiness poll: one status read whose component health is recorded. A failed read is null. */
   async #poll(ctx: StackContext, plan: ApprovedStackPlan, phase: "waiting" | "final"): Promise<ObservedAppStack | null> {
-    const observed = await this.#status(ctx);
+    const observed = await this.#status(ctx, plan);
     if (!observed) return null;
     ctx.lastHealth = appStackHealthRows(plan, observed, phase);
     await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), components: ctx.lastHealth });
@@ -545,7 +551,7 @@ export class AppStackRuntime {
         const { stack } = st;
         const previous = deploy ? st.previous : st.plan;
         const restore = ctx.op.kind === "stack.upgrade" || ctx.op.kind === "stack.rollback" ? { restoreReplaced: true } : {};
-        const observed = stack && previous ? await this.#status(ctx) : null;
+        const observed = stack && previous ? await this.#status(ctx, previous) : null;
         // A stopped application whose start is refused stays stopped, read or not: nothing was started. So does one whose
         // deploy, upgrade or rollback is refused once a revision of it was applied, as its stopped containers would
         // otherwise read as a failure; one never applied has no installed version a start could use, so it stays failed.
@@ -574,7 +580,7 @@ export class AppStackRuntime {
       // A new revision failed after create: remove only the containers it created or replaced for a changed hash;
       // volumes stay. A container replaced only for its body version carries the applied hash and stays (a rollback
       // reuses it), created and not running when the start stopped before it.
-      const observed = await this.#status(ctx);
+      const observed = await this.#status(ctx, plan);
       const cleanup = observed
         ? appStackReplacedComponents(st.previous, plan).filter(
             (key) => appStackObservedComponent(observed, key)?.componentHash === computeAppStackComponentHash(plan, key),
