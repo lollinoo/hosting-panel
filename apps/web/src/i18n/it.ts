@@ -1567,6 +1567,7 @@ export const it = {
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
       usedPercent: "{percent}% usato",
       openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati",
+      openApplication: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
@@ -1622,6 +1623,7 @@ export const it = {
         restore_stuck: "{site}: un ripristino avviato il {date} non è ancora finito dopo 8 ore. Controlla l'esecutore sul server (systemctl status hp-docker-executor), poi usa sudo systemctl restart hp-docker-executor: all'avvio porta a termine il ripristino, e il pannello ne mostra l'esito entro un minuto.",
         operation_unknown: "L'operazione {id} ({what}) è in uno stato indeterminato dal {date}: il pannello non sa se è finita. Riprova da solo ogni pochi secondi; se resta, controlla che l'esecutore sia attivo (systemctl status hp-docker-executor), poi segnala l'operazione come non riuscita sul server: sudo hp-break-glass unlock --operation-id {id} --reason \"<motivo>\".",
         operation_stuck: "L'operazione {id} ({what}) è ferma dal {date}. Controlla che hp-api sia attivo sul server (systemctl status hp-api), poi usa sudo systemctl restart hp-api: all'avvio il pannello la riprende; se poi qui compare come indeterminata, segui quell'avviso.",
+        app_writable_layer_large: "{app}: il livello scrivibile del container {component} è di {size}. È spazio occupato da file scritti dentro il container invece che nelle sue cartelle dati, e si perde quando il container viene ricreato. Controlla cosa scrive lì l'applicazione; se continua a crescere, arrestala dalla pagina Applicazioni. Il pannello non la ferma da solo.",
       },
       services: {
         title: "Servizi del server",

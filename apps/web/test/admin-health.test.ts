@@ -78,6 +78,10 @@ const raw: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: T, kind: "restore_stuck", details: { operationId: "op1", siteId: "s1", siteName: "wp-a.example.test", startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: T, kind: "operation_unknown", details: op },
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { ...op, siteId: null, siteName: null } },
+  app_writable_layer_large: {
+    severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large",
+    details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T },
+  },
 };
 const A = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
 
@@ -153,6 +157,13 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(alertText(en, A.manual_certificate_expiring)).toContain("hotel-cert");
     expect(itMsgs.admin.health.alerts.manual_certificate_expiring).not.toBe(en.admin.health.alerts.manual_certificate_expiring);
     expect(itMsgs.admin.health.openCertificates).not.toBe(en.admin.health.openCertificates);
+    // A large writable layer names the application, its component and the size in the reader's language; the panel stops nothing.
+    expect(alertText(en, A.app_writable_layer_large)).toContain("Shop");
+    expect(alertText(en, A.app_writable_layer_large)).toContain("web");
+    expect(alertText(en, A.app_writable_layer_large)).toContain("9");
+    expect(alertText(en, A.app_writable_layer_large)).toMatch(/does not stop it/);
+    expect(alertText(itMsgs, A.app_writable_layer_large)).toMatch(/non la ferma da solo/);
+    expect(itMsgs.admin.health.openApplication).not.toBe(en.admin.health.openApplication);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
     // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
     expect(alertText(en, A.panel_backup_without_target)).toBe(
@@ -207,6 +218,7 @@ describe("alert sentences and links (a, b, c)", () => {
       restore_stuck: { href: "/admin/backups", label: "openBackups" },
       operation_unknown: null,
       operation_stuck: null,
+      app_writable_layer_large: { href: "/admin/apps/stk_1", label: "openApplication" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });
     expect(alertLink(apiDown)).toBeNull();

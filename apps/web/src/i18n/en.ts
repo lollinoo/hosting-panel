@@ -1542,6 +1542,7 @@ export const en: Messages = {
       stale: "Not seen recently: this state may be old.",
       usedPercent: "{percent}% used",
       openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates",
+      openApplication: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
@@ -1597,6 +1598,7 @@ export const en: Messages = {
         restore_stuck: "{site}: a restore started on {date} is still not finished after 8 hours. Check the executor on the server (systemctl status hp-docker-executor), then use sudo systemctl restart hp-docker-executor: at start it brings the restore to an end, and the panel shows the result within a minute.",
         operation_unknown: 'Operation {id} ({what}) has been in an undetermined state since {date}: the panel cannot tell whether it finished. It retries by itself every few seconds; if this stays, check that the executor runs (systemctl status hp-docker-executor), then mark it failed on the server: sudo hp-break-glass unlock --operation-id {id} --reason "<why>".',
         operation_stuck: "Operation {id} ({what}) has not moved since {date}. Check that hp-api runs on the server (systemctl status hp-api), then use sudo systemctl restart hp-api: at start the panel picks it up; if it then shows here as undetermined, follow that alert.",
+        app_writable_layer_large: "{app}: the writable layer of its {component} container is {size}. That is space taken by files written inside the container instead of its data folders, and it is lost when the container is recreated. Check what the application writes there; if it keeps growing, stop it from the Applications page. The panel does not stop it by itself.",
       },
       services: {
         title: "Server services",

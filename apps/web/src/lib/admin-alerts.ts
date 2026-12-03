@@ -69,12 +69,16 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
     case "operation_unknown":
     case "operation_stuck":
       return format(t.alerts[a.kind], { id: a.details.operationId, what: what(a.details.kind, a.details.siteName), date: date(a.since) });
+    case "app_writable_layer_large":
+      return format(t.alerts.app_writable_layer_large, {
+        app: a.details.stackName, component: a.details.componentKey, size: formatSize(a.details.writableBytes, m.common.dateLocale),
+      });
     default:
       return t.unknownAlert; // a kind newer than this page
   }
 }
 
-export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" };
+export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApplication" };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
 export function alertLink(a: AdminAlertDto): AlertLink | null {
@@ -86,6 +90,8 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
       return { href: "/admin/logs?source=ingress_proxy", label: "openLog" };
     case "manual_certificate_expiring":
       return { href: "/admin/certificates?filter=expiring", label: "openCertificates" };
+    case "app_writable_layer_large":
+      return { href: `/admin/apps/${a.details.stackId}`, label: "openApplication" };
     case "backup_failed":
     case "panel_backup_failed":
     case "backup_storage_test_failed":
