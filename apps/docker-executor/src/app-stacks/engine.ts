@@ -1006,13 +1006,14 @@ export class AppStackEngine implements StackExecutorPort {
         refuse("STACK_COMPONENT_NOT_READY", `Component ${key} was created from another plan`);
       }
       // Docker keeps Running true while a container loops under its restart policy, and a start on one does nothing.
-      // One that loops, or whose secret files went with the tmpfs at a reboot, is repaired as a restart is.
+      // One that loops, or whose secret files went with the tmpfs at a reboot, is repaired as a restart is. Only the
+      // files go with the tmpfs: an environment secret is in the container's own environment, so it does not count.
       let call = action;
       if (action === "start" && target.State?.Running === true) {
-        const names = Object.keys(contents);
+        const files = [...new Set(component.secretFiles.map((file) => file.parameterKey))];
         const broken =
-          names.length > 0 &&
-          (target.State.Restarting === true || (await readAppStackComponentSecretFiles(this.deps.secretsRootDir, plan.stackId, key, names)) === null);
+          files.length > 0 &&
+          (target.State.Restarting === true || (await readAppStackComponentSecretFiles(this.deps.secretsRootDir, plan.stackId, key, files)) === null);
         if (!broken) return { componentKey: key, outcome: "already_running" };
         call = "restart";
       }
