@@ -40,7 +40,10 @@ export interface StackExecutorPort {
   getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult>;
   /** Masked tail of one component. */
   getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]>;
-  /** Read-only registry lookup of "[registry/]repository[:tag]" for the Compose importer; a GET, tied to no stack. */
+  /**
+   * Read-only registry lookup of "[registry/]repository[:tag]" for the Compose importer and the administrator's test of a
+   * login; tied to no stack. `registryAuth`, when given, must be the login of the image's own registry host.
+   */
   resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult>;
 }
 

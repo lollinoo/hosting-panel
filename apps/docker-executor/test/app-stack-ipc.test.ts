@@ -53,7 +53,10 @@ const links = {
   consumerStackIds: ["stk_89abcdef0123456701234567"],
 };
 const lookup = "ghcr.io/acme/blog:2.4";
-const lookupPath = `/v1/app-stacks/image-digest?image=${encodeURIComponent(lookup)}`;
+// A token is never in a URL: the lookup is a signed POST whose body carries the image and, when there is one, the login.
+const lookupPath = "/v1/app-stacks/image-digest";
+const LOGIN_TOKEN = "SENTINEL-REGISTRY-TOKEN-0123456789";
+const lookupLogin = { host: "ghcr.io", username: "deploy-bot", token: LOGIN_TOKEN };
 
 const RESULTS = {
   pullAppStackImage: { image, pulled: true },
@@ -416,29 +419,70 @@ describe("application stack IPC routes", () => {
     expect(fns.getAppStackComponentLogs).not.toHaveBeenCalled();
   });
 
-  it("the image lookup takes exactly one well-formed reference", async () => {
+  it("the image lookup is a POST that takes exactly one well-formed reference and, at most, one login of its host", async () => {
     const { executor, fns } = stackStub();
     const { socketPath } = await serve(executor);
-    const q = (image: string) => `image=${encodeURIComponent(image)}`;
-    for (const path of [
-      "/v1/app-stacks/image-digest",
-      `/v1/app-stacks/image-digest?${q(lookup)}&${q(lookup)}`,
-      `/v1/app-stacks/image-digest?${q("")}`,
-      `/v1/app-stacks/image-digest?${q("Acme/Blog:1")}`,
-      `/v1/app-stacks/image-digest?${q("acme/blog:1 --all")}`,
-      `/v1/app-stacks/image-digest?${q("../../containers/json")}`,
-      `/v1/app-stacks/image-digest?${q(`acme/blog@sha256:${"a".repeat(64)}`)}`,
-      `/v1/app-stacks/image-digest?${q(`${"a".repeat(250)}:1.0.0`)}`,
-    ]) {
-      const res = await raw(socketPath, "GET", path);
-      expect([res.status, res.json.error?.code], path).toEqual([400, "VALIDATION_ERROR"]);
+    const bodies: unknown[] = [
+      {},
+      { image: "" },
+      { image: ["ghcr.io/acme/blog:2.4", "ghcr.io/acme/blog:2.4"] },
+      { image: "Acme/Blog:1" },
+      { image: "acme/blog:1 --all" },
+      { image: "../../containers/json" },
+      { image: `acme/blog@sha256:${"a".repeat(64)}` },
+      { image: `${"a".repeat(250)}:1.0.0` },
+      { image: lookup, other: 1 },
+      { image: lookup, registryAuth: null },
+      { image: lookup, registryAuth: {} },
+      { image: lookup, registryAuth: { ...lookupLogin, serveraddress: "ghcr.io" } },
+      { image: lookup, registryAuth: { ...lookupLogin, host: "localhost:5000" } },
+      { image: lookup, registryAuth: { ...lookupLogin, host: "GHCR.io" } },
+      { image: lookup, registryAuth: { ...lookupLogin, username: "" } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: "" } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: `${LOGIN_TOKEN}\n` } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: 7 } },
+    ];
+    for (const body of bodies) {
+      const res = await raw(socketPath, "POST", lookupPath, { body });
+      expect([res.status, res.json.error?.code], JSON.stringify(body)).toEqual([400, "VALIDATION_ERROR"]);
+      expect(res.text, JSON.stringify(body)).not.toContain(LOGIN_TOKEN);
     }
-    expect((await raw(socketPath, "POST", "/v1/app-stacks/image-digest", { body: { image: lookup } })).status).toBe(404);
+    expect((await raw(socketPath, "POST", lookupPath)).status).toBe(400);
+    // The old GET, with or without the image in the query, is no route any more.
+    for (const path of [`${lookupPath}?image=${encodeURIComponent(lookup)}`, lookupPath]) {
+      expect((await raw(socketPath, "GET", path)).status, path).toBe(404);
+    }
     expect(fns.resolveAppStackImage).not.toHaveBeenCalled();
 
-    const ok = await raw(socketPath, "GET", lookupPath);
+    const ok = await raw(socketPath, "POST", lookupPath, { body: { image: lookup } });
     expect(ok.status).toBe(200);
-    expect(fns.resolveAppStackImage).toHaveBeenCalledExactlyOnceWith({ image: lookup });
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup });
+    const withLogin = await raw(socketPath, "POST", lookupPath, { body: { image: lookup, registryAuth: lookupLogin } });
+    expect(withLogin.status).toBe(200);
+    expect(withLogin.text).not.toContain(LOGIN_TOKEN);
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup, registryAuth: lookupLogin });
+    expect(fns.resolveAppStackImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("a login reaches the lookup and the pull through the client, and a failure of either never repeats it", async () => {
+    const { executor, fns } = stackStub();
+    const { client } = await serve(executor);
+    await expect(client.resolveAppStackImage({ image: lookup, registryAuth: lookupLogin })).resolves.toEqual(RESULTS.resolveAppStackImage);
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup, registryAuth: lookupLogin });
+    const pulledImage = plan.components[0]!.image;
+    const pullLogin = { ...lookupLogin, host: "registry.test" };
+    await client.pullAppStackImage({ plan, image: pulledImage, registryAuth: pullLogin });
+    expect(fns.pullAppStackImage).toHaveBeenLastCalledWith({ plan, image: pulledImage, registryAuth: pullLogin });
+
+    fns.resolveAppStackImage.mockRejectedValueOnce(new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry"));
+    fns.pullAppStackImage.mockRejectedValueOnce(new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application"));
+    for (const err of [
+      await failure(client.resolveAppStackImage({ image: lookup, registryAuth: lookupLogin })),
+      await failure(client.pullAppStackImage({ plan, image: pulledImage, registryAuth: pullLogin })),
+    ]) {
+      expect(err.reason).toBe("STACK_IMAGE_PULL_FAILED");
+      expect(JSON.stringify([err.message, err.details, err.code])).not.toContain(LOGIN_TOKEN);
+    }
   });
 
   it("create carries the environment secrets of a version 2 plan and nothing of them comes back", async () => {
@@ -525,7 +569,7 @@ describe("application stack IPC routes", () => {
       ["GET", `/v1/app-stacks/${plan.stackId}/status?${q}`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/writable-sizes?${q}`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs?${q}&tail=50`, 35_000],
-      ["GET", lookupPath, 40_000],
+      ["POST", lookupPath, 40_000],
     ]);
   });
 

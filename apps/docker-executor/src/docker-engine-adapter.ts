@@ -1117,15 +1117,18 @@ export class DockerSocketHttpClient {
       readonly totalTimeoutMs?: number;
       readonly apiPrefix?: string;
       readonly maxBodyBytes?: number;
+      /** The value of the `X-Registry-Auth` header, on the request and on the retry without the version. No other header. */
+      readonly registryAuth?: string;
     },
   ): Promise<DockerHttpResponse> {
     const startedAt = Date.now();
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
     const totalTimeoutMs = options?.totalTimeoutMs;
     const maxBodyBytes = options?.maxBodyBytes ?? Infinity;
+    const registryAuth = options?.registryAuth;
     if (options?.apiPrefix !== undefined) {
       // A pinned version must fail on an older engine, never fall back and drop the new fields.
-      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes);
+      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes, registryAuth);
     }
     const primaryPrefix = this.useUnversionedFallback ? "" : this.apiPrefix;
     const response = await this.rawRequest(
@@ -1135,6 +1138,7 @@ export class DockerSocketHttpClient {
       timeoutMs,
       totalTimeoutMs,
       maxBodyBytes,
+      registryAuth,
     );
 
     if (
@@ -1152,7 +1156,7 @@ export class DockerSocketHttpClient {
       ) {
         // The time the first try took is spent: a pull ends after its total limit, whichever prefix answered.
         const left = totalTimeoutMs === undefined ? undefined : Math.max(1, totalTimeoutMs - (Date.now() - startedAt));
-        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes);
+        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes, registryAuth);
         if (fallbackResponse.statusCode < 500 && fallbackResponse.statusCode !== 404) {
           this.useUnversionedFallback = true;
           return fallbackResponse;
@@ -1170,6 +1174,7 @@ export class DockerSocketHttpClient {
     timeoutMs: number,
     totalTimeoutMs: number | undefined,
     maxBodyBytes: number,
+    registryAuth?: string,
   ): Promise<DockerHttpResponse> {
     const serializedBody =
       jsonBody !== undefined ? Buffer.from(JSON.stringify(jsonBody), "utf8") : undefined;
@@ -1178,6 +1183,7 @@ export class DockerSocketHttpClient {
       Accept: "application/json",
       Host: "docker",
     };
+    if (registryAuth !== undefined) headers["X-Registry-Auth"] = registryAuth;
     if (serializedBody !== undefined) {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = serializedBody.length;

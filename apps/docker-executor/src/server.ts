@@ -836,6 +836,9 @@ export class DockerExecutorIpcServer {
           return post(AppStackComponentsRemoveIpcRequestSchema, "remove-components", (s, req) => s.removeAppStackComponents(req));
         case "/v1/app-stacks/links":
           return post(AppStackLinksIpcRequestSchema, "links", (s, req) => s.syncAppStackLinks(req));
+        // A read, sent as a POST because its body can carry the login of a registry, which a URL never does.
+        case "/v1/app-stacks/image-digest":
+          return post(AppStackImageResolveIpcRequestSchema, "image", (s, req) => s.resolveAppStackImage(req));
         default:
           return null;
       }
@@ -853,9 +856,6 @@ export class DockerExecutorIpcServer {
         return value;
       }
     };
-    if (pathname === "/v1/app-stacks/image-digest") {
-      return (s) => s.resolveAppStackImage(this.parseAppStackValue(AppStackImageResolveIpcRequestSchema, { image: param("image") }, "image"));
-    }
     const status = /^\/v1\/app-stacks\/([^/]+)\/status$/.exec(pathname);
     if (status?.[1] !== undefined) {
       const stackId = segment(status[1]);

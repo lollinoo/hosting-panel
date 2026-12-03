@@ -862,9 +862,14 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: AppStackLogsIpcResultSchema }).parse(json).data;
   }
 
+  /**
+   * A read with a body: the login of the image's registry, when there is one, never goes in a URL (ADR-0036 §8.12), so
+   * the lookup is a signed POST. It changes nothing on the server, so a lost answer is a plain failure, as a GET's was.
+   */
   public async resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult> {
-    const pathWithQuery = `/v1/app-stacks/image-digest?${new URLSearchParams({ image: req.image })}`;
-    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_RESOLVE_TIMEOUT_MS);
+    const json = await this.sendSignedJsonRequest("POST", "/v1/app-stacks/image-digest", req, APP_STACK_RESOLVE_TIMEOUT_MS, {
+      readOnly: true,
+    });
     return z.object({ data: AppStackImageResolveIpcResultSchema }).parse(json).data;
   }
 
@@ -922,7 +927,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     pathWithQuery: string,
     bodyObject?: unknown,
     perCallTimeoutMs?: number,
-    options: { readonly unreadableChangeIsLost?: boolean } = {},
+    options: { readonly unreadableChangeIsLost?: boolean; readonly readOnly?: boolean } = {},
   ): Promise<unknown> {
     const bodyBuffer =
       bodyObject !== undefined ? Buffer.from(JSON.stringify(bodyObject), "utf8") : undefined;
@@ -946,7 +951,8 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     }
 
     const response = await new Promise<{ statusCode: number; body: Buffer }>((resolve, reject) => {
-      const isMutating = method !== "GET";
+      // A POST that only reads (the image lookup) fails like a GET: a lost answer is not an ambiguous change.
+      const isMutating = method !== "GET" && options.readOnly !== true;
       let socketConnected = false;
       let writeStarted = false;
       let timedOut = false;
