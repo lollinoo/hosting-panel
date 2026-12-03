@@ -13,6 +13,7 @@ import {
   outboxEvents,
   resourceGrants,
   sites,
+  sql,
   users,
   type DatabaseClient,
   type DomainRow,
@@ -1276,6 +1277,116 @@ describe("site.domains operation", () => {
       const res = await call("GET", org("/capabilities"));
       expect(res.status).toBe(200);
       expect(res.body.data.acmeTlsRuntimeAvailable).toBe(false);
+    });
+
+    // #334: the row of a web address change is written in the transaction of the change, and only for what changed.
+    describe.each([
+      { who: "customer", prefix: "site.domain", url: (siteId: string) => base(siteId), as: () => token },
+      { who: "administrator", prefix: "admin.site.domain", url: (siteId: string) => admin(siteId), as: () => adminToken },
+    ])("the $who's routes audit what they changed (#334)", ({ prefix, url, as }) => {
+      const send = (method: string, siteId: string, path: string, body?: unknown) => call(method, `${url(siteId)}${path}`, body, as());
+      const rows = async (suffix: string) =>
+        (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, `${prefix}.${suffix}`))).map((a) => a.details as Json);
+      const named = async (suffix: string) => (await rows(suffix)).map((d) => (d.hostnames as string[]).join(",")).sort();
+      const present = async (hostname: string) => (await dbClient.db.select().from(domains).where(eq(domains.hostname, hostname))).length;
+      // An audit insert made to fail: the way a refused row is made without a switch in production code.
+      const refuseAudit = async (action: string | null) => {
+        await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+        if (action === null) return;
+        await dbClient.db.execute(
+          sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+            BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+        );
+        await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+      };
+      afterEach(async () => {
+        await refuseAudit(null);
+      });
+
+      it("an address the site already has writes no row, a new one writes one row that names it, and the same one again writes none", async () => {
+        const siteId = await createAndRun();
+
+        expect((await send("POST", siteId, "", { hostname: "hotel.it" })).status).toBe(201);
+        expect(await rows("add")).toEqual([]);
+
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+        expect(await rows("add")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+        expect(await rows("add")).toHaveLength(1);
+      });
+
+      it("an add of a new name and a name the site has lists only the new one", async () => {
+        const siteId = await createAndRun();
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it" })).status).toBe(201);
+
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true })).status).toBe(201);
+
+        expect(await named("add")).toEqual(["bellavista.it", "www.bellavista.it"]);
+      });
+
+      it("making the main address the main one writes no row, a change writes one, and the same change again writes none", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+
+        expect((await send("POST", siteId, `/${(await dom("hotel.it")).id}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toEqual([]);
+
+        const other = (await dom("bellavista.it")).id;
+        expect((await send("POST", siteId, `/${other}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("POST", siteId, `/${other}/primary`)).status).toBe(200);
+        expect(await rows("primary")).toHaveLength(1);
+      });
+
+      it("a remove writes one row that names the address, and a repeat is a 404 that writes none", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        const id = (await dom("bellavista.it")).id;
+
+        expect((await send("DELETE", siteId, `/${id}`)).status).toBe(200);
+        expect(await rows("remove")).toMatchObject([{ outcome: "succeeded", hostnames: ["bellavista.it"] }]);
+        expect((await send("DELETE", siteId, `/${id}`)).status).toBe(404);
+        expect(await rows("remove")).toHaveLength(1);
+      });
+
+      it("an add whose row cannot be written adds nothing, and the same request then works", async () => {
+        const siteId = await createAndRun();
+        await refuseAudit(`${prefix}.add`);
+
+        const refused = await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true });
+
+        expect(refused.status).toBe(500);
+        expect([await present("bellavista.it"), await present("www.bellavista.it")]).toEqual([0, 0]);
+        expect(await rows("add")).toEqual([]);
+
+        await refuseAudit(null);
+        expect((await send("POST", siteId, "", { hostname: "bellavista.it", includeWww: true })).status).toBe(201);
+        expect(await named("add")).toEqual(["bellavista.it,www.bellavista.it"]);
+      });
+
+      it("a main address change whose row cannot be written changes nothing", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        await refuseAudit(`${prefix}.primary`);
+
+        const refused = await send("POST", siteId, `/${(await dom("bellavista.it")).id}/primary`);
+
+        expect(refused.status).toBe(500);
+        expect([(await dom("hotel.it")).isPrimary, (await dom("bellavista.it")).isPrimary]).toEqual([true, false]);
+        expect(await rows("primary")).toEqual([]);
+      });
+
+      it("a remove whose row cannot be written leaves the address in place", async () => {
+        const siteId = await createAndRun();
+        await send("POST", siteId, "", { hostname: "bellavista.it" });
+        await refuseAudit(`${prefix}.remove`);
+
+        const refused = await send("DELETE", siteId, `/${(await dom("bellavista.it")).id}`);
+
+        expect(refused.status).toBe(500);
+        expect(await present("bellavista.it")).toBe(1);
+        expect(await rows("remove")).toEqual([]);
+      });
     });
 
     // A removed address leaves the page at once, but the published route file still serves its name: nobody else may

@@ -24,7 +24,7 @@ import {
 } from "../common/control-plane.error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { ManagedSitesService, type ManagedSiteAccepted } from "../sites/managed-sites.service.js";
-import { SiteDomainsService, requestedHostnames } from "../sites/site-domains.service.js";
+import { SiteDomainsService, type DomainAudit } from "../sites/site-domains.service.js";
 
 type AuditEvent = { readonly action: string; readonly targetType: string; readonly targetId: string; readonly details: Record<string, unknown> };
 
@@ -185,18 +185,18 @@ export class AdminSitesController {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
     const input = AddSiteDomainInputSchema.parse(raw ?? {});
+    const auditAdded = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.add");
     const actor =
       input.tlsVersionId === undefined
-        ? {}
+        ? { auditAdded }
         : {
             requestedByUserId: auth.user.id,
             idempotencyKey: requireIdempotencyKey(headersOf(req)),
             audit: (tx: DatabaseExecutor, event: AuditEvent) =>
               this.authz.recordAudit(auth, req, { organizationId: owner, ...event }, tx),
+            auditAdded,
           };
-    const data = await this.domainsService.add(siteId, owner, input, actor);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.add", requestedHostnames(input));
-    return { data };
+    return { data: await this.domainsService.add(siteId, owner, input, actor) };
   }
 
   @Delete(":siteId/domains/:domainId")
@@ -207,10 +207,8 @@ export class AdminSitesController {
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const data = await this.domainsService.remove(siteId, owner, domainId);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.remove", [hostname]);
-    return { data };
+    const audit = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.remove");
+    return { data: await this.domainsService.remove(siteId, owner, domainId, audit) };
   }
 
   @Patch(":siteId/domains/:domainId")
@@ -239,10 +237,8 @@ export class AdminSitesController {
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const owner = await this.sitesService.ownerOf(siteId);
-    const { hostname } = await this.domainsService.findDomain(siteId, owner, domainId);
-    const data = await this.domainsService.setPrimary(siteId, owner, domainId);
-    await this.#domainAudit(auth, req, siteId, "admin.site.domain.primary", [hostname]);
-    return { data };
+    const audit = this.#domainAuditIn(auth, req, siteId, "admin.site.domain.primary");
+    return { data: await this.domainsService.setPrimary(siteId, owner, domainId, audit) };
   }
 
   @Post(":siteId/domains/:domainId/check")
@@ -263,8 +259,14 @@ export class AdminSitesController {
     action: string,
     hostnames: string[],
     extra: Record<string, unknown> = {},
+    db?: DatabaseExecutor,
   ) {
-    return this.authz.recordAudit(auth, req, { action, targetType: "site", targetId: siteId, details: { hostnames, ...extra } });
+    return this.authz.recordAudit(auth, req, { action, targetType: "site", targetId: siteId, details: { hostnames, ...extra } }, db);
+  }
+
+  /** The row of a change, written by the service on the transaction that makes it, and only for what it changed. */
+  #domainAuditIn(auth: Awaited<ReturnType<typeof requireServerAdmin>>, req: FastifyRequest, siteId: string, action: string): DomainAudit {
+    return (tx, hostnames) => this.#domainAudit(auth, req, siteId, action, hostnames, {}, tx);
   }
 
   async #done(

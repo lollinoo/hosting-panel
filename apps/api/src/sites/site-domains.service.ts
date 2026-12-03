@@ -89,6 +89,13 @@ export function coverageError(err: unknown): unknown {
   });
 }
 
+/**
+ * Writes the audit row of a web address change on the transaction that makes it (the caller adds actor and request
+ * context). The service calls it only for what it changed: the names it added, the address it removed, the address
+ * that became the main one.
+ */
+export type DomainAudit = (tx: DatabaseExecutor, hostnames: string[]) => Promise<void>;
+
 /** Who asked, for the assignment operation of an add that names an imported certificate. */
 export interface DomainAddActor {
   readonly requestedByUserId?: string;
@@ -98,6 +105,8 @@ export interface DomainAddActor {
     tx: DatabaseExecutor,
     event: { readonly action: string; readonly targetType: string; readonly targetId: string; readonly details: Record<string, unknown> },
   ) => Promise<void>;
+  /** Writes the row of the names the add inserted. */
+  readonly auditAdded?: DomainAudit;
 }
 
 /** The names an add asks for: the hostname, plus its www partner with `includeWww`. */
@@ -260,7 +269,7 @@ export class SiteDomainsService {
     return { changed, data: await this.list(siteId, organizationId) };
   }
 
-  /** Names already on this site are skipped, so a repeated call changes nothing. */
+  /** Names already on this site are skipped, so a repeated call changes nothing and writes no row. */
   public async add(
     siteId: string,
     organizationId: string,
@@ -268,6 +277,7 @@ export class SiteDomainsService {
     actor: DomainAddActor = {},
   ): Promise<SiteDomainsDto> {
     const names = requestedHostnames(input);
+    const { auditAdded, ...queueActor } = actor;
     // The key is bound to this body: the same key with another address or certificate is IDEMPOTENCY_CONFLICT.
     const requestHash = canonicalRequestHash({ route: "tls.domain.add", siteId, hostnames: names, tlsVersionId: input.tlsVersionId });
     if (input.tlsVersionId !== undefined && actor.idempotencyKey) {
@@ -318,7 +328,7 @@ export class SiteDomainsService {
             siteId,
             changes: created.map((r) => ({ domainId: r.id, versionId: input.tlsVersionId! })),
           });
-          const { audit, ...queue } = actor;
+          const { audit, ...queue } = queueActor;
           const enqueued = await enqueueSiteTlsOperation(tx, { organizationId, siteId, changes: plan.changes, requestHash, ...queue });
           // The assignment is audited with the domain and the operation, like the assign routes do.
           if (audit && !enqueued.idempotentReplay) {
@@ -336,6 +346,7 @@ export class SiteDomainsService {
             });
           }
         }
+        await auditAdded?.(tx, created.map((r) => r.hostname));
         return created;
       });
     } catch (err) {
@@ -347,7 +358,7 @@ export class SiteDomainsService {
     return this.list(siteId, organizationId);
   }
 
-  public async remove(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
+  public async remove(siteId: string, organizationId: string, domainId: string, audit?: DomainAudit): Promise<SiteDomainsDto> {
     await this.#locked(siteId, organizationId, async (tx, rows) => {
       const row = rows.find((r) => r.id === domainId);
       if (!row) throw notFound();
@@ -358,12 +369,13 @@ export class SiteDomainsService {
       await tx.delete(domains).where(eq(domains.id, domainId));
       // The manual set shrinks: the next convergence stops serving the certificate for this name.
       if (row.certMode === "manual") await bumpTlsDesiredGeneration(tx);
+      await audit?.(tx, [row.hostname]);
     });
     await this.#reconcile(siteId, []);
     return this.list(siteId, organizationId);
   }
 
-  public async setPrimary(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
+  public async setPrimary(siteId: string, organizationId: string, domainId: string, audit?: DomainAudit): Promise<SiteDomainsDto> {
     await this.#locked(siteId, organizationId, async (tx, rows, site) => {
       const row = rows.find((r) => r.id === domainId);
       if (!row) throw notFound();
@@ -378,6 +390,7 @@ export class SiteDomainsService {
       // Clear first: the one-primary-per-site index would refuse two at once.
       await tx.update(domains).set({ isPrimary: false, updatedAt: new Date() }).where(eq(domains.siteId, siteId));
       await tx.update(domains).set({ isPrimary: true, updatedAt: new Date() }).where(eq(domains.id, domainId));
+      await audit?.(tx, [row.hostname]);
     });
     await this.#reconcile(siteId, []);
     return this.list(siteId, organizationId);

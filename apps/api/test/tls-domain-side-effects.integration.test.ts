@@ -244,6 +244,28 @@ describe("manual TLS side effects of the domain and site services", () => {
       expect(await tlsOps()).toHaveLength(1);
     });
 
+    // #334: a repeat under the same key changes nothing, so it writes no second row, on both routes.
+    it.each([
+      { who: "customer", action: "site.domain.add", url: () => `${base(orgA, siteA)}/domains`, as: () => tokenA },
+      { who: "administrator", action: "admin.site.domain.add", url: () => `/v1/admin/sites/${siteA}/domains`, as: () => adminToken },
+    ])("a repeat of the $who's add with a certificate and the same key writes no second row", async ({ action, url, as }) => {
+      const { versionId } = await importVersion(orgA, ["shop.hotel.it"]);
+      const keyed = () =>
+        fetch(`${app.baseUrl!}${url()}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${as()}`, "Content-Type": "application/json", "Idempotency-Key": "dom-add-key-334" },
+          body: JSON.stringify({ hostname: "shop.hotel.it", tlsVersionId: versionId }),
+        }).then((r) => r.status);
+      const rows = async (name: string) => (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, name))).length;
+
+      expect(await keyed()).toBe(201);
+      expect(await keyed()).toBe(201);
+
+      expect(await tlsOps()).toHaveLength(1);
+      expect(await rows(action)).toBe(1);
+      expect(await rows("site.tls_certificate.assign")).toBe(1);
+    });
+
     it("needs site.certificates.manage (403) when it names a certificate, and writes nothing; a plain add needs only site.update", async () => {
       // A role that may edit the site but has no certificate permission.
       await dbClient.db.insert(rolePermissions).values([

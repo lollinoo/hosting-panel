@@ -5,7 +5,7 @@ import type { FastifyRequest } from "fastify";
 import { requireIdempotencyKey } from "../common/control-plane.error.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { ManagedSitesService } from "../sites/managed-sites.service.js";
-import { SiteDomainsService, requestedHostnames } from "../sites/site-domains.service.js";
+import { SiteDomainsService, type DomainAudit } from "../sites/site-domains.service.js";
 
 const headersOf = (req: FastifyRequest) => req.headers as Record<string, string | string[] | undefined>;
 
@@ -43,18 +43,18 @@ export class SiteDomainsController {
     const input = AddSiteDomainInputSchema.parse(raw ?? {});
     // Naming an imported certificate assigns it: that needs the certificate permission, not only site.update.
     if (input.tlsVersionId !== undefined) await this.#require(req, orgId, siteId, "site.certificates.manage");
+    const auditAdded = this.#auditIn(auth, req, orgId, siteId, "site.domain.add");
     const actor =
       input.tlsVersionId === undefined
-        ? {}
+        ? { auditAdded }
         : {
             requestedByUserId: auth.user.id,
             idempotencyKey: requireIdempotencyKey(headersOf(req)),
             audit: (tx: DatabaseExecutor, event: AuditEvent) =>
               this.authzService.recordAudit(auth, req, { organizationId: orgId, ...event }, tx),
+            auditAdded,
           };
-    const data = await this.domainsService.add(siteId, orgId, input, actor);
-    await this.#audit(auth, req, orgId, siteId, "site.domain.add", requestedHostnames(input));
-    return { data };
+    return { data: await this.domainsService.add(siteId, orgId, input, actor) };
   }
 
   @Delete(":domainId")
@@ -65,10 +65,8 @@ export class SiteDomainsController {
     @Param("domainId") domainId: string,
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await this.#require(req, orgId, siteId, "site.update");
-    const { hostname } = await this.domainsService.findDomain(siteId, orgId, domainId);
-    const data = await this.domainsService.remove(siteId, orgId, domainId);
-    await this.#audit(auth, req, orgId, siteId, "site.domain.remove", [hostname]);
-    return { data };
+    const audit = this.#auditIn(auth, req, orgId, siteId, "site.domain.remove");
+    return { data: await this.domainsService.remove(siteId, orgId, domainId, audit) };
   }
 
   @Post(":domainId/primary")
@@ -80,10 +78,8 @@ export class SiteDomainsController {
     @Param("domainId") domainId: string,
   ): Promise<{ data: SiteDomainsDto }> {
     const auth = await this.#require(req, orgId, siteId, "site.update");
-    const { hostname } = await this.domainsService.findDomain(siteId, orgId, domainId);
-    const data = await this.domainsService.setPrimary(siteId, orgId, domainId);
-    await this.#audit(auth, req, orgId, siteId, "site.domain.primary", [hostname]);
-    return { data };
+    const audit = this.#auditIn(auth, req, orgId, siteId, "site.domain.primary");
+    return { data: await this.domainsService.setPrimary(siteId, orgId, domainId, audit) };
   }
 
   @Post(":domainId/check")
@@ -112,13 +108,14 @@ export class SiteDomainsController {
     return auth;
   }
 
-  #audit(auth: Auth, req: FastifyRequest, orgId: string, siteId: string, action: string, hostnames: string[]) {
-    return this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action,
-      targetType: "site",
-      targetId: siteId,
-      details: { hostnames },
-    });
+  /** The row of a change, written by the service on the transaction that makes it, and only for what it changed. */
+  #auditIn(auth: Auth, req: FastifyRequest, orgId: string, siteId: string, action: string): DomainAudit {
+    return (tx, hostnames) =>
+      this.authzService.recordAudit(
+        auth,
+        req,
+        { organizationId: orgId, action, targetType: "site", targetId: siteId, details: { hostnames } },
+        tx,
+      );
   }
 }
