@@ -4,10 +4,10 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveMigrationsDirectory } from "../src/index.js";
 
-// The primary address of an application (ADR-0037 R14, migration 0038): one flag per stack, one flagged address at most.
+// The primary address of an application (ADR-0037 R14, migration 0042): one flag per stack, one flagged address at most.
 // Additive: the previous release never names the column, and its writes cannot be refused by it.
 const dir = resolveMigrationsDirectory();
-const M0038 = "0038_app_stack_primary_address.sql";
+const M0042 = "0042_app_stack_primary_address.sql";
 const files = readdirSync(dir)
   .filter((file) => file.endsWith(".sql"))
   .sort();
@@ -61,7 +61,7 @@ const refused = async (sql: string): Promise<string | null> => {
 beforeAll(async () => {
   pg = new PGlite();
   for (const file of files) {
-    if (file >= M0038) break;
+    if (file >= M0042) break;
     await pg.exec(read(file));
   }
   await pg.exec(SEED);
@@ -71,7 +71,7 @@ afterAll(async () => {
   await pg.close();
 });
 
-describe("0038 an application has one primary address", () => {
+describe("0042 an application has one primary address", () => {
   it("the previous schema has no flag", async () => {
     expect(await refused("SELECT is_primary FROM app_stack_domains")).toMatch(/is_primary/);
   });
@@ -79,13 +79,13 @@ describe("0038 an application has one primary address", () => {
   it("adds one column and one index, and runs again unchanged", async () => {
     const columns = async () => (await rows<Record<string, unknown>>(COLUMNS)).map((r) => JSON.stringify(r));
     const before = await columns();
-    await pg.exec(read(M0038));
+    await pg.exec(read(M0042));
     const after = await columns();
     expect(after.filter((c) => !before.includes(c))).toEqual([
       JSON.stringify({ table_name: "app_stack_domains", column_name: "is_primary", data_type: "boolean", is_nullable: "NO", column_default: "false" }),
     ]);
     expect(before.filter((c) => !after.includes(c))).toEqual([]);
-    await pg.exec(read(M0038));
+    await pg.exec(read(M0042));
     expect(await columns()).toEqual(after);
   });
 
@@ -98,7 +98,7 @@ describe("0038 an application has one primary address", () => {
   it("running the migration again leaves the choice of the customer alone", async () => {
     await pg.exec("UPDATE app_stack_domains SET is_primary = FALSE WHERE id = 'sdom_mid'");
     await pg.exec("UPDATE app_stack_domains SET is_primary = TRUE WHERE id = 'sdom_new'");
-    await pg.exec(read(M0038));
+    await pg.exec(read(M0042));
     expect(await primaries()).toEqual(["sdom_b1", "sdom_new"]);
   });
 

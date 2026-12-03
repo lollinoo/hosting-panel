@@ -407,7 +407,7 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     leaves the route file as it was), or after a stop that failed before it withdrew the routes, the routes are not
     refreshed and the address stays marked until a start, a restart, a stop or the deletion of the application
     succeeds.
-11. **The primary address (issue #46, procedure 23).** Migration `0038` adds one column
+11. **The primary address (issue #46, procedure 23).** Migration `0042` adds one column
     (`app_stack_domains.is_primary`) and one partial unique index, nothing else, so an older release keeps running on
     that schema: it never names the column, its new addresses are not marked primary, and nothing in the table
     refuses what it writes. No gate checks it, because no published template reads the address yet. After the older
