@@ -206,8 +206,8 @@ export async function writeSiteBackupUnconfirmed(tx: HostingPanelDatabase, backu
 
 /**
  * Moves one step of an operation, only when it exists and has not ended. The plain form of `safeUpdateStep`, for the
- * closings that run inside a transaction without an applier (the WordPress import's, which the break-glass unlock
- * also runs).
+ * closings that run inside a transaction without an applier (the site import's, which the break-glass unlock also
+ * runs).
  */
 export async function updateOpenStep(
   db: HostingPanelDatabase,
