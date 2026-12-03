@@ -12,7 +12,7 @@ Fino a M5a l'amministratore del server non aveva un posto nel pannello che dices
 M5b, la seconda delle quattro parti di M5, aggiunge:
 
 1. una pagina **Stato** con le parti del pannello, il container di ogni sito e i dischi;
-2. gli **avvisi aperti**: diciotto tipi di problema, ciascuno con il passo da fare, e una riga in cima a ogni pagina di amministrazione;
+2. gli **avvisi aperti**: tredici tipi di problema (diciotto oggi, §2.2), ciascuno con il passo da fare, e una riga in cima a ogni pagina di amministrazione;
 3. una pagina **Log** con le ultime righe dei cinque container del pannello e del container di ogni sito;
 4. il **registro attività a pagine**, con un intervallo di date;
 5. sotto, tre cambi che rendono gli avvisi affidabili: un'operazione si chiude in una sola transazione, una passata riprende quelle rimaste a metà, e un limite di azioni pesanti per organizzazione.
