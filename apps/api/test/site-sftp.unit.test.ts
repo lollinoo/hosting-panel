@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyRequest } from "fastify";
 import {
+  IPC_NONCE_REFUSED_REASON,
   SHA512_CRYPT_HASH_PATTERN,
   SFTP_USERNAME_PATTERN,
   SftpAccessApplyIpcRequestSchema,
@@ -639,6 +640,27 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     executor.applySpy.mockClear();
     await service.tick();
     expect(executor.applySpy).toHaveBeenCalledTimes(1);
+    await service.tick();
+    expect(executor.applySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a nonce the executor refused with the retryable 503 sentence, never IDEMPOTENCY_CONFLICT, and keeps the state dirty", async () => {
+    await service.createUser(siteA, "alice");
+    executor.applySpy.mockClear();
+    const reason = "Replayed IPC nonce rejected";
+    executor.applySpy.mockRejectedValueOnce(
+      Object.assign(new Error(reason), { code: "IDEMPOTENCY_CONFLICT", details: [{ message: reason, reason: IPC_NONCE_REFUSED_REASON }] }),
+    );
+    await expect(service.ensureApplied(true)).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+      message: "The server could not take this request just now. Try again in a minute.",
+      retryable: true,
+    });
+    // An IDEMPOTENCY_CONFLICT without the mark keeps the code it had.
+    executor.applySpy.mockRejectedValueOnce(Object.assign(new Error("conflict"), { code: "IDEMPOTENCY_CONFLICT" }));
+    await expect(service.ensureApplied(true)).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    // The next tick applies again: the refused call is not a reason to forget the state.
+    executor.applySpy.mockClear();
     await service.tick();
     expect(executor.applySpy).toHaveBeenCalledTimes(1);
   });

@@ -3,6 +3,7 @@ import {
   ERROR_CODES,
   SITE_FILE_ERROR_REASONS,
   SITE_FILE_REASON_CODES,
+  isIpcNonceRefusal,
   siteTypeKeyOf,
   type ErrorCode,
   type SiteFileArchiveRequest,
@@ -29,7 +30,7 @@ import type {
   SiteFilesRequest,
   SiteFilesResult,
 } from "@hosting-panel/executor-contracts";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { ControlPlaneError, IPC_NONCE_REFUSED_MESSAGE } from "../common/control-plane.error.js";
 import { SITE_TYPE_FILE_REASON_MESSAGES } from "../site-types/index.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -136,6 +137,10 @@ export function siteFileReasonError(reason: SiteFileErrorReason): ControlPlaneEr
 export function mapSiteFileExecutorError(err: unknown): ControlPlaneError {
   if (err instanceof ControlPlaneError) {
     return err;
+  }
+  // The executor refused the API's own call for its nonce: it did nothing, and the caller's key is not at fault.
+  if (isIpcNonceRefusal(err)) {
+    return new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", IPC_NONCE_REFUSED_MESSAGE, { retryable: true });
   }
 
   const rawMessage = err instanceof Error ? err.message : "";
