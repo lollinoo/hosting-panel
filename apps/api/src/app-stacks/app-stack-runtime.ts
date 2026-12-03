@@ -17,6 +17,7 @@ import {
   AppStackSecretError,
   appStackDeployments,
   eq,
+  findRegistryLoginForImage,
   getAppStack,
   getAppStackDeployment,
   getAppStackRevision,
@@ -411,7 +412,10 @@ export class AppStackRuntime {
         await this.#step(ctx, "pull", async () => {
           for (const image of new Set(plan.components.map((c) => c.image))) {
             await this.#renew(ctx);
-            await port.pullAppStackImage({ plan, image });
+            // ADR-0036 §8.12: the login of the registry host of this image, read now, rides in this one request only. A login
+            // that cannot be read fails the step like any other pull error: the closed text, nothing of the login.
+            const login = await findRegistryLoginForImage(db, this.#deps.config.secretsMasterKey, image);
+            await port.pullAppStackImage(login === null ? { plan, image } : { plan, image, registryAuth: login });
           }
         });
         await this.#step(ctx, "prepare", async () => {

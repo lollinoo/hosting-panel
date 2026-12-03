@@ -37,6 +37,7 @@ export * from "./domains-repository.js";
 export * from "./mail-relay-repository.js";
 export * from "./notifications-repository.js";
 export * from "./dns-provider-repository.js";
+export * from "./registry-logins-repository.js";
 export * from "./site-sftp-users-repository.js";
 export * from "./backups-repository.js";
 export * from "./backup-targets-repository.js";

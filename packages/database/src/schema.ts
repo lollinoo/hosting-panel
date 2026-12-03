@@ -1265,6 +1265,25 @@ export const dnsProviderSettings = pgTable("dns_provider_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** One login per registry host (ADR-0036 §8.12): the token is AES-256-GCM encrypted (AAD tied to the row id) and no view returns it. */
+export const registryLogins = pgTable(
+  "registry_logins",
+  {
+    id: text("id").primaryKey(),
+    registryHost: text("registry_host").notNull(),
+    username: text("username").notNull(),
+    tokenCiphertextBase64: text("token_ciphertext_base64").notNull(),
+    tokenIvBase64: text("token_iv_base64").notNull(),
+    tokenAuthTagBase64: text("token_auth_tag_base64").notNull(),
+    tokenKeyVersion: text("token_key_version").notNull().default("v1"),
+    createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_registry_logins_host").on(t.registryHost)],
+);
+
 export const backupSettings = pgTable("backup_settings", {
   id: text("id").primaryKey(),
   endpoint: text("endpoint").notNull(),

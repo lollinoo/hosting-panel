@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   appStackImageLookupProblem,
+  appStackImageRegistryHost,
   appStackImageRegistryProblem,
   appStackLinkAlias,
   type AppImageAllowlistEntry,
@@ -336,6 +337,10 @@ export class SimulatedAppStacks implements StackExecutorPort {
       if (!plan.components.some((c) => c.image === req.image)) {
         throw new AppStackExecutorError("STACK_PLAN_INVALID", "The image is not part of the plan");
       }
+      // Like the engine: a login of another host is refused before anything is asked of the server (ADR-0036 §8.12).
+      if (req.registryAuth !== undefined && req.registryAuth.host !== appStackImageRegistryHost(req.image)) {
+        throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
+      }
       if (fault === "pull_failed") {
         throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
       }
@@ -387,6 +392,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
     if (fault === "ambiguous_before" || fault === "ambiguous_after") throw ambiguous();
     if (appStackImageLookupProblem(req.image) !== null) {
       throw new AppStackExecutorError("STACK_PLAN_INVALID", "The image reference is not valid");
+    }
+    if (req.registryAuth !== undefined && req.registryAuth.host !== appStackImageRegistryHost(req.image)) {
+      throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");
     }
     if (fault === "pull_failed") {
       throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");

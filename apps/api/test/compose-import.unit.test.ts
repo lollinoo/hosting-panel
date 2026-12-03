@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import type { AppTemplateValidationDto, ComposeImportDto, RuntimeBackend } from "@hosting-panel/contracts";
+import { appStackImageRegistryHost, type AppTemplateValidationDto, type ComposeImportDto, type RuntimeBackend } from "@hosting-panel/contracts";
+import type { RegistryLoginCredentials } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppTemplatesService } from "../src/app-templates/app-templates.service.js";
 import { ComposeImportService } from "../src/app-templates/compose-import.service.js";
+import type { RegistryLoginsService } from "../src/app-stacks/registry-logins.service.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import type { ControlPlaneRuntimeConfig } from "../src/tokens.js";
 import { PINNED_COMPOSE, WORDPRESS_COMPOSE, WORDPRESS_COMPOSE_IMAGES } from "./fixtures/compose-files.js";
@@ -14,19 +16,34 @@ const LOOKUP_FAILED = "The server could not look up the images of the file right
 const UNAVAILABLE = "Applications are not available on this server.";
 const digestOf = (image: string): string => `sha256:${createHash("sha256").update(image).digest("hex")}`;
 const [WORDPRESS_IMAGE, MARIADB_IMAGE] = WORDPRESS_COMPOSE_IMAGES as [string, string];
+const TOKEN = "SENTINEL-REGISTRY-TOKEN-0f6c2b9a41";
+const GHCR_LOGIN: RegistryLoginCredentials = { host: "ghcr.io", username: "deploy-bot", token: TOKEN };
+const HUB_LOGIN: RegistryLoginCredentials = { host: "docker.io", username: "hub-user", token: `${TOKEN}-hub` };
+const PRIVATE_COMPOSE = "services:\n  app:\n    image: ghcr.io/owner/app:1.0\n  db:\n    image: mariadb:11\n  cache:\n    image: quay.io/owner/cache:2\n";
+
+/** The logins of the installation, found by the host of an image as the service does it (the database side is tested apart). */
+function loginsOf(...stored: RegistryLoginCredentials[]): RegistryLoginsService {
+  return {
+    loginForImage: (image: string) => Promise.resolve(stored.find((login) => login.host === appStackImageRegistryHost(image)) ?? null),
+  } as unknown as RegistryLoginsService;
+}
 
 describe("ComposeImportService: the digests the importer needs, asked through the executor", () => {
   let fake: FakeStackExecutor & DockerExecutorPort;
   let validated: string[];
 
-  function service(executor: DockerExecutorPort = fake, runtimeBackend: RuntimeBackend = "local-simulator"): ComposeImportService {
+  function service(
+    executor: DockerExecutorPort = fake,
+    runtimeBackend: RuntimeBackend = "local-simulator",
+    logins: RegistryLoginsService = loginsOf(),
+  ): ComposeImportService {
     const templates = {
       validate: (input: { source: string }) => {
         validated.push(input.source);
         return VERDICT;
       },
     } as unknown as AppTemplatesService;
-    return new ComposeImportService({ runtimeBackend } as ControlPlaneRuntimeConfig, executor, templates);
+    return new ComposeImportService({ runtimeBackend } as ControlPlaneRuntimeConfig, executor, templates, logins);
   }
   const lookups = (): unknown[] => fake.calls.filter((call) => call.method === "resolveAppStackImage").map((call) => call.request);
   const codes = (dto: ComposeImportDto, level: string): string[] => dto.report.filter((note) => note.level === level).map((note) => note.code);
@@ -173,5 +190,33 @@ describe("ComposeImportService: the digests the importer needs, asked through th
       vi.restoreAllMocks();
     }
     expect(validated).toEqual([]);
+  });
+
+  it("gives each lookup the login of the host of its own image, and none to an image of a host without one (ADR-0036 §8.12)", async () => {
+    const dto = await service(fake, "local-simulator", loginsOf(GHCR_LOGIN, HUB_LOGIN)).importCompose({ compose: PRIVATE_COMPOSE });
+    expect(lookups()).toEqual([
+      { image: "ghcr.io/owner/app:1.0", registryAuth: GHCR_LOGIN },
+      { image: "mariadb:11", registryAuth: HUB_LOGIN },
+      { image: "quay.io/owner/cache:2" },
+    ]);
+    // The request of the host without a login is the one it always was: no key at all, not an undefined one.
+    expect(lookups().map((request) => Object.keys(request as object))).toEqual([["image", "registryAuth"], ["image", "registryAuth"], ["image"]]);
+    expect(dto.source).not.toBeNull();
+    for (const secret of [TOKEN, HUB_LOGIN.token, GHCR_LOGIN.username, HUB_LOGIN.username]) expect(JSON.stringify(dto)).not.toContain(secret);
+  });
+
+  it("sends no login for an image that carries its digest, since nothing is looked up", async () => {
+    await service(fake, "local-simulator", loginsOf(GHCR_LOGIN, HUB_LOGIN)).importCompose({ compose: PINNED_COMPOSE });
+    expect(lookups()).toEqual([]);
+  });
+
+  it("fails the whole request with the fixed text when a login cannot be read, and the text says nothing of the login", async () => {
+    const unreadable = {
+      loginForImage: () => Promise.reject(new Error(`bad decrypt of ${TOKEN}`)),
+    } as unknown as RegistryLoginsService;
+    const err = await refusal(service(fake, "local-simulator", unreadable).importCompose({ compose: PRIVATE_COMPOSE }));
+    expect([err.code, err.message, err.retryable]).toEqual(["DOCKER_ENGINE_UNAVAILABLE", LOOKUP_FAILED, true]);
+    expect(JSON.stringify([err.message, err.details])).not.toContain(TOKEN);
+    expect(lookups()).toEqual([]);
   });
 });

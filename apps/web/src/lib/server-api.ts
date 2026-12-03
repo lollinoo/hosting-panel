@@ -39,6 +39,7 @@ import type {
   TlsInventoryFilter,
   BackupTargetsDto,
   BackupPolicyDto,
+  RegistryLoginsDto,
   SiteBackupPolicyDto,
   AdminSiteTemplatesListDto,
   AdminSiteTemplateDetailDto,
@@ -320,6 +321,11 @@ export async function fetchServerAdminTlsAlerts(): Promise<TlsCertificateAlertDt
 /** The administrator's backup destinations; null = could not be loaded. */
 export async function fetchServerAdminBackupTargets(): Promise<BackupTargetsDto | null> {
   return orNull(await serverGet<BackupTargetsDto>("v1/admin/backup-targets", { timeoutMs: 20_000 }));
+}
+
+/** The administrator's registry logins (host, username, "token set"); null = could not be loaded. */
+export async function fetchServerAdminRegistryLogins(): Promise<RegistryLoginsDto | null> {
+  return orNull(await serverGet<RegistryLoginsDto>("v1/admin/registry-logins", { timeoutMs: 20_000 }));
 }
 
 export async function fetchServerAdminBackupPolicy(scope: "default" | "panel"): Promise<BackupPolicyDto | null> {

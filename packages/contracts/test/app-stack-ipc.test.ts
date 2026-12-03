@@ -16,6 +16,7 @@ import {
   AppStackComponentsRemoveIpcResultSchema,
   AppStackCreateIpcResultSchema,
   AppStackExecutorReasonSchema,
+  AppStackImageResolveIpcRequestSchema,
   AppStackLogsIpcRequestSchema,
   AppStackLogsIpcResultSchema,
   AppStackPlanIpcRequestSchema,
@@ -73,6 +74,10 @@ const ROUTE: AppStackRouteWire = {
 };
 
 const pull: AppStackPullIpcRequest = { plan: PLAN, image: PLAN.components[0]!.image };
+/** ADR-0036 §8.12: the login of the image's registry host, in the one request that pulls or looks up that image. */
+const REGISTRY_AUTH = { host: "ghcr.io", username: "deploy-bot", token: "SENTINEL-REGISTRY-TOKEN" };
+const pullWithLogin: AppStackPullIpcRequest = { ...pull, registryAuth: REGISTRY_AUTH };
+const lookupWithLogin = { image: "ghcr.io/owner/app:1.0", registryAuth: REGISTRY_AUTH };
 const planOnly: AppStackPlanIpcRequest = { plan: PLAN };
 const component: AppStackComponentIpcRequest = { plan: PLAN, componentKey: "app", secretFileContents: [SECRET] };
 const remove: AppStackRemoveIpcRequest = { ...REF, removeVolumes: false };
@@ -179,6 +184,9 @@ const logsResult: AppStackLogLineWire[] = [
 
 const INSTANCES: [string, z.ZodType, unknown][] = [
   ["pull request", AppStackPullIpcRequestSchema, pull],
+  ["pull request with a registry login", AppStackPullIpcRequestSchema, pullWithLogin],
+  ["image lookup with no login", AppStackImageResolveIpcRequestSchema, { image: "nginx:1.27" }],
+  ["image lookup with a registry login", AppStackImageResolveIpcRequestSchema, lookupWithLogin],
   ["plan request", AppStackPlanIpcRequestSchema, planOnly],
   ["component request", AppStackComponentIpcRequestSchema, component],
   ["ref request", AppStackRefIpcRequestSchema, REF],
@@ -233,10 +241,14 @@ const WIRE_KEY_NAMES = (
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
   "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
-  "changing bodyCurrent writableBytes"
+  "changing bodyCurrent writableBytes host"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
+/** ADR-0036 §8.12: the two wire keys of a registry login that are forbidden in a public DTO on purpose (the token is a
+ *  plaintext secret), so a leak of the login into a response, an audit row or an outbox payload is blocked. */
+const REGISTRY_LOGIN_KEYS = ["registryAuth", "token"];
+const REGISTRY_LOGIN_INSTANCES = ["pull request with a registry login", "image lookup with a registry login"];
 
 const issuesText = (result: { success: boolean; error?: { issues: unknown; message: string } }): string =>
   JSON.stringify(result.error?.issues) + String(result.error?.message);
@@ -458,14 +470,22 @@ describe("application stack IPC wire", () => {
   it("no wire key name is a forbidden public or plaintext secret key", () => {
     for (const [name, , value] of INSTANCES) {
       const forbidden = name === "routes request with options" ? ["routes[0].hosts[0].protection.passwordHash"] : [];
-      expect(findForbiddenPublicDtoKeys(value), name).toEqual(forbidden);
-      expect(findPlaintextSecretKeys(value), name).toEqual([]);
-      for (const key of wireKeys(value)) expect([...WIRE_KEY_NAMES, VERIFIER_KEY], `${name}: ${key}`).toContain(key);
+      const login = REGISTRY_LOGIN_INSTANCES.includes(name);
+      expect(findForbiddenPublicDtoKeys(value), name).toEqual(login ? ["registryAuth", "registryAuth.token"] : forbidden);
+      expect(findPlaintextSecretKeys(value), name).toEqual(login ? ["registryAuth.token"] : []);
+      for (const key of wireKeys(value)) expect([...WIRE_KEY_NAMES, VERIFIER_KEY, ...REGISTRY_LOGIN_KEYS], `${name}: ${key}`).toContain(key);
     }
     expect(redactSensitiveValue(routesWithOptions.routes[0]!.hosts[0]!.protection)).toEqual({ username: "team", passwordHash: "[REDACTED]" });
     const keyObject = Object.fromEntries(WIRE_KEY_NAMES.map((key) => [key, "value"]));
     expect(findForbiddenPublicDtoKeys(keyObject)).toEqual([]);
     expect(findPlaintextSecretKeys(keyObject)).toEqual([]);
+  });
+
+  it("the login of a registry is refused in the plan, the one place that is stored, and the token is blocked wherever it is named", () => {
+    expect(AppStackPullIpcRequestSchema.safeParse({ ...pull, plan: { ...PLAN, registryAuth: REGISTRY_AUTH } }).success).toBe(false);
+    expect(findForbiddenPublicDtoKeys({ plan: { ...PLAN, registryAuth: REGISTRY_AUTH } })).toContain("plan.registryAuth.token");
+    expect(redactSensitiveValue(pullWithLogin)).toMatchObject({ registryAuth: "[REDACTED]" });
+    expect(JSON.stringify(redactSensitiveValue(pullWithLogin))).not.toContain(REGISTRY_AUTH.token);
   });
 });
 

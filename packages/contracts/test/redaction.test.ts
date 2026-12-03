@@ -88,6 +88,20 @@ describe("S3 secret key names", () => {
   });
 });
 
+describe("registry token key names", () => {
+  it("treat token and registryAuth (camel and snake case) as forbidden DTO keys, and tokenSet as fine", () => {
+    expect(FORBIDDEN_PUBLIC_DTO_KEYS).toContain("token");
+    expect(FORBIDDEN_PUBLIC_DTO_KEYS).toContain("registryAuth");
+    const body = { login: { token: "x", registryAuth: { host: "ghcr.io" }, registry_auth: {}, tokenSet: true, host: "ghcr.io" } };
+    expect(findForbiddenPublicDtoKeys(body)).toEqual(["login.token", "login.registryAuth", "login.registry_auth"]);
+  });
+
+  it("flag a non-empty token as a plaintext secret and redact it", () => {
+    expect(findPlaintextSecretKeys({ login: { token: "SENTINEL-REGISTRY-TOKEN", tokenSet: true } })).toEqual(["login.token"]);
+    expect(JSON.stringify(redactSensitiveValue({ login: { token: "SENTINEL-REGISTRY-TOKEN", tokenSet: true } }))).not.toContain("SENTINEL");
+  });
+});
+
 describe("PEM key names", () => {
   it("treat privateKeyPem and keyPem (camel and snake case) as forbidden DTO keys", () => {
     expect(FORBIDDEN_PUBLIC_DTO_KEYS).toContain("privateKeyPem");

@@ -851,7 +851,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
   public async getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     const { stackId, ...body } = req;
     const path = `/v1/app-stacks/${encodeURIComponent(stackId)}/status`;
-    const json = await this.sendSignedJsonRequest("POST", path, body, APP_STACK_STATUS_TIMEOUT_MS, { read: true });
+    const json = await this.sendSignedJsonRequest("POST", path, body, APP_STACK_STATUS_TIMEOUT_MS, { readOnly: true });
     return z.object({ data: AppStackStatusIpcResultSchema }).parse(json).data;
   }
 
@@ -869,9 +869,14 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: AppStackLogsIpcResultSchema }).parse(json).data;
   }
 
+  /**
+   * A read with a body: the login of the image's registry, when there is one, never goes in a URL (ADR-0036 §8.12), so
+   * the lookup is a signed POST. It changes nothing on the server, so a lost answer is a plain failure, as a GET's was.
+   */
   public async resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult> {
-    const pathWithQuery = `/v1/app-stacks/image-digest?${new URLSearchParams({ image: req.image })}`;
-    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_RESOLVE_TIMEOUT_MS);
+    const json = await this.sendSignedJsonRequest("POST", "/v1/app-stacks/image-digest", req, APP_STACK_RESOLVE_TIMEOUT_MS, {
+      readOnly: true,
+    });
     return z.object({ data: AppStackImageResolveIpcResultSchema }).parse(json).data;
   }
 
@@ -929,7 +934,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     pathWithQuery: string,
     bodyObject?: unknown,
     perCallTimeoutMs?: number,
-    options: { readonly unreadableChangeIsLost?: boolean; readonly read?: boolean } = {},
+    options: { readonly unreadableChangeIsLost?: boolean; readonly readOnly?: boolean } = {},
   ): Promise<unknown> {
     const bodyBuffer =
       bodyObject !== undefined ? Buffer.from(JSON.stringify(bodyObject), "utf8") : undefined;
@@ -953,8 +958,9 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     }
 
     const response = await new Promise<{ statusCode: number; body: Buffer }>((resolve, reject) => {
-      // A POST that only reads (the status, #45) is not a change: nothing to be unsure of if its answer is lost.
-      const isMutating = method !== "GET" && options.read !== true;
+      // A POST that only reads (the status, #45; the image lookup, #48) is not a change: a lost answer is not an
+      // ambiguous change, it fails like a GET.
+      const isMutating = method !== "GET" && options.readOnly !== true;
       let socketConnected = false;
       let writeStarted = false;
       let timedOut = false;

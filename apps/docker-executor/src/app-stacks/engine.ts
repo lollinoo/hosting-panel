@@ -8,6 +8,7 @@ import {
   APP_STACK_LOG_TAIL_MAX,
   APP_STACK_NETWORK_ROLES,
   appStackImageLookupProblem,
+  appStackImageRegistryHost,
   appStackImageRegistryProblem,
   appStackLinkAlias,
   type AppImageAllowlistEntry,
@@ -30,6 +31,7 @@ import {
   type AppStackPullIpcRequest,
   type AppStackPullIpcResult,
   type AppStackRefIpcRequest,
+  type AppStackRegistryAuth,
   type AppStackRemoveIpcRequest,
   type AppStackHealthCommand,
   type AppStackRemoveIpcResult,
@@ -92,7 +94,13 @@ export type AppStackDockerRequest = (
   method: "GET" | "POST" | "DELETE",
   endpointPath: string,
   body?: unknown,
-  options?: { readonly timeoutMs?: number; readonly totalTimeoutMs?: number; readonly maxBodyBytes?: number },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly totalTimeoutMs?: number;
+    readonly maxBodyBytes?: number;
+    /** The value of the `X-Registry-Auth` header (see {@link registryAuthOption}); no other header can be added. */
+    readonly registryAuth?: string;
+  },
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface AppStackRouteStore {
@@ -127,6 +135,24 @@ export interface AppStackEngineDeps {
   readonly taskRunning?: (stackId: string) => boolean;
   /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
   readonly hostRoutes?: HostRouteReader;
+}
+
+/**
+ * The header of the Engine's registry login (ADR-0036 §8.12): `{username, password, serveraddress}` as padded base64url
+ * JSON. The Engine decodes it with Go's `base64.URLEncoding`, which wants the `=`: without it the login is dropped and
+ * the request goes anonymous.
+ * It goes on the two requests that reach a registry (the pull and the digest lookup) and on nothing else, and only with a
+ * login. The caller has checked that the login is the one of the image's host ({@link loginOfTheImageHost}).
+ */
+function registryAuthOption(auth: AppStackRegistryAuth | undefined): { readonly registryAuth?: string } {
+  if (auth === undefined) return {};
+  const value = JSON.stringify({ username: auth.username, password: auth.token, serveraddress: auth.host });
+  return { registryAuth: Buffer.from(value, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_") };
+}
+
+/** The login of a request is the one of the host the image's name points at, whatever the caller sent (ADR-0036 §8.12). */
+function loginOfTheImageHost(image: string, auth: AppStackRegistryAuth | undefined): boolean {
+  return auth === undefined || auth.host === appStackImageRegistryHost(image);
 }
 
 export const APP_STACK_PULL_ENGINE_TIMEOUT_MS = 240_000;
@@ -353,6 +379,9 @@ export class AppStackEngine implements StackExecutorPort {
       const plan = this.check(req.plan);
       const { image } = req;
       if (!plan.components.some((c) => c.image === image)) refuse("STACK_PLAN_INVALID", "The image is not part of the plan");
+      // A login for another registry never leaves this process: refused before the first Engine request, in the words of a
+      // pull that failed, so nobody who sees the answer learns that a login exists.
+      if (!loginOfTheImageHost(image, req.registryAuth)) refuse("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
       const inspectPath = `/images/${enc(image)}/json`;
       let found = await this.get<{ RepoDigests?: unknown[]; Config?: { Volumes?: unknown } | null }>(inspectPath, "inspect an application image");
       const pulled = found === null;
@@ -369,6 +398,7 @@ export class AppStackEngine implements StackExecutorPort {
           timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
           // A pull that keeps sending progress would never end by the idle limit alone.
           totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+          ...registryAuthOption(req.registryAuth),
         });
         // The Engine answers 200 even when the pull fails; the error is a JSON line in the stream.
         const failed =
@@ -399,12 +429,17 @@ export class AppStackEngine implements StackExecutorPort {
     });
   }
 
-  /** Tag to digest through the Engine's registry lookup: no stack, no change on the server, no credentials. */
+  /**
+   * Tag to digest through the Engine's registry lookup: no stack, no change on the server. The only credentials are the
+   * login of the image's own host, when the caller has one (ADR-0036 §8.12).
+   */
   public async resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult> {
     const { image } = req;
     if (appStackImageLookupProblem(image) !== null) refuse("STACK_PLAN_INVALID", "The image reference is not valid");
+    if (!loginOfTheImageHost(image, req.registryAuth)) refuse("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");
     const res = await this.deps.request("GET", `/distribution/${enc(image)}/json`, undefined, {
       timeoutMs: APP_STACK_RESOLVE_ENGINE_TIMEOUT_MS,
+      ...registryAuthOption(req.registryAuth),
     });
     let digest: unknown;
     try {
