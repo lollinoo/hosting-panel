@@ -63,11 +63,11 @@ const ALERTS: AdminAlertDto[] = [
   { kind: "restore_stuck", severity: "warning", subject: "op_1", since: AT, details: { operationId: "op_1", siteId: null, siteName: null, startedAt: AT } },
   { kind: "operation_unknown", severity: "warning", subject: "op_2", since: AT, details: { operationId: "op_2", kind: "site.deploy", ...SITE } },
   { kind: "operation_stuck", severity: "warning", subject: "op_3", since: AT, details: { operationId: "op_3", kind: "site.backups.create", siteId: null, siteName: null } },
+  { kind: "app_backup_failed", severity: "warning", subject: "stk_1", since: AT, details: { stackId: "stk_1", stackName: "Storage", organizationName: "Acme", at: AT, reason: "no_space" } },
   {
     kind: "app_writable_layer_large", severity: "critical", subject: "stk_1:web", since: null,
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: AT },
   },
-  { kind: "app_backup_failed", severity: "warning", subject: "stk_1", since: AT, details: { stackId: "stk_1", stackName: "Storage", organizationName: "Acme", at: AT, reason: "no_space" } },
 ];
 
 const eventOf = (kind: AdminAlertDto["kind"], state: "opened" | "closed" = "opened"): NotificationEvent =>
