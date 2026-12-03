@@ -433,19 +433,36 @@ function valueLineRuns(lines: readonly ServiceLogLine[], sources: readonly strin
       }
       if (leavingCost === 0 || arrivingCost === 0) continue;
       const byText = (nodes: readonly number[]) => new Map(nodes.map((n) => [text[n] ?? 0, n] as const));
-      const link = (a: number | undefined, b: number | undefined, lineBreak: number): void => {
-        if (a === undefined || b === undefined) return;
+      const link = (a: number | undefined, b: number | undefined, lineBreak: number | undefined): void => {
+        if (a === undefined || b === undefined || lineBreak === undefined) return;
         linkFrom.push(a);
         linkTo.push(b);
         linkBreak.push(lineBreak);
       };
-      // The pairs are tried from the side that has fewer of them, so a line that many lines may follow costs once.
-      if (leavingCost <= arrivingCost) {
+      // The pairs are found the cheapest of three ways: from the leaving nodes, over the lines that may follow the text of
+      // each (`fromLeaving`); from the arriving nodes, over the lines that may precede the text of each (`fromArriving`);
+      // or by asking, for each leaving node and each arriving node, whether the value puts the second line after the
+      // first (`direct`). So a pair of log lines costs at most (its leaving nodes) x (its arriving nodes), however many
+      // lines may follow or precede a text. A log line has at most one leaving node for each length of a text that ends
+      // it and one arriving node for each length of a text that starts it, so at most min(its length, the longest line
+      // of a value) of each; and the texts that start one log line have different lengths, so the values of S characters
+      // in all give at most sqrt(2S) of them. The cost of a read is then at most sqrt(2S) times the nodes of its lines (a
+      // factor of the values, not of the read). The links of one pair may come in any order: they join two different log
+      // lines, and the passes below need only the links of a pair to come before those of the next one.
+      const fromLeaving = leavingCost + arriving.length;
+      const fromArriving = arrivingCost + leaving.length;
+      const direct = leaving.length * arriving.length;
+      if (fromLeaving <= fromArriving && fromLeaving <= direct) {
         const found = byText(arriving);
         for (const n of leaving) for (const [id, lineBreak] of value.next.get(text[n] ?? 0) ?? []) link(n, found.get(id), lineBreak);
-      } else {
+      } else if (fromArriving <= direct) {
         const found = byText(leaving);
         for (const n of arriving) for (const [id, lineBreak] of value.previous.get(text[n] ?? 0) ?? []) link(found.get(id), n, lineBreak);
+      } else {
+        for (const a of leaving) {
+          const following = value.next.get(text[a] ?? 0);
+          if (following !== undefined) for (const b of arriving) link(a, b, following.get(text[b] ?? 0));
+        }
       }
     }
     // The longest run that ends at a node and the longest that starts at it, found over the links in their order.

@@ -339,6 +339,19 @@ describe("runAppStackTask on the Docker Engine", () => {
     expect(result.output).toBe("key=[REDACTED]\n[REDACTED] rest\nclean\nZq9\nother\nabc");
   });
 
+  it("masks in linear time a value that puts the empty line next to thousands of others, over 64 KiB of empty lines (#266)", async () => {
+    const { adapter, secretsRootDir } = await setup({ command: () => ({ frames: [[1, `end\n${"\n".repeat(65_536)}`]] }) });
+    const dir = path.join(secretsRootDir, appStackSecretDirKey(STACK, "web"));
+    await mkdir(dir, { recursive: true });
+    // About 16 KiB: the empty line alternates with 5,400 distinct one-character lines.
+    await writeFile(path.join(dir, "app_key"), Array.from({ length: 5_400 }, (_, i) => String.fromCharCode(0x4e00 + i)).join("\n\n"));
+    const started = performance.now();
+    const result = await adapter.runAppStackTask(request(1));
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(result.output).toMatch(/^\n*$/);
+    expect(result.outcome).toBe("succeeded");
+  });
+
   it("cleans each line before it masks it: a value printed with a direction character inside is still masked (#229)", async () => {
     const readable = "arabic مرحبا hebrew שלום èéü 👨\u200D👩\tcol";
     const { adapter, secretsRootDir } = await setup({

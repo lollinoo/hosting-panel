@@ -328,6 +328,41 @@ describe("maskAppStackLogLines", () => {
       expect(performance.now() - started).toBeLessThan(2_000);
       expect(result).toEqual(printed.map(() => out(masked)));
     });
+
+    // A value of about 16 KiB that alternates the empty line with 5,400 distinct one-character lines: the empty text has
+    // 5,400 lines that may follow it and 5,400 that may come before it.
+    const alternating = (first: number, count: number): string => Array.from({ length: count }, (_, i) => String.fromCharCode(first + i)).join("\n\n");
+
+    it("stays linear against a value that puts the empty line next to thousands of others and a read of 64 KiB of empty lines", () => {
+      const value = alternating(0x4e00, 5_400);
+      const printed = Array.from({ length: 65_536 }, () => out(""));
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [value]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(result).toEqual(printed);
+    });
+
+    it("masks the lines of such a value where they are printed one after the other with empty lines between, in linear time", () => {
+      const value = alternating(0x4e00, 5_400);
+      const second = alternating(0x6000, 5_400);
+      const chars = value.split("\n\n");
+      const printed = chars.slice(0, 3_000).flatMap((char) => [out(char), out("")]);
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [value, second]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(result).toEqual(printed.map((line) => (line.text === "" ? line : out(masked))));
+    });
+
+    it("still joins the lines of a value across empty lines when the empty text has thousands of neighbours", () => {
+      const value = `${alternating(0x4e00, 2_000)}\n\nab\n\n\ncd`;
+      const run = [out("ab"), out(""), out(""), out("cd")];
+      expect(maskAppStackLogLines(run, [value])).toEqual([out(masked), out(""), out(""), out(masked)]);
+      // The value also has an empty line followed by `cd`, so one empty line is enough: 2 + 1 + 0 + 1 + 2 characters.
+      expect(maskAppStackLogLines([out("ab"), out(""), out("cd")], [value])).toEqual([out(masked), out(""), out(masked)]);
+      // Two empty lines after `ab` are a run of 4 characters, too short to count.
+      const short = [out("ab"), out(""), out("")];
+      expect(maskAppStackLogLines(short, [value])).toEqual(short);
+    });
   });
 
   it("a new private value is accepted by the panel exactly when the log reader can mask it, hidden characters included (#229)", () => {
