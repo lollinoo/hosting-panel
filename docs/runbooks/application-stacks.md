@@ -411,7 +411,7 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     `exec`, or the plan of a revision of an application that is not deleted has a component with one. The previous
     release lists `app-format-v2` and would pass that gate, but it refuses the `exec` kind: the application would lose its
     observed health, its actions would fail on a plan that release cannot read, and the template version would turn
-    invalid. Procedure 20 step 6 says what blocks and the ways out.
+    invalid. Procedure 21 step 6 says what blocks and the ways out.
 
 ## 4a. Tasks of an application (ADR-0042)
 
