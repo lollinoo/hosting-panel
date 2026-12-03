@@ -364,6 +364,8 @@ export interface ExecutorObservedServiceState extends ObservedServiceState {
   readonly observedAt: string;
   readonly restartCount: number;
   readonly internalDockerRef?: string;
+  /** A deploy, restart or stop of the service is in flight, so the container may be half way between two states. */
+  readonly changing: boolean;
 }
 
 export function validateCertifiedCapabilities(
@@ -1330,6 +1332,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly panel: PanelIngressConfig | null;
   private readonly pullMissingImages: boolean;
   private readonly expectedMetadata = new Map<string, ExpectedManagedServiceMetadata>();
+  /** Services with a deploy, restart or stop in flight, with how many; recovery reads it to leave them alone (#331). */
+  private readonly changingServices = new Map<string, number>();
   private ingressEnsureInFlight: Promise<IngressEnsureResult> | null = null;
   /**
    * The pinned image an «Applica» pulls and the time its pull must end by (the apply's start plus 840 s, so a wait in a
@@ -2310,8 +2314,24 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return { component: "shared_database", status: "running" };
   }
 
+  /** Marks the service for as long as `run` takes, also when it throws; two calls on one service keep it marked until both end. */
+  private async whileChanging<T>(serviceInstanceId: string, run: () => Promise<T>): Promise<T> {
+    this.changingServices.set(serviceInstanceId, (this.changingServices.get(serviceInstanceId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.changingServices.get(serviceInstanceId) ?? 1) - 1;
+      if (left > 0) this.changingServices.set(serviceInstanceId, left);
+      else this.changingServices.delete(serviceInstanceId);
+    }
+  }
+
   public async deployService(rawSpec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     const spec = validateExecutorServiceSpec(rawSpec, siteRouteOptions(this.panel).reservedHosts);
+    return this.whileChanging(spec.serviceInstanceId, () => this.deployValidatedService(spec));
+  }
+
+  private async deployValidatedService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult> {
     const httpExposed = isServiceHttpExposed(spec);
     const hasHostPort = spec.portBindings.some((pb) => pb.hostPort !== undefined);
 
@@ -3666,6 +3686,13 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     resolvedSecrets?: Readonly<Record<string, string>>,
   ): Promise<DockerExecutionResult> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.restartKnownService(serviceInstanceId, resolvedSecrets));
+  }
+
+  private async restartKnownService(
+    serviceInstanceId: string,
+    resolvedSecrets?: Readonly<Record<string, string>>,
+  ): Promise<DockerExecutionResult> {
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
       throw new ExecutorCodedError("Managed service container not found", "NOT_FOUND");
@@ -3697,6 +3724,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
 
   public async stopService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
+    return this.whileChanging(serviceInstanceId, () => this.stopKnownService(serviceInstanceId));
+  }
+
+  private async stopKnownService(serviceInstanceId: string): Promise<DockerExecutionResult> {
     const summary = await this.findContainerSummaryByServiceId(serviceInstanceId);
     if (!summary) {
       await purgeServiceSecrets(this.secretsRootDir, serviceInstanceId);
@@ -3800,6 +3831,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       observedAt: new Date().toISOString(),
       restartCount,
       internalDockerRef: inspect.Id,
+      changing: this.changingServices.has(serviceInstanceId),
     };
 
     return {
@@ -3810,6 +3842,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       observedAt: wireCompatible.observedAt ?? new Date().toISOString(),
       restartCount: wireCompatible.restartCount ?? 0,
       internalDockerRef: wireCompatible.internalDockerRef,
+      changing: wireCompatible.changing ?? false,
     };
   }
 

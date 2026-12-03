@@ -314,6 +314,8 @@ export const ObservedServiceStateWireSchema = z.object({
   observedAt: z.string().datetime({ offset: true }).nullable().optional(),
   restartCount: z.number().int().nonnegative().optional(),
   internalDockerRef: z.string().min(1).optional(),
+  /** A deploy, restart or stop of this service is running in the executor now, so what is seen may be half done. Absent from an older answer. */
+  changing: z.boolean().optional(),
 });
 export type ObservedServiceStateWire = z.infer<typeof ObservedServiceStateWireSchema>;
 

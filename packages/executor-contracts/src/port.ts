@@ -52,6 +52,12 @@ export interface DockerExecutionResult {
   readonly ingressConfigured?: boolean;
 }
 
+/** What the executor answers for a service: the drift fields, and whether a call of its own is changing the service. */
+export interface ServiceObservation extends ObservedServiceState {
+  /** A deploy, restart or stop of the service runs in the executor now, so what is seen may be half done. Absent from an older executor. */
+  readonly changing?: boolean;
+}
+
 export interface DockerExecutorPort {
   readonly isRuntimeAvailable: boolean;
   deployService(spec: ApprovedServiceSpec): Promise<DockerExecutionResult>;
@@ -59,7 +65,7 @@ export interface DockerExecutorPort {
   restartService(serviceInstanceId: string, resolvedSecrets?: Readonly<Record<string, string>>): Promise<DockerExecutionResult>;
   stopService(serviceInstanceId: string): Promise<DockerExecutionResult>;
   deleteService(serviceInstanceId: string): Promise<DockerExecutionResult>;
-  getObservedState(serviceInstanceId: string): Promise<ObservedServiceState | null>;
+  getObservedState(serviceInstanceId: string): Promise<ServiceObservation | null>;
   runSiteJob(req: SiteJobRequest): Promise<SiteJobResult>;
   /** Removes a site's volumes, networks and routes; refuses while its containers exist. */
   purgeSite(siteId: string): Promise<void>;
