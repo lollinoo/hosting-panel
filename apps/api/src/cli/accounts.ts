@@ -29,7 +29,7 @@ import { resolveSecretsMasterKey } from "../create-app.js";
 
 const normEmail = (email: string): string => email.trim().toLowerCase();
 
-const audit = (db: HostingPanelDatabase, action: string, targetType: string, targetId: string | null) =>
+const audit = (db: DatabaseExecutor, action: string, targetType: string, targetId: string | null) =>
   appendAuditEvent(db, { actorId: null, actorType: "system", organizationId: null, action, targetType, targetId });
 
 async function findUser(db: HostingPanelDatabase, rawEmail: string) {
@@ -203,33 +203,58 @@ export async function createServerAdmin(
   key: Buffer,
   input: { email: string; name: string; password: string },
 ): Promise<{ userId: string; totpSecretBase32: string; otpauthUri: string }> {
-  const created = await insertServerAdmin(db, key, { ...input, mustChangePassword: false });
-  await audit(db, "accounts.admin.created", "user", created.userId);
-  return created;
+  // The account and its audit row stand or fall together.
+  return db.transaction(async (tx) => {
+    const created = await insertServerAdmin(tx, key, { ...input, mustChangePassword: false });
+    await audit(tx, "accounts.admin.created", "user", created.userId);
+    return created;
+  });
 }
 
-/** Inserts a server admin with TOTP enrolled; the caller writes the audit row. */
+const EMAIL_EXISTS = "A user with this email already exists.";
+
+/** The unique index on users.email refused the insert: a request for the same address won the race (the driver's error is in `cause`). */
+function isEmailTaken(err: unknown): boolean {
+  for (let current: unknown = err, depth = 0; current && typeof current === "object" && depth < 4; depth += 1) {
+    const e = current as { code?: unknown; constraint?: unknown; cause?: unknown };
+    if (e.code === "23505" && e.constraint === "users_email_key") return true;
+    current = e.cause;
+  }
+  return false;
+}
+
+/**
+ * Inserts a server admin with TOTP enrolled. The caller passes its transaction and writes the audit row in it, so
+ * the account and its row stand or fall together; `exists` is the sentence of the refusal for a used address.
+ */
 export async function insertServerAdmin(
-  db: HostingPanelDatabase,
+  db: DatabaseExecutor,
   key: Buffer,
   input: { email: string; name: string; password: string; mustChangePassword: boolean },
+  exists: string = EMAIL_EXISTS,
 ): Promise<{ userId: string; totpSecretBase32: string; otpauthUri: string }> {
   assertPasswordPolicy(input.password);
   const email = normEmail(input.email);
   const [dup] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-  if (dup) throw new ControlPlaneError("VALIDATION_ERROR", "A user with this email already exists.");
+  if (dup) throw new ControlPlaneError("VALIDATION_ERROR", exists);
 
   const userId = `usr_${randomUUID()}`;
   const secret = generateTotpSecret();
-  await db.insert(users).values({
-    id: userId,
-    email,
-    name: input.name,
-    passwordHash: await hashPassword(input.password),
-    platformRole: "infrastructure_admin",
-    mustChangePassword: input.mustChangePassword,
-    ...encryptTotp(secret, userId, key),
-  });
+  try {
+    await db.insert(users).values({
+      id: userId,
+      email,
+      name: input.name,
+      passwordHash: await hashPassword(input.password),
+      platformRole: "infrastructure_admin",
+      mustChangePassword: input.mustChangePassword,
+      ...encryptTotp(secret, userId, key),
+    });
+  } catch (err) {
+    // Both requests read before either inserted: the second gets the same refusal as a used address, not a 500.
+    if (isEmailTaken(err)) throw new ControlPlaneError("VALIDATION_ERROR", exists);
+    throw err;
+  }
   return { userId, totpSecretBase32: secret, otpauthUri: buildOtpauthUri(secret, email, "Hosting Panel") };
 }
 

@@ -232,6 +232,58 @@ describe("admin user management API", () => {
     expect(await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "admin.administrator.create"))).toHaveLength(0);
   });
 
+  const adminRows = (email: string) => dbClient.db.select().from(users).where(eq(users.email, email));
+  const createRows = () => dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "admin.administrator.create"));
+  // An audit insert made to fail, as the other audit tests do (the database is new for each test, so the trigger needs no clean-up).
+  const refuseAudit = async (action: string | null) => {
+    await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+    if (action === null) return;
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+  };
+
+  it("the refusal of a used address says that a lost temporary password or second-factor key is reset from the command line (#339)", async () => {
+    const dup = await createAdmin({ email: "ADMIN@x.it", name: "Dup" });
+    const { error } = (await dup.json()) as { error: { code: string; message: string } };
+    expect(error.code).toBe("VALIDATION_ERROR");
+    expect(error.message).toContain("already exists");
+    expect(error.message).toContain("command line");
+    expect(error.message).toContain("hp-accounts reset-password");
+    // A create answer that was lost also lost the second-factor key, and reset-password does not enrol a new one.
+    expect(error.message).toContain("hp-accounts reset-totp");
+  });
+
+  it("the account and its audit row are written together: a row that cannot be written leaves no account (#339)", async () => {
+    await refuseAudit("admin.administrator.create");
+
+    const refused = await createAdmin({ email: "late@example.test", name: "Late" });
+
+    expect(refused.status).toBe(500);
+    expect(await adminRows("late@example.test")).toHaveLength(0);
+    expect(await createRows()).toHaveLength(0);
+
+    await refuseAudit(null);
+    expect((await createAdmin({ email: "late@example.test", name: "Late" })).status).toBe(201);
+    expect(await adminRows("late@example.test")).toHaveLength(1);
+    expect(await createRows()).toHaveLength(1);
+  });
+
+  it("two requests for the same address give one account, one row and one refusal, never a 500 (#339)", async () => {
+    const answers = await Promise.all([
+      createAdmin({ email: "twin@example.test", name: "First" }),
+      createAdmin({ email: "Twin@Example.test", name: "Second" }),
+    ]);
+
+    expect(answers.map((r) => r.status).sort()).toEqual([201, 400]);
+    const refused = answers.find((r) => r.status === 400)!;
+    expect(await errorCode(refused)).toBe("VALIDATION_ERROR");
+    expect(await adminRows("twin@example.test")).toHaveLength(1);
+    expect(await createRows()).toHaveLength(1);
+  });
+
   it("disabling an administrator refuses its session and break-glass token; enabling lets it back", async () => {
     const b = await secondAdmin();
     const bg = await issueBreakGlassEmergencyToken({ dbClient, oidcService: app.oidc, userId: b.id, reason: "test" });
