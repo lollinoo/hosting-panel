@@ -590,6 +590,14 @@ describe("Executor requests of the second format", () => {
     expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, secretContents: [{ ...contents[0], content: "a\u0000b" }] }).success).toBe(false);
   });
 
+  it("recreates one component by its key, and refuses a key that is not one", () => {
+    expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V1, recreate: "web" }).success).toBe(true);
+    expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, recreate: "web", secretContents: contents }).success).toBe(true);
+    for (const recreate of ["", "Web 1", "web/..", ["web"]]) {
+      expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V1, recreate }).success, String(recreate)).toBe(false);
+    }
+  });
+
   it("prepares without contents", () => {
     expect(AppStackPlanIpcRequestSchema.safeParse({ plan: PLAN_V2 }).success).toBe(true);
     expect(AppStackPlanIpcRequestSchema.safeParse({ plan: PLAN_V2, secretContents: contents }).success).toBe(false);

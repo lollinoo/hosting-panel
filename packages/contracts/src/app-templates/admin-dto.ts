@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AppTemplateIssueSchema } from "./issues.js";
 import {
   APP_STACK_HASH_PATTERN,
+  APP_STACK_RUN_PROFILES,
   APP_TEMPLATE_CATEGORY_PATTERN,
   APP_TEMPLATE_LIMITS,
   AppStackKeySchema,
@@ -249,6 +250,16 @@ export const AdminAppStackDtoSchema = z.object({
   primaryHostname: z.string().nullable(), // same rule as the list
   olderSettings: z.boolean(), // same rule as the list
   // the customer's page order (desired plan order; a draft: spec services by key)
-  components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema })), // health effective: stale → unknown
+  // health effective: stale → unknown; profile: only a standard component can be recreated (its root is writable)
+  components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema, profile: z.enum(APP_STACK_RUN_PROFILES) })),
 });
 export type AdminAppStackDto = z.infer<typeof AdminAppStackDtoSchema>;
+
+/** The recreation of one component (#352): the administrator types the component's own key, as the page asks. */
+export const AdminAppStackRecreateRequestSchema = z.object({ confirmComponentKey: AppStackKeySchema }).strict();
+export type AdminAppStackRecreateRequest = z.infer<typeof AdminAppStackRecreateRequestSchema>;
+/** What the route answers: the operation to follow. No container id, no path. */
+export const AdminAppStackRecreateAcceptedDtoSchema = z
+  .object({ stackId: AppEntityIdSchema, componentKey: AppStackKeySchema, operationId: z.string().min(1).max(128) })
+  .strict();
+export type AdminAppStackRecreateAcceptedDto = z.infer<typeof AdminAppStackRecreateAcceptedDtoSchema>;

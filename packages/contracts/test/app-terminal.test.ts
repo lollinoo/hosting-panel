@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AdminAppStackDtoSchema,
+  AdminAppStackRecreateAcceptedDtoSchema,
+  AdminAppStackRecreateRequestSchema,
   AppStackTerminalOpenIpcRequestSchema,
   AppStackTerminalSessionRecordWireSchema,
   AppTerminalSessionDtoSchema,
@@ -74,17 +76,30 @@ describe("application terminal contract", () => {
     const dto = {
       id: STACK, name: "Shop cache", organizationId: ORG, organizationName: "Rossi", templateId: "atpl_0123456789abcdef01234567",
       templateName: "HTTP cache", versionNumber: 2, status: "running", primaryHostname: null, olderSettings: false,
-      components: [{ key: "web", health: "healthy" }, { key: "cache", health: "unknown" }],
+      components: [{ key: "web", health: "healthy", profile: "standard" }, { key: "cache", health: "unknown", profile: "strict" }],
     };
     expect(AdminAppStackDtoSchema.parse(dto)).toEqual(dto);
     expect(Object.keys(AdminAppStackDtoSchema.shape).sort()).toEqual(
       ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
     );
-    expect(Object.keys(AdminAppStackDtoSchema.shape.components.element.shape)).toEqual(["key", "health"]);
-    expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "running" }] }).success).toBe(false);
+    expect(Object.keys(AdminAppStackDtoSchema.shape.components.element.shape)).toEqual(["key", "health", "profile"]);
+    expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "running", profile: "standard" }] }).success).toBe(false);
+    // The profile says whether the recreation is offered: a word of the plan, nothing else.
+    expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "healthy", profile: "root" }] }).success).toBe(false);
+    expect(AdminAppStackDtoSchema.safeParse({ ...dto, components: [{ key: "web", health: "healthy" }] }).success).toBe(false);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, status: "paused" }).success).toBe(false);
     // The line for the operator is a plain yes or no (#172): never the version, a label or a container.
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, olderSettings: 1 }).success).toBe(false);
     expect(AdminAppStackDtoSchema.safeParse({ ...dto, olderSettings: undefined }).success).toBe(false);
+  });
+
+  it("the recreation asks the component's own key and answers the operation, nothing more", () => {
+    expect(AdminAppStackRecreateRequestSchema.safeParse({ confirmComponentKey: "web" }).success).toBe(true);
+    for (const body of [{}, { confirmComponentKey: "Web 1" }, { confirmComponentKey: "web", totp: "123456" }]) {
+      expect(AdminAppStackRecreateRequestSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    }
+    const accepted = { stackId: STACK, componentKey: "web", operationId: "op_1" };
+    expect(AdminAppStackRecreateAcceptedDtoSchema.parse(accepted)).toEqual(accepted);
+    expect(AdminAppStackRecreateAcceptedDtoSchema.safeParse({ ...accepted, containerId: "0123456789ab" }).success).toBe(false);
   });
 });

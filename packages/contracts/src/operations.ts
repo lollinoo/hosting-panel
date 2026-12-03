@@ -67,6 +67,7 @@ export const OPERATION_KINDS = [
   "stack.upgrade",
   "stack.rollback",
   "stack.delete",
+  "stack.recreate_component",
   "stack.backup",
   "stack.restore",
   "stack.prune",

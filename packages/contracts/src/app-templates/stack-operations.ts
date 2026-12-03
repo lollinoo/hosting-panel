@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { OperationKind } from "../operations.js";
 import type { PermissionKey } from "../permissions.js";
 import { appStackBackupEnqueueRefusal } from "./stack-backups.js";
+import { AppStackKeySchema } from "./limits.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { APP_STACK_STATUSES, type AppStackStatus } from "./stack-status.js";
 
@@ -13,13 +14,27 @@ export const APP_STACK_OPERATION_KINDS = [
   "stack.upgrade",
   "stack.rollback",
   "stack.delete",
+  // An administrator's, never a customer's: it is not in APP_STACK_ALLOWED_ACTION_KINDS (ADR-0041).
+  "stack.recreate_component",
 ] as const satisfies readonly OperationKind[];
 export type AppStackOperationKind = (typeof APP_STACK_OPERATION_KINDS)[number];
 /**
- * What the detail's `allowedActions` may hold: the seven kinds above, then the backup and the restore the customer
- * starts from the backups section (ADR-0038). Never `stack.prune`: that is the platform's own work.
+ * What the detail's `allowedActions` may hold: the seven actions of the customer, then the backup and the restore the
+ * customer starts from the backups section (ADR-0038). Written out, not derived from the kinds above: a kind added
+ * there reaches no customer by itself. Never `stack.prune` (the platform's own work) nor `stack.recreate_component`
+ * (only an administrator presses it).
  */
-export const APP_STACK_ALLOWED_ACTION_KINDS = [...APP_STACK_OPERATION_KINDS, "stack.backup", "stack.restore"] as const satisfies readonly OperationKind[];
+export const APP_STACK_ALLOWED_ACTION_KINDS = [
+  "stack.deploy",
+  "stack.start",
+  "stack.stop",
+  "stack.restart",
+  "stack.upgrade",
+  "stack.rollback",
+  "stack.delete",
+  "stack.backup",
+  "stack.restore",
+] as const satisfies readonly OperationKind[];
 export type AppStackAllowedAction = (typeof APP_STACK_ALLOWED_ACTION_KINDS)[number];
 /** Kinds that carry a revision to deploy (a new one for upgrade/rollback, the desired one for deploy). */
 export const APP_STACK_REVISION_KINDS = ["stack.deploy", "stack.upgrade", "stack.rollback"] as const satisfies readonly AppStackOperationKind[];
@@ -68,6 +83,8 @@ export const APP_STACK_STEPS_BY_KIND: Readonly<Record<AppStackOperationKind, rea
   "stack.restart": ["validate", "start", "health", "publish", "settle"],
   "stack.stop": ["validate", "unpublish", "stop", "settle"],
   "stack.delete": ["validate", "unpublish", "stop", "remove", "settle"],
+  // Only the one component is replaced: no reserve, no pull (a missing image is a refusal), no prepare.
+  "stack.recreate_component": ["validate", "create", "start", "health", "publish", "settle"],
 });
 /** The `steps` argument of enqueueOperationTransactional for a kind. */
 export function appStackOperationSteps(kind: AppStackOperationKind): { key: AppStackStepKey; label: string }[] {
@@ -82,6 +99,8 @@ export const AppStackOperationPayloadSchema = z.object({
   stackId: AppEntityIdSchema,
   deploymentId: AppEntityIdSchema,
   revisionId: AppEntityIdSchema.nullable(),
+  /** `stack.recreate_component` only: the one component to replace. */
+  componentKey: AppStackKeySchema.optional(),
 });
 export type AppStackOperationPayload = z.infer<typeof AppStackOperationPayloadSchema>;
 
@@ -104,6 +123,7 @@ export const APP_AUDIT_ACTIONS = Object.freeze({
   stackUpgrade: "app.stack.upgrade",
   stackRollback: "app.stack.rollback",
   stackDelete: "app.stack.delete",
+  stackRecreateComponent: "app.stack.recreate_component",
   secretRotate: "app.stack.secret.rotate",
   domainAssign: "app.stack.domain.assign",
   domainRemove: "app.stack.domain.remove",
@@ -141,6 +161,8 @@ export const APP_STACK_ENQUEUE_TRANSITIONS: Readonly<
       APP_STACK_STATUSES.filter((s) => s !== "deleting" && s !== "deleted").map((s) => [s, "deleting"] as const),
     ),
   ),
+  // Not from `stopped`: the customer starts the application first (ADR-0041).
+  "stack.recreate_component": Object.freeze({ running: "updating", degraded: "updating", failed: "updating", unknown: "updating" }),
 });
 /** The status the request transaction writes, or null when the kind is not allowed from `current`. */
 export function appStackEnqueueTarget(kind: AppStackOperationKind, current: AppStackStatus): AppStackStatus | null {

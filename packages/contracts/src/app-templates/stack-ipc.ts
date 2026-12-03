@@ -102,9 +102,10 @@ export const AppStackSecretFileContentsSchema = z
 export const AppStackPlanIpcRequestSchema = z.object({ plan: ApprovedStackPlanSchema }).strict();
 export type AppStackPlanIpcRequest = z.infer<typeof AppStackPlanIpcRequestSchema>;
 /** create. `secretContents` is sent only for a plan with environment secrets (version 2): one entry per secret the
- *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed. */
+ *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed.
+ *  `recreate` names one component: only it is replaced, even when current, and no other container is touched (#352). */
 export const AppStackCreateIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional() })
+  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional(), recreate: AppStackKeySchema.optional() })
   .strict();
 export type AppStackCreateIpcRequest = z.infer<typeof AppStackCreateIpcRequestSchema>;
 /** Tag to digest for the Compose importer: "[registry/]repository[:tag]", no digest, no credentials. */
