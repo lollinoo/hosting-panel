@@ -1,3 +1,4 @@
+import { IPC_NONCE_REFUSED_REASON } from "@hosting-panel/contracts";
 import { ExecutorIpcClientError } from "@hosting-panel/docker-executor";
 import { HostAgentIpcClientError } from "@hosting-panel/host-agent";
 import { describe, expect, it } from "vitest";
@@ -69,5 +70,34 @@ describe("ApiExceptionFilter: an UNAUTHENTICATED that is not the caller's sessio
     const hostAgent = answerFor(new HostAgentIpcClientError("HOST_POLICY_DENIED", 403, "not allowed"));
     expect(hostAgent.status).toBe(403);
     expect(hostAgent.error.code).toBe("HOST_POLICY_DENIED");
+  });
+});
+
+describe("ApiExceptionFilter: an IDEMPOTENCY_CONFLICT that is a daemon's refused nonce", () => {
+  const detail = (message: string) => [{ message, reason: IPC_NONCE_REFUSED_REASON }];
+  const sentence = "The server could not take this request just now. Try again in a minute.";
+
+  it("answers 503 DOCKER_ENGINE_UNAVAILABLE, retryable, when the executor refused the nonce", () => {
+    for (const reason of ["Replayed IPC nonce rejected", "IPC nonce cache is full, request rejected"]) {
+      const answer = answerFor(new ExecutorIpcClientError(reason, "IDEMPOTENCY_CONFLICT", 409, false, detail(reason)));
+      expect(answer.status).toBe(503);
+      expect(answer.error).toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE", message: sentence, retryable: true });
+    }
+  });
+
+  it("answers 503 HOST_AGENT_UNAVAILABLE, retryable, when the host agent refused the nonce", () => {
+    const reason = "IPC nonce cache is full, request rejected";
+    const answer = answerFor(new HostAgentIpcClientError("IDEMPOTENCY_CONFLICT", 409, reason, false, false, detail(reason)));
+    expect(answer.status).toBe(503);
+    expect(answer.error).toMatchObject({ code: "HOST_AGENT_UNAVAILABLE", message: sentence, retryable: true });
+  });
+
+  it("keeps a real idempotency conflict as it was", () => {
+    const own = answerFor(new ControlPlaneError("IDEMPOTENCY_CONFLICT", "The idempotency key was already used for a different request."));
+    expect(own.status).toBe(409);
+    expect(own.error.code).toBe("IDEMPOTENCY_CONFLICT");
+    const unmarked = answerFor(new ExecutorIpcClientError("Executor IPC request failed with HTTP 409", "IDEMPOTENCY_CONFLICT", 409));
+    expect(unmarked.status).toBe(409);
+    expect(unmarked.error.code).toBe("IDEMPOTENCY_CONFLICT");
   });
 });

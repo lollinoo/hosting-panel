@@ -4,6 +4,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  IPC_NONCE_REFUSED_REASON,
+  IpcNonceReplayCache,
   RESTIC_IMAGE,
   generateEd25519IpcKeyPair,
   signIpcRequest,
@@ -355,6 +357,96 @@ describe("@hosting-panel/docker-executor (Wave 2A — HCP-SPEC-003)", () => {
     });
     expect(secondTry.statusCode).toBe(409);
     expect((secondTry.json.error as { code: string }).code).toBe("IDEMPOTENCY_CONFLICT");
+  });
+
+  it("never accepts a signed request twice: a request signed before the daemon started is refused, a full nonce cache refuses and keeps every live nonce", async () => {
+    const simulator = new InMemoryDockerSimulatorAdapter();
+    const socketPath = `/tmp/hp-exec-test-${randomBytes(5).toString("hex")}.sock`;
+    const startedAtMs = 1_762_550_000_000;
+    let nowMs = startedAtMs;
+
+    // The cache is created with the server, at the clock of the daemon.
+    const server = new DockerExecutorIpcServer({
+      executor: simulator,
+      keyring: { "hmac-v1": HMAC_VERIFICATION_KEY },
+      transport: "uds",
+      socketPath,
+      nowMs: () => nowMs,
+    });
+    cleanupTasks.push(() => server.stop());
+    await server.start();
+
+    const get = async (nonce: string, timestampMs: number) =>
+      rawUnixHttpRequest({
+        socketPath,
+        method: "GET",
+        pathWithQuery: "/v1/health",
+        headers: {
+          ...signIpcRequest({ method: "GET", pathWithQuery: "/v1/health", key: HMAC_SIGNING_KEY, timestampMs, nonce }),
+        },
+      });
+
+    // Signed one ms before the start (a request captured before a restart): refused as expired.
+    const beforeStart = await get("nonce-before-start-1", startedAtMs - 1);
+    expect(beforeStart.statusCode).toBe(401);
+    expect((beforeStart.json.error as { code: string }).code).toBe("UNAUTHENTICATED");
+    expect((await get("nonce-at-start-0001", startedAtMs)).statusCode).toBe(200);
+
+    // A cache that is full of live nonces refuses the new request and forgets none of them.
+    const fullSocketPath = `/tmp/hp-exec-test-${randomBytes(5).toString("hex")}.sock`;
+    const fullServer = new DockerExecutorIpcServer({
+      executor: simulator,
+      keyring: { "hmac-v1": HMAC_VERIFICATION_KEY },
+      transport: "uds",
+      socketPath: fullSocketPath,
+      nowMs: () => nowMs,
+      nonceCache: new IpcNonceReplayCache({ maxEntries: 2, createdAtMs: startedAtMs }),
+    });
+    cleanupTasks.push(() => fullServer.stop());
+    await fullServer.start();
+    const getFull = async (nonce: string) =>
+      rawUnixHttpRequest({
+        socketPath: fullSocketPath,
+        method: "GET",
+        pathWithQuery: "/v1/health",
+        headers: {
+          ...signIpcRequest({ method: "GET", pathWithQuery: "/v1/health", key: HMAC_SIGNING_KEY, timestampMs: nowMs, nonce }),
+        },
+      });
+    expect((await getFull("nonce-full-first-0001")).statusCode).toBe(200);
+    expect((await getFull("nonce-full-second-001")).statusCode).toBe(200);
+    const refused = await getFull("nonce-full-third-0001");
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json.error).toMatchObject({
+      code: "IDEMPOTENCY_CONFLICT",
+      message: "IPC nonce cache is full, request rejected",
+      details: [{ message: "IPC nonce cache is full, request rejected", reason: IPC_NONCE_REFUSED_REASON }],
+    });
+    // The refused nonce was not recorded, and the first nonce is still refused as a replay.
+    const replayHeaders = signIpcRequest({
+      method: "GET",
+      pathWithQuery: "/v1/health",
+      key: HMAC_SIGNING_KEY,
+      timestampMs: nowMs,
+      nonce: "nonce-full-first-0001",
+    });
+    const replay = await rawUnixHttpRequest({
+      socketPath: fullSocketPath,
+      method: "GET",
+      pathWithQuery: "/v1/health",
+      headers: { ...replayHeaders },
+    });
+    expect(replay.statusCode).toBe(409);
+    expect(replay.json.error).toMatchObject({
+      message: "Replayed IPC nonce rejected",
+      details: [{ message: "Replayed IPC nonce rejected", reason: IPC_NONCE_REFUSED_REASON }],
+    });
+    // Any other refusal is not marked as a refused nonce.
+    expect(beforeStart.json.error).toMatchObject({ details: [] });
+
+    // Once the nonces are out of their window they make room again.
+    nowMs += 61_000;
+    expect((await getFull("nonce-full-third-0001")).statusCode).toBe(200);
   });
 
   it("answers 400 VALIDATION_ERROR to a signed observed-state GET whose path segment is a malformed percent-escape", async () => {

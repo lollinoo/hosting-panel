@@ -1,4 +1,4 @@
-import { ERROR_CODE_HTTP_STATUS, type AppTemplateIssue } from "@hosting-panel/contracts";
+import { ERROR_CODE_HTTP_STATUS, IPC_NONCE_REFUSED_REASON, type AppTemplateIssue } from "@hosting-panel/contracts";
 import {
   AppStackDomainError,
   AppStackLinkError,
@@ -7,6 +7,7 @@ import {
   AppStackSecretError,
   TlsCoverageError,
 } from "@hosting-panel/database";
+import { ExecutorIpcClientError } from "@hosting-panel/docker-executor";
 import { describe, expect, it } from "vitest";
 import { APP_NOT_FOUND } from "../src/app-templates/app-template-errors.js";
 import { APP_DOMAIN_CONFLICT, customerIssuesError, mapAppStackError } from "../src/app-stacks/app-stack-errors.js";
@@ -210,6 +211,29 @@ describe("mapAppStackError", () => {
       code: "IDEMPOTENCY_CONFLICT",
       message: "The idempotency key was already used for a different request.",
       details: [],
+    });
+  });
+
+  it("says a nonce the executor refused is not the caller's idempotency key", () => {
+    // The executor answers 409 IDEMPOTENCY_CONFLICT only for a replayed nonce or a full nonce cache: nothing was done.
+    for (const reason of ["Replayed IPC nonce rejected", "IPC nonce cache is full, request rejected"]) {
+      const refused = new ExecutorIpcClientError(reason, "IDEMPOTENCY_CONFLICT", 409, false, [
+        { message: reason, reason: IPC_NONCE_REFUSED_REASON },
+      ]);
+      expect(mapped(refused)).toEqual({
+        status: 503,
+        code: "DOCKER_ENGINE_UNAVAILABLE",
+        message: "The server could not take this request just now. Try again in a minute.",
+        details: [],
+        retryable: true,
+      });
+    }
+    // A key the repository found used for another request keeps its sentence, even from the same error class.
+    const conflict = new ExecutorIpcClientError("Executor IPC request failed with HTTP 409", "IDEMPOTENCY_CONFLICT", 409);
+    expect(mapped(conflict)).toMatchObject({
+      status: 409,
+      code: "IDEMPOTENCY_CONFLICT",
+      message: "The idempotency key was already used for a different request.",
     });
   });
 

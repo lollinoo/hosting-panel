@@ -10,7 +10,7 @@ import {
   verify as cryptoVerify,
   type KeyObject,
 } from "node:crypto";
-import type { ErrorCode } from "./errors.js";
+import type { ErrorCode, ErrorDetail } from "./errors.js";
 
 export const IPC_SIGNATURE_HEADERS = Object.freeze({
   keyId: "x-hp-key-id",
@@ -82,16 +82,35 @@ export interface CanonicalIpcPayloadInput {
 export interface IpcNonceReplayCacheOptions {
   readonly ttlMs?: number;
   readonly maxEntries?: number;
+  /** When the cache starts to remember nonces, in epoch ms. Defaults to now. */
+  readonly createdAtMs?: number;
 }
 
+/**
+ * What `IpcNonceReplayCache.record` did with a nonce:
+ * - `recorded`: the nonce was fresh and is now remembered for `ttlMs`;
+ * - `replayed`: the nonce is still remembered, so the request is a replay;
+ * - `full`: the cache holds `maxEntries` nonces that are all still inside their window, so
+ *   the nonce was not recorded.
+ */
+export type IpcNonceRecordOutcome = "recorded" | "replayed" | "full";
+
+/**
+ * In-memory anti-replay memory of a daemon. It is empty when the daemon starts, so it cannot
+ * tell a replay of a request signed before it was created: `createdAtMs` lets
+ * `verifyIpcRequest` refuse every such request. It never forgets a nonce that is still inside
+ * its window to make room: when it is full it refuses the new request instead.
+ */
 export class IpcNonceReplayCache {
   public readonly ttlMs: number;
   public readonly maxEntries: number;
+  public readonly createdAtMs: number;
   private readonly entries = new Map<string, number>();
 
   public constructor(options?: IpcNonceReplayCacheOptions) {
     const ttlMs = options?.ttlMs ?? DEFAULT_IPC_NONCE_TTL_MS;
     const maxEntries = options?.maxEntries ?? DEFAULT_IPC_NONCE_MAX_ENTRIES;
+    const createdAtMs = options?.createdAtMs ?? Date.now();
 
     if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
       throw new Error("IpcNonceReplayCache ttlMs must be a positive integer");
@@ -99,9 +118,13 @@ export class IpcNonceReplayCache {
     if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
       throw new Error("IpcNonceReplayCache maxEntries must be a positive integer");
     }
+    if (!Number.isSafeInteger(createdAtMs)) {
+      throw new Error("IpcNonceReplayCache createdAtMs must be an integer");
+    }
 
     this.ttlMs = ttlMs;
     this.maxEntries = maxEntries;
+    this.createdAtMs = createdAtMs;
   }
 
   public get size(): number {
@@ -133,28 +156,32 @@ export class IpcNonceReplayCache {
   }
 
   /**
-   * Returns `true` if `nonce` is fresh and records it with `ttlMs`.
-   * Returns `false` if `nonce` is already active in the cache (replay detected).
+   * Records `nonce` for `ttlMs` when it is fresh and there is room. Expired nonces are dropped
+   * to make room; a nonce that is still inside its window is never dropped.
    */
-  public checkAndRecord(nonce: string, nowMs: number = Date.now()): boolean {
+  public record(nonce: string, nowMs: number = Date.now()): IpcNonceRecordOutcome {
     if (this.has(nonce, nowMs)) {
-      return false;
+      return "replayed";
     }
 
     if (this.entries.size >= this.maxEntries) {
       this.pruneExpired(nowMs);
     }
-
-    while (this.entries.size >= this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) {
-        break;
-      }
-      this.entries.delete(oldestKey);
+    if (this.entries.size >= this.maxEntries) {
+      return "full";
     }
 
     this.entries.set(nonce, nowMs + this.ttlMs);
-    return true;
+    return "recorded";
+  }
+
+  /**
+   * Returns `true` if `nonce` is fresh and was recorded with `ttlMs`.
+   * Returns `false` when it was not recorded: it is already active in the cache (replay
+   * detected) or the cache is full of nonces that are still inside their window.
+   */
+  public checkAndRecord(nonce: string, nowMs: number = Date.now()): boolean {
+    return this.record(nonce, nowMs) === "recorded";
   }
 }
 
@@ -191,6 +218,39 @@ export interface FailedIpcVerification {
   readonly code: "UNAUTHENTICATED" | "IDEMPOTENCY_CONFLICT";
   readonly httpStatusText: "UNAUTHORIZED" | "CONFLICT";
   readonly reason: string;
+}
+
+/**
+ * `ErrorDetail.reason` a daemon puts on its answer to a refused nonce (a replay, or a cache full of
+ * live nonces). A daemon answers IDEMPOTENCY_CONFLICT for nothing else, but the API receives that code
+ * from other places too, where it means the caller's idempotency key was reused: this mark is how the
+ * API tells them apart without reading the message.
+ */
+export const IPC_NONCE_REFUSED_REASON = "ipc_nonce_refused";
+
+/** The `details` a daemon sends with a failed verification: the mark for a refused nonce, nothing else. */
+export function ipcRefusalDetails(verification: FailedIpcVerification): ErrorDetail[] {
+  return verification.code === "IDEMPOTENCY_CONFLICT"
+    ? [{ message: verification.reason, reason: IPC_NONCE_REFUSED_REASON }]
+    : [];
+}
+
+/** True for an error (a daemon client error, or the like) that carries a daemon's refused-nonce answer. */
+export function isIpcNonceRefusal(error: unknown): boolean {
+  if (error === null || typeof error !== "object") {
+    return false;
+  }
+  const { code, details } = error as { readonly code?: unknown; readonly details?: unknown };
+  return (
+    code === "IDEMPOTENCY_CONFLICT" &&
+    Array.isArray(details) &&
+    details.some(
+      (detail: unknown) =>
+        detail !== null &&
+        typeof detail === "object" &&
+        (detail as { readonly reason?: unknown }).reason === IPC_NONCE_REFUSED_REASON,
+    )
+  );
 }
 
 export type VerifyIpcRequestResult = VerifiedIpcContext | FailedIpcVerification;
@@ -401,7 +461,9 @@ export function verifyIpcRequest(input: VerifyIpcRequestInput): VerifyIpcRequest
 
   const nowMs = input.nowMs ?? Date.now();
   const maxClockSkewMs = input.maxClockSkewMs ?? DEFAULT_IPC_MAX_CLOCK_SKEW_MS;
-  if (Math.abs(nowMs - timestampMs) > maxClockSkewMs) {
+  // A request signed before the cache was created is refused as an expired one: the cache is
+  // empty after a restart, so it cannot tell whether such a request was already accepted.
+  if (Math.abs(nowMs - timestampMs) > maxClockSkewMs || timestampMs < input.nonceCache.createdAtMs) {
     return unauthorizedResult("IPC timestamp outside allowed clock skew window");
   }
 
@@ -463,13 +525,16 @@ export function verifyIpcRequest(input: VerifyIpcRequestInput): VerifyIpcRequest
   }
 
   // Record nonce strictly AFTER cryptographic authenticity & freshness are proven
-  if (!input.nonceCache.checkAndRecord(nonce, nowMs)) {
+  const recorded = input.nonceCache.record(nonce, nowMs);
+  if (recorded !== "recorded") {
+    // A full cache refuses the request like a replay (nothing was done, nothing was recorded)
+    // instead of forgetting a live nonce to make room.
     return Object.freeze({
       ok: false as const,
       statusCode: 409 as const,
       code: "IDEMPOTENCY_CONFLICT" as const,
       httpStatusText: "CONFLICT" as const,
-      reason: "Replayed IPC nonce rejected",
+      reason: recorded === "full" ? "IPC nonce cache is full, request rejected" : "Replayed IPC nonce rejected",
     });
   }
 

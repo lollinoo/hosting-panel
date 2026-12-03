@@ -50,6 +50,7 @@ import {
   createErrorEnvelope,
   findPlaintextSecretKeys,
   findUnsafeDockerInputFields,
+  ipcRefusalDetails,
   redactSensitiveString,
   validateServiceVolumeMount,
   verifyIpcRequest,
@@ -262,7 +263,10 @@ export class DockerExecutorIpcServer {
     const validatedTransport = validateTransportOptions(options);
     this.executor = options.executor;
     this.keyring = options.keyring;
-    this.nonceCache = options.nonceCache ?? new IpcNonceReplayCache();
+    // The cache is empty when the daemon starts: it refuses any request signed before this moment,
+    // which it cannot tell from a replay across a restart.
+    this.nonceCache =
+      options.nonceCache ?? new IpcNonceReplayCache({ createdAtMs: (options.nowMs ?? Date.now)() });
     this.transport = validatedTransport.transport;
     this.configuredSocketPath = validatedTransport.socketPath;
     this.socketMode = validatedTransport.socketMode;
@@ -458,6 +462,7 @@ export class DockerExecutorIpcServer {
           code: verification.code,
           message: verification.reason,
           requestId,
+          details: ipcRefusalDetails(verification),
         }),
       );
       return;

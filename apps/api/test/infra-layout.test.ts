@@ -611,6 +611,17 @@ describe("release workflow and docs", () => {
     expect(r.stdout).toContain("ingress/dynamic/manual-certs (0700 hp-executor:hp-executor)");
   });
 
+  it("the executor and the host agent start after the clock is set (#292)", () => {
+    // After a restart their nonce guard trusts that the signer's clock and theirs are one clock, which holds on one
+    // host once the time is synchronised.
+    for (const file of ["infra/systemd/hp-docker-executor.service", "infra/systemd/hp-host-agent.service"]) {
+      const unit = read(file);
+      expect(unit).toMatch(/^After=.*\btime-sync\.target\b/m);
+      expect(unit).toMatch(/^Wants=.*\btime-sync\.target\b/m);
+    }
+    expect(read("infra/systemd/hp-docker-executor.service")).toMatch(/^After=.*\bdocker\.service\b/m);
+  });
+
   it("hcp-spec-004 the executor knows the local backup root", () => {
     const bootstrap = read("infra/linux/bootstrap-dedicated.sh");
     expect(bootstrap).toContain(

@@ -13,6 +13,12 @@ export function sanitizePublicErrorMessage(raw: string): string {
   return redactSensitiveString(raw).replace(HOST_PATH_LEAK_PATTERN, "[REDACTED_PATH]");
 }
 
+/**
+ * What a customer reads when a daemon refused the API's own signed call for its nonce (a replay, or a nonce
+ * cache that is full): nothing was done, and the caller's idempotency key is not at fault.
+ */
+export const IPC_NONCE_REFUSED_MESSAGE = "The server could not take this request just now. Try again in a minute.";
+
 export interface ControlPlaneErrorOptions {
   readonly details?: readonly ErrorDetail[];
   readonly retryable?: boolean;

@@ -19,8 +19,10 @@ import {
   HostTelemetryWireSchema,
   IpcNonceReplayCache,
   createErrorEnvelope,
+  ipcRefusalDetails,
   verifyIpcRequest,
   type ErrorCode,
+  type ErrorDetail,
   type HostAgentHealthResponse,
   type IpcVerificationKeyring,
   type RuntimeBackend,
@@ -197,6 +199,7 @@ function sendErrorResponse(
   code: ErrorCode,
   message: string,
   requestId: string,
+  details?: readonly ErrorDetail[],
 ): void {
   sendJsonResponse(
     res,
@@ -205,6 +208,7 @@ function sendErrorResponse(
       code,
       message,
       requestId,
+      ...(details !== undefined ? { details } : {}),
     }),
   );
 }
@@ -269,7 +273,10 @@ export class HostAgentIpcServer {
   public constructor(options: HostAgentIpcServerOptions) {
     this.adapter = options.adapter;
     this.keyring = options.keyring;
-    this.nonceCache = options.nonceCache ?? new IpcNonceReplayCache();
+    // The cache is empty when the daemon starts: it refuses any request signed before this moment,
+    // which it cannot tell from a replay across a restart.
+    this.nonceCache =
+      options.nonceCache ?? new IpcNonceReplayCache({ createdAtMs: (options.nowProvider ?? Date.now)() });
     this.maxClockSkewMs = options.maxClockSkewMs ?? DEFAULT_IPC_MAX_CLOCK_SKEW_MS;
     this.nowProvider = options.nowProvider ?? (() => Date.now());
     this.runtimeBackend = options.runtimeBackend ?? "linux-systemd";
@@ -437,6 +444,7 @@ export class HostAgentIpcServer {
         verification.code,
         verification.reason,
         requestId,
+        ipcRefusalDetails(verification),
       );
       return;
     }
