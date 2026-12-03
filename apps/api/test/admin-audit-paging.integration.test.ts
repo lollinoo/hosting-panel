@@ -174,8 +174,9 @@ describe("admin audit paging and the heavy-action limit per organisation", () =>
       details: {
         exitCode: 1,
         step: "create_user",
-        outputTail: "ERROR 1064 near 'IDENTIFIED BY 'sup3r-s3cret-p4ss\nrun again with MYSQL_PWD=sup3r-s3cret-p4ss mysqldump",
-        nested: { cmd: ["mysql", "-psup3r-s3cret-p4ss"] },
+        outputTail: "ERROR 1064 near 'IDENTIFIED BY 'sup3r-s3cret-p4ss\nrun again with MYSQL_PWD=sup3r-s3cret-p4ss mysqldump; mysql -uroot -psup3r-s3cret-p4ss",
+        // Outside the raw output a word that starts with -p is not a password.
+        nested: { cmd: ["mysql", "-print", "-port", "-prod"] },
       },
     });
 
@@ -186,8 +187,8 @@ describe("admin audit paging and the heavy-action limit per organisation", () =>
     expect(res.body.data[0].details).toEqual({
       exitCode: 1,
       step: "create_user",
-      outputTail: "ERROR 1064 near 'IDENTIFIED BY '[REDACTED]'\nrun again with MYSQL_PWD=[REDACTED] mysqldump",
-      nested: { cmd: ["mysql", "-p[REDACTED]"] },
+      outputTail: "ERROR 1064 near 'IDENTIFIED BY '[REDACTED]'\nrun again with MYSQL_PWD=[REDACTED] mysqldump; mysql -uroot -p[REDACTED]",
+      nested: { cmd: ["mysql", "-print", "-port", "-prod"] },
     });
     // The row itself is untouched: the mask is applied on read.
     const [stored] = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.id, "evt_old_tail"));

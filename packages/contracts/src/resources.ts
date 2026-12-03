@@ -232,53 +232,85 @@ export function redactSensitiveValue<T>(value: T): T {
 
 /**
  * A quoted value up to its closing quote, or to the end of the line when the quote is cut off. A backslash escapes the next
- * character and a doubled quote is one quote, so a password that holds a quote is masked whole. Every alternative takes one
- * character or one fixed pair and the group never backtracks into itself, so it is linear.
+ * character and a doubled quote is one quote, so a password that holds a quote is masked whole.
+ *
+ * A value that opens with a doubled quote (`''x''`, SQL quoted again inside another string) runs to the next doubled quote,
+ * or to the end of the line. It is taken for that only when something other than a space, `;`, `,`, `)` or the end follows
+ * the pair, so an empty `''` stays empty (`d` is the second quote of the pair). Every alternative takes one character or one
+ * fixed pair and the group never backtracks into itself, so it is linear.
  */
-const QUOTED_VALUE = String.raw`(?<q>['"])(?:(?!\k<q>)[^\\\r\n]|\\[^\r\n]|\k<q>\k<q>)*\k<q>?`;
+const QUOTED_VALUE = String.raw`(?<q>['"])(?:(?<d>\k<q>)(?![\s;,)]|$)(?:(?!\k<q>\k<q>)[^\r\n])*(?:\k<q>\k<q>)?|(?:(?!\k<q>)[^\\\r\n]|\\[^\r\n]|\k<q>\k<q>)*\k<q>?)`;
 
 /**
- * Where a database password sits in the text of a failed job (MariaDB quotes the SQL it refuses and a command line can be
- * echoed): `p` is what stays, then the value. Every gap is bounded, so no pattern backtracks over a long run.
+ * Where a database password sits in the SQL of a failed job (MariaDB quotes the SQL it refuses): `p` is what stays, then the
+ * value. These apply to every string of a row. Every gap is bounded, so no pattern backtracks over a long run.
  */
-const AUDIT_PASSWORD_RULES: readonly RegExp[] = [
+const AUDIT_SQL_PASSWORD_RULES: readonly RegExp[] = [
   // IDENTIFIED BY 'x', IDENTIFIED WITH <plugin> BY 'x', IDENTIFIED BY PASSWORD 'hash'.
   new RegExp(String.raw`\b(?<p>IDENTIFIED\s{1,64}(?:WITH\s{1,64}\w{1,64}\s{1,64})?BY\s{1,64}(?:PASSWORD\s{1,64})?)${QUOTED_VALUE}`, "gi"),
   // SET PASSWORD [FOR user] = 'x' and = PASSWORD('x').
   new RegExp(String.raw`\b(?<p>SET\s{1,64}PASSWORD\b[^=\r\n]{0,200}=\s{0,64}(?:PASSWORD\s{0,64}\(\s{0,64})?)${QUOTED_VALUE}`, "gi"),
   new RegExp(String.raw`\b(?<p>PASSWORD\s{0,64}\(\s{0,64})${QUOTED_VALUE}`, "gi"),
-  // A command line: --password=x, MYSQL_PWD=x and -px (only where -p starts a word and a value follows it, so `mkdir -p /x` and `--skip-password` stay).
+];
+
+/**
+ * A command line echoed in the raw output of a failed job: --password=x, MYSQL_PWD=x and -px. These read the text of a shell
+ * line, so they apply only to the raw output (see AUDIT_RAW_OUTPUT_KEYS): in any other string a word like `-print`, `-port`
+ * or `-prod` is not a password. `-p` counts only where it starts a word and a value follows it, so `mkdir -p /x` and
+ * `--skip-password` stay.
+ */
+const AUDIT_COMMAND_PASSWORD_RULES: readonly RegExp[] = [
   new RegExp(String.raw`(?<p>--password=)(?:${QUOTED_VALUE}|\S*)`, "gi"),
   new RegExp(String.raw`\b(?<p>MYSQL_PWD=)(?:${QUOTED_VALUE}|\S*)`, "gi"),
   new RegExp(String.raw`(?<![^\s'"])(?<p>-p)(?:${QUOTED_VALUE}|\S+)`, "g"),
 ];
 
-function redactAuditPasswords(str: string): string {
+/**
+ * The keys that hold the raw output of a failed job, compared in lower case without `_` and `-`. The writers name it
+ * `outputTail` (a site provisioning step and a site domains job); there is no other name in any writer.
+ */
+const AUDIT_RAW_OUTPUT_KEYS: ReadonlySet<string> = new Set(["outputtail"]);
+
+function redactAuditPasswords(str: string, rules: readonly RegExp[]): string {
   let out = str;
-  for (const rule of AUDIT_PASSWORD_RULES) {
+  for (const rule of rules) {
     out = out.replace(rule, (...args: unknown[]) => {
-      const { p, q } = args[args.length - 1] as { p: string; q?: string };
-      return q ? `${p}${q}[REDACTED]${q}` : `${p}[REDACTED]`;
+      const match = args[0] as string;
+      const { p, q, d } = args[args.length - 1] as { p: string; q?: string; d?: string };
+      if (!q) return `${p}[REDACTED]`;
+      // An empty value (`''` or `""`) is no password: it stays as it was written.
+      if (match === `${p}${q}${q}`) return match;
+      const doubled = d ? `${q}${q}` : q;
+      return `${p}${doubled}[REDACTED]${doubled}`;
     });
   }
   return out;
 }
 
-function mapStrings(value: unknown, fn: (text: string) => string): unknown {
-  if (typeof value === "string") return fn(value);
+/** Every string of the value, with the command-line rules too where the path runs under a raw output key. */
+function redactAuditStrings(value: unknown, raw: boolean): unknown {
+  if (typeof value === "string") {
+    const sql = redactAuditPasswords(value, AUDIT_SQL_PASSWORD_RULES);
+    return raw ? redactAuditPasswords(sql, AUDIT_COMMAND_PASSWORD_RULES) : sql;
+  }
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn));
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mapStrings(v, fn)]));
+  if (Array.isArray(value)) return value.map((item) => redactAuditStrings(item, raw));
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+      k,
+      redactAuditStrings(v, raw || AUDIT_RAW_OUTPUT_KEYS.has(k.toLowerCase().replace(/[_-]/g, ""))),
+    ]),
+  );
 }
 
 /**
  * The details of an audit row as a reader may see them. A row is append-only, so a password that reached one before the
  * writers were fixed (a cut-off piece of it in a failed job's output tail) is masked here, on read: key names, PEM blocks
- * and bearer tokens first, then on every string the password of IDENTIFIED BY, IDENTIFIED WITH <plugin> BY, PASSWORD('...'),
- * SET PASSWORD, --password=, -p and MYSQL_PWD=.
+ * and bearer tokens first, then, in every string, the password of IDENTIFIED BY, IDENTIFIED WITH <plugin> BY, PASSWORD('...')
+ * and SET PASSWORD, and, in the raw output of a failed job (`outputTail`) only, --password=, -p and MYSQL_PWD=.
  */
 export function redactAuditDetails(details: Record<string, unknown>): Record<string, unknown> {
-  return mapStrings(redactSensitiveValue(details), redactAuditPasswords) as Record<string, unknown>;
+  return redactAuditStrings(redactSensitiveValue(details), false) as Record<string, unknown>;
 }
 
 // Envelopes

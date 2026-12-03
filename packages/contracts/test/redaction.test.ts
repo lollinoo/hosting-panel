@@ -178,6 +178,57 @@ describe("redactAuditDetails (#304): passwords inside the text of an old audit r
     expect(redact("a-pack and the-p-word")).toBe("a-pack and the-p-word");
   });
 
+  it("masks a command-line password only in the raw output of a failed job, so a word like -print stays as written", () => {
+    const text = "run -print, -port 80 and -prod --password=x MYSQL_PWD=y";
+    expect(
+      redactAuditDetails({ reason: text, message: text, nested: { note: [text] }, step: "ls -print" }),
+    ).toEqual({ reason: text, message: text, nested: { note: [text] }, step: "ls -print" });
+    expect(redact("mysql -uroot -pS3cr3t")).toBe("mysql -uroot -p[REDACTED]");
+    expect(redactAuditDetails({ exitCode: 1, outputTail: "mysql -uroot -pS3cr3t db" })).toEqual({
+      exitCode: 1,
+      outputTail: "mysql -uroot -p[REDACTED] db",
+    });
+    // Whatever sits under the raw output key is raw output, whatever its shape.
+    expect(redactAuditDetails({ outputTail: { lines: ["mysqldump --password=x", "MYSQL_PWD=y env"] } })).toEqual({
+      outputTail: { lines: ["mysqldump --password=[REDACTED]", "MYSQL_PWD=[REDACTED] env"] },
+    });
+  });
+
+  it("masks the SQL shapes in every string, whatever the key", () => {
+    expect(
+      redactAuditDetails({
+        reason: "ALTER USER u IDENTIFIED BY 'one'",
+        message: "SET PASSWORD = 'two'",
+        list: ["x PASSWORD('three')"],
+      }),
+    ).toEqual({
+      reason: "ALTER USER u IDENTIFIED BY '[REDACTED]'",
+      message: "SET PASSWORD = '[REDACTED]'",
+      list: ["x PASSWORD('[REDACTED]')"],
+    });
+  });
+
+  it("masks a password inside doubled quotes, SQL quoted again inside another string", () => {
+    expect(redact("IDENTIFIED BY ''S3cr3t-value''")).toBe("IDENTIFIED BY ''[REDACTED]''");
+    expect(redact("ERROR near 'ALTER USER u IDENTIFIED BY ''S3cr3t-value'' REQUIRE SSL' at line 1")).toBe(
+      "ERROR near 'ALTER USER u IDENTIFIED BY ''[REDACTED]'' REQUIRE SSL' at line 1",
+    );
+    expect(redact('IDENTIFIED BY ""S3cr3t value"" x')).toBe('IDENTIFIED BY ""[REDACTED]"" x');
+    expect(redact("SET PASSWORD = ''S3cr3t'';")).toBe("SET PASSWORD = ''[REDACTED]'';");
+    expect(redact("x PASSWORD(''S3cr3t'')")).toBe("x PASSWORD(''[REDACTED]'')");
+    // The closing doubled quote is cut off: to the end of the line, and the next line is kept.
+    expect(redact("IDENTIFIED BY ''S3cr3t-va\nnext line")).toBe("IDENTIFIED BY ''[REDACTED]''\nnext line");
+  });
+
+  it("keeps an empty password empty, with no run over the rest of the line", () => {
+    for (const text of ["IDENTIFIED BY '' REQUIRE SSL", "IDENTIFIED BY ''", "IDENTIFIED BY '';", "x PASSWORD('') y", 'IDENTIFIED BY "" REQUIRE SSL']) {
+      expect(redact(text), text).toBe(text);
+    }
+    expect(redact("IDENTIFIED BY '' REQUIRE SSL; IDENTIFIED BY ''S3cr3t'' x")).toBe(
+      "IDENTIFIED BY '' REQUIRE SSL; IDENTIFIED BY ''[REDACTED]'' x",
+    );
+  });
+
   it("masks to the end of the line when the quote is cut off, and keeps the next lines", () => {
     expect(redact("error near 'IDENTIFIED BY 'p4ssw")).toBe("error near 'IDENTIFIED BY '[REDACTED]'");
     expect(redact("ERROR 1064: IDENTIFIED BY 'p4ssw\nnext line")).toBe("ERROR 1064: IDENTIFIED BY '[REDACTED]'\nnext line");
@@ -199,7 +250,7 @@ describe("redactAuditDetails (#304): passwords inside the text of an old audit r
       ok: false,
       nothing: null,
       outputTail: "a IDENTIFIED BY 'one'; b IDENTIFIED BY 'two'",
-      nested: { lines: ["MYSQL_PWD=three x", { deep: "SET PASSWORD = 'four'" }] },
+      nested: { lines: ["a PASSWORD('three') x", { deep: "SET PASSWORD = 'four'" }], outputTail: ["MYSQL_PWD=five x"] },
       password: "plain",
       note: "Bearer abc.def",
     };
@@ -211,7 +262,7 @@ describe("redactAuditDetails (#304): passwords inside the text of an old audit r
       ok: false,
       nothing: null,
       outputTail: "a IDENTIFIED BY '[REDACTED]'; b IDENTIFIED BY '[REDACTED]'",
-      nested: { lines: ["MYSQL_PWD=[REDACTED] x", { deep: "SET PASSWORD = '[REDACTED]'" }] },
+      nested: { lines: ["a PASSWORD('[REDACTED]') x", { deep: "SET PASSWORD = '[REDACTED]'" }], outputTail: ["MYSQL_PWD=[REDACTED] x"] },
       password: "[REDACTED]",
       note: "Bearer [REDACTED]",
     });
@@ -221,7 +272,7 @@ describe("redactAuditDetails (#304): passwords inside the text of an old audit r
   it("leaves a row without a password unchanged, and masking twice gives the same result", () => {
     const plain = { outputTail: "Access denied for user 'u'@'%' (using password: YES)", step: "mysqldump -u root db" };
     expect(redactAuditDetails(plain)).toEqual(plain);
-    const once = redactAuditDetails({ t: "IDENTIFIED BY 'x' --password=y -pz MYSQL_PWD=w PASSWORD('v')" });
+    const once = redactAuditDetails({ outputTail: "IDENTIFIED BY 'x' IDENTIFIED BY ''x'' IDENTIFIED BY '' --password=y -pz MYSQL_PWD=w PASSWORD('v')" });
     expect(redactAuditDetails(once)).toEqual(once);
   });
 
@@ -243,6 +294,12 @@ describe("redactAuditDetails (#304): passwords inside the text of an old audit r
       "--password=".repeat(Math.ceil(MiB / 11)),
       "MYSQL_PWD=".repeat(Math.ceil(MiB / 10)),
       `IDENTIFIED BY ${"'".repeat(MiB)}`,
+      `IDENTIFIED BY ''${"x".repeat(MiB)}`,
+      "IDENTIFIED BY ''x''".repeat(Math.ceil(MiB / 19)),
+      "IDENTIFIED BY ''".repeat(Math.ceil(MiB / 16)),
+      "IDENTIFIED BY '' ".repeat(Math.ceil(MiB / 17)),
+      `IDENTIFIED BY ''x${"'x".repeat(MiB / 2)}`,
+      `IDENTIFIED BY ''${"x\n".repeat(MiB / 2)}`,
     ];
     for (const input of inputs) {
       const started = performance.now();
