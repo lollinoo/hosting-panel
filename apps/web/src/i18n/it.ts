@@ -3616,6 +3616,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      newImageOnData:
+        "{component} conserva dei dati e la nuova versione li usa con un'altra versione del programma. Fai prima un backup: tornare indietro potrebbe non riportare indietro i dati.",
       dataKept:
         "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
@@ -3628,6 +3630,8 @@ x-hp-ingress:
       open: "Torna alla versione {n}",
       body: "L'applicazione tornerà alla configurazione precedente.",
       ack: "Ho capito che i dati non tornano indietro.",
+      newImageOnData:
+        "{component} conserva dei dati e la versione a cui torni li usa con un'altra versione del programma. Fai prima un backup: i dati potrebbero essere già cambiati in un modo che quella versione non sa leggere.",
       confirm: "Torna indietro",
     },
     delete: {
