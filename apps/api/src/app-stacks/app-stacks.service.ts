@@ -9,6 +9,7 @@ import {
   StoredStackPlanSchema,
   PLATFORM_OPS_ORG_ID,
   ApprovedStackPlanSchema,
+  appFirstRunInBrowser,
   appStackAllowedActions,
   appStackDisplayText,
   appStackLockKey,
@@ -275,6 +276,15 @@ export class AppStacksService {
     }
     const { source } = published.version;
     const spec = validatedSpec(source, this.validation);
+    // The setup of this application is open to whoever arrives first: its address is added after the install, behind a
+    // password, and a password is not part of this body (#51).
+    if (input.domains.length > 0 && appFirstRunInBrowser(published.template.id)) {
+      throw refusal(
+        "domains",
+        "address_after_install",
+        "This application takes its web address after it is installed, behind a password. Install it without an address.",
+      );
+    }
     input.domains.forEach((d, i) => {
       if (!spec.ingress.some((route) => route.service === d.componentKey && route.port === d.port)) {
         throw refusal(`domains.${String(i)}.componentKey`, "unknown_ingress", "This web address cannot point at that part of the application.");

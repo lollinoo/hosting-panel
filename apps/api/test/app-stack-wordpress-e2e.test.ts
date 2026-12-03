@@ -45,6 +45,7 @@ interface Payload {
 }
 
 const WORDPRESS = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
+const SETUP_PASSWORD = "Setup-Canary-Pass-0001";
 /** The one PHP line version 2 gives the image (ADR-0036): the site's address follows the name it is asked by. */
 const CONFIG_EXTRA =
   "WORDPRESS_CONFIG_EXTRA=$hcp_host = isset($_SERVER['HTTP_HOST']) ? strtolower($_SERVER['HTTP_HOST']) : ''; if (preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/D', $hcp_host)) { define('WP_HOME', ((isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http') . '://' . $hcp_host); define('WP_SITEURL', WP_HOME); } unset($hcp_host);";
@@ -148,12 +149,25 @@ describe("WordPress from the catalogue, end to end on the simulator (ADR-0036)",
     }
   });
 
-  it("the customer installs it with a name and a domain, and no password: it ends running and healthy", async () => {
-    created = await h.call(
+  it("an install that comes with a domain is refused: its address is added after the install, behind a password (#51)", async () => {
+    const refused = await h.call(
       h.a.token,
       "POST",
       stacksPath(),
       { templateVersionId: WORDPRESS.versionId, name: NAME, deploy: true, domains: [{ hostname, componentKey: "wordpress", port: 80 }] },
+      idem(),
+    );
+    expect(refused.status, refused.raw).toBe(400);
+    expect(refused.body.error.details).toContainEqual(expect.objectContaining({ field: "domains", reason: "address_after_install" }));
+    expect(await h.dbClient.db.select().from(appStacks)).toEqual([]);
+  });
+
+  it("the customer installs it with a name and no password, and no domain: it ends running and healthy", async () => {
+    created = await h.call(
+      h.a.token,
+      "POST",
+      stacksPath(),
+      { templateVersionId: WORDPRESS.versionId, name: NAME, deploy: true },
       idem(),
     );
     expect(created.status, created.raw).toBe(202);
@@ -233,6 +247,28 @@ describe("WordPress from the catalogue, end to end on the simulator (ADR-0036)",
     expect(payloadOf("db").HostConfig.Mounts).toEqual([
       { Type: "volume", Source: `hp_appvol_${stackId}_database`, Target: "/var/lib/mysql", ReadOnly: false },
     ]);
+  });
+
+  it("the domain is added after the install and only behind a password, which reaches the first route file as a verifier", async () => {
+    const path = stacksPath(`/${stackId}/domains`);
+    const open = await h.call(h.a.token, "POST", path, { hostname, componentKey: "wordpress", port: 80 });
+    expect(open.status, open.raw).toBe(400);
+    expect(open.body.error.details).toContainEqual(expect.objectContaining({ field: "protection", reason: "protection_required" }));
+    expect(await h.dbClient.db.select().from(appStackDomains).where(eq(appStackDomains.stackId, stackId))).toEqual([]);
+
+    const guarded = await h.call(h.a.token, "POST", path, {
+      hostname,
+      componentKey: "wordpress",
+      port: 80,
+      protection: { username: "setup", password: SETUP_PASSWORD },
+    });
+    expect(guarded.status, guarded.raw).toBe(201);
+    await drain();
+    const [row] = await h.dbClient.db.select().from(appStackDomains).where(eq(appStackDomains.stackId, stackId));
+    expect(row).toMatchObject({ hostname, accessUsername: "setup" });
+    expect(row!.accessPasswordHash).toMatch(/^\$apr1\$/);
+    expect(guarded.raw.includes(SETUP_PASSWORD)).toBe(false);
+    expect(json(await h.dbClient.db.select().from(appStackDomains)).includes(SETUP_PASSWORD)).toBe(false);
   });
 
   it("only WordPress is reachable from the proxy; the database stays on the private network of the application", () => {

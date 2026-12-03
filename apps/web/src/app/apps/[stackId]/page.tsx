@@ -1,4 +1,4 @@
-import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES, appFirstRunInBrowser } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
@@ -144,7 +144,15 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
       </Section>
       <Section id="domains" title={d.section.domains}>
-        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} canUpdate={s.can.update} />
+        <AppStackDomains
+          {...ids}
+          initial={domains}
+          ingress={s.ingress}
+          pathTargets={s.pathTargets}
+          pending={s.routesPending}
+          canUpdate={s.can.update}
+          firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
+        />
       </Section>
       <Section id="data" title={d.section.data}>
         <AppStackData volumes={s.volumes} m={m} />

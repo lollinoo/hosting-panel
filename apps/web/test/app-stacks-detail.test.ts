@@ -505,6 +505,29 @@ describe("detail page", () => {
     }
   });
 
+  it("the page of an application made from the built-in WordPress template asks for its first address behind a password; one from another template does not (#51)", async () => {
+    const wordpress = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
+    const others = [...APP_BUILT_IN_TEMPLATES.filter((t) => t !== wordpress).map((t) => t.templateId), "atpl_notes", "atpl_wordpress_copy"];
+    const reads = (templateId: string) =>
+      answer({ [UP]: ok({ ...DETAIL, templateId }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([]) });
+    for (const [l, m] of [
+      ["en", en],
+      ["it", itMsgs],
+    ] as const) {
+      loc.value = l;
+      reads(wordpress.templateId);
+      const h = await page();
+      expect(h, l).toContain(m.apps.domains.firstRun.why);
+      expect(h, l).toContain('id="app-domain-add-protect"');
+      for (const templateId of others) {
+        reads(templateId);
+        const other = await page();
+        expect(other, `${l}: ${templateId}`).not.toContain(m.apps.domains.firstRun.why);
+        expect(other, `${l}: ${templateId}`).not.toContain("app-domain-add-protect");
+      }
+    }
+  });
+
   it("a failed history, address, backup or database read shows the section error and the page still renders", async () => {
     answer({ [UP]: ok(DETAIL) });
     const h = await page();
@@ -1312,6 +1335,125 @@ describe("web addresses", () => {
     expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "remove:sdom_1", "DELETE", `${BASE}/domains/sdom_1`, {});
     expect(sets).toContainEqual([0, []]);
     expect(sets).toContainEqual([5, null]);
+  });
+
+  describe("an application that opens its setup in the browser takes its first address behind a password (#51)", () => {
+    const PASSWORD = "Setup-Canary-Pass-0001";
+    const open = props({ firstRunInBrowser: true, initial: [] });
+    // The refs by call order: the keys of the requests, then the password field.
+    const refs = (value: string) => [{ current: {} as unknown }, { current: { value } as unknown }];
+    const field = (tree: unknown, id: string) => byId(tree, id)?.props as Record<string, unknown> | undefined;
+
+    it("shows the sentence, a checked box nobody can clear, a suggested user name and a password field; another application shows none of it", () => {
+      const out = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }).out;
+      expect(html(out)).toContain(en.apps.domains.firstRun.why);
+      expect(field(out, "app-domain-add-protect")).toMatchObject({ type: "checkbox", checked: true, disabled: true });
+      expect(field(out, "app-domain-add-username")).toMatchObject({ value: "setup", autoComplete: "off", maxLength: 32 });
+      expect(field(out, "app-domain-add-password")).toMatchObject({ type: "password", autoComplete: "new-password", maxLength: 128 });
+      expect(html(out)).toMatch(/<label[^>]*for="app-domain-add-password"/);
+      // The address has no secure connection yet: the password would travel unprotected until it has.
+      expect(html(out)).toContain(en.apps.domains.options.insecure);
+      for (const other of [props({ initial: [] }), props({ firstRunInBrowser: false, initial: [] })]) {
+        const plain = html(callHooks(AppStackDomains, other).out);
+        expect(plain).not.toContain("app-domain-add-");
+        expect(plain).not.toContain(en.apps.domains.firstRun.why);
+      }
+    });
+
+    it("add sends the address with its user name and password, then empties the password field; no state holds the password", async () => {
+      const kept = refs(PASSWORD);
+      const { out, sets } = callHooks(AppStackDomains, open, en, { 1: "  Blog.Example.TEST ", 9: " setup " }, kept);
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [{ ...DOMAIN, hostname: "blog.example.test", protection: { username: "setup" } }] } });
+      await submit(out);
+      expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "add", "POST", `${BASE}/domains`, {
+        hostname: "blog.example.test",
+        componentKey: "web",
+        port: 8080,
+        compression: true,
+        protection: { username: "setup", password: PASSWORD },
+      });
+      expect((kept[1]!.current as { value: string }).value).toBe("");
+      expect(JSON.stringify(sets)).not.toContain(PASSWORD);
+    });
+
+    it("a refused add keeps what was typed, the password too, and reads in words; nothing is sent for a user name or password the form refuses", async () => {
+      const kept = refs(PASSWORD);
+      const { out, sets } = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }, kept);
+      keyedSend.mockResolvedValue({ ok: false, code: "VALIDATION_ERROR", reason: "protection_required" });
+      await submit(out);
+      expect(sets).toContainEqual([4, en.apps.reasons.protection_required]);
+      expect((kept[1]!.current as { value: string }).value).toBe(PASSWORD);
+      keyedSend.mockClear();
+      for (const [state, password, problem] of [
+        [{ 9: "bad name" }, PASSWORD, en.apps.domains.options.problems.username],
+        [{ 9: "" }, PASSWORD, en.apps.domains.options.problems.username],
+        [{}, "short", en.apps.domains.options.problems.password],
+        [{}, "é".repeat(12), en.apps.domains.options.problems.password],
+        [{}, "", en.apps.domains.options.problems.passwordRequired],
+      ] as const) {
+        const refused = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", ...state }, refs(password));
+        await submit(refused.out);
+        expect(refused.sets, `${JSON.stringify(state)} ${password}`).toContainEqual([4, problem]);
+      }
+      expect(keyedSend).not.toHaveBeenCalled();
+    });
+
+    it("the box is free, and unchecked, once an address is open to everyone: a protected add is sent only when asked for", async () => {
+      const withOpen = props({ firstRunInBrowser: true, initial: [DOMAIN] });
+      const plain = callHooks(AppStackDomains, withOpen, en, { 1: "second.example.test" }, refs("")).out;
+      expect(field(plain, "app-domain-add-protect")).toMatchObject({ type: "checkbox", checked: false, disabled: false });
+      expect(html(plain)).not.toContain("app-domain-add-username");
+      expect(html(plain)).not.toContain(en.apps.domains.firstRun.why);
+      keyedSend.mockResolvedValue({ ok: true, data: { data: [DOMAIN] } });
+      await submit(plain);
+      expect(keyedSend.mock.calls[0]![5]).toEqual({ hostname: "second.example.test", componentKey: "web", port: 8080, compression: true });
+      keyedSend.mockClear();
+      const asked = callHooks(AppStackDomains, withOpen, en, { 1: "second.example.test", 8: true }, refs(PASSWORD));
+      expect(field(asked.out, "app-domain-add-username")).toMatchObject({ value: "setup" });
+      await submit(asked.out);
+      expect(keyedSend.mock.calls[0]![5]).toMatchObject({ protection: { username: "setup", password: PASSWORD } });
+    });
+
+    it("an address that is being removed, redirects or is protected is not an open one: the box stays checked", () => {
+      const rows: AppStackDomainDto[][] = [
+        [{ ...DOMAIN, removing: true }],
+        [{ ...DOMAIN, protection: { username: "setup" } }],
+        [{ ...DOMAIN, redirectToDomainId: "sdom_2" }, { ...SECOND, protection: { username: "setup" } }],
+      ];
+      for (const initial of rows) {
+        const out = callHooks(AppStackDomains, props({ firstRunInBrowser: true, initial }), en, {}, refs("")).out;
+        expect(field(out, "app-domain-add-protect"), JSON.stringify(initial)).toMatchObject({ checked: true, disabled: true });
+      }
+    });
+
+    it.each([
+      ["en", en],
+      ["it", itMsgs],
+    ] as const)("tells, while every address is protected, to remove the password once the setup is done, and only then (%s)", (_l, m) => {
+      const hint = format(m.apps.domains.firstRun.afterSetup, { options: m.apps.domains.options.open, protect: m.apps.domains.options.protect });
+      const view = (over: Record<string, unknown>) => html(callHooks(AppStackDomains, props(over), m).out, m);
+      const closed = { ...DOMAIN, protection: { username: "setup" } };
+      expect(view({ firstRunInBrowser: true, initial: [closed] })).toContain(hint);
+      expect(view({ firstRunInBrowser: true, initial: [closed, { ...SECOND, protection: { username: "setup" } }] })).toContain(hint);
+      // Open to everyone, none, being removed, or another application: nothing to say.
+      for (const over of [
+        { firstRunInBrowser: true, initial: [DOMAIN] },
+        { firstRunInBrowser: true, initial: [closed, SECOND] },
+        { firstRunInBrowser: true, initial: [] },
+        { firstRunInBrowser: true, initial: [{ ...closed, removing: true }] },
+        { firstRunInBrowser: false, initial: [closed] },
+        { initial: [closed] },
+      ])
+        expect(view(over), JSON.stringify(over)).not.toContain(hint);
+      expect(hint).toContain(m.apps.domains.options.open);
+    });
+
+    it("a reader of the application, who can neither add an address nor open its options, gets neither the form nor the note", () => {
+      const out = html(callHooks(AppStackDomains, props({ firstRunInBrowser: true, canUpdate: false, initial: [{ ...DOMAIN, protection: { username: "setup" } }] })).out);
+      expect(out).toContain(en.apps.domains.status.active);
+      expect(out).not.toContain("app-domain-add-");
+      expect(out).not.toContain(format(en.apps.domains.firstRun.afterSetup, { options: en.apps.domains.options.open, protect: en.apps.domains.options.protect }));
+    });
   });
 });
 

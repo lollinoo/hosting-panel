@@ -596,10 +596,12 @@ names only the key of a task, and the command is read from the template version 
    ```bash
    node infra/linux/accept-app-stack-wordpress.mjs --imported
    ```
-   The built-in run is made for the newest version of the template (procedure 15); without root it ends with
-   `RESULT 26/26 passed, 1 skipped`. With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
+   The built-in run is made for the newest version of the template (procedure 15); without root it ended with
+   `RESULT 26/26 passed, 1 skipped` before the first address was put behind a password (`ADR-0036` §8.11: the steps
+   `first-setup-needs-the-password` and `protection-removed-after-setup` add two to each total, and the first run on a
+   real Engine sets the new ones). With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
    `address-follows-host`, `address-follows-https` and `uploads-limit` fail (`no-redirect-loop` is expected to fail
-   too, so `RESULT 22/26`): that run reproduces what version 2 fixes:
+   too, so `RESULT 22/26` before those two steps): that run reproduces what version 2 fixes:
    ```bash
    HP_ACCEPT_WORDPRESS_VERSION=1 node infra/linux/accept-app-stack-wordpress.mjs
    ```
@@ -758,8 +760,9 @@ administrator's console has no such action, and nobody writes proxy configuratio
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
 5. **A redirect** is permanent and keeps path and query. The redirecting address is published only while its
-   destination is. Removing the destination clears the redirect, and the address serves the application again. A
-   redirecting address has no password and no path rule of its own: set them on the destination.
+   destination is. Removing the destination clears the redirect, and the address serves the application again, behind
+   the password of the destination (open to all only when the destination was). A redirecting address has no password
+   and no path rule of its own: set them on the destination.
 6. **A path rule whose target is not ready** (its component is not healthy) is not published: requests under that
    path reach the address's main component until the target reads healthy again. A path must point at an entry
    point of both the version that runs and the one asked for, and an upgrade or a rollback to a version without that

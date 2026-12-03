@@ -3344,6 +3344,8 @@ x-hp-ingress:
       secretPending: "Non ancora salvato",
       noDomains: "Questa applicazione non pubblica indirizzi web.",
       domainsHint: "Facoltativo. L'indirizzo deve puntare a questo server; il certificato si ottiene da solo.",
+      addressAfterInstall:
+        "L'indirizzo web si aggiunge dopo l'installazione, dalla pagina dell'applicazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Fai la configurazione, poi togli la password.",
       domainLabel: "Indirizzo web {n}",
       target: "{component} sulla porta {port}",
       targetLabel: "Componente che risponde",
@@ -3763,6 +3765,10 @@ x-hp-ingress:
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
+      firstRun: {
+        why: "La pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo, quindi il suo primo indirizzo si apre protetto da una password che conosci solo tu. Fai la configurazione, poi togli la password.",
+        afterSetup: "Finché la password c'è, i visitatori non vedono il sito. Quando la configurazione è finita, apri {options} dell'indirizzo e togli la spunta a «{protect}».",
+      },
       limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
@@ -3898,6 +3904,10 @@ x-hp-ingress:
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
       password_required: "Scegli una password per proteggere questo indirizzo.",
       address_removing: "Questo indirizzo è già in rimozione: attendi un momento, poi ricarica la pagina.",
+      protection_required:
+        "La pagina di configurazione di questa applicazione è aperta a chiunque arrivi per primo, quindi il suo indirizzo web si aggiunge con un nome utente e una password. Quando togli la password a un indirizzo, quell'indirizzo si apre a tutti e i prossimi non la chiedono. Se rimuovi tutti gli indirizzi, la password viene chiesta di nuovo.",
+      address_after_install:
+        "Questa applicazione prende l'indirizzo web dopo l'installazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Installala, poi aggiungi l'indirizzo dalla sua pagina.",
       domain_held: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine.",
       domain_target_removed: "Un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima l'indirizzo.",
       path_target_removed: "Un percorso di un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima il percorso.",

@@ -64,6 +64,23 @@ describe("application refusal texts", () => {
     expect(appStackRefusalText(m, "ALREADY_EXISTS", "name_taken")).toBe(m.apps.reasons.name_taken);
   });
 
+  it.each(locales)("%s: the refusals of the first address of an application that is set up in the browser each have their own sentence, in customer words (#51)", (name, m) => {
+    const generic = errorMessage(m, "VALIDATION_ERROR");
+    const reasons = m.apps.reasons as Record<string, string>;
+    const texts = new Set<string>();
+    for (const reason of ["protection_required", "address_after_install"]) {
+      const text = appStackRefusalText(m, "VALIDATION_ERROR", reason);
+      expect(text, reason).toBe(reasons[reason]);
+      expect(text, reason).not.toBe(generic);
+      expect(text, reason).not.toMatch(/apr1|htpasswd|basic ?auth|docker|traefik|hash/i);
+      texts.add(text);
+    }
+    expect(texts.size).toBe(2);
+    // The first says it is asked again when every address is removed, so the next refusal is not a surprise.
+    expect(reasons.protection_required).toMatch(name === "en" ? /remove every address/i : /rimuovi tutti gli indirizzi/i);
+    expect(reasons.address_after_install).toMatch(name === "en" ? /after the install/i : /dopo l'installazione/i);
+  });
+
   it.each(locales)("%s: the executor's refusals that only the administrator can look into say so, and none says the software is not approved (#325)", (name, m) => {
     const reasons = m.apps.reasons as Record<string, string>;
     const contact = name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i;

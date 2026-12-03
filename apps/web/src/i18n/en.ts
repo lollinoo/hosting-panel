@@ -3316,6 +3316,8 @@ x-hp-ingress:
       secretPending: "Not saved yet",
       noDomains: "This application publishes no web address.",
       domainsHint: "Optional. The address must point to this server; the certificate is obtained automatically.",
+      addressAfterInstall:
+        "The web address is added after the install, from the application's page, behind a password: the setup page of a new WordPress is open to whoever arrives first. Do the setup, then remove the password.",
       domainLabel: "Web address {n}",
       target: "{component} on port {port}",
       targetLabel: "Component that answers",
@@ -3735,6 +3737,10 @@ x-hp-ingress:
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
       removingHint: "It stays reserved to this application until it stops answering.",
+      firstRun: {
+        why: "The setup page of a new WordPress is open to whoever arrives first, so its first address opens behind a password that only you know. Do the setup, then remove the password.",
+        afterSetup: "While the password is on, visitors cannot see the site. When the setup is finished, open {options} of the address and uncheck «{protect}».",
+      },
       limitReached: "An application can have at most {max} web addresses.",
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
@@ -3869,6 +3875,10 @@ x-hp-ingress:
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",
       password_required: "Choose a password to protect this address.",
       address_removing: "This address is already being removed: wait a moment, then reload the page.",
+      protection_required:
+        "The setup page of this application is open to whoever arrives first, so its web address is added with a user name and a password. When you remove the password from an address, that address opens to everyone and the next ones need none. If you remove every address, the password is asked again.",
+      address_after_install:
+        "This application takes its web address after the install, behind a password: the setup page of a new WordPress is open to whoever arrives first. Install it, then add the address from its page.",
       domain_held: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site.",
       domain_target_removed: "A web address points at a component the new version removes: remove the address first.",
       path_target_removed: "A path of a web address points at a component the new version removes: remove the path first.",
