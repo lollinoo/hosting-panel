@@ -411,6 +411,10 @@ describe("app API input schemas", () => {
     expect(parse([{ key: "a", label: "l".repeat(81) }])).toBe(false);
     expect(parse([{ key: "a", label: "l".repeat(80) }])).toBe(true);
     expect(parse([{ key: "a", label: "two\nlines" }])).toBe(false);
+    // The importer refuses a lone surrogate too: a label the API let through would fail the import with VALUE_INVALID.
+    expect(parse([{ key: "a", label: "half \ud800" }])).toBe(false);
+    expect(parse([{ key: "a", label: "\udc00" }])).toBe(false);
+    expect(parse([{ key: "a", label: "Mail \u{1f4e7} server" }])).toBe(true);
     expect(parse([{ key: "a", filledBy: "nobody" }])).toBe(false);
     expect(parse([{ key: "a", generate: { kind: "password", length: 8 } }])).toBe(false);
     expect(parse({ key: "a" })).toBe(false);
