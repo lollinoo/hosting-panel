@@ -664,7 +664,10 @@ paths:
       description: >-
         The temporary password and the TOTP enrolment data are returned once and stored nowhere in
         clear; the new administrator must change the password at first login. An email already in
-        use gets `VALIDATION_ERROR` (400).
+        use gets `VALIDATION_ERROR` (400), also for the one of two requests at the same moment that
+        arrives second; its message says that a lost temporary password is reset from the server
+        command line (`hp-accounts reset-password`). The account and its audit row are written in
+        one transaction.
       requestBody:
         required: true
         content:

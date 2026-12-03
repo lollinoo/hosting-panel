@@ -40,6 +40,9 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 
 const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
+// An administrator's password is reset only from the CLI: the refusal of a used address is the way to the command when the temporary one was lost.
+const ADMIN_EXISTS =
+  "A user with this email already exists. If its temporary password was lost, reset it from the server command line: hp-accounts reset-password.";
 const StatusBody = z.object({ status: z.enum(["active", "disabled"]) });
 
 const toDto = (u: typeof users.$inferSelect): AdminUserDto => ({
@@ -268,17 +271,21 @@ export class AdminUsersController {
     const auth = await this.#guard(req, null);
     const { email, name } = CreateAdministratorInputSchema.parse(raw ?? {});
     const temporaryPassword = generateTemporaryPassword();
-    const created = await insertServerAdmin(this.dbClient.db, this.config.secretsMasterKey, {
-      email,
-      name,
-      password: temporaryPassword,
-      mustChangePassword: true,
-    });
-    await this.authz.recordAudit(auth, req, {
-      action: "admin.administrator.create",
-      targetType: "user",
-      targetId: created.userId,
-      details: { email },
+    // The account and its audit row stand or fall together.
+    const created = await this.dbClient.db.transaction(async (tx) => {
+      const account = await insertServerAdmin(
+        tx,
+        this.config.secretsMasterKey,
+        { email, name, password: temporaryPassword, mustChangePassword: true },
+        ADMIN_EXISTS,
+      );
+      await this.authz.recordAudit(
+        auth,
+        req,
+        { action: "admin.administrator.create", targetType: "user", targetId: account.userId, details: { email } },
+        tx,
+      );
+      return account;
     });
     return { data: { ...created, email, temporaryPassword } };
   }

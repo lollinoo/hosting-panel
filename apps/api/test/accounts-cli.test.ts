@@ -6,6 +6,7 @@ import {
   organizations,
   platformInstallations,
   resourceQuotas,
+  sql,
   userSessions,
   users,
   type DatabaseClient,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   runCli,
   createServerAdmin,
+  insertServerAdmin,
   resetUserPassword,
   resetUserTotp,
   setupInstallation,
@@ -345,6 +347,73 @@ describe("accounts CLI", () => {
     await expect(createServerAdmin(db(), KEY, { email: "A@X.it", name: "A", password: PW })).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
     });
+  });
+
+  it("createServerAdmin keeps its own refusal for a used address, without a hint for the route (#339)", async () => {
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    await expect(createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW })).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "A user with this email already exists.",
+    });
+  });
+
+  it("an insert that meets the unique address of a request that won the race is refused like a used address (#339)", async () => {
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    // The loser read before the winner committed, so its read found no row; the insert then meets the unique index.
+    const blindRead = new Proxy(db(), {
+      get: (target, prop) =>
+        prop === "select" ? () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) : Reflect.get(target, prop),
+    });
+
+    await expect(
+      insertServerAdmin(blindRead, KEY, { email: "a@x.it", name: "B", password: PW, mustChangePassword: true }),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR", message: "A user with this email already exists." });
+    expect(await db().select().from(users)).toHaveLength(1);
+  });
+
+  it("any other database error of the insert is not mapped to that refusal (#339)", async () => {
+    const down = Object.assign(new Error("the connection ended"), { code: "57P01" });
+    const failing = new Proxy(db(), {
+      get: (target, prop) =>
+        prop === "insert" ? () => ({ values: () => Promise.reject(down) }) : Reflect.get(target, prop),
+    });
+
+    await expect(
+      insertServerAdmin(failing, KEY, { email: "a@x.it", name: "A", password: PW, mustChangePassword: true }),
+    ).rejects.toBe(down);
+  });
+
+  it("two creates of the same address at once give one account and one refusal (#339)", async () => {
+    const outcomes = await Promise.allSettled([
+      createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW }),
+      createServerAdmin(db(), KEY, { email: "A@x.it", name: "B", password: PW }),
+    ]);
+
+    expect(outcomes.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refused = outcomes.find((o): o is PromiseRejectedResult => o.status === "rejected")!;
+    expect(refused.reason).toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await db().select().from(users)).toHaveLength(1);
+    expect(await db().select().from(auditEvents).where(eq(auditEvents.action, "accounts.admin.created"))).toHaveLength(1);
+  });
+
+  it("the account and its audit row are written together: a row that cannot be written leaves no account (#339)", async () => {
+    const refuseAudit = async (action: string | null) => {
+      await db().execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+      if (action === null) return;
+      await db().execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+          BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+      );
+      await db().execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+    };
+    await refuseAudit("accounts.admin.created");
+
+    await expect(createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW })).rejects.toThrow();
+
+    expect(await db().select().from(users)).toHaveLength(0);
+    await refuseAudit(null);
+    await createServerAdmin(db(), KEY, { email: "a@x.it", name: "A", password: PW });
+    expect(await db().select().from(users)).toHaveLength(1);
   });
 
   it("resetUserPassword sets mustChangePassword, unlocks, revokes sessions", async () => {
