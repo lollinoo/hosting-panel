@@ -20,6 +20,7 @@ import type {
   AlertSeverity,
   AppStackBackupCopyStatus,
   AppStackBackupKind,
+  AppStackBackupSkipReason,
   AppStackBackupStatus,
   AppStackComponentHealth,
   AppStackDeploymentStatus,
@@ -1457,6 +1458,22 @@ export const appStackBackups = pgTable(
     index("idx_app_stack_backups_stack").on(t.stackId, t.startedAt),
     index("idx_app_stack_backups_restore_operation").on(t.restoreOperationId).where(sql`${t.restoreOperationId} IS NOT NULL`),
   ],
+);
+
+// The nightly switch of an application (0036, ADR-0038 K12). No row = off. `lastRunOn` is the night (the sites' run day)
+// the application was last dealt with; `lastSkip` the reason when that night skipped it.
+export const appStackBackupSchedules = pgTable(
+  "app_stack_backup_schedules",
+  {
+    stackId: text("stack_id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    lastRunOn: date("last_run_on", { mode: "string" }),
+    lastSkip: text("last_skip").$type<AppStackBackupSkipReason>(),
+    updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [stackOrg("fk_app_stack_backup_schedules_stack_org", t)],
 );
 
 export const appStackBackupCopies = pgTable(
