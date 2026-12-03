@@ -10,7 +10,7 @@ import { AppTemplateParameterSchema } from "./spec.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
 import { APP_STACK_LOG_TAIL_MAX, APP_STACK_SECRET_MIN_LENGTH, AppStackSecretFileContentSchema } from "./stack-ipc.js";
 import { APP_STACK_ALLOWED_ACTION_KINDS, APP_STACK_OPERATION_KINDS, MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
-import { APP_ROUTE_PASSWORD_PATTERN, APP_ROUTE_USERNAME_PATTERN, AppStackDomainRoutingDtoShape } from "./stack-routing.js";
+import { APP_ROUTE_PASSWORD_PATTERN, APP_ROUTE_USERNAME_PATTERN, AppStackDomainRoutingDtoShape, refineNewRoutePassword } from "./stack-routing.js";
 import {
   APP_STACK_RETENTION_POLICIES,
   APP_STACK_VOLUME_STATUSES,
@@ -143,6 +143,7 @@ export const AddAppStackDomainInputSchema = AppStackDomainEntrySchema.extend({
       password: z.string().regex(APP_ROUTE_PASSWORD_PATTERN),
     })
     .strict()
+    .superRefine(refineNewRoutePassword)
     .optional(),
 }).strict();
 export type AddAppStackDomainInput = z.infer<typeof AddAppStackDomainInputSchema>;
