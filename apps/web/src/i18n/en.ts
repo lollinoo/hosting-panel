@@ -1215,6 +1215,7 @@ export const en: Messages = {
       },
       errors: {
         notReady: "The site is being set up or changed right now. Try again when it's ready.",
+        resetBusy: "Another password reset of this site is running. Try again when it ends.",
         itemUnknown: "This item is no longer on the site. Press \"Check now\" to see the current list.",
         adminUnknown: "This person is no longer an administrator of the site. Press \"Check now\" to see the current list.",
         uncertain: "We couldn't confirm that it started. Wait a minute and reload the page before trying again.",

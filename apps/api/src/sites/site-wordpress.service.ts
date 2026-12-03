@@ -68,6 +68,10 @@ const unavailable = (reason: string) =>
 const administratorUnknown = () =>
   refusal("VALIDATION_ERROR", "administrator_unknown", "This user is not an administrator of the site. Press Check now to see the current list.");
 
+/** The executor's refusal of a job while one of its kind runs for the site; a lost answer is not one. */
+const isLockRefusal = (err: unknown): boolean =>
+  typeof err === "object" && err !== null && (err as { code?: unknown }).code === "RESOURCE_LOCKED" && (err as { ambiguousOutcome?: unknown }).ambiguousOutcome !== true;
+
 // Job reason → answer reason of a failed reset (api-wp Design, Password reset).
 const RESET_REASONS: Partial<Record<string, string>> = {
   not_wordpress: "not_installed",
@@ -201,7 +205,12 @@ export class SiteWordpressService {
         params: { phpVersion: site.phpVersion!, userId },
         resolvedSecrets: { HP_ADMIN_PASSWORD: temporaryPassword },
       }));
-    } catch {
+    } catch (err) {
+      // The executor runs one reset per site: its refusal came before the job started, so nothing changed.
+      if (isLockRefusal(err)) {
+        await this.#audit(this.dbClient.db, site, actor, "site.wordpress.password_reset", { outcome: "failed", ...details, reason: "busy" });
+        throw refusal("RESOURCE_LOCKED", "busy", "Another password reset of this site is running. Try again when it ends.");
+      }
       // The end of the job was not seen: the password may have changed.
       await this.#audit(this.dbClient.db, site, actor, "site.wordpress.password_reset", { outcome: "unknown", ...details });
       throw unavailable("unavailable");

@@ -70,7 +70,10 @@ export function wordpressErrorText(
     const iso = resolveQuotaRetryIso(details, opts?.retryAfter, opts?.now ?? new Date());
     return format(m.site.backups.errors.tooMany, { time: formatDate(iso, opts?.locale ?? m.common.dateLocale) });
   }
-  if (code === "RESOURCE_LOCKED") return reasons.includes("not_ready") ? t.errors.notReady : errorMessage(m, "RESOURCE_LOCKED");
+  if (code === "RESOURCE_LOCKED") {
+    if (reasons.includes("busy")) return t.errors.resetBusy;
+    return reasons.includes("not_ready") ? t.errors.notReady : errorMessage(m, "RESOURCE_LOCKED");
+  }
   if (reasons.includes("item_unknown")) return t.errors.itemUnknown;
   if (reasons.includes("administrator_unknown")) return t.errors.adminUnknown;
   const uncertain = status === 0 || status === 502 || status === 504 || code === "OPERATION_AMBIGUOUS";

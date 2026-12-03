@@ -1234,6 +1234,7 @@ export const it = {
       },
       errors: {
         notReady: "Il sito è in fase di preparazione o modifica. Riprova quando è pronto.",
+        resetBusy: "Un'altra reimpostazione della password di questo sito è in corso. Riprova quando è finita.",
         itemUnknown: "Questo elemento non è più presente sul sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",
         adminUnknown:
           "Questa persona non è più un amministratore del sito. Premi «Controlla ora» per vedere l'elenco aggiornato.",

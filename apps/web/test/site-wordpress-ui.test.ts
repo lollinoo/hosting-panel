@@ -343,6 +343,19 @@ describe("wordpressErrorText", () => {
     );
   });
 
+  it("tells a reset refused because another one runs, in English and Italian (issue #326)", () => {
+    for (const m of [en, itCatalog]) {
+      const busy = wordpressErrorText(m, "reset", 409, err("RESOURCE_LOCKED", [{ reason: "busy" }]));
+      expect(busy).toBe(m.site.wordpress.errors.resetBusy);
+      expect(busy).not.toBe(m.errors.RESOURCE_LOCKED);
+      expect(busy).not.toBe(m.site.wordpress.reset.failed.unknown);
+    }
+    expect(en.site.wordpress.errors.resetBusy).toBe("Another password reset of this site is running. Try again when it ends.");
+    expect(itCatalog.site.wordpress.errors.resetBusy).toBe(
+      "Un'altra reimpostazione della password di questo sito è in corso. Riprova quando è finita.",
+    );
+  });
+
   it("says the password was not changed only for the three known reasons", () => {
     const r = (reason: string) => wordpressErrorText(en, "reset", 503, err("DOCKER_ENGINE_UNAVAILABLE", [{ reason }]));
     expect(r("config_broken")).toBe(t.reset.failed.configBroken);
