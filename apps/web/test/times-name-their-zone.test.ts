@@ -2,7 +2,15 @@ import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostAllocationDto, HostDaemonHeartbeatDto, HostDto, HostTelemetryDto, SiteDetailDto, SiteWordpressDto } from "@hosting-panel/contracts";
+import type {
+  HostAllocationDto,
+  HostDaemonHeartbeatDto,
+  HostDto,
+  HostTelemetryDto,
+  SiteDetailDto,
+  SiteDomainDto,
+  SiteWordpressDto,
+} from "@hosting-panel/contracts";
 
 const mockData = vi.hoisted(() => ({ getCustomerContext: vi.fn(), getSite: vi.fn() }));
 const mockApi = vi.hoisted(() => ({
@@ -30,7 +38,9 @@ vi.mock("next/navigation", () => ({
 import { en } from "@/i18n/en";
 import { it as itCatalog } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
-import { LocalTime } from "@/components/shared/local-time";
+import { CertificatePill } from "@/components/customer/certificate-pill";
+import { LocalTime, formatTime } from "@/components/shared/local-time";
+import { format } from "@/i18n";
 import SiteOverviewPage from "@/app/sites/[siteId]/page";
 import AdminHostDetailPage from "@/app/admin/hosts/[hostId]/page";
 
@@ -223,5 +233,51 @@ describe("the host page names the zone of its times (issue #318)", () => {
       // 23:30 UTC is already the next day in Rome: a date without its zone would be read a day early.
       "Nov 23, 2026, 12:30 AM GMT+1",
     ]);
+  });
+});
+
+describe("the certificate pill names the zone of its date (issue #318)", () => {
+  // 02:00 UTC on 2 March is still the evening of 1 March in New York: the pill and the import dialog must agree on it.
+  const ENDS_AT = "2026-03-02T02:00:00.000Z";
+  const NOW = new Date("2026-02-01T00:00:00.000Z");
+  const domain = (mode: "acme" | "manual"): SiteDomainDto =>
+    ({
+      id: "d1",
+      hostname: "shop.example.com",
+      isPrimary: true,
+      routed: true,
+      challenge: "http-01",
+      dns: { status: "ok", checkedAt: null, nextCheckAt: null, observedA: [], observedAaaa: [] },
+      certificate: { status: "active", problem: null, expiresAt: ENDS_AT, retryAt: null, trusted: true },
+      tls: { mode, certificateId: null, versionId: null, state: null, problem: null },
+    }) as unknown as SiteDomainDto;
+  const pill = (d: SiteDomainDto, locale: "en" | "it") =>
+    CertificatePill({ domain: d, primary: d, m: locale === "it" ? itCatalog : en, locale, now: NOW }) as ReactElement;
+
+  it.each(["acme", "manual"] as const)("%s: the date is a <LocalTime> of the end instant, and the server render says UTC", (mode) => {
+    const el = pill(domain(mode), "en");
+    const [time] = localTimes(el);
+    expect(time, "the date is rendered through LocalTime").toBeDefined();
+    expect((time!.props as { iso: string }).iso).toBe(ENDS_AT);
+    const text = textOf(render(el));
+    expect(text).toContain("Mar 2, 2026");
+    expect(text).toContain("UTC");
+  });
+
+  it.each([["en", en], ["it", itCatalog]] as const)("%s: once mounted, a reader in New York reads the evening before, with the zone's name", (locale, catalog) => {
+    for (const mode of ["acme", "manual"] as const) {
+      const [time] = localTimes(pill(domain(mode), locale));
+      const sentence = mode === "manual" ? catalog.site.domains.pill.manual : catalog.site.domains.pill.validUntil;
+      const shown = textOf(mountedIn(time!, "America/New_York"));
+      expect(shown).toBe(format(sentence, { date: formatTime(ENDS_AT, locale, "America/New_York") }));
+      // 1 March, not 2 March, and not a date alone
+      expect(shown).toMatch(locale === "en" ? /Mar 1, 2026/ : /1 mar 2026/);
+      expect(shown).toMatch(locale === "en" ? /9:00 PM/ : /21:00/);
+    }
+  });
+
+  it("a certificate that is not working yet shows its state and no date", () => {
+    const d = { ...domain("acme"), certificate: { ...domain("acme").certificate, status: "requested", expiresAt: null } } as SiteDomainDto;
+    expect(localTimes(pill(d, "en"))).toEqual([]);
   });
 });
