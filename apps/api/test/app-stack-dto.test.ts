@@ -240,11 +240,20 @@ describe("appStackSummaryDto", () => {
     }
   });
 
-  it("primary hostname: the first active one by name, else the first one, else none", () => {
-    expect(summary([], [domain("d1", "z.example.test", "active"), domain("d2", "c.example.test", "pending"), domain("d3", "b.example.test", "active")]).primaryHostname).toBe(
-      "b.example.test",
-    );
-    expect(summary([], [domain("d1", "z.example.test", "failed"), domain("d2", "c.example.test", "pending")]).primaryHostname).toBe("c.example.test");
+  it("primary hostname: the one the page marks (ADR-0037 R14), whatever its state; none when no address qualifies", () => {
+    const row = (id: string, hostname: string, status: AppStackDomainRow["status"], over: Partial<AppStackDomainRow> = {}) => ({ ...domain(id, hostname, status), ...over });
+    // The flagged address wins over an active one that sorts before it.
+    expect(summary([], [row("d1", "z.example.test", "pending", { isPrimary: true }), row("d2", "b.example.test", "active")]).primaryHostname).toBe("z.example.test");
+    // Nothing is flagged: the oldest, and the name decides between two of the same instant.
+    expect(summary([], [row("d1", "z.example.test", "failed"), row("d2", "c.example.test", "pending")]).primaryHostname).toBe("c.example.test");
+    const old = new Date("2025-01-01T00:00:00Z");
+    expect(summary([], [row("d1", "a.example.test", "active"), row("d2", "z.example.test", "pending", { createdAt: old })]).primaryHostname).toBe("z.example.test");
+    // An address that redirects or is being removed is never the primary, flagged or not.
+    expect(
+      summary([], [row("d1", "a.example.test", "active", { isPrimary: true, removalRequestedAt: NOW }), row("d2", "b.example.test", "active", { redirectToDomainId: "d3" }), row("d3", "c.example.test", "pending")])
+        .primaryHostname,
+    ).toBe("c.example.test");
+    expect(summary([], [row("d1", "a.example.test", "active", { removalRequestedAt: NOW })]).primaryHostname).toBeNull();
     expect(summary([]).primaryHostname).toBeNull();
   });
 });

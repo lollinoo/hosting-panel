@@ -65,7 +65,8 @@ export function appStackSummaryDto(input: {
     installed: input.installed,
     componentCount: components.length,
     unhealthyCount: components.filter((c) => ["unhealthy", "missing"].includes(componentHealth(c, stack.status, now).health)).length,
-    primaryHostname: (domains.find((d) => d.status === "active") ?? domains[0])?.hostname ?? null,
+    // The address the page marks and a template reads (ADR-0037 R14), whatever the state of its DNS or its certificate.
+    primaryHostname: appStackPrimaryDomain(domains)?.hostname ?? null,
     updatedAt: stack.updatedAt.toISOString(),
   };
 }

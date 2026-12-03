@@ -229,7 +229,7 @@ export const AdminAppStacksDtoSchema = z.object({
       templateName: z.string(),
       versionNumber: z.number().int().positive(),
       status: AppStackStatusSchema,
-      primaryHostname: z.string().nullable(), // first active domain by hostname, else first domain, else null
+      primaryHostname: z.string().nullable(), // the primary address the page marks (ADR-0037 R14), whatever its DNS state; null when none
       olderSettings: z.boolean(), // a container still has the settings of an earlier release of the panel (#172)
     }),
   ),
@@ -246,7 +246,7 @@ export const AdminAppStackDtoSchema = z.object({
   templateName: z.string(),
   versionNumber: z.number().int().positive(),
   status: AppStackStatusSchema,
-  primaryHostname: z.string().nullable(), // same rule as the list
+  primaryHostname: z.string().nullable(), // the primary address, as in the list
   olderSettings: z.boolean(), // same rule as the list
   // the customer's page order (desired plan order; a draft: spec services by key)
   components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema })), // health effective: stale → unknown

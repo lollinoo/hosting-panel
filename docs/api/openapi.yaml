@@ -15317,7 +15317,7 @@ components:
               primaryHostname:
                 type: string
                 nullable: true
-                description: The first active web address by hostname, else the first one
+                description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
               olderSettings:
                 type: boolean
                 description: >-
@@ -15352,7 +15352,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         olderSettings:
           type: boolean
           description: The same as on the application's own page (see `AppStackDetailDto`)
@@ -15848,7 +15848,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         updatedAt:
           type: string
           format: date-time

@@ -1582,6 +1582,8 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    More than one marked address for a stack cannot exist (a unique index refuses it).
 2. **What the value is.** The host of the primary, whatever the state of its DNS or its certificate: the application is told
    its address as soon as the customer has it, not when the address answers. With no primary both values are the empty string.
+   The list of the applications, the administrator's list and the administrator's page of an application name the same
+   primary as the page of the application marks, whatever the state of its DNS.
 3. **A change of the primary restarts the application.** Adding the first address, choosing another one and removing the
    primary of an application that reads the address queue a `stack.deploy` of a new revision in the same transaction as the
    change (idempotency key `addr_<uuid>`, audit row `app.stack.deploy` with `trigger: "address"`). The components whose
@@ -1599,12 +1601,11 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
 5. **Install, redeploy, upgrade, way back.** Each of them reads the primary when it compiles, so a new revision always has the current
    address. A version that was unpublished since can still be redeployed when the new plan differs from the running one
    only in private values or in the address.
+   A return to a previous version (rollback) of an application whose template reads the address is built again with the
+   primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
+   an address the application has since removed. Every other part of the revision, the private values it pinned
+   included, is restored as it was. A template that does not read the address queues the stored plan as it is.
 6. **Known limits.**
-   - A return to a previous version (rollback) of an application whose template reads the address is built again with the
-     primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
-     an address the application has since removed. Every other part of the revision, the private values it pinned
-     included, is restored as it was. A template that does not read the address queues the stored plan as it is.
    - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
      It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
      other case, and an upgrade is protected by its reviewed plan hash.
-   - The address list of the applications in **Applicazioni** shows the first active address by name, not the primary.

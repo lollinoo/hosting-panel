@@ -186,7 +186,7 @@ export const AppStackSummaryDtoSchema = z.object({
   installed: z.object({ revisionNumber: z.number().int().positive(), templateVersionNumber: z.number().int().positive() }).nullable(),
   componentCount: z.number().int().nonnegative(),
   unhealthyCount: z.number().int().nonnegative(), // effective health unhealthy or missing (stale reads as unknown)
-  primaryHostname: z.string().nullable(), // first active domain by hostname, else first domain, else null
+  primaryHostname: z.string().nullable(), // the primary address the page marks (ADR-0037 R14), whatever its DNS state; null when none
   updatedAt: IsoDateTimeSchema,
 });
 export type AppStackSummaryDto = z.infer<typeof AppStackSummaryDtoSchema>;
