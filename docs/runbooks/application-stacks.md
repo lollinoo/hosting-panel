@@ -275,6 +275,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
    Remove only a volume whose stack is `deleted` and that no container uses (the second command lists nothing). Use the
    exact name, never `-f`, never a filter or `prune`. The volume row keeps saying `retained`; nothing reads it again.
+4. **A removed customer's retained data.** Removing a customer (`ADR-0025` §2.6) deletes the rows of its deleted
+   applications, except those that still have a `retained` volume: the application row (still `deleted`, nobody sees
+   it), its volume rows, its secret versions, its revisions and its deployment history stay, because the volume is
+   still on the server. The query of step 3 still finds such a volume, with the stack status `deleted`; the volume is
+   removed with the commands of step 3, by hand, under the same conditions.
 
 ## 4. Downgrade while stacks exist
 

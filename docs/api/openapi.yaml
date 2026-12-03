@@ -665,7 +665,9 @@ paths:
         Server administrators only, with the same guard and `Idempotency-Key` rule as `DELETE /v1/admin/sites/{siteId}`.
         One transaction removes the customer's memberships and their roles, support grants, resource grants, quotas and
         reservations, notification channels, encrypted secrets, the rows of its stack tombstones (applications already
-        deleted) and its host allocation, which frees the one-customer slot of the server; ends every session of every
+        deleted) and its host allocation, which frees the one-customer slot of the server. A deleted application that
+        still has a `retained` volume keeps its row, volumes, secrets and history, and its host allocation is kept as
+        `released`: the data is still on the server and its record stays. Ends every session of every
         member; disables every member who has no live membership of another customer (a server administrator who
         also held a membership is not disabled and keeps the sessions); marks the organization removed and writes the
         audit row. Nothing is sent to the executor. The organization row, the users and every audit row stay: the
