@@ -2153,6 +2153,7 @@ describe("address options (ADR-0037)", () => {
     (open[1]!.props.onClick as () => void)();
     expect(sets).toEqual([
       [4, null],
+      [11, null],
       [7, null],
       [6, "sdom_2"],
     ]);

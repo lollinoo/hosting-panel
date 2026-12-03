@@ -332,10 +332,11 @@ describe("a new web address behind a password (#51)", () => {
 
   it("holds the user name and the password to the rules of the routing form", () => {
     for (const bad of ["", "a:b", "-team", "x".repeat(33), "é", "a b"]) expect(parses({ ...entry, protection: { ...protection, username: bad } }), bad).toBe(false);
-    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
+    // Twelve of one character is long enough but too easy to guess (#347).
+    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(12), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
       expect(parses({ ...entry, protection: { ...protection, password: bad } }), bad).toBe(false);
     }
-    for (const good of ["x".repeat(12), "x".repeat(128), "with spaces and symbols !?"]) {
+    for (const good of ["Kq7-mW2p-Zx9t", "Kq7-mW2p-Zx9t-".repeat(10).slice(0, 128), "with spaces and symbols !?"]) {
       expect(parses({ ...entry, protection: { ...protection, password: good } }), good).toBe(true);
     }
   });
