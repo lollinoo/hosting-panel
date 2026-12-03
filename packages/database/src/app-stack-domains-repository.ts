@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { MAX_APP_STACK_DOMAINS, type AppStackDomainPathRoute, type CertStatus, type DomainStatus } from "@hosting-panel/contracts";
 import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
+import { listPublishedHostnames } from "./domains-repository.js";
 import { appStackDomains, appStacks, domains, hosts } from "./schema.js";
 import { assertNoManualCapture } from "./tls-coverage.js";
 
@@ -112,7 +113,11 @@ export async function addAppStackDomainsTransactional(
         .from(appStackDomains)
         .where(inArray(appStackDomains.hostname, names))
         .limit(1);
-      if (site || panel || stack) throw new AppStackDomainError("DOMAIN_CONFLICT", CONFLICT);
+      // A site address removed while its route file is published still has its name served there: held like an address.
+      // Asked after the rows above, so a removal landing in between is seen by one of the two.
+      if (site || panel || stack || (await listPublishedHostnames(tx, names)).length > 0) {
+        throw new AppStackDomainError("DOMAIN_CONFLICT", CONFLICT);
+      }
       await assertNoManualCapture(tx, input.organizationId, names);
       return tx
         .insert(appStackDomains)

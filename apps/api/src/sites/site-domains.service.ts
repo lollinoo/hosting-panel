@@ -23,6 +23,7 @@ import {
   hosts,
   inArray,
   insertSiteDomains,
+  listPublishedHostnames,
   listSiteDomains,
   listSiteManualTls,
   not,
@@ -284,7 +285,11 @@ export class SiteDomainsService {
           .from(hosts)
           .where(or(inArray(hosts.hostname, fresh), inArray(hosts.ipv4Address, fresh)))
           .limit(1);
-        if (elsewhere || panel) throw new ControlPlaneError("DOMAIN_CONFLICT", CONFLICT);
+        // A name removed from a site while its route file is published (this site's own included) is still served
+        // there: held like an address until a file without it is published.
+        if (elsewhere || panel || (await listPublishedHostnames(tx, fresh)).length > 0) {
+          throw new ControlPlaneError("DOMAIN_CONFLICT", CONFLICT);
+        }
         if (rows.length + fresh.length > MAX_SITE_DOMAINS) {
           throw new ControlPlaneError("VALIDATION_ERROR", "A site can have up to 10 web addresses. Remove one first.", { details: [{ message: "A site can have up to 10 web addresses. Remove one first.", reason: "domain_limit" }] });
         }

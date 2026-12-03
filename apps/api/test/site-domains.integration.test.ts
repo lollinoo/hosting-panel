@@ -1134,5 +1134,118 @@ describe("site.domains operation", () => {
       expect(res.status).toBe(200);
       expect(res.body.data.acmeTlsRuntimeAvailable).toBe(false);
     });
+
+    // A removed address leaves the page at once, but the published route file still serves its name: nobody else may
+    // take the name until a file without it is published.
+    describe("a removed address holds its name until a route file without it is published", () => {
+      const BELLA = "bellavista.it";
+      const published = async (siteId: string) => ((await site(siteId)).appliedRoutes ?? []).map((r) => r.hostname).sort();
+      const names = (res: { body: Json }) => (res.body.data.domains as Json[]).map((d) => d.hostname);
+      const removeBella = async (siteId: string) => call("DELETE", `${base(siteId)}/${(await dom(BELLA)).id}`);
+      const addBella = (siteId: string) => call("POST", base(siteId), { hostname: BELLA });
+      const inMinutes = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+
+      /** A site whose published route file names hotel.it and bellavista.it, and another site with its own file. */
+      async function setup(): Promise<{ siteId: string; other: string }> {
+        const siteId = await createAndRun();
+        expect((await addBella(siteId)).status).toBe(201);
+        await run();
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        const other = await createAndRun({ ...SITE, name: "Other", domain: "albergo.it" });
+        return { siteId, other };
+      }
+
+      it("is taken for another site and for a new site until the refresh settles, then free", async () => {
+        const { siteId, other } = await setup();
+        const removed = await removeBella(siteId);
+        expect(removed.status).toBe(200);
+        expect(names(removed)).toEqual(["hotel.it"]);
+        expect(names(await call("GET", base(siteId)))).toEqual(["hotel.it"]);
+
+        const taken = await addBella(other);
+        expect(taken.status).toBe(409);
+        expect(taken.body.error.code).toBe("DOMAIN_CONFLICT");
+        for (const create of [
+          () => call("POST", org("/managed-sites"), { ...SITE, name: "Third", domain: BELLA }),
+          () => call("POST", "/v1/admin/sites", { ...SITE, name: "Third", domain: BELLA, ownerOrganizationId: null }, adminToken),
+        ]) {
+          const refused = await create();
+          expect(refused.status).toBe(409);
+          expect(refused.body.error.code).toBe("DOMAIN_CONFLICT");
+        }
+        expect(await dbClient.db.select().from(domains).where(eq(domains.hostname, BELLA))).toEqual([]);
+
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("is taken for the same site that removed it, as it is for an application", async () => {
+        const { siteId } = await setup();
+        expect((await removeBella(siteId)).status).toBe(200);
+        const again = await addBella(siteId);
+        expect(again.status).toBe(409);
+        expect(again.body.error.code).toBe("DOMAIN_CONFLICT");
+        await run();
+        expect((await addBella(siteId)).status).toBe(201);
+      });
+
+      it("stays held when the refresh fails, and the next successful one frees it", async () => {
+        const { siteId, other } = await setup();
+        const original = sim.applySiteRoutes.bind(sim);
+        sim.applySiteRoutes = () => Promise.reject(new Error("proxy unavailable"));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await run();
+        const ops = await dbClient.db
+          .select()
+          .from(operations)
+          .where(and(eq(operations.resourceId, siteId), eq(operations.kind, "site.domains")));
+        expect(ops.map((o) => o.status)).toContain("failed");
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await addBella(other)).status).toBe(409);
+
+        sim.applySiteRoutes = original;
+        await app.domainReconciler.reconcileOnce(inMinutes(11));
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("is held, never freed at once, when the site is deploying", async () => {
+        const { siteId, other } = await setup();
+        await dbClient.db.update(sites).set({ status: "deploying" }).where(eq(sites.id, siteId));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await app.domainReconciler.reconcileOnce(inMinutes(60));
+        await run();
+        expect(await published(siteId)).toEqual([BELLA, "hotel.it"]);
+        expect((await addBella(other)).status).toBe(409);
+
+        await dbClient.db.update(sites).set({ status: "ready" }).where(eq(sites.id, siteId));
+        await app.domainReconciler.reconcileOnce(inMinutes(120));
+        await run();
+        expect(await published(siteId)).toEqual(["hotel.it"]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("is free at once when the site has no route file published", async () => {
+        const { siteId, other } = await setup();
+        await dbClient.db.update(sites).set({ appliedRoutes: null, appliedRoutesHash: null }).where(eq(sites.id, siteId));
+        expect((await removeBella(siteId)).status).toBe(200);
+        expect((await addBella(other)).status).toBe(201);
+      });
+
+      it("ends with the site, which takes its route file with it", async () => {
+        const { siteId, other } = await setup();
+        sim.applySiteRoutes = () => Promise.reject(new Error("proxy unavailable"));
+        expect((await removeBella(siteId)).status).toBe(200);
+        await run();
+        expect((await addBella(other)).status).toBe(409);
+        const del = await call("DELETE", org(`/managed-sites/${siteId}`), { confirmName: SITE.name });
+        expect(del.status).toBe(202);
+        await run();
+        expect(await dbClient.db.select().from(sites).where(eq(sites.id, siteId))).toEqual([]);
+        expect((await addBella(other)).status).toBe(201);
+      });
+    });
   });
 });

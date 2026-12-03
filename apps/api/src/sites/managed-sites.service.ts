@@ -48,6 +48,7 @@ import {
   insertSiteDomains,
   isNotNull,
   latestSiteOperation,
+  listPublishedHostnames,
   listResourceLimitsByOrganization,
   listSiteDomains,
   listSiteTemplateRefs,
@@ -196,7 +197,9 @@ export async function assertNewSiteAddressesFree(db: HostingPanelDatabase, names
       or(inArray(hosts.hostname, names), inArray(hosts.ipv4Address, names)),
     )
     .limit(1);
-  if (usedDomain || panelHost) {
+  // An address removed from a site while its route file is published still has its name served there: held like an
+  // address. Asked after the rows above, so a removal landing in between is seen by one of the two.
+  if (usedDomain || panelHost || (await listPublishedHostnames(db, names)).length > 0) {
     throw new ControlPlaneError("DOMAIN_CONFLICT", ADDRESS_TAKEN);
   }
 }

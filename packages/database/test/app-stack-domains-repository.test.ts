@@ -9,6 +9,7 @@ import {
   appTemplateVersions,
   createDatabaseClient,
   createSiteTransactional,
+  domains,
   eq,
   hostAllocations,
   hosts,
@@ -19,6 +20,7 @@ import {
   organizations,
   platformInstallations,
   removeAppStackDomainTransactional,
+  sites,
   sql,
   updateAppStackDomainRoutingTransactional,
   tlsCertificates,
@@ -185,6 +187,22 @@ describe("@hosting-panel/database — app stack domains repository", () => {
       expect((refusal as Error).message).not.toMatch(/conflict\.example|sd\.example|org_sd/);
     }
     expect(await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).toEqual([]);
+  });
+
+  it("refuses a hostname a site removed while its published route file still serves it, until a file without it is published", async () => {
+    const siteId = await site(orgB, "removed.conflict.example");
+    const route = (hostname: string) => ({ hostname, tls: false, httpsRedirect: false, redirectTo: null });
+    await db().update(sites).set({ appliedRoutes: [route("removed.conflict.example")] }).where(eq(sites.id, siteId));
+    await db().delete(domains).where(eq(domains.siteId, siteId));
+    const id = await stack();
+    const refusal = await add(id, ["removed.conflict.example"]).catch((e: unknown) => e);
+    expect(refusal).toBeInstanceOf(AppStackDomainError);
+    expect(refusal).toMatchObject({ code: "DOMAIN_CONFLICT" });
+    expect((refusal as Error).message).not.toMatch(/conflict\.example|org_sd/);
+    expect(await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).toEqual([]);
+
+    await db().update(sites).set({ appliedRoutes: [route("other.conflict.example")] }).where(eq(sites.id, siteId));
+    expect(await add(id, ["removed.conflict.example"])).toHaveLength(1);
   });
 
   it("maps the hostname-claim trigger of a site insert landing after the pre-check to DOMAIN_CONFLICT", async () => {
