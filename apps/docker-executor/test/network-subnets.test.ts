@@ -209,24 +209,95 @@ describe("createNetworkInRange and the host's routes (Docker checks a requested 
     expect(daemon.subnets()).toEqual(["172.16.0.16/28"]);
   });
 
-  it("refuses with the reason of a full range when one route covers the whole range, and posts nothing", async () => {
-    const daemon = fakeDaemon();
-    for (const route of ["172.16.0.0/16", "172.16.0.0/12", "172.0.0.0/8"]) {
-      await expect(createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf(route))).rejects.toMatchObject({
-        reason: "STACK_NETWORK_RANGE_FULL",
-        code: "HOST_POLICY_DENIED",
-      });
-    }
-    expect(daemon.posts).toEqual([]);
+  it.each(["172.16.0.0/16", "172.16.0.0/12", "172.0.0.0/8"])(
+    "falls back to the Engine's own pick, with no IPAM key at all, when a route (%s) covers the whole range",
+    async (route) => {
+      const daemon = fakeDaemon();
+      const res = await createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf(route), () => undefined);
+      expect(res.statusCode).toBe(201);
+      expect(daemon.posts).toEqual([body]);
+      expect("IPAM" in (daemon.posts[0] ?? {})).toBe(false);
+    },
+  );
+
+  it("falls back for a /27 that routes alone keep from every block, and never asks for a block that a route overlaps", async () => {
+    const held = Array.from({ length: 2048 }, (_, i) => `172.16.${String(Math.floor((i * 32) / 256))}.${String(((i * 32) % 256) + 16)}/32`);
+    const all = fakeDaemon();
+    const entries: Array<Record<string, unknown>> = [];
+    const res = await createNetworkInRange(all.request, body, APP_INTERNAL_NETWORK_PREFIX, routesOf(...held), (entry) => void entries.push(entry));
+    expect(res.statusCode).toBe(201);
+    expect(all.posts).toEqual([body]);
+    expect(entries).toEqual([{ event: "network_range_routed_fallback" }]);
+
+    // One /27 that no route touches is still asked for by its address, and nothing falls back.
+    const one = fakeDaemon();
+    await createNetworkInRange(one.request, body, APP_INTERNAL_NETWORK_PREFIX, routesOf(...held.slice(0, -1)), (entry) => void entries.push(entry));
+    expect(one.subnets()).toEqual(["172.16.255.224/27"]);
+    expect(entries).toHaveLength(1);
   });
 
-  it("never lets a single address of a /27 that a route holds through", async () => {
-    const halves = Array.from({ length: 2048 }, (_, i) => `172.16.${String(Math.floor((i * 32) / 256))}.${String((i * 32) % 256 + 16)}/32`);
+  it("falls back when the networks of the Engine take half of the range and a route the other half", async () => {
+    const daemon = fakeDaemon([{ Name: "low", Subnets: ["172.16.0.0/17"] }]);
+    const entries: Array<Record<string, unknown>> = [];
+    const res = await createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf("172.16.128.0/17"), (entry) => void entries.push(entry));
+    expect(res.statusCode).toBe(201);
+    expect(daemon.posts).toEqual([body]);
+    expect(entries).toEqual([{ event: "network_range_routed_fallback" }]);
+  });
+
+  it.each([[[] as string[]], [["172.16.0.0/12"]], [["172.16.0.0/17"]]])(
+    "stays a full range, and posts nothing, when the networks of the Engine fill it (routes %j)",
+    async (routes) => {
+      const daemon = fakeDaemon([
+        { Name: "low", Subnets: ["172.16.0.0/17"] },
+        { Name: "high", Subnets: ["172.16.128.0/17"] },
+      ]);
+      const entries: Array<Record<string, unknown>> = [];
+      const err = await createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf(...routes), (entry) => void entries.push(entry)).catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: "AppStackExecutorError", reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+      expect(daemon.posts).toEqual([]);
+      expect(entries).toEqual([]);
+    },
+  );
+
+  it("hands the Engine's answer of the fallback back unchanged, a refusal that names an overlap included", async () => {
+    for (const [createStatus, createMessage] of [
+      [409, "network with name x already exists"],
+      [500, "engine broke"],
+      [403, POOL_OVERLAP_MESSAGE],
+    ] as const) {
+      const daemon = fakeDaemon([], { createStatus, createMessage });
+      const res = await createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf("172.16.0.0/12"), () => undefined);
+      expect(res.statusCode).toBe(createStatus);
+      expect(daemon.posts).toEqual([body]);
+    }
+  });
+
+  it("logs the fallback once for every log it is given, with the event alone", async () => {
+    const entries: Array<Record<string, unknown>> = [];
+    const log = (entry: Record<string, unknown>) => void entries.push(entry);
+    for (let call = 0; call < 2; call += 1) {
+      await createNetworkInRange(fakeDaemon().request, body, SMALL_NETWORK_PREFIX, routesOf("172.16.0.0/12"), log);
+    }
+    expect(entries).toEqual([{ event: "network_range_routed_fallback" }]);
+    expect(Object.keys(entries[0] ?? {})).toEqual(["event"]);
+  });
+
+  it("does not fail the create when the log throws", async () => {
     const daemon = fakeDaemon();
-    await expect(createNetworkInRange(daemon.request, body, APP_INTERNAL_NETWORK_PREFIX, routesOf(...halves))).rejects.toMatchObject({
+    const res = await createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf("172.16.0.0/12"), () => {
+      throw new Error("stderr is closed");
+    });
+    expect(res.statusCode).toBe(201);
+    expect(daemon.posts).toEqual([body]);
+  });
+
+  it("keeps the limit of lost races, with routes that leave blocks free", async () => {
+    const daemon = fakeDaemon([], { raceCreates: 1000 });
+    await expect(createNetworkInRange(daemon.request, body, SMALL_NETWORK_PREFIX, routesOf("172.16.0.0/24"), () => undefined)).rejects.toMatchObject({
       reason: "STACK_NETWORK_RANGE_FULL",
     });
-    expect(daemon.posts).toEqual([]);
+    expect(daemon.posts).toHaveLength(NETWORK_RANGE_ATTEMPTS);
   });
 
   it("reads the routes after the list and before the first create, once per call", async () => {

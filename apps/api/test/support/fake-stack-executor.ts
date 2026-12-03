@@ -27,6 +27,7 @@ import {
   type AppStackStatusIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
+  type AppStackWritableSizesIpcResult,
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -86,6 +87,7 @@ export class FakeStackExecutor implements StackExecutorPort {
   readonly #faults: { method: FakeStackMethod; mode: "definite" | "ambiguous"; reason?: string; beforeChange: boolean; code?: ErrorCode }[] = [];
   readonly #health = new Map<string, "healthy" | "unhealthy">();
   readonly #unhealthyReads = new Map<string, number>();
+  readonly #writable = new Map<string, number>();
 
   private constructor() {}
 
@@ -125,6 +127,11 @@ export class FakeStackExecutor implements StackExecutorPort {
   /** A running component with a health check probes this way from now on. */
   public setHealth(componentKey: string, health: "healthy" | "unhealthy"): void {
     this.#health.set(componentKey, health);
+  }
+
+  /** The writable layer of the container of a component, as the Engine reports it (issue #47); a layer never set is not reported. */
+  public setWritableBytes(componentKey: string, bytes: number): void {
+    this.#writable.set(componentKey, bytes);
   }
 
   /** A running component with a health check probes unhealthy for the next `reads` status reads (default: always). */
@@ -339,6 +346,14 @@ export class FakeStackExecutor implements StackExecutorPort {
         routes: { published: s.routes.length > 0, hostnames: hostnamesOf(s.routes) },
       };
     });
+  }
+
+  public getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    return this.#call("getAppStackWritableSizes", req, () => ({
+      components: [...this.stack(req.stackId).components.keys()]
+        .sort()
+        .map((componentKey) => ({ componentKey, writableBytes: this.#writable.get(componentKey) ?? null })),
+    }));
   }
 
   public getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {

@@ -2652,7 +2652,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -3483,7 +3486,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -5458,7 +5464,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "Another template already has this slug (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
+          description: "Another template already has this slug, or it is the slug of a built-in template, which is reserved even when that built-in is not installed yet (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5587,10 +5593,17 @@ paths:
     patch:
       tags: [App Templates]
       operationId: adminUpdateAppTemplate
-      summary: Rename an application template, change its description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
+      summary: Rename an application template or change its slug, description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
       description: >-
-        `enabled: true` publishes the template to customers; applications already installed keep their version when
-        it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
+        `slug` changes the template's short identifier, which nothing else refers to (applications, links and
+        installations use the template's id); the audit row names the old and the new slug. A slug another template
+        holds, or the slug of a built-in template (reserved, installed or not), is refused with `ALREADY_EXISTS`
+        (`details[0].field: slug`, `details[0].reason: slug_taken`); a built-in template keeps its own slug
+        (`RESOURCE_LOCKED`, `details[0].reason: built_in`). A template that holds the slug of a built-in installed by
+        a later release can be renamed here, and the next start adds the built-in. An archived template accepts an
+        update that changes its `slug` and nothing else (the slug rules above apply; it stays archived and
+        disabled); any other change to it is refused with `template_archived`. `enabled: true` publishes the
+        template to customers; applications already installed keep their version when it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
         of that version with today's checks again (`VALIDATION_ERROR`, "This version does not pass the current
         checks.", positioned `details`; nothing changes) and is audited as `admin.app_template.publish`; the other
         changes as `admin.app_template.update`. The default must be a version of this template
@@ -5625,7 +5638,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`)"
+          description: "The template is archived and the update changes more than its slug (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), or it is a built-in template and `slug` is not its own (`RESOURCE_LOCKED`, `details[0].reason: built_in`), or the slug is taken or reserved (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5716,8 +5729,9 @@ paths:
       operationId: adminArchiveAppTemplate
       summary: Archive an application template (server administrator only; audited as admin.app_template.archive)
       description: >-
-        Nothing is deleted: an archived template is no longer offered and cannot change, and the applications
-        installed from it keep their version. Archiving an archived template answers the same 200 and writes no
+        Nothing is deleted: an archived template is no longer offered and cannot change (except for its slug, which
+        the update route still accepts), and the applications installed from it keep their version. Archiving an
+        archived template answers the same 200 and writes no
         second audit row. A built-in template cannot be archived. Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationTemplatesAvailable` is false.
       parameters:
@@ -10956,8 +10970,11 @@ components:
       name: Idempotency-Key
       required: true
       description: >-
-        1 to 255 printable ASCII characters. A key that starts with `app-backup:` is kept for the server's own nightly
-        backups of applications and gets 400 `VALIDATION_ERROR` on any route
+        1 to 255 printable ASCII characters. A key that starts with `app-backup:`, `app-prune:`, `panel-backup:` or
+        `resume:` is kept for the server's own requests (the nightly backups and clean-up of applications, the nightly
+        copy of the panel and the start that follows a backup or a restore) and gets 400 `VALIDATION_ERROR`
+        (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`) on any route; a key that only contains one of them later is
+        accepted
       schema:
         type: string
     IdempotencyKeyRuntimeHeader:
@@ -10966,7 +10983,10 @@ components:
       required: false
       description: >-
         Required when runtime execution is enabled (`runtimeBackend != 'disabled'`). A key that starts with
-        `app-backup:` is kept for the server's own nightly backups of applications and gets 400 `VALIDATION_ERROR`
+        `app-backup:`, `app-prune:`, `panel-backup:` or `resume:` is kept for the server's own requests (the nightly
+        backups and clean-up of applications, the nightly copy of the panel and the start that follows a backup or a
+        restore) and gets 400 `VALIDATION_ERROR` (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`); a key that only
+        contains one of them later is accepted
       schema:
         type: string
     CursorQuery:
@@ -14914,6 +14934,7 @@ components:
         slug:
           type: string
           pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`, `valkey`) are reserved
         source:
           type: string
           minLength: 1
@@ -14938,6 +14959,10 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        slug:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: A new slug, with the pattern of the create route; not for a built-in template, and never the slug of a built-in template
         name:
           type: string
           minLength: 1
@@ -16377,8 +16402,11 @@ components:
 
     AppStackLinkConnectionDto:
       type: object
-      description: Where a connected application reaches the database. It works only from a connected application.
-      required: [host, port]
+      description: >-
+        Where a connected application reaches the database, and the names to type into it. It works only from a connected
+        application. The password is never part of it: it is the one the customer set when installing the database.
+      additionalProperties: false
+      required: [host, port, database, user]
       properties:
         host:
           type: string
@@ -16386,6 +16414,20 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
+        database:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The name of the database inside the server, from the plain environment of the installed plan (`MARIADB_DATABASE`
+            or `POSTGRES_DB`). `null` for a store with no such name, such as Valkey.
+        user:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The user name to connect with, from the plain environment of the installed plan (`MARIADB_USER` or
+            `POSTGRES_USER`). `null` for a store with no user, such as Valkey.
 
     AppStackLinkDto:
       type: object
@@ -17551,7 +17593,8 @@ components:
       description: >-
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
         `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
-        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`. `details` has a fixed shape per
+        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
+        which is `warning` above 2 GiB and `critical` above 8 GiB. `details` has a fixed shape per
         `kind` (listed under `details`) and no other field.
       properties:
         severity:
@@ -17566,7 +17609,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large]
         details:
           type: object
           description: >-
@@ -17587,7 +17630,8 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`.
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
+            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -17788,6 +17832,23 @@ components:
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
                 reason: { type: string, enum: [failed, no_space] }
+            - title: app_writable_layer_large
+              type: object
+              description: >-
+                The last measured size of the writable layer of one `standard` container of a live application is above
+                2 GiB (`warning`) or above 8 GiB (`critical`). `subject` is `<stackId>:<componentKey>`, `since` is null,
+                and `observedAt` is when the size was measured. Administrators only: a customer never sees it. The panel
+                only measures and tells: it stops nothing. The alert stays while the size is above 2 GiB, also when the
+                application is stopped (nothing measures it then), and ends when a measure is at or below 2 GiB or the
+                component or the application is gone
+              additionalProperties: false
+              required: [stackId, stackName, componentKey, writableBytes, observedAt]
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                componentKey: { type: string }
+                writableBytes: { type: integer, minimum: 0 }
+                observedAt: { type: string, format: date-time }
 
     EncryptedSecretMetadataDto:
       type: object

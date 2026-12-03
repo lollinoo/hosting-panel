@@ -86,7 +86,7 @@ export interface HostRouteReaderOptions {
   readonly log?: (entry: Record<string, unknown>) => void;
 }
 
-function logToStderr(entry: Record<string, unknown>): void {
+export function logToStderr(entry: Record<string, unknown>): void {
   console.error(JSON.stringify({ component: "hp-docker-executor", ...entry, timestamp: new Date().toISOString() }));
 }
 

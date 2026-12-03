@@ -7,6 +7,7 @@ import {
   MAX_APP_STACK_LINKS_PER_APPLICATION,
   MAX_APP_STACK_LINKS_PER_DATABASE,
   appStackLinkAlias,
+  appStackLinkNames,
   appStackLinkTarget,
   type AppStackLinkConnectionDto,
   type AppStackLinkDto,
@@ -63,6 +64,13 @@ const NOT_OFFERED: readonly AppStackStatus[] = ["deleting", "delete_failed"];
 /** What the caller may do with one application: the policy engine's answer for that application, grants and denials included. */
 export type MayOnApplication = (permission: PermissionKey, stackId: string) => boolean;
 
+/** What the link service reads of a component: where it listens, and its plain environment. */
+interface LinkComponent {
+  readonly key: string;
+  readonly expose: readonly number[];
+  readonly environment: readonly { readonly name: string; readonly value: string }[];
+}
+
 interface Described {
   readonly stack: AppStackRow;
   /** The name of its template. */
@@ -73,7 +81,9 @@ interface Described {
 /**
  * Private links between a database and an application of the same customer (ADR-0039): synchronous writes, no
  * operation. A link is a row; the applier brings the server to the rows, and a link it could not apply stays pending.
- * Nothing here carries a value of the database: the customer types the user name and the password into the application.
+ * The page names what to copy: the host and the port, and the database and the user the template sets in the plain
+ * environment of the plan (#68). The password is the one the customer set at the install: nothing here reads it, and
+ * the customer types the three values into the application.
  */
 @Injectable()
 export class AppStackLinksService {
@@ -320,15 +330,23 @@ export class AppStackLinksService {
     const host = appStackLinkAlias(database.id);
     if (host === null) return null;
     try {
-      const target = appStackLinkTarget(await this.#components(db, database));
-      return target === null ? null : { host, port: target.port };
+      const components = await this.#components(db, database);
+      const target = appStackLinkTarget(components);
+      if (target === null) return null;
+      // What the page names to copy: the database and the user the template sets in the plain environment of the component
+      // that takes the connection. Nothing else is read for it (#68, ADR-0039): the password is the one set at the install.
+      const environment = components.find((c) => c.key === target.componentKey)?.environment ?? [];
+      return { host, port: target.port, ...appStackLinkNames(environment) };
     } catch {
       return null;
     }
   }
 
-  /** The desired version's components; for an application never installed, the services of its template version. */
-  async #components(db: DatabaseExecutor, stack: AppStackRow): Promise<readonly { key: string; expose: readonly number[] }[]> {
+  /**
+   * The desired version's components; for an application never installed, the services of its template version. Each has
+   * its plain environment: the entries with a value of their own, never a private one (those are a file or a reference).
+   */
+  async #components(db: DatabaseExecutor, stack: AppStackRow): Promise<readonly LinkComponent[]> {
     if (stack.desiredRevisionId !== null) {
       const revision = await getAppStackRevision(db, {
         organizationId: stack.organizationId,
@@ -341,6 +359,11 @@ export class AppStackLinksService {
     }
     const version = await getAppTemplateVersion(db, { templateId: stack.templateId, versionId: stack.templateVersionId });
     if (version === null) throw damaged("The stored application is damaged.");
-    return validatedSpec(version.source, this.validation).services;
+    return validatedSpec(version.source, this.validation).services.map((service) => ({
+      key: service.key,
+      expose: service.expose,
+      // A value that is built from a parameter or escapes a dollar sign is not a name to copy.
+      environment: service.environment.flatMap((entry) => ("value" in entry && !entry.value.includes("$") ? [{ name: entry.name, value: entry.value }] : [])),
+    }));
   }
 }

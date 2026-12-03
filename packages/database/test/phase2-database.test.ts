@@ -91,6 +91,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0035_organization_deleted_at.sql",
       "0036_app_stack_component_body_current.sql",
       "0037_app_stack_backup_schedule.sql",
+      "0038_app_stack_component_writable_size.sql",
       "0038_app_stack_backup_archive.sql",
     ]);
     await seedPhase1Dataset(client.db);
@@ -140,6 +141,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0035_organization_deleted_at.sql",
       "0036_app_stack_component_body_current.sql",
       "0037_app_stack_backup_schedule.sql",
+      "0038_app_stack_component_writable_size.sql",
       "0038_app_stack_backup_archive.sql",
     ]);
 
@@ -185,6 +187,7 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       "0035_organization_deleted_at.sql",
       "0036_app_stack_component_body_current.sql",
       "0037_app_stack_backup_schedule.sql",
+      "0038_app_stack_component_writable_size.sql",
       "0038_app_stack_backup_archive.sql",
     ]);
 

@@ -4,12 +4,12 @@ import type {
   AppStackPlanIpcRequest, AppStackPrepareIpcResult, AppStackPullIpcRequest, AppStackPullIpcResult, AppStackRefIpcRequest,
   AppStackRemoveIpcRequest, AppStackRemoveIpcResult, AppStackComponentsRemoveIpcRequest, AppStackComponentsRemoveIpcResult,
   AppStackLinksIpcRequest, AppStackLinksIpcResult, AppStackRoutesIpcRequest, AppStackRoutesIpcResult,
-  AppStackStatusIpcResult, AppStackStopIpcRequest, AppStackStopIpcResult,
+  AppStackStatusIpcResult, AppStackStopIpcRequest, AppStackStopIpcResult, AppStackWritableSizesIpcResult,
 } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "./port.js";
 
 /** Application stacks (ADR-0035). Optional beside DockerExecutorPort: feature-detect with isStackExecutor. Every
- *  method is one IPC call and idempotent; POSTs re-validate the plan; the three reads are GET (never ambiguous). */
+ *  method is one IPC call and idempotent; POSTs re-validate the plan; the four reads are GET (never ambiguous). */
 export interface StackExecutorPort {
   /** One image of the plan, by digest; verifies RepoDigests. */
   pullAppStackImage(req: AppStackPullIpcRequest): Promise<AppStackPullIpcResult>;
@@ -36,6 +36,8 @@ export interface StackExecutorPort {
   syncAppStackLinks(req: AppStackLinksIpcRequest): Promise<AppStackLinksIpcResult>;
   /** Read-only observation + bounded tcp/http probes. */
   getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult>;
+  /** Read-only: the size of the writable layer of each own container (issue #47), by component key; no container id. */
+  getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult>;
   /** Masked tail of one component. */
   getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]>;
   /** Read-only registry lookup of "[registry/]repository[:tag]" for the Compose importer; a GET, tied to no stack. */
@@ -45,7 +47,8 @@ export interface StackExecutorPort {
 export const APP_STACK_EXECUTOR_METHODS = [
   "pullAppStackImage", "prepareAppStack", "createAppStackComponents", "startAppStackComponent",
   "restartAppStackComponent", "stopAppStack", "publishAppStackRoutes", "unpublishAppStackRoutes", "removeAppStack",
-  "removeAppStackComponents", "syncAppStackLinks", "getAppStackStatus", "getAppStackComponentLogs", "resolveAppStackImage",
+  "removeAppStackComponents", "syncAppStackLinks", "getAppStackStatus", "getAppStackWritableSizes", "getAppStackComponentLogs",
+  "resolveAppStackImage",
 ] as const satisfies readonly (keyof StackExecutorPort)[];
 
 export function isStackExecutor(value: unknown): value is StackExecutorPort {

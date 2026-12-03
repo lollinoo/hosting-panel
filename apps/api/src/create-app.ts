@@ -386,7 +386,17 @@ export async function createControlPlaneApp(
   if (ownsDatabaseClient) {
     await dbClient.migrate();
     await ensureWordpressTemplate(dbClient.db);
-    await ensureBuiltInAppTemplates(dbClient.db, builtInAppTemplateItems());
+    // A built-in whose slug another template holds is left out instead of stopping the start: one warning per slug.
+    for (const slug of await ensureBuiltInAppTemplates(dbClient.db, builtInAppTemplateItems())) {
+      console.warn(
+        JSON.stringify({
+          event: "app_template_built_in_skipped",
+          slug,
+          message:
+            "Another application template holds this slug, so the built-in template was not added. Rename the other template in the administrator's template page; the next start adds the built-in.",
+        }),
+      );
+    }
     await ensurePresetRolesAndPermissions(dbClient.db);
   }
   // A release rolled back by hp-update writes sites with a PHP version and no type: give them the legacy one.

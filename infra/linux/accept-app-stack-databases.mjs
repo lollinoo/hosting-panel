@@ -81,6 +81,8 @@ const ROLE_LABEL = "io.hostingpanel.network_role";
 /**
  * What an application network may ask of the Engine for its addresses (#99, ADR-0044): one /27 or /28 block of the
  * platform range 172.16.0.0/16, aligned, and nothing else in the IPAM. Every other network stays on Docker's pools.
+ * It assumes no host route covers that range: on such a host the executor falls back to a network with no IPAM
+ * (ADR-0044 N7), which this proxy refuses.
  */
 const PLATFORM_BLOCK = { IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } };
 function onlyPlatformBlock(ipam) {

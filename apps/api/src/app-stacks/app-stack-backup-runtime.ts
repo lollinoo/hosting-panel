@@ -252,6 +252,11 @@ function archiveReadyUntil(job: BackupJobStatus): Date | null {
 
 const ambiguous = () => new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
 
+/** The repository's refusal of a key another request of the organisation already holds (its message carries the key). */
+function isIdempotencyConflict(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "IDEMPOTENCY_CONFLICT";
+}
+
 export class AppStackBackupRuntime {
   readonly #deps: AppStackRuntimeDeps;
 
@@ -533,13 +538,24 @@ export class AppStackBackupRuntime {
       write,
       async (tx) => {
         if (!s.resume) return;
-        // A new, ordinary operation: it takes the lock this one has just released.
-        await enqueueAppStackResumeTransactional(tx, {
-          organizationId: op.organizationId,
-          stackId: op.resourceId,
-          requestedByUserId: op.requestedByUserId,
-          sourceOperationId: op.id,
-        });
+        try {
+          // A new, ordinary operation: it takes the lock this one has just released. In a savepoint of its own: whatever
+          // the enqueue leaves half done is undone, and what this transaction has written is not.
+          await tx.transaction((sp) =>
+            enqueueAppStackResumeTransactional(sp, {
+              organizationId: op.organizationId,
+              stackId: op.resourceId,
+              requestedByUserId: op.requestedByUserId,
+              sourceOperationId: op.id,
+            }),
+          );
+        } catch (err: unknown) {
+          // The key of the resume names another request (taken before the key was reserved, #354). It must never undo the
+          // end of this action: the backup or restore settles, the lock is released, and the application stays as it
+          // is, stopped, until its owner starts it. The code only: the error's message carries the key.
+          if (!isIdempotencyConflict(err)) throw err;
+          console.warn(JSON.stringify({ event: "app_stack_resume_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId: op.resourceId }));
+        }
       },
     );
   }

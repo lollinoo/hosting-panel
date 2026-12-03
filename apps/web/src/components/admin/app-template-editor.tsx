@@ -6,6 +6,7 @@ import {
   APP_TEMPLATE_LIMITS,
   APP_TEMPLATE_SLUG_PATTERN,
   appTemplateSecretGenerate,
+  isBuiltInAppTemplateSlug,
   parseTemplateYaml,
   type AppTemplateIssue,
   type AppTemplateValidationDto,
@@ -50,7 +51,7 @@ export function appIssueText(t: EditorMessages, i: AppTemplateIssue): string {
 
 export function canSaveAppTemplate(s: { source: string; syntaxOk: boolean; busy: boolean; archived: boolean; slug: string | null }): boolean {
   if (s.busy || !s.syntaxOk || s.archived || s.source.trim() === "") return false;
-  return s.slug === null || APP_TEMPLATE_SLUG_PATTERN.test(s.slug);
+  return s.slug === null || (APP_TEMPLATE_SLUG_PATTERN.test(s.slug) && !isBuiltInAppTemplateSlug(s.slug));
 }
 
 /** The «default» cell of a parameter: never the value of a secret, and for a secret the platform generates, how it is made. */
@@ -139,7 +140,9 @@ export function AppTemplateEditor({
   const syntaxError = parsed.ok ? null : parsed.errors[0];
   const tooLarge = appSourceTooLarge(source);
   const archived = target.kind === "version" && target.archived;
-  const slugTaken = error === t.reasons.slug_taken;
+  // Taken: the server said so, or the slug is a built-in's (reserved, as the server knows it too: no request needed).
+  const slugRefused = error === t.reasons.slug_taken;
+  const slugTaken = slugRefused || (target.kind === "create" && isBuiltInAppTemplateSlug(slug));
   const slugInvalid = slugTaken || (slug !== "" && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
 
   // A result describes the source it was made for: any edit drops it, so a stale preview is never shown.
@@ -252,7 +255,7 @@ export function AppTemplateEditor({
           </p>
           {slugTaken && (
             <p id="app-template-slug-error" role="alert" className="text-sm text-destructive">
-              {error}
+              {t.reasons.slug_taken}
             </p>
           )}
         </div>
@@ -321,7 +324,7 @@ export function AppTemplateEditor({
           <AlertDescription>{e.unchanged}</AlertDescription>
         </Alert>
       )}
-      {error && !slugTaken && (
+      {error && !slugRefused && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>

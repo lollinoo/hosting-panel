@@ -102,6 +102,28 @@ export const APP_STACK_BACKUP_ACTION_WINDOW_MS = 3_600_000;
 export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
 
 /**
+ * Every prefix of an idempotency key the server builds for its own work from a value anyone can guess (an application's
+ * id, a day, an operation's id), and that a request therefore never takes (#354, ADR-0038 K12). A key is taken by the
+ * first operation that carries it, so a request that took one first would stop the server's own work of that day or
+ * that operation. `requireIdempotencyKey` refuses a new request whose key starts with one of them (the comparison is on
+ * the trimmed key and case-sensitive, like the keys themselves); a key already stored is never touched.
+ *
+ * - `app-backup:<application>:<day>`: the night's backup of an application.
+ * - `app-prune:<application>:<day>`: the night's clean-up of an application's old backups.
+ * - `panel-backup:<day>`: the night's copy of the panel itself.
+ * - `resume:<operation>`: the start of an application after the backup or restore that stopped it.
+ *
+ * A key with a random part the server alone knows (the routes the observer writes) is not guessable and is not listed.
+ * A test lists every key the server builds in the api and the database package and asserts its prefix is here.
+ */
+export const RESERVED_IDEMPOTENCY_KEY_PREFIXES: readonly string[] = [
+  APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX,
+  "app-prune:",
+  "panel-backup:",
+  "resume:",
+];
+
+/**
  * Why the nightly phase did not save an application on its night (ADR-0038 K12). A closed list: the tab words each one,
  * and none names an object. `no_space`: the destination would refuse the copy, so the application was not stopped.
  * `queue_failed`: queuing its backup failed for a reason the phase does not know; the phase goes on with the next one.

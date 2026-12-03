@@ -92,7 +92,13 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    made for one of its own networks. When the file cannot be read, or a line of it is not a route, it picks as it did
    before for that file or line and writes one line to its log (`host_routes_unreadable` or `host_routes_malformed`,
    without the path or the line); the read never stops a deploy. A block that Docker refuses as overlapping (another
-   network created at the same moment) is replaced by the next one, up to 8 times.
+   network created at the same moment) is replaced by the next one, up to 8 times. A route that covers the whole range
+   (a LAN, VPN or VPC route such as `172.16.0.0/12`, `172.16.0.0/16` or `172.0.0.0/8`) does not make it full: when the
+   routes alone leave no free block, the executor creates the network as it did before the range existed, with no
+   subnet, and Docker picks one of its own pools, which avoids the host's routes itself (a `/16` or `/20` of Docker's
+   pools, and a network outside `172.16.0.0/12` when Docker falls back to `192.168.0.0/16`). The executor then writes
+   one line to its log, once per start (`network_range_routed_fallback`, no address, route or name), and that network
+   takes a pool of Docker's like any network made before.
 
 ## 2. A stack or an operation is unknown
 
@@ -227,17 +233,19 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      addresses are in order, the body of a component broke a hardening rule, which is a fault of the executor itself.
      None of these is something the customer did: report it with the operation id.
    - `STACK_NETWORK_RANGE_FULL` (issue #99, ADR-0044): the executor found no free block left in `172.16.0.0/16` for a new
-     network (or Docker refused eight blocks in a row as overlapping with something the network list does not show).
+     network, even when the routes of the host are ignored, so Docker's own networks fill it (or Docker refused eight
+     blocks in a row as overlapping with something the network list does not show).
      The operation ends with `HOST_POLICY_DENIED` (a site that is being made, restored or updated carries the same reason
      and a public message that says the server has no room left), nothing was changed by the refused step, and the
      customer is told that the server has no room left for another application or site and to contact the
      administrator; repeating the action does not help until room is made. The administrator lists the blocks in use
      (procedure 1 step 4): a range this full means about 2000 sites, so first look for networks that nothing uses any
      more (a deleted application or site that left a network behind: procedure 1 step 3 lists what carries the label;
-     remove only what is not an object of the panel's, by the rules at the top), and for a VPN, a LAN or a host network
-     that covers part of `172.16.0.0/16`: the executor skips every block that overlaps such a route (Docker would not
-     refuse it), so a wide one can make the range look full; the log of the executor says when it could not read the
-     routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
+     remove only what is not an object of the panel's, by the rules at the top). A VPN, a LAN or a host network that
+     covers part of `172.16.0.0/16` takes its blocks away (the executor skips every block that overlaps such a route,
+     as Docker would not refuse it), but it does not make the range full: when a route covers all of it, the networks
+     are made with no subnet and the log line `network_range_routed_fallback` says so (procedure 1 step 4); the log
+     also says when the executor could not read the routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
      in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
      the range of the panel is a constant of the executor and changing it needs a release.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
@@ -990,8 +998,13 @@ approval.
       backup or restore of an application is waiting or running on the server. The backup is of kind «Notturno»
       (`scheduled`), has no user, so the customer's hourly limit does not count it, and its key is
       `app-backup:<stackId>:<day>`, so a day never queues one application twice. No request of a user can take a key that
-      starts with `app-backup:` (400 `VALIDATION_ERROR` on `Idempotency-Key`), so a customer cannot use up a night's key
-      in advance. An application whose switch was turned on today is first saved the next night.
+      starts with one of the reserved prefixes the server builds its own keys from (`app-backup:`, `app-prune:`,
+      `panel-backup:`, `resume:`: 400 `VALIDATION_ERROR` on `Idempotency-Key`, reason `INVALID_IDEMPOTENCY_KEY`), so a
+      customer cannot use up a night's key in advance. If one of those keys was nevertheless taken before the rule
+      existed, only that piece of work is skipped (the panel copy or an application's clean-up of that night, with one
+      warn line `panel_backup_not_queued` or `app_stack_prune_not_queued`; the start after a backup or a restore,
+      `app_stack_resume_not_queued`: the backup or restore still ends, the application stays stopped and its owner
+      starts it). An application whose switch was turned on today is first saved the next night.
     - **What is skipped.** The application is not stopped, and the section says the night and the reason of the last
       skip: a customer operation in progress; a status other than running or stopped (degraded, failed, unknown, or
       still being created or deleted); no data volume; or no room: before it queues an application the panel asks each
@@ -1108,8 +1121,18 @@ approval.
    others sorting before it, or with 500 sorting before it that the person may use, is not listed, and the list can
    be short or empty. A link joins two
    applications of the same customer; an application has at most 4 databases and a database at most 8 applications.
-   The page of the database (section «Collegamento») shows the address and the port to type into the application.
-   The panel copies no address, user or password from one to the other: the customer does.
+   The page of the database (section «Collegamento») shows what to type into the application: the address, the port,
+   the database name and the user name, the last two each with a «Copia» button (the page of an application shows the
+   same values under each database it uses). The password is not on the page: it is the one the customer set when
+   installing the database, and the panel cannot show it again. The two names come from the plain environment of the
+   installed plan (`MARIADB_DATABASE` and `MARIADB_USER`, or `POSTGRES_DB` and `POSTGRES_USER`); «Archivio Valkey» has
+   neither, so its page shows the address and the port only, and Valkey has no password (ADR-0039 D4). The panel
+   copies no address, name or password from one application to the other: the customer does. The `connection` of the
+   links answer has exactly `host`, `port`, `database` and `user` (`docs/api/openapi.yaml`), and the two names are
+   text, never a secret. A customer who lost the password of a database
+   cannot read it back: it is replaced only by installing a new database (a value replaced on an installed database
+   changes nothing, ADR-0039 D4), and the panel offers a suggested password, shown once beside the field of the install
+   form and of a database not installed yet.
 3. **What a link is on the server.** The executor attaches the database's container to the private network of the
    application, under the name `stk-<…>` (the database's id with `-` in place of `_`). Nothing else changes: no
    container is restarted or recreated, no port is published, the proxy is not involved. What Docker has (read-only):
@@ -1414,3 +1437,66 @@ in the editor or through the API, still refuses all four. Nothing is stored by t
    is kept.
 5. **Check.** Import the file and read the report: with the aliases in place and with the file written out, the report
    must be the same, but for the `x-` block that held the anchors. Review the draft as for any import.
+
+## 18. Administrator: a built-in template was skipped at start
+
+The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`,
+`valkey`) are reserved: a template an administrator creates or renames cannot take one. A server whose administrator
+had created a template with such a slug before a release gave it to a built-in still holds that template. The API
+then starts anyway, leaves that built-in out (no template row, no version) and writes one warning per slug:
+
+```bash
+sudo journalctl -u hp-api | grep app_template_built_in_skipped
+```
+
+The line names the slug and says that another template holds it. Nothing else is wrong: the other built-ins are
+seeded, the administrator's template and its applications are unchanged, and every start repeats the warning until the
+slug is free.
+
+1. **Find the template.** In **Modelli**, open the application template whose slug is the one in the warning (the slug
+   is shown on its page). The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, slug, name, built_in, archived_at from app_templates where slug = '<slug>'"
+   ```
+2. **Rename it.** Press **Modifica nome, descrizione e categoria**, change the **Slug** to a free one and save. Nothing
+   else refers to the slug (applications, links and installations use the template's id), so installed applications
+   and the template's versions are not touched; the audit row `admin.app_template.update` names the old and the new
+   slug. A slug of another template, or of a built-in, is refused with «Esiste già un modello con questo slug».
+3. **Restart the API** (`sudo systemctl restart hp-api`). The seed now adds the built-in, disabled, as for any new
+   installation; switch it on in **Modelli** when it should be offered. The warning is gone.
+4. **If the template that holds the slug is archived,** it can still be renamed: its page offers **Cambia slug** instead
+   of the edit buttons, with the slug as the only field (an archived template keeps its name, description, category and
+   versions, and stays archived and disabled). Change the slug as in step 2, then restart as in step 3; the audit row is
+   the same `admin.app_template.update`. A request that changes anything else of an archived template is still refused
+   (`template_archived`). Do not change the row by hand.
+
+## 19. Administrator: a large writable layer of an application
+
+A `standard` container may write anywhere in its own filesystem (a `strict` one cannot: its root is read-only). What it
+writes outside its volumes lands in the container's *writable layer*, on the server's disk. The Docker Engine cannot cap
+that layer here (ADR-0036 §4, limit 1), so the panel measures it and tells the administrator. It never stops, restarts
+or recreates anything because of it.
+
+1. **What you see.** The Health page and the `server` group of the notification channels list
+   `<application> / <component>` with the size: a warning above 2 GiB, critical above 8 GiB. Only administrators see it:
+   a customer's pages show neither the alert nor a size.
+2. **How old the figure is.** The panel reads each `standard` container of a running application at most every 15
+   minutes, and at most two applications per minute. The alert carries the time of its last measure (`observedAt`), so
+   the size may be up to about 15 minutes old.
+3. **What to do.**
+   1. Open the application from the alert (Open the application) and look at the component the alert names. The usual
+      causes are logs, caches or uploads written inside the container instead of a volume, and a program that keeps its
+      own data outside the folders the template gives it a volume for.
+   2. If it keeps growing and the disk is at risk (the `disk_high` alert), ask the customer to stop the application:
+      Stop on its page (the `stack.stop` operation). A server administrator has no Stop on a customer's application,
+      and support access has no application action. Volumes keep their data; the web addresses stop answering until it
+      is started again.
+   3. Ask the customer what the application writes there. The panel cannot tell.
+4. **What stopping does not do.** A stopped application keeps its container, and with it the layer, so no space comes
+   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer
+   (recreating the component) is the administrator action of issue #352 and is not available yet: until then the layer
+   goes away only when the application is deleted.
+5. **When the alert ends.** At the first measure at or below 2 GiB, or when the component or the application no longer
+   exists. An application with no `standard` component left (rolled back to a version 1 template, or a component
+   changed to the strict profile) has its sizes cleared at its next measure, within about a quarter hour, and the alert
+   ends. A deleted application leaves no alert.

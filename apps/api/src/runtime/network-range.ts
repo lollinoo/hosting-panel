@@ -9,3 +9,11 @@ import { APP_STACK_FAILURE, appStackProblemOf } from "../app-stacks/app-stack-ru
 export function networkRangeFullFailure(err: unknown): { readonly code: ErrorCode; readonly text: string } | null {
   return appStackProblemOf(err) === "STACK_NETWORK_RANGE_FULL" ? APP_STACK_FAILURE.STACK_NETWORK_RANGE_FULL : null;
 }
+
+/**
+ * The same failure, read back from a step's stored text (a step keeps the sentence that was shown for it), or null for
+ * any other text. A replay of a step that already failed has nothing but that text to go on.
+ */
+export function networkRangeFullFailureOfText(text: string | null | undefined): { readonly code: ErrorCode; readonly text: string } | null {
+  return text === APP_STACK_FAILURE.STACK_NETWORK_RANGE_FULL.text ? APP_STACK_FAILURE.STACK_NETWORK_RANGE_FULL : null;
+}
