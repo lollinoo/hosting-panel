@@ -103,6 +103,8 @@ export class AdminAppStacksService {
         await setAppStackTargets(tx, stack.id, input.targetIds);
       } catch (err) {
         if (!(err instanceof BackupTargetsRepositoryError)) throw err;
+        // The application deleted since `require` read it: the same answer as a request that comes a moment later.
+        if (err.reason === "stack_not_found") throw appNotFound();
         if (err.code === "NOT_FOUND") throw new ControlPlaneError("NOT_FOUND", "Backup destination not found");
         throw new ControlPlaneError(err.code, err.reason, { details: [{ message: err.reason, reason: err.reason }] });
       }

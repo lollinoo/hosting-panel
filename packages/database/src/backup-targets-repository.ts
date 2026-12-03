@@ -11,6 +11,7 @@ import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { decryptSecretAesGcm, encryptSecretAesGcm } from "./secrets-crypto.js";
 import {
   appStackBackupTargets,
+  appStacks,
   backupPolicies,
   backupPolicyTargets,
   backupSettings,
@@ -362,6 +363,10 @@ export const NO_SNAPSHOT_COPY = sql`(c.status = 'failed' AND c.snapshot_id IS NU
  * An application copy that failed without a snapshot id, of a backup that has ended, does not count: it holds no copy the
  * panel knows of, and a destination that no longer answers could never be cleaned of it (ADR-0038 K7). Those rows go in
  * the same transaction as the target; whatever such a job may have written stays on the destination, outside the panel.
+ *
+ * The destinations an administrator chose for an application that is deleted do not count either (ADR-0038 K13): the delete
+ * of an application takes its choice away, but a delete settled by a release before that left the rows, and they go here,
+ * in the same transaction, before the check.
  */
 export async function deleteBackupTargetIfUnreferenced(
   tx: DatabaseExecutor,
@@ -375,6 +380,8 @@ export async function deleteBackupTargetIfUnreferenced(
     .for("update");
   if (!target) return "not_found";
   if (target.legacySettings) return "in_use";
+  await tx.execute(sql`DELETE FROM app_stack_backup_targets WHERE target_id = ${id}
+    AND stack_id IN (SELECT id FROM app_stacks WHERE deleted_at IS NOT NULL)`);
   const referenced = await tx.execute(sql`SELECT 1 AS x WHERE
     EXISTS (SELECT 1 FROM site_backup_copies WHERE target_id = ${id})
     OR EXISTS (SELECT 1 FROM app_stack_backup_copies c JOIN app_stack_backups b ON b.id = c.backup_id
@@ -658,9 +665,19 @@ export async function getAppStackTargetIds(db: DatabaseExecutor, stackId: string
  * Replaces the destinations of one application: one or two distinct ids of targets that exist and are not archived at this
  * moment (a switched-off one is allowed: it is unusable until it is switched on); priority = position + 1. `null` drops
  * the choice, so the application goes back to default_site's. A refused choice writes nothing and keeps the old one:
- * run it in the transaction that writes the audit row.
+ * run it in the transaction that writes the audit row. The row of the application is locked first, so two saves at once
+ * wait for each other (the second replaces the first, instead of failing on the unique priority), and so does the settle of
+ * the application's delete, which takes the same lock before it removes the rows: an application that is deleted, or does
+ * not exist, takes no choice (`NOT_FOUND`, `stack_not_found`).
  */
 export async function setAppStackTargets(tx: DatabaseExecutor, stackId: string, targetIds: string[] | null): Promise<void> {
+  const [stack] = await tx
+    .select({ id: appStacks.id, deletedAt: appStacks.deletedAt })
+    .from(appStacks)
+    .where(eq(appStacks.id, stackId))
+    .limit(1)
+    .for("update");
+  if (!stack || stack.deletedAt !== null) throw new BackupTargetsRepositoryError("NOT_FOUND", "stack_not_found");
   if (targetIds !== null) {
     if (targetIds.length === 0) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "no_targets");
     if (targetIds.length > 2) throw new BackupTargetsRepositoryError("VALIDATION_ERROR", "too_many_targets");

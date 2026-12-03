@@ -4,6 +4,7 @@ import {
   AppStackBackupRepositoryError,
   BackupTargetsRepositoryError,
   appStackBackupTargets,
+  appStackDeployments,
   appStacks,
   archiveBackupTarget,
   backupTargets,
@@ -30,6 +31,7 @@ import {
   setAppStackVolumeStatusTransactional,
   setPolicyTargets,
   sql,
+  updateAppStackDeploymentTransactional,
   updateAppTemplate,
   type AppStackRow,
   type DatabaseClient,
@@ -135,6 +137,20 @@ describe("@hosting-panel/database — the backup destinations chosen for one app
       idempotencyKey: `bt62-${String(counter)}`,
       requestHash: hex(`request ${String(counter)}`),
       limited: false,
+    });
+  }
+
+  /** The settle of the delete of an application, which is the only thing that sets `deleted_at`. */
+  async function settleDelete(stack: AppStackRow): Promise<void> {
+    const [deployment] = await db().select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stack.id));
+    await db().update(appStacks).set({ status: "deleting" }).where(eq(appStacks.id, stack.id));
+    await updateAppStackDeploymentTransactional(db(), {
+      organizationId: stack.organizationId,
+      stackId: stack.id,
+      deploymentId: deployment!.id,
+      deploymentStatus: "succeeded",
+      problem: null,
+      stackStatus: "deleted",
     });
   }
 
@@ -253,6 +269,34 @@ describe("@hosting-panel/database — the backup destinations chosen for one app
       expect(await getAppStackTargetIds(db(), stack.id)).toEqual([SECOND]);
     });
 
+    it("an application that is deleted, or does not exist, takes no choice", async () => {
+      const stack = await installed();
+      await settleDelete(stack);
+      await expect(setAppStackTargets(db(), stack.id, [SECOND])).rejects.toMatchObject({ code: "NOT_FOUND", reason: "stack_not_found" });
+      await expect(setAppStackTargets(db(), "stk_missing", null)).rejects.toMatchObject({ code: "NOT_FOUND", reason: "stack_not_found" });
+      expect(await ownRows(stack.id)).toEqual([]);
+    });
+
+    it("takes the lock of the application's row before it reads or writes anything: two saves at once wait for each other", async () => {
+      const stack = await installed();
+      const statements: string[] = [];
+      await db().transaction(async (tx) => {
+        // The database of these tests holds one connection, so two saves cannot overlap here: the order of the statements is what is pinned.
+        const session = (tx as unknown as { session: { prepareQuery: (query: { sql: string }, ...rest: unknown[]) => unknown } }).session;
+        const prepare = session.prepareQuery.bind(session);
+        session.prepareQuery = (query, ...rest) => {
+          statements.push(query.sql);
+          return prepare(query, ...rest);
+        };
+        await setAppStackTargets(tx, stack.id, [SECOND, THIRD]);
+      });
+      expect(statements[0]).toMatch(/from "app_stacks" where .* for update/);
+      const firstWrite = statements.findIndex((sql) => /^(delete|insert)/.test(sql));
+      expect(firstWrite).toBeGreaterThan(0);
+      expect(statements.slice(0, firstWrite).filter((sql) => / for update/.test(sql))).toHaveLength(1);
+      expect(await getAppStackTargetIds(db(), stack.id)).toEqual([SECOND, THIRD]);
+    });
+
     it("a destination that is switched off may be chosen: it is unusable until it is switched on", async () => {
       const stack = await installed();
       await db().update(backupTargets).set({ enabled: false }).where(eq(backupTargets.id, SECOND));
@@ -297,12 +341,38 @@ describe("@hosting-panel/database — the backup destinations chosen for one app
       expect(await deleteBackupTargetIfUnreferenced(db(), FOURTH)).toBe("deleted");
     });
 
-    it("deleting the application takes the choice with it", async () => {
+    it("removing the row of the application (a customer removed) takes the choice with it", async () => {
       const stack = await installed();
       await setAppStackTargets(db(), stack.id, [SECOND, THIRD]);
       await db().execute(sql`DELETE FROM app_stacks WHERE id = ${stack.id}`);
       expect(await ownRows(stack.id)).toEqual([]);
       expect(await deleteBackupTargetIfUnreferenced(db(), SECOND)).toBe("deleted");
+    });
+
+    it("the delete of an application takes the choice with it, in the transaction that sets deleted_at", async () => {
+      const stack = await installed();
+      const other = await installed();
+      await setAppStackTargets(db(), stack.id, [SECOND, THIRD]);
+      await setAppStackTargets(db(), other.id, [THIRD]);
+      expect(await deleteBackupTargetIfUnreferenced(db(), SECOND)).toBe("in_use");
+      await settleDelete(stack);
+      const [row] = await db().select().from(appStacks).where(eq(appStacks.id, stack.id));
+      expect(row!.deletedAt).not.toBeNull();
+      expect(await ownRows(stack.id)).toEqual([]);
+      // The destination is free again, and the choice of an application that is still there is left alone.
+      expect(await deleteBackupTargetIfUnreferenced(db(), SECOND)).toBe("deleted");
+      expect(await deleteBackupTargetIfUnreferenced(db(), THIRD)).toBe("in_use");
+      expect(await getAppStackTargetIds(db(), other.id)).toEqual([THIRD]);
+    });
+
+    it("a choice that a delete left behind, before the delete took it away, does not keep a destination", async () => {
+      const stack = await installed();
+      await setAppStackTargets(db(), stack.id, [FOURTH]);
+      // The state a release before this one left: the application is deleted, its choice is still stored.
+      await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, stack.id));
+      expect(await ownRows(stack.id)).toHaveLength(1);
+      expect(await deleteBackupTargetIfUnreferenced(db(), FOURTH)).toBe("deleted");
+      expect(await ownRows(stack.id)).toEqual([]);
     });
 
     it("moving a destination to another (the legacy location swap) moves the choices that name it", async () => {
