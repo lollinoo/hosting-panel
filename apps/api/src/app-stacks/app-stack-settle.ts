@@ -1,8 +1,10 @@
 import { canTransitionAppStack, type AppStackComponentHealth, type AppStackStatus, type AppStackStepKey } from "@hosting-panel/contracts";
 import {
+  ACTIVE_OPERATION_LOCK_STATUSES,
   and,
   appStacks,
   eq,
+  operations,
   operationSteps,
   recordAppStackComponentHealthTransactional,
   settleOperation,
@@ -11,7 +13,6 @@ import {
   updateOperationStepTransactional,
   type DatabaseExecutor,
   type HostingPanelDatabase,
-  type operations,
 } from "@hosting-panel/database";
 import {
   APP_STACK_STEP_DONE_TEXT,
@@ -156,6 +157,10 @@ export async function parkAppStackOperationUnknown(
     await db.transaction(async (tx) => {
       const current = await lockedStatus(tx, op);
       if (current === null) return;
+      // An operation closed meanwhile (an administrator's unlock, issue #201, or the closing of a recovery) has settled
+      // its deployment and its stack: parking them again would overwrite what it wrote.
+      const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
+      if (row && !(ACTIVE_OPERATION_LOCK_STATUSES as readonly string[]).includes(row.status)) return;
       const stackStatus = current !== "deleting" && canTransitionAppStack(current, "unknown") ? "unknown" : null;
       const scope = { organizationId: op.organizationId, stackId: op.resourceId };
       if (deploymentId === null) {

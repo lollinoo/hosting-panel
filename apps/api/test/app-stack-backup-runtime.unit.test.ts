@@ -13,6 +13,7 @@ import {
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   addAppStackDomainsTransactional,
   and,
   auditEvents,
@@ -43,7 +44,6 @@ import {
   resolveDispatchTarget,
   setPolicyTargets,
   transitionOperation,
-  unlockOperationBreakGlassTransactional,
   updateAppTemplate,
   type DatabaseClient,
   type NewAppStackRevision,
@@ -73,6 +73,7 @@ import {
   APP_STACK_UNCERTAIN_TEXT,
 } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { ControlPlaneError } from "../src/common/control-plane.error.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
@@ -2363,13 +2364,13 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       expect(await unconfirmed(op.id)).toHaveLength(0);
     });
 
-    it("an operation unlocked by hand between the last failed read and the closing is left as the administrator left it", async () => {
+    it("an operation unlocked by hand between the last failed read and the closing is closed once: the unlock settled its rows, the closing writes none", async () => {
       const { op, backup } = await parkedCopy();
       let unlockNow = false;
       Object.assign(fake, {
         backups: async (req: BackupsIpcRequest) => {
           if (req.action !== "status") return sim.handle(req);
-          if (unlockNow) await unlockOperationBreakGlassTransactional(db(), { operationId: op.id, reason: "checked by hand" });
+          if (unlockNow) await unlockOperationBreakGlass(db(), { operationId: op.id, reason: "checked by hand" });
           throw coded("INTERNAL_ERROR");
         },
       });
@@ -2380,11 +2381,11 @@ describe("AppStackRuntime: backup, restore and clean-up of an application (ADR-0
       unlockNow = true;
       expect(await runtime().recover(await opOf(op.id), reads)).toBe("pending");
 
-      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await opOf(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
       expect(await unconfirmed(op.id)).toHaveLength(0);
-      // The command touches no row of the application, and the closing wrote none either.
-      expect((await backupOf(backup.id)).status).toBe("running");
-      expect((await copiesOf(backup.id)).map((c) => c.status)).toEqual(["running"]);
+      // The unlock settled the copies as the closing does (issue #201); the closing that found it ended wrote none.
+      expect(await backupOf(backup.id)).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect((await copiesOf(backup.id)).map((c) => c.status)).toEqual(["failed"]);
     });
   });
 });

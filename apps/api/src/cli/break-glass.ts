@@ -5,12 +5,12 @@ import {
   appendAuditEvent,
   createDatabaseClient,
   eq,
-  unlockOperationBreakGlassTransactional,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { OidcService, type IssuedJwtResult } from "../auth/oidc.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { unlockOperationBreakGlass } from "../runtime/operation-unlock-settle.js";
 
 export const MAX_BREAK_GLASS_TOKEN_TTL_SECONDS = 300;
 export const DEFAULT_BREAKGLASS_KEY_FILE = "/etc/hosting-panel/breakglass-jwt.key";
@@ -78,12 +78,27 @@ export interface BreakGlassEmergencyTokenResult {
   readonly ttlSeconds: number;
 }
 
+/**
+ * Unlocks an operation: it is closed and its resource is settled with the closing of its kind, in one transaction
+ * (issue #201). A kind that cannot be closed by hand (a WordPress import) is refused and nothing is written.
+ */
 export async function runBreakGlassUnlock(input: RunBreakGlassUnlockInput) {
-  return unlockOperationBreakGlassTransactional(input.dbClient.db, {
+  return unlockOperationBreakGlass(input.dbClient.db, {
     operationId: input.operationId,
     reason: input.reason,
     actorId: input.actorId ?? null,
   });
+}
+
+/** What the unlock prints: the closed operation, the sentence its page shows, and the audit row. */
+export function describeBreakGlassUnlock(result: Awaited<ReturnType<typeof runBreakGlassUnlock>>) {
+  return {
+    operationId: result.operation.id,
+    status: result.operation.status,
+    errorCode: result.operation.errorCode,
+    errorMessage: result.operation.errorMessage,
+    auditEventId: result.auditEvent.id,
+  };
 }
 
 export async function issueBreakGlassEmergencyToken(
@@ -234,14 +249,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
         operationId,
         reason,
       });
-      process.stdout.write(
-        `${JSON.stringify({
-          operationId: result.operation.id,
-          status: result.operation.status,
-          errorCode: result.operation.errorCode,
-          auditEventId: result.auditEvent.id,
-        })}\n`,
-      );
+      process.stdout.write(`${JSON.stringify(describeBreakGlassUnlock(result))}\n`);
       return;
     }
 

@@ -29,7 +29,6 @@ import {
   siteBackups,
   sites,
   sql,
-  unlockOperationBreakGlassTransactional,
   upsertBackupSettings,
   upsertEncryptedSecretTransactional,
   users,
@@ -69,6 +68,7 @@ import {
   SiteRestoreApplier,
 } from "../src/backups/site-restore-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -1925,13 +1925,13 @@ describe("site restore and download applier (M3b)", () => {
       expect(callsOf(opId).filter((a) => a !== "status")).toEqual([]);
     });
 
-    it("an operation unlocked by hand while the last read fails is left as the unlock wrote it", async () => {
+    it("a download unlocked by hand while the last read fails is closed once: the unlock settled its archive, the closing writes none", async () => {
       const { opId, backupId } = await inDoubt();
       const w = worker();
       let unlockNow = false;
       executorScript.setStatusSequence(opId, [
         async () => {
-          if (unlockNow) await unlockOperationBreakGlassTransactional(dbClient.db, { operationId: opId, reason: "checked by hand" });
+          if (unlockNow) await unlockOperationBreakGlass(dbClient.db, { operationId: opId, reason: "checked by hand" });
           throw coded("INTERNAL_ERROR");
         },
       ]);
@@ -1940,9 +1940,10 @@ describe("site restore and download applier (M3b)", () => {
       unlockNow = true;
       await w.recoverUnknownOperations();
 
-      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
       expect(await unconfirmed(opId)).toEqual([]);
-      expect((await archiveOf(backupId)).status).toBe("preparing");
+      // The unlock settled the archive as the closing does (issue #201): nobody is offered a file that may not exist.
+      expect(await archiveOf(backupId)).toEqual({ status: "failed", problem: "interrupted", readyUntil: null });
     });
   });
 

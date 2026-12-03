@@ -35,6 +35,7 @@ import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
 import { skipPasswordChange } from "./fixtures/password-change.js";
 import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { WORDPRESS_IMPORT_UNLOCK_REFUSED } from "../src/runtime/operation-unlock-settle.js";
 import { SITE_STEP_LEASE_MS } from "../src/runtime/site-provisioner.js";
 import { SITE_WORDPRESS_INSPECT_STEPS, SITE_WORDPRESS_UPDATE_STEPS, SiteWordpressApplier } from "../src/sites/site-wordpress-applier.js";
 import { SITE_WORDPRESS_IMPORT_STEPS, SiteWordpressImportApplier } from "../src/sites/site-wordpress-import-applier.js";
@@ -735,7 +736,7 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
   });
 
   // ---- point 10: an operation that stays unknown keeps the lock until the break-glass unlock ----
-  it("an import left unknown refuses the site's other heavy actions until the break-glass unlock frees it", async () => {
+  it("an import left unknown refuses the site's other heavy actions, and the break-glass unlock refuses to close it (issue #201)", async () => {
     await configureBackups();
     const opId = await crash(a, arms["switch"]!);
     sim.failNextJob("db.import", 1);
@@ -747,8 +748,14 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     ]) {
       expect([res.status, res.body.error?.code]).toEqual([409, "RESOURCE_LOCKED"]);
     }
-    await runBreakGlassUnlock({ dbClient, operationId: opId, reason: "qa test unlock" });
-    expect((await refresh(a)).status).toBe(202);
+    // Its files, its tables and the lock that closes the site are the import's: the unlock closes it for no one.
+    const before = await opRow(opId);
+    await expect(runBreakGlassUnlock({ dbClient, operationId: opId, reason: "qa test unlock" })).rejects.toMatchObject({
+      code: "NOT_SUPPORTED",
+      message: WORDPRESS_IMPORT_UNLOCK_REFUSED,
+    });
+    expect(await opRow(opId)).toEqual(before);
+    expect((await refresh(a)).status).toBe(409);
   });
 
   // ---- point 1 ----

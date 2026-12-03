@@ -31,7 +31,6 @@ import {
   settleSiteBackup,
   siteBackups,
   sites,
-  unlockOperationBreakGlassTransactional,
   updatePolicySettings,
   upsertBackupSettings,
   type DatabaseClient,
@@ -54,6 +53,7 @@ import {
 } from "../src/backups/site-backups-applier.js";
 import { setupInstallation } from "../src/cli/accounts.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -978,13 +978,13 @@ describe("nightly panel copy (panel.backups.create)", () => {
       }
     });
 
-    it("an operation unlocked by hand while the last read fails is left as the unlock wrote it, its file kept", async () => {
+    it("an operation unlocked by hand while the last read fails is closed once: the unlock settled its copies, the closing writes none, the file is kept", async () => {
       const opId = await runUntilAmbiguous();
       let unlockNow = false;
       const fault = faulty({
         err: coded("INTERNAL_ERROR"),
         before: async () => {
-          if (unlockNow) await unlockOperationBreakGlassTransactional(dbClient.db, { operationId: opId, reason: "checked by hand" });
+          if (unlockNow) await unlockOperationBreakGlass(dbClient.db, { operationId: opId, reason: "checked by hand" });
         },
       });
       try {
@@ -994,9 +994,10 @@ describe("nightly panel copy (panel.backups.create)", () => {
         unlockNow = true;
         await w.recoverUnknownOperations();
 
-        expect((await panelOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+        expect((await panelOps())[0]).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
         expect(await unconfirmed(opId)).toEqual([]);
-        expect((await panelCopies(opId))[0]!.status).toBe("running");
+        // The unlock settled the copies as the closing does (issue #201); the dump file is the boot sweep's to remove.
+        expect((await panelCopies(opId)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
         expect(await panelAudits()).toEqual([]);
         expect(await dumpFiles()).toEqual([`${opId}.dump`]);
       } finally {

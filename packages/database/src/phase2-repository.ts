@@ -246,10 +246,27 @@ export async function markExpiredOperationsUnknownTransactional(
   });
 }
 
+/**
+ * What an operation unlocked by hand says: not that it was interrupted (it may well have run) but that nobody
+ * confirmed how it ended. The reason the administrator gave is in the audit row, never here: this is shown to people.
+ */
+export const BREAK_GLASS_UNLOCK_TEXT =
+  "An administrator closed this action by hand because its outcome was never confirmed. Check the state before you try again.";
+
+/** The row of the operation, as the unlock read it with the lock held. */
+export type UnlockedOperationRow = typeof operations.$inferSelect;
+
 export interface UnlockOperationBreakGlassInput {
   readonly operationId: string;
   readonly reason: string;
   readonly actorId?: string | null;
+  /**
+   * Settles the resource the operation was changing, in the unlock's own transaction (issue #201): what the worker's
+   * recovery would write when it gives up on the same kind. It is required, and has no default that writes nothing, so
+   * that no caller unlocks an operation and leaves its resource as it was. It runs first, with the row locked and its
+   * steps as the operation left them; a throw (a refusal, or any failure) undoes the whole unlock, the operation too.
+   */
+  readonly settleResource: (tx: HostingPanelDatabase, operation: UnlockedOperationRow) => Promise<void>;
 }
 
 export async function unlockOperationBreakGlassTransactional(
@@ -286,12 +303,15 @@ export async function unlockOperationBreakGlassTransactional(
     const now = new Date();
     const sanitizedReason = redactSensitiveString(trimmedReason);
 
+    await input.settleResource(tx as unknown as HostingPanelDatabase, op);
+
     const [updatedOp] = await tx
       .update(operations)
       .set({
         status: "failed",
-        errorCode: "OPERATION_INTERRUPTED",
-        errorMessage: `Break-glass unlock: ${sanitizedReason}`,
+        // Closed as the worker's own give-up closes an operation whose outcome it never read (issue #183).
+        errorCode: "OPERATION_AMBIGUOUS",
+        errorMessage: BREAK_GLASS_UNLOCK_TEXT,
         leaseExpiresAt: null,
         completedAt: now,
         updatedAt: now,
