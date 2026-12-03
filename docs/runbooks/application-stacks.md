@@ -1570,8 +1570,10 @@ command prints is read and thrown away, never stored, logged or shown.
    `failed` for as long as the container runs. The fix is in the template, not in the panel: publish a version whose
    check for that component is `tcp` or `http`, or whose image has a shell, then upgrade the application.
 4. **A command that does not stop.** If the executor cannot confirm that it killed a command, it starts no other one
-   in that container until the container is restarted, and the component reads `failed` meanwhile. **Riavvia** starts
-   the container again and the checks resume.
+   in that container and the component reads `failed`. At the next check that is due (one interval later, never at each
+   read of the page) it tries the clean-up again before anything else; when the clean-up answers, or the container is
+   gone, the checks resume by themselves, so a stalled container engine that recovers needs no action. If the clean-up
+   keeps failing the component stays `failed`: **Riavvia** starts the container again and the checks resume.
 5. **Version 1 templates and Compose imports.** A version 1 template cannot have an `exec` check (it is refused when
    published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
    report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned

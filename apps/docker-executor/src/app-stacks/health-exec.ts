@@ -11,6 +11,8 @@ import { APP_STACK_TASK_KILL_TIMEOUT_MS, APP_STACK_TASK_MARK, killMarkedProcesse
  * every process it starts carries `HP_TASK_RUN=hchk_<random>`, the mark the kill script of the tasks already looks for.
  * The prefix `hchk_` is not the `srun_` of a task, so neither one's clean-up ever kills the other's process.
  *
+ * A kill that was not confirmed is tried again at the next due check, before any command.
+ *
  * Nothing the command prints is kept, logged or returned: it is read to be thrown away. The only result is `passed`
  * (exit code 0) or `failed` (anything else: a code, a limit of time, a command that could not start, a request that
  * does not hold the rules below). The caller never sees why.
@@ -58,7 +60,10 @@ interface ContainerMemory {
   probed: boolean;
   /** No /bin/sh, or pid 1 carries the mark itself: a command could never be stopped there, so none ever starts. */
   refused: boolean;
-  /** A kill at the time limit was not confirmed: no other command starts in this container until it starts again. */
+  /**
+   * A kill at the time limit was not confirmed: no command starts in this container until the clean-up of the next due
+   * check answers, or the container starts again.
+   */
   killUnconfirmed: boolean;
   lastStartMs: number | null;
   last: AppStackHealthExecOutcome | null;
@@ -90,14 +95,15 @@ export class AppStackHealthExecRunner {
   /**
    * The result of the check of a container. At most one command runs in a container at a time, and none starts sooner
    * than the interval after the last start: between two starts the last result is returned, and a read that comes
-   * while a command runs waits for the same result.
+   * while a command runs waits for the same result. A container with a kill that was not confirmed answers `failed`
+   * the same way, and at each due check it first tries its clean-up again (see `run`).
    */
   public check(req: AppStackHealthExecRequest): Promise<AppStackHealthExecOutcome> {
     const command = this.checked(req);
     if (command === null || req.intervalSeconds === undefined) return Promise.resolve("failed");
     const memory = this.memoryOf(`${req.containerId}:${req.startedAt ?? ""}`);
     if (memory.running !== null) return memory.running;
-    if (memory.refused || memory.killUnconfirmed) return Promise.resolve("failed");
+    if (memory.refused) return Promise.resolve("failed");
     const now = this.nowMs();
     if (memory.last !== null && memory.lastStartMs !== null && now - memory.lastStartMs < req.intervalSeconds * this.secondMs) {
       return Promise.resolve(memory.last);
@@ -145,6 +151,14 @@ export class AppStackHealthExecRunner {
     command: readonly string[],
     timeoutSeconds: number,
   ): Promise<AppStackHealthExecOutcome> {
+    // A kill that was not confirmed is tried again first, by the mark of every check (`hchk_`), at the next due check:
+    // an engine that stalled may have recovered. The flag stays until the clean-up answers (it ran, or the container is
+    // gone); while it does not, no command starts and the answer is the old one.
+    if (memory.killUnconfirmed) {
+      const retry = await killMarkedProcesses(this.deps.target, containerId, APP_STACK_HEALTH_EXEC_MARK_PREFIX, this.killTimeoutMs);
+      if (retry !== "done" && retry !== "gone") return "failed";
+      memory.killUnconfirmed = false;
+    }
     // The clean-up first, once for each start of the container: it proves a kill can run there, and ends what an
     // executor that stopped meanwhile left behind. Where it cannot run, no command starts.
     if (!memory.probed) {
@@ -192,7 +206,10 @@ export class AppStackHealthExecRunner {
     return state !== null && state.pid !== 0 && state.exitCode === 0 ? "passed" : "failed";
   }
 
-  /** One try of the kill of a run. Not confirmed: this container gets no other command until it starts again. */
+  /**
+   * One try of the kill of a run. Not confirmed: this container gets no other command until the clean-up of a later due
+   * check answers, or it starts again.
+   */
   private async stop(memory: ContainerMemory, containerId: string, runId: string): Promise<void> {
     const outcome = await killMarkedProcesses(this.deps.target, containerId, runId, this.killTimeoutMs);
     if (outcome !== "done" && outcome !== "gone") memory.killUnconfirmed = true;

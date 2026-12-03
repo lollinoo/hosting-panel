@@ -302,27 +302,88 @@ describe("the time limit", () => {
     expect(killRuns(daemon)).toHaveLength(2);
   });
 
-  it("starts no other command in that container once a kill was not confirmed, until the container starts again", async () => {
+  it("starts no other command while a kill that was not confirmed is still not cleaned up, until the container starts again", async () => {
+    // The clean-up of the container: the probe answers, the next three tries (one for each due check) fail, then the
+    // clean-up of a container that started again answers.
+    const cleanups: Array<MockExecPlan | undefined> = [undefined, { exitCode: 1 }, { exitCode: 1 }, { exitCode: 1 }, undefined];
     const { daemon, runner, clock } = await setup({
       command: () => ({ stayOpen: true }),
-      kill: (call) => (killOf(call) === APP_STACK_HEALTH_EXEC_MARK_PREFIX ? undefined : { exitCode: 1 }),
+      kill: (call) => (killOf(call) === APP_STACK_HEALTH_EXEC_MARK_PREFIX ? cleanups.shift() : { exitCode: 1 }),
     });
     expect(await runner.check(request())).toBe("failed");
     expect(commandRuns(daemon)).toHaveLength(1);
     // One try of the kill, not six: the answer must fit the time of a status read.
     expect(killRuns(daemon)).toHaveLength(2);
 
+    // Between two starts the last answer, and no try of the clean-up.
+    clock.ms += 10 * 20 - 1;
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+
+    // At each due check one try of the clean-up, and while it fails no command starts.
     for (let n = 0; n < 3; n += 1) {
-      clock.ms += 300 * 20;
+      clock.ms += 10 * 20;
       expect(await runner.check(request())).toBe("failed");
+      expect(killRuns(daemon)).toHaveLength(3 + n);
+      expect(killRuns(daemon).at(-1)).toBe(APP_STACK_HEALTH_EXEC_MARK_PREFIX);
     }
     expect(commandRuns(daemon)).toHaveLength(1);
-    expect(killRuns(daemon)).toHaveLength(2);
 
     // A container that started again has no process of the old one: it is checked again.
     clock.ms += 10 * 20 + 1;
     const again = await runner.check(request({ startedAt: "2026-11-23T03:00:00.000000001Z" }));
     expect(again).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("retries the clean-up at the next due check, before any command: a kill that answers clears the flag and the check runs", async () => {
+    let runs = 0;
+    const { daemon, runner, clock } = await setup({
+      // The first command does not stop and its kill fails; the second one ends at once.
+      command: () => (runs++ === 0 ? { stayOpen: true } : { exitCode: 0 }),
+      kill: (call) => (killOf(call) === APP_STACK_HEALTH_EXEC_MARK_PREFIX ? undefined : { exitCode: 1 }),
+    });
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+
+    clock.ms += 10 * 20 - 1;
+    expect(await runner.check(request())).toBe("failed");
+    expect(killRuns(daemon)).toHaveLength(2);
+
+    clock.ms += 1;
+    expect(await runner.check(request())).toBe("passed");
+    expect(killRuns(daemon)[2]).toBe(APP_STACK_HEALTH_EXEC_MARK_PREFIX);
+    // The clean-up came first, then the command; and the flag is gone for good.
+    expect(cmds(daemon).map((cmd) => (cmd[2] === APP_STACK_TASK_KILL_SCRIPT ? "kill" : "command"))).toEqual([
+      "kill",
+      "command",
+      "kill",
+      "kill",
+      "command",
+    ]);
+    clock.ms += 10 * 20;
+    expect(await runner.check(request())).toBe("passed");
+    expect(killRuns(daemon)).toHaveLength(3);
+    expect(commandRuns(daemon)).toHaveLength(3);
+  });
+
+  it("clears the flag also when the clean-up finds the container gone, and the check goes on as usual", async () => {
+    let runs = 0;
+    const { daemon, runner, clock } = await setup({
+      command: () => (runs++ === 0 ? { stayOpen: true } : { exitCode: 0 }),
+      kill: (call) => (killOf(call) === APP_STACK_HEALTH_EXEC_MARK_PREFIX ? undefined : { exitCode: 1 }),
+    });
+    expect(await runner.check(request())).toBe("failed");
+    // The container is gone: the clean-up answers `gone`, and so does the creation of the exec of the command.
+    const record = daemon.containers.get(WEB_ID)!;
+    daemon.containers.delete(WEB_ID);
+    clock.ms += 10 * 20;
+    expect(await runner.check(request())).toBe("failed");
+    expect(commandRuns(daemon)).toHaveLength(1);
+    // Back again (the same container id and start): no flag is left, so the command runs.
+    daemon.containers.set(WEB_ID, record);
+    clock.ms += 10 * 20;
+    expect(await runner.check(request())).toBe("passed");
     expect(commandRuns(daemon)).toHaveLength(2);
   });
 
