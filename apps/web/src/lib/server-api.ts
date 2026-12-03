@@ -49,6 +49,7 @@ import type {
   AdminAppTemplateVersionDto,
   AdminAppTemplateUsageDto,
   AdminAppStackDto,
+  AdminAppStackBackupsDto,
   AdminAppStacksDto,
   CustomerAppTemplatesDto,
   CustomerAppTemplateDto,
@@ -395,6 +396,12 @@ export async function fetchServerAdminAppStacks(options: { olderSettings?: boole
 export async function fetchServerAdminAppStack(stackId: string): Promise<ServerResult<AdminAppStackDto>> {
   if (!segments(stackId)) return NOT_ONE_SEGMENT;
   return serverGet<AdminAppStackDto>(`v1/admin/app-stacks/${enc(stackId)}`);
+}
+
+/** The good backups of one customer's application and what their archives are doing (#61); null = could not be loaded. */
+export async function fetchServerAdminAppStackBackups(stackId: string): Promise<AdminAppStackBackupsDto | null> {
+  if (!segments(stackId)) return null;
+  return orNull(await serverGet<AdminAppStackBackupsDto>(`v1/admin/app-stacks/${enc(stackId)}/backups`));
 }
 
 export async function fetchServerOrgAppTemplates(orgId: string): Promise<ServerResult<CustomerAppTemplatesDto>> {

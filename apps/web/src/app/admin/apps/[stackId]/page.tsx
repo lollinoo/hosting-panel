@@ -4,26 +4,36 @@ import { ArrowLeft } from "lucide-react";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
-import { fetchServerAdminAppStack } from "@/lib/server-api";
+import { fetchServerAdminAppStack, fetchServerAdminAppStackBackups } from "@/lib/server-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
+import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 
 export const dynamic = "force-dynamic";
 
-/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs and a terminal in each. */
-export default async function AdminAppStackPage({ params }: { params: Promise<{ stackId: string }> }) {
+/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs, a terminal in each and its backups to download (#61). */
+export default async function AdminAppStackPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ stackId: string }>;
+  searchParams: Promise<{ download?: string | string[] }>;
+}) {
   const session = await getServerSession();
   if (!session) redirect("/login");
   const { stackId } = await params;
+  const { download } = await searchParams;
   const [m, r] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminAppStack(stackId)]);
   if (!r.ok) {
     if (r.outcome === "notFound") notFound();
     return <AppStackUnavailable m={m} code={r.code} />;
   }
+  // Only for an application that exists and is on this server: a missing or unavailable one asks for nothing more.
+  const backups = await fetchServerAdminAppStackBackups(stackId);
   const t = m.admin.appStack;
   const stack = r.data;
 
@@ -93,6 +103,19 @@ export default async function AdminAppStackPage({ params }: { params: Promise<{ 
             stackId={stack.id}
             componentKeys={stack.components.map((c) => c.key)}
             basePath={`/api/admin/app-stacks/${stack.id}`}
+          />
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t.backups.title}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <AdminAppStackBackups
+            stackId={stack.id}
+            csrfToken={session.csrfToken}
+            initial={backups}
+            note={download === "gone" || download === "failed" ? download : null}
           />
         </CardContent>
       </Card>
