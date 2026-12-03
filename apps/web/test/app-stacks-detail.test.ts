@@ -75,6 +75,7 @@ import { APP_STACK_LOG_TAIL, AppStackLogs } from "@/components/app-stacks/app-st
 import { AppStackDomains } from "@/components/app-stacks/app-stack-domains";
 import { AppStackDomainOptions, buildDomainOptions } from "@/components/app-stacks/app-stack-domain-options";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
+import { CopyValue } from "@/components/app-stacks/copy-value";
 import { RoutePasswordSuggest } from "@/components/app-stacks/route-password-suggest";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
 import { AppStackTasks, appStackTaskScheduleOf, appStackTaskScheduleText } from "@/components/app-stacks/app-stack-tasks";
@@ -189,7 +190,7 @@ const LINK: AppStackLinkDto = {
   databaseKind: "Database MariaDB",
   applicationStackId: "stk_a1",
   applicationName: "team-notes",
-  connection: { host: "stk-db1-0123456789abcdef0123456789", port: 3306 },
+  connection: { host: "stk-db1-0123456789abcdef0123456789", port: 3306, database: "orders", user: "orders_app" },
 };
 const LINKS: AppStackLinksDto = {
   stackId: "stk_a1",
@@ -1733,6 +1734,100 @@ describe("databases", () => {
       keyedSend.mockResolvedValue({ ok: false, ...refusal });
       const { out, sets } = callHooks(AppStackLinks, props());
       await submit(out);
+  describe("what to copy (#68)", () => {
+    const L = en.apps.links;
+    // The section hands the values to a helper component of its own: open each one, as the renderer would, and keep the copy buttons.
+    const copies = (tree: unknown) =>
+      els(tree)
+        .flatMap((e) =>
+          typeof e.type === "function" && e.type.name === "Address" ? els(callHooks(e.type as (p: unknown) => ReactNode, e.props).out) : [],
+        )
+        .filter((e) => e.type === CopyValue);
+    const bare = { ...LINK.connection, database: null, user: null };
+
+    it("a database names its database and its user, each with a button that copies it, and says the password is the one set at the install", () => {
+      const { out } = callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: DATABASE_LINKS }));
+      const h = html(out);
+      for (const t of [L.database, L.user, "<code class=\"select-all font-mono\">orders</code>", "<code class=\"select-all font-mono\">orders_app</code>", L.addressHint]) expect(h).toContain(t);
+      expect(copies(out).map((e) => [e.props.value, e.props.label])).toEqual([
+        ["orders", L.database],
+        ["orders_app", L.user],
+      ]);
+      // The page knows no password, so it shows no field for one and no value that looks like one.
+      expect(h).not.toMatch(/<input|type="password"/);
+      expect(L.addressHint).toMatch(/password is the one you set when you installed/);
+      expect(itMsgs.apps.links.addressHint).toMatch(/password [èe] quella che hai impostato quando hai installato/);
+      expect(h).not.toContain(L.addressHintNoNames);
+    });
+
+    it("an application shows the same two names under each database it uses", () => {
+      const { out } = callHooks(AppStackLinks, props());
+      const h = html(out);
+      expect(h).toContain(L.database);
+      expect(h).toContain(">orders_app<");
+      expect(copies(out).map((e) => e.props.value)).toEqual(["orders", "orders_app"]);
+    });
+
+    it("a database with no user or no database name shows only what it has; one with neither (a cache) shows the address alone, with the shorter hint", () => {
+      const only = (connection: unknown) => callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: { ...DATABASE_LINKS, connection } })).out;
+      const user = only({ ...bare, user: "app" });
+      expect(copies(user).map((e) => e.props.value)).toEqual(["app"]);
+      expect(html(user)).toContain(L.user);
+      expect(html(user)).not.toContain(L.database);
+      const none = html(only(bare));
+      expect(copies(only(bare))).toEqual([]);
+      for (const gone of [L.database, L.user, L.addressHint]) expect(none).not.toContain(gone);
+      expect(none).toContain(L.addressHintNoNames);
+      expect(none).toContain("3306");
+      for (const m of [en, itMsgs]) expect(m.apps.links.addressHintNoNames).not.toMatch(/password|parola d'ordine/i);
+    });
+
+    it("a name is shown as text, never as markup", () => {
+      const h = html(callHooks(AppStackLinks, props({ stackId: "stk_db1", initial: { ...DATABASE_LINKS, connection: { ...bare, database: "<b>x</b>" } } })).out);
+      expect(h).not.toContain("<b>x</b>");
+      expect(h).toContain("&lt;b&gt;x&lt;/b&gt;");
+    });
+
+    it("the button copies the name and says so; when the browser refuses, it says that instead; the name is never put in state", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      try {
+        const done = callHooks(CopyValue, { value: "orders", label: L.database });
+        const button = els(done.out).find((e) => e.type === Button)!;
+        expect(button.props["aria-label"]).toBe(format(L.copyNamed, { label: L.database }));
+        expect(button.props.type).toBe("button");
+        expect(textOf(button)).toBe(L.copy);
+        await (button.props.onClick as () => Promise<void>)();
+        expect(writeText).toHaveBeenCalledWith("orders");
+        expect(done.sets).toEqual([[0, "copied"]]);
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }, en, { 0: "copied" }).out)).toContain(L.copied);
+        writeText.mockRejectedValueOnce(new Error("denied"));
+        const refused = callHooks(CopyValue, { value: "orders", label: L.database });
+        await (els(refused.out).find((e) => e.type === Button)!.props.onClick as () => Promise<void>)();
+        expect(refused.sets).toEqual([[0, "failed"]]);
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }, en, { 0: "failed" }).out)).toContain(L.copyFailed);
+        vi.stubGlobal("navigator", {});
+        const absent = callHooks(CopyValue, { value: "orders", label: L.database });
+        await (els(absent.out).find((e) => e.type === Button)!.props.onClick as () => Promise<void>)();
+        expect(absent.sets).toEqual([[0, "failed"]]);
+        // The status line is there before anything is copied, so a screen reader announces what comes into it.
+        expect(html(callHooks(CopyValue, { value: "orders", label: L.database }).out)).toMatch(/role="status"/);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("the sentences exist in both languages, with the same keys", () => {
+      for (const key of ["database", "user", "copy", "copied", "copyFailed", "copyNamed", "addressHint", "addressHintNoNames"] as const) {
+        expect(en.apps.links[key], key).toMatch(/\S/);
+        expect(itMsgs.apps.links[key], key).toMatch(/\S/);
+        expect(itMsgs.apps.links[key], key).not.toBe(en.apps.links[key]);
+      }
+      expect(format(en.apps.links.copyNamed, { label: "X" })).toContain("X");
+      expect(format(itMsgs.apps.links.copyNamed, { label: "X" })).toContain("X");
+    });
+  });
+
       expect(sets, refusal.reason).toContainEqual([3, text]);
       expect(sets.filter(([slot]) => slot === 0), refusal.reason).toEqual([]);
     }
