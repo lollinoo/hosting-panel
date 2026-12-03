@@ -579,6 +579,7 @@ erDiagram
         text stack_id PK "con component_key"
         text organization_id FK "con stack_id"
         text health "unknown, starting, healthy, unhealthy, stopped, missing"
+        boolean body_current "nullo = non noto; falso = container di un rilascio precedente (0037)"
         text applied_revision_id FK "composita con stack_id"
     }
 
@@ -902,3 +903,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0034 (`0034_app_stack_secrets_generated.sql`, `ADR-0035`, issue #50, additiva)**:
   - Colonna `app_stack_secrets.generated BOOLEAN NOT NULL DEFAULT false`: vera per un valore che la piattaforma ha generato (alla creazione di uno stack o a un upgrade che porta un parametro generato). Il conteggio del limite orario del cliente (`APP_STACK_SECRET_VERSIONS_PER_HOUR`) salta le righe con `generated = true`; un valore scritto dal cliente conta, anche quello portato da un upgrade. La colonna non esce in nessuna risposta, audit o log.
   - Nessun backfill (le righe sono immutabili): le righe esistenti hanno `false` e restano contate per al più un'ora. La release precedente, dopo un rollback automatico, scrive righe senza nominare la colonna e il valore di partenza le tratta come valori ordinari.
+- **Versione 0037 (`0037_app_stack_component_body_current.sql`, `ADR-0035` §2.10, issue #172, additiva)**:
+  - Colonna nulla `app_stack_components.body_current BOOLEAN`: l'ultima lettura dei container dice se il corpo di quel componente è stato costruito dalla versione attuale del costruttore (`true`), da una precedente o senza l'etichetta (`false`), oppure non lo dice (`NULL`: non letto, container assente o esecutore che non porta il dato). Lo scrive solo la scrittura della salute, insieme a `health`; il dettaglio dello stack e l'elenco dell'amministratore ne ricavano `olderSettings`. La colonna non esce in nessuna risposta, audit o log: esce solo il booleano.
+  - Nessun backfill: le righe esistenti restano `NULL` (non noto, quindi non «più vecchie») finché la prima lettura dopo l'aggiornamento non le scrive. La release precedente, dopo un rollback automatico, ignora la colonna.
