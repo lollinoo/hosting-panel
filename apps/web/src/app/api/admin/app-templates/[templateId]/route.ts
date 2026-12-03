@@ -8,6 +8,6 @@ export async function PATCH(req: Request, context: { params: Promise<{ templateI
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/app-templates/${templateId}`, "PATCH", undefined, {
     timeoutMs: 20_000,
-    body: (b) => UpdateAppTemplateInputSchema.safeParse(b).success,
+    body: (b) => UpdateAppTemplateInputSchema.safeParse(b),
   });
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { ServiceLifecycleInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
-import { bffJsonResponse } from "@/lib/bff-response";
+import { bffJsonResponse, bffInvalidBodyResponse } from "@/lib/bff-response";
 import { fetchUpstream } from "@/lib/upstream";
 import { readBoundedJsonBody } from "@/lib/bff-proxy";
 
@@ -20,6 +21,8 @@ export async function POST(
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  const checked = ServiceLifecycleInputSchema.safeParse(body);
+  if (!checked.success) return bffInvalidBodyResponse(checked.error);
 
   const rawIdempotencyKey = req.headers.get("idempotency-key")?.trim();
   const idempotencyKey =

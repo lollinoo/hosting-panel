@@ -10,5 +10,5 @@ export const GET = (req: Request) => forwardToUpstream(req, UPSTREAM, "GET", und
 export const POST = (req: Request) =>
   forwardIdempotent(req, {}, UPSTREAM, "POST", {
     timeoutMs: 20_000,
-    body: (b) => CreateBackupTargetInputSchema.safeParse(b).success,
+    body: (b) => CreateBackupTargetInputSchema.safeParse(b),
   });

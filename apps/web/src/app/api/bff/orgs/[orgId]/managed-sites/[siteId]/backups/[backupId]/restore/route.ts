@@ -1,5 +1,6 @@
 import { RestoreBackupInputSchema } from "@hosting-panel/contracts";
 import { forwardSiteCall } from "@/lib/bff-files";
+import type { BodyCheck } from "@/lib/bff-response";
 
 type BackupCtx = {
   params: Promise<{ orgId: string; siteId: string; backupId: string }>;
@@ -7,8 +8,8 @@ type BackupCtx = {
 
 const BACKUP_MUTATION_TIMEOUT_MS = 20_000;
 
-function isRestoreBody(body: unknown): boolean {
-  return RestoreBackupInputSchema.safeParse(body).success;
+function isRestoreBody(body: unknown): BodyCheck {
+  return RestoreBackupInputSchema.safeParse(body);
 }
 
 /**

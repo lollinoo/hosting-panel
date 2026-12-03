@@ -334,14 +334,230 @@ describe("M6 web guards: every BFF route that forwards a mutating call checks it
     expect(bodyChecked(call("{ timeoutMs: 20_000, body: emptyBody }"))).toBe(true);
     expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b).success : emptyBody(b)) }'))).toBe(true);
     expect(bodyChecked('req, { path, method: "POST", body: emptyBody }')).toBe(true);
+    // The check may answer with the parse result itself (#278): the refusal then names the wrong fields.
+    expect(bodyChecked(call("{ timeoutMs: 20_000, body: (b) => Schema.safeParse(b) }"))).toBe(true);
+    expect(bodyChecked(call("{ body: (b) => b === undefined || Schema.safeParse(b) }"))).toBe(true);
+    expect(bodyChecked(call('{ body: (b: unknown) => (method === "PATCH" ? Schema.safeParse(b) : emptyBody(b)) }'))).toBe(true);
+    expect(bodyChecked(call("{ timeoutMs: 20_000, idempotency: true, body: isImportBody }"))).toBe(true);
     // A check for the PATCH only: the DELETE of the same route forwards any body.
     expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b).success } : {}) }'))).toBe(false);
+    expect(bodyChecked(call('{ timeoutMs: 20_000, ...(method === "PATCH" ? { body: (b: unknown) => Schema.safeParse(b) } : {}) }'))).toBe(false);
     expect(bodyChecked(call('method === "PATCH" ? { body: emptyBody } : {}'))).toBe(false);
     // No check at all.
     expect(bodyChecked(call("{ timeoutMs: 20_000 }"))).toBe(false);
     expect(bodyChecked(call("{ body: undefined }"))).toBe(false);
     expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b).success : undefined }'))).toBe(false);
+    expect(bodyChecked(call('{ body: method === "PATCH" ? (b: unknown) => Schema.safeParse(b) : undefined }'))).toBe(false);
     expect(bodyChecked(call('{ headers: { body: "x" } }'))).toBe(false);
+  });
+});
+
+// The routes above go through a helper. The ones below call `fetchUpstream` themselves, so nothing in a helper checks
+// what they forward: the file itself must, with the API's schema or `emptyBody`, after it has read the body and before
+// the call. (#259)
+
+/**
+ * `text` with every comment and the inside of every string or template text blanked, position for position. What is
+ * left is code, so a word found in it is code: a comment or a string cannot stand in for a check.
+ */
+function scrubbed(text: string): string {
+  const out = text.split("");
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < to; k += 1) if (out[k] !== "\n") out[k] = " ";
+  };
+  // Scans code from `start`; inside a template expression it stops at the `}` that closes it.
+  const scan = (start: number, inTemplate: boolean): number => {
+    let depth = 0;
+    let i = start;
+    while (i < text.length) {
+      const c = text[i]!;
+      if (c === "/" && text[i + 1] === "/") {
+        const end = text.indexOf("\n", i);
+        const stop = end === -1 ? text.length : end;
+        blank(i, stop);
+        i = stop;
+      } else if (c === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2);
+        if (end === -1) throw new Error(`unterminated comment at ${i}`);
+        blank(i, end + 2);
+        i = end + 2;
+      } else if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (text[j] !== c) {
+          if (j >= text.length || text[j] === "\n") throw new Error(`unterminated string at ${i}`);
+          j += text[j] === "\\" ? 2 : 1;
+        }
+        blank(i + 1, j);
+        i = j + 1;
+      } else if (c === "`") {
+        i = template(i);
+      } else if (c === "}" && inTemplate && depth === 0) {
+        return i;
+      } else {
+        if (c === "{") depth += 1;
+        if (c === "}") depth -= 1;
+        i += 1;
+      }
+    }
+    if (inTemplate) throw new Error("unterminated template expression");
+    return i;
+  };
+  // The text of a template is blanked; its `${ }` expressions are code.
+  const template = (open: number): number => {
+    let i = open + 1;
+    while (i < text.length && text[i] !== "`") {
+      if (text[i] === "\\") {
+        blank(i, i + 2);
+        i += 2;
+      } else if (text[i] === "$" && text[i + 1] === "{") {
+        blank(i, i + 2);
+        const close = scan(i + 2, true);
+        blank(close, close + 1);
+        i = close + 1;
+      } else {
+        blank(i, i + 1);
+        i += 1;
+      }
+    }
+    if (i >= text.length) throw new Error(`unterminated template at ${open}`);
+    return i + 1;
+  };
+  scan(0, false);
+  return out.join("");
+}
+
+/** The index after the type arguments that start at `open` (a `<`); an arrow's `>` does not close them. */
+function afterTypeArguments(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === "<") depth += 1;
+    else if (text[i] === ">" && text[i - 1] !== "=") depth -= 1;
+    if (depth === 0) return i + 1;
+  }
+  throw new Error("unbalanced type arguments");
+}
+
+const HANDLER = /\bexport\s+(?:async\s+)?function\s+\w+|\bexport\s+const\s+\w+\s*=/g;
+const BODY_READ = /\b(?:readBoundedJsonBody|readBoundedText)\s*\(|\.(?:json|text|formData|arrayBuffer|blob)\s*\(/;
+const BODY_CHECK = /\.safeParse\s*\(|\bemptyBody\s*\(/;
+
+/**
+ * The mutating `fetchUpstream` calls of a route file (no `method` is a GET; a method that is not a literal is taken as
+ * mutating and named "?"), and whether the handler that holds the call reads the body and then checks it, before the call.
+ */
+function directCalls(text: string): { method: string; checked: boolean }[] {
+  const clean = scrubbed(text);
+  const handlers = [...clean.matchAll(HANDLER)].map((m) => m.index ?? 0);
+  const calls: { method: string; checked: boolean }[] = [];
+  for (const m of clean.matchAll(/\bfetchUpstream\b/g)) {
+    const at = m.index ?? 0;
+    let i = at + m[0].length;
+    const skipSpace = () => {
+      while (/\s/.test(clean[i] ?? "")) i += 1;
+    };
+    skipSpace();
+    if (clean[i] === "<") i = afterTypeArguments(clean, i);
+    skipSpace();
+    if (clean[i] !== "(") continue; // the import, a type, a name in passing
+    const args = bracketed(clean, i);
+    const literal = /\bmethod\s*:\s*(["'])( *)\1/.exec(args);
+    let method = /\bmethod\b/.test(args) ? "?" : "GET";
+    if (literal) {
+      const from = i + 1 + literal.index + literal[0].indexOf(literal[1]!) + 1;
+      method = text.slice(from, from + literal[2]!.length).toUpperCase();
+    }
+    if (method === "GET" || method === "HEAD") continue;
+    const before = clean.slice(Math.max(0, ...handlers.filter((h) => h < at)), at);
+    const read = BODY_READ.exec(before);
+    calls.push({ method, checked: read !== null && BODY_CHECK.test(before.slice(read.index + read[0].length)) });
+  }
+  return calls;
+}
+
+/** "<route file under app/api> <METHOD>" for every mutating direct call of the tree, and whether it checks its body. */
+function directMutatingCalls(): { entry: string; checked: boolean }[] {
+  return files(apiRoot)
+    .filter((f) => f.endsWith("/route.ts"))
+    .flatMap((f) => directCalls(read(f)).map((c) => ({ entry: `${rel(f).slice("app/api/".length)} ${c.method}`, checked: c.checked })));
+}
+
+// The mutating direct calls that check no body, and why none is needed. Frozen like BODY_UNCHECKED: a route that gets a
+// check leaves the list, and one must never be added (give the route the schema of the API instead).
+const DIRECT_CALL_UNCHECKED: Record<string, string> = {
+  "bff/orgs/[orgId]/secrets/[secretId]/route.ts DELETE": "it reads and forwards no body: the secret is named by the path",
+  "session/login/route.ts POST": "it forwards the three credential fields it picks out of the body, never the body; the API validates them",
+  "session/logout/route.ts POST": "it forwards no body: the revoked token is the one of the session",
+  "session/password-reset/request/route.ts POST": "it forwards the one field (`email`) it picks out of an object body, never the body",
+  "session/password-reset/confirm/route.ts POST": "it forwards the two fields (`token`, `newPassword`) it picks out of an object body, never the body",
+};
+
+describe("M6 web guards: every BFF route that calls the API itself checks the body it forwards", () => {
+  const calls = directMutatingCalls();
+  const unchecked = [...new Set(calls.filter((c) => !c.checked).map((c) => c.entry))];
+
+  it("the scan sees the direct calls of the whole tree, checked and unchecked (a moved directory would make it vacuous)", () => {
+    expect(calls.length).toBeGreaterThanOrEqual(20);
+    expect(calls.filter((c) => c.checked).length).toBeGreaterThanOrEqual(15);
+    expect(calls.map((c) => c.entry)).toEqual(
+      expect.arrayContaining([
+        "bff/hosts/[hostId]/allocations/route.ts POST",
+        "bff/orgs/[orgId]/managed-sites/[siteId]/route.ts DELETE",
+        "bff/orgs/[orgId]/secrets/route.ts POST",
+        "bff/orgs/[orgId]/sites/route.ts POST",
+        "bff/orgs/[orgId]/managed-sites/[siteId]/backups/route.ts POST",
+        "bff/orgs/[orgId]/managed-sites/[siteId]/databases/phpmyadmin/route.ts POST",
+        "session/login/route.ts POST",
+      ]),
+    );
+  });
+
+  it("a direct mutating call is checked in its handler, or it is in the frozen list with its reason, and the list holds nothing else", () => {
+    const listed = Object.keys(DIRECT_CALL_UNCHECKED);
+    expect(without(unchecked, listed), "read the body, then check it with the schema of @hosting-panel/contracts (or emptyBody), before fetchUpstream").toEqual([]);
+    expect(without(listed, unchecked), "these calls check their body now (or are gone): delete them from DIRECT_CALL_UNCHECKED").toEqual([]);
+    for (const [entry, reason] of Object.entries(DIRECT_CALL_UNCHECKED)) expect(reason.length, entry).toBeGreaterThan(20);
+  });
+
+  it("a comment, a string or a check in the wrong place is no check", () => {
+    const handler = (inner: string, name = "POST") => `export async function ${name}(req: Request) {\n${inner}\n}\n`;
+    const call = 'await fetchUpstream("v1/things", { method: "POST", accessToken: "t", body });';
+    const read = "const read = await readBoundedJsonBody(req, { requireJsonBody: true });\nconst body = read.body;";
+    const verdicts = (text: string) => directCalls(text).map((c) => `${c.method}:${c.checked}`);
+
+    // Read, checked, called.
+    expect(verdicts(handler(`${read}\nif (!Schema.safeParse(body).success) return bad();\n${call}`))).toEqual(["POST:true"]);
+    expect(verdicts(handler(`${read}\nif (!emptyBody(body)) return bad();\n${call}`))).toEqual(["POST:true"]);
+    expect(verdicts(handler(`const raw = await readBoundedText(req, 10);\nif (!Schema.safeParse(JSON.parse(raw)).success) return bad();\n${call}`))).toEqual(["POST:true"]);
+    expect(verdicts(handler(`${read}\nif (!Schema.safeParse(body).success) return bad();\nawait fetchUpstream<{ data: X }>("v1/things", { method: "PATCH", body });`))).toEqual(["PATCH:true"]);
+    // The parse result kept and its failure answered with the details (#259): the same check.
+    const parsed = "const checked = Schema.safeParse(body);\nif (!checked.success) return invalid(checked.error);";
+    expect(verdicts(handler(`${read}\n${parsed}\n${call}`))).toEqual(["POST:true"]);
+    expect(verdicts(handler(`${read}\nconst checked = Schema.safeParse({ ...(body as Record<string, unknown>), hostId });\nif (!checked.success) return invalid(checked.error);\n${call}`))).toEqual(["POST:true"]);
+    // No check, or a check that only looks like one.
+    expect(verdicts(handler(`${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n// ${parsed.replace("\n", "\n// ")}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nconst why = "const checked = Schema.safeParse(body); invalid(checked.error)";\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${parsed}\n${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n${call}\n${parsed}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n${parsed}`, "GET") + handler(`${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n// if (!Schema.safeParse(body).success) return bad();\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n/* Schema.safeParse(body); emptyBody(body); */\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nconst why = "Schema.safeParse(body) and emptyBody(body)";\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nconst why = 'it\\'s emptyBody(body)';\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nconst why = \`emptyBody(body) and \${"Schema.safeParse(body)"}\`;\n${call}`))).toEqual(["POST:false"]);
+    // A check that runs before the body is read, or after the call, or in another handler, checks nothing the call sends.
+    expect(verdicts(handler(`if (!Schema.safeParse(params).success) return bad();\n${read}\n${call}`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\n${call}\nSchema.safeParse(body);`))).toEqual(["POST:false"]);
+    expect(verdicts(handler(`${read}\nSchema.safeParse(body);`, "GET") + handler(`${read}\n${call}`))).toEqual(["POST:false"]);
+    // A check in a template expression is code, so it counts.
+    expect(verdicts(handler(`${read}\nconst x = \`\${emptyBody(body)}\`;\n${call}`))).toEqual(["POST:true"]);
+    // Only a call counts: a mention, an import and a GET are not.
+    expect(verdicts('import { fetchUpstream } from "@/lib/upstream";\n' + handler("// await fetchUpstream(\"v1/x\", { method: \"POST\" });\nconst s = \"fetchUpstream(\";"))).toEqual([]);
+    expect(verdicts(handler('await fetchUpstream("v1/x", { accessToken: "t" });'))).toEqual([]);
+    expect(verdicts(handler('await fetchUpstream("v1/x", { method: "GET", accessToken: "t" });'))).toEqual([]);
+    // A method that is not a literal may be any: it is taken as mutating.
+    expect(verdicts(handler(`${read}\nawait fetchUpstream("v1/x", { method, body });`))).toEqual(["?:false"]);
+    expect(verdicts(handler(`${read}\nawait fetchUpstream("v1/x", { method: verb, body });`))).toEqual(["?:false"]);
   });
 });
 

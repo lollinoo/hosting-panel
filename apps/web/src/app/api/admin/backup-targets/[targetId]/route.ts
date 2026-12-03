@@ -12,7 +12,7 @@ async function forward(req: Request, context: Ctx, method: "PATCH" | "DELETE") {
   return forwardToUpstream(req, `v1/admin/backup-targets/${targetId}`, method, undefined, {
     timeoutMs: 20_000,
     // The delete takes no body; the page sends none.
-    body: (b: unknown) => (method === "PATCH" ? UpdateBackupTargetInputSchema.safeParse(b).success : emptyBody(b)),
+    body: (b: unknown) => (method === "PATCH" ? UpdateBackupTargetInputSchema.safeParse(b) : emptyBody(b)),
   });
 }
 

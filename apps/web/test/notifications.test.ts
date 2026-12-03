@@ -219,6 +219,52 @@ describe("notifications BFF", () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
+  it("a save with a wrong value names the field of it, in the API's own paths", async () => {
+    type Detail = { field?: string; message: string; reason?: string };
+    const refuse = async (res: Response) => {
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as { error: { code: string; message: string; details: Detail[] } };
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+      return json.error.details;
+    };
+    const wrong: [string, Record<string, unknown>, string][] = [
+      ["webhook", { enabled: true, groups: ["availability"], url: "http://hooks.example.org" }, "url"],
+      ["webhook", { enabled: true, groups: ["availability"], signingKey: "short" }, "signingKey"],
+      ["telegram", { enabled: true, groups: ["availability"], chat: "ops alerts" }, "chat"],
+      ["email", { enabled: true, groups: [] }, "groups"],
+    ];
+    for (const [channel, body, field] of wrong) {
+      for (const res of [await adminPut(req("PUT", {}, body), admin(channel)), await orgPut(req("PUT", {}, body), org(channel))]) {
+        const details = await refuse(res);
+        expect(details.map((d) => d.field), `${channel} ${JSON.stringify(body)}`).toContain(field);
+        for (const d of details) expect(d.message.length).toBeGreaterThan(0);
+        expect(details.every((d) => typeof d.reason === "string")).toBe(true);
+      }
+    }
+    // A recipient that is not an address is named with its place in the list.
+    const bad = { enabled: true, groups: ["availability"], recipients: ["ops@example.org", "not an address"] };
+    expect((await refuse(await adminPut(req("PUT", {}, bad), admin("email")))).map((d) => d.field)).toEqual(["recipients.1"]);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("a channel of no known kind, and a body the check only answers yes or no about, are refused with no details", async () => {
+    const good = { enabled: true, groups: ["availability"] };
+    for (const res of [await adminPut(req("PUT", {}, good), admin("sms")), await orgPut(req("PUT", {}, good), org("sms"))]) {
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as { error: { code: string; details: unknown[] } };
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+      expect(json.error.details).toEqual([]);
+    }
+    // A test message takes no body at all: a body with a key is refused, and there is no field to name.
+    for (const res of [await adminTest(req("POST", {}, { to: "x@example.org" }), admin("webhook")), await orgTest(req("POST", {}, { to: "x@example.org" }), org("webhook"))]) {
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as { error: { code: string; details: unknown[] } };
+      expect(json.error.code).toBe("VALIDATION_ERROR");
+      expect(json.error.details).toEqual([]);
+    }
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
   it("a save is checked against the schema of its audience: the server's email has recipients, a customer's has none", async () => {
     fetchUpstream.mockResolvedValue(ok({}));
     const withRecipients = { enabled: true, groups: ["availability"], recipients: ["ops@example.org"] };
