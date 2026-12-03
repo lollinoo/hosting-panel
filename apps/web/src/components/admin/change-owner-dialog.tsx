@@ -7,15 +7,16 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { errorMessage, format, type Messages } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 export type Customers = AdminSitesListDto["customers"];
 
-/** The customer's site limit has its own sentence; any other refusal keeps the generic one of its code. */
+/** The customer's site limit and a site whose delete was asked have their own sentences; any other refusal keeps the generic one of its code. */
 export function adminSiteErrorText(m: Messages, sent: { code: string; reason?: string }): string {
-  return sent.code === "QUOTA_EXCEEDED" && sent.reason === SITE_LIMIT_REACHED_REASON ? m.admin.sites.limitReached : errorMessage(m, sent.code);
+  return sent.code === "QUOTA_EXCEEDED" && sent.reason === SITE_LIMIT_REACHED_REASON ? m.admin.sites.limitReached : siteChangeErrorMessage(m, sent.code, sent.reason);
 }
 
 /** "" means not assigned. */

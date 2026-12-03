@@ -31,6 +31,7 @@ import {
 } from "@/lib/backup-copies";
 import { formatDate, formatSize } from "@/lib/file-browser";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const DAY_MS = 86_400_000;
 const QUOTA_FALLBACK_WINDOW_MS = 60 * 60_000;
@@ -300,7 +301,8 @@ export function backupErrorText(
     if (hasDetail("not_ready")) {
       return { kind: "error", message: t.errors.notReady };
     }
-    return { kind: "error", message: errorMessage(m, "RESOURCE_LOCKED") };
+    // A restore of a site whose delete was asked says so, instead of "another change is running" (#322).
+    return { kind: "error", message: siteChangeErrorMessage(m, "RESOURCE_LOCKED", hasDetail("delete_requested") ? "delete_requested" : undefined) };
   }
   if (status === 502 || status === 504 || code === "OPERATION_AMBIGUOUS") {
     const action = opts?.action ?? "backup";
