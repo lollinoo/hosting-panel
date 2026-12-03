@@ -33,7 +33,7 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
   local pw applied out held
   [[ "$(env_value "$1" DATABASE_URL)" =~ ^postgresql://hosting_panel:([A-Za-z0-9._~-]+)@127\.0\.0\.1:5432/hosting_panel$ ]] || return 1
   pw="${BASH_REMATCH[1]}"
-  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql')")" || return 1
+  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql', '0042_app_stack_primary_address.sql')")" || return 1
   if grep -qx '0021_manual_tls_certificates.sql' <<<"${applied}"; then
     out="$(_hp_features_psql "${pw}" "select 'manual-tls' where exists (select 1 from public.domains where cert_mode = 'manual')")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
@@ -98,6 +98,13 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     # count it as a backup before an update, and never saves an application at night, so the switch would stay on
     # with nothing behind it and nobody would be told
     out="$(_hp_features_psql "${pw}" "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null) or exists (select 1 from public.app_stack_backups where kind = 'scheduled')")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0042_app_stack_primary_address.sql' <<<"${applied}"; then
+    # a template version whose source reads the address of its application (ADR-0036 section 8.12, HP_APP_HOST or
+    # HP_APP_URL): an older release refuses those variables at compile, so every change of such an application
+    # (a deploy, an upgrade, a new address) would be refused after the downgrade
+    out="$(_hp_features_psql "${pw}" "select 'app-address-values' where exists (select 1 from public.app_template_versions where strpos(source, 'HP_APP_HOST') > 0 or strpos(source, 'HP_APP_URL') > 0)")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   return 0

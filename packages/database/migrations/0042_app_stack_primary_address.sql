@@ -4,7 +4,9 @@
 -- automatic rollback: it never names the column, its new addresses are not flagged, and nothing here refuses a write of
 -- it. That is why no CHECK says that a primary neither redirects nor is being removed (the previous release writes both
 -- without knowing the flag): the repository keeps the rule and settles the flag at the next change of the addresses.
--- No downgrade gate: no published template uses the values yet. Safe to run again.
+-- The downgrade is gated, but not by this column: the previous release refuses the template variables HP_APP_HOST and
+-- HP_APP_URL at compile, so hp-update names the feature app-address-values (infra/linux/lib/common.sh, keyed on this
+-- migration) and refuses to go back while a template version reads them. Safe to run again.
 ALTER TABLE app_stack_domains ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- The oldest address of every application that does not redirect and is not being removed becomes its primary (the host

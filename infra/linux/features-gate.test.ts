@@ -19,7 +19,8 @@ const M28 = "0028_app_stack_links.sql";
 const M29 = "0029_notifications.sql";
 const M31 = "0031_app_stack_tasks.sql";
 const M37 = "0037_app_stack_backup_schedule.sql";
-const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule"];
+const M42 = "0042_app_stack_primary_address.sql";
+const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-address-values"];
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -52,7 +53,7 @@ exit 0
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       D: d,
-      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37]).join("\n"),
+      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M42]).join("\n"),
       IN_USE: (opts.inUse ?? []).join(" "),
       FAIL_ON: opts.failOn ?? ""
     }
@@ -65,8 +66,8 @@ describe("panel_features_in_use", () => {
   it("prints the in-use features; the password only in PGPASSWORD and ON_ERROR_STOP set", () => {
     const r = run({ inUse: ALL });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\n");
-    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(12);
+    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-address-values\n");
+    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(13);
     for (const c of r.calls.split("\n").filter(Boolean)) {
       expect(c).toMatch(/^-X -qtA -v ON_ERROR_STOP=1 -h 127\.0\.0\.1 -U hosting_panel -d hosting_panel -c /);
     }
@@ -87,6 +88,7 @@ describe("panel_features_in_use", () => {
     expect(run({ inUse: ["notifications"] }).out).toBe("notifications\n");
     expect(run({ inUse: ["app-tasks"] }).out).toBe("app-tasks\n");
     expect(run({ inUse: ["app-backup-schedule"] }).out).toBe("app-backup-schedule\n");
+    expect(run({ inUse: ["app-address-values"] }).out).toBe("app-address-values\n");
     expect(run({ inUse: [] }).out).toBe("");
   });
 
@@ -118,6 +120,10 @@ describe("panel_features_in_use", () => {
     expect(calls).toContain(
       "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null)" +
         " or exists (select 1 from public.app_stack_backups where kind = 'scheduled')",
+    );
+    // ADR-0036 section 8.12: a template version whose source reads the host or the URL of the application.
+    expect(calls).toContain(
+      "select 'app-address-values' where exists (select 1 from public.app_template_versions where strpos(source, 'HP_APP_HOST') > 0 or strpos(source, 'HP_APP_URL') > 0)",
     );
   });
 
@@ -199,6 +205,14 @@ describe("panel_features_in_use", () => {
     const only37 = run({ applied: [M37], inUse: all });
     expect(only37.out).toBe("app-backup-schedule\n");
     expect(only37.calls.split("\n").filter(Boolean)).toHaveLength(2);
+    // The previous release's database has no 0042: the template versions are not asked about the address.
+    const before42 = run({ applied: [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37], inUse: all });
+    expect(before42.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\n");
+    expect(before42.calls).not.toContain("'app-address-values'");
+    expect(before42.calls.split("\n").filter(Boolean)).toHaveLength(12);
+    const only42 = run({ applied: [M42], inUse: all });
+    expect(only42.out).toBe("app-address-values\n");
+    expect(only42.calls.split("\n").filter(Boolean)).toHaveLength(2);
   });
 
   it("fails closed: a psql error or a URL that is not the local panel database is non-zero", () => {
@@ -214,6 +228,7 @@ describe("panel_features_in_use", () => {
     expect(run({ failOn: "public.notification_channels", inUse: ["notifications"] }).code).not.toBe(0);
     expect(run({ failOn: "jsonb_array_length", inUse: ["app-tasks"] }).code).not.toBe(0);
     expect(run({ failOn: "z.enabled", inUse: ["app-backup-schedule"] }).code).not.toBe(0);
+    expect(run({ failOn: "strpos(source", inUse: ["app-address-values"] }).code).not.toBe(0);
     const bad = run({ url: `postgresql://hosting_panel:${PW}@db.example.com:5432/hosting_panel` });
     expect(bad.code).not.toBe(0);
     expect(bad.calls).toBe("");
@@ -434,7 +449,7 @@ describe("release_features", () => {
   };
   it("reads the features line build-release.mjs writes", () => {
     const json = JSON.stringify({ version: "1.0.0", node: "26.13.1", features: RELEASE_FEATURES.join(" ") }, null, 2);
-    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule");
+    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-address-values");
   });
   it("is empty when the key is absent or empty", () => {
     expect(parse(`${JSON.stringify({ version: "1.0.0" }, null, 2)}\n`)).toBe("");

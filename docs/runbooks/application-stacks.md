@@ -410,9 +410,19 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 11. **The primary address (issue #46, procedure 23).** Migration `0042` adds one column
     (`app_stack_domains.is_primary`) and one partial unique index, nothing else, so an older release keeps running on
     that schema: it never names the column, its new addresses are not marked primary, and nothing in the table
-    refuses what it writes. No gate checks it, because no published template reads the address yet. After the older
-    release has written addresses, the next change of the addresses by this release settles the mark again; until
-    then the readers choose the primary by rule (the oldest address that does not redirect and is not being removed).
+    refuses what it writes. After the older release has written addresses, the next change of the addresses by this
+    release settles the mark again; until then the readers choose the primary by rule (the oldest address that does not
+    redirect and is not being removed).
+    **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+    `app-address-values` and a template version whose source reads `HP_APP_HOST` or `HP_APP_URL` exists: an older release
+    refuses those variables when it compiles, so every deploy, upgrade or new address of an application installed from
+    such a version would be refused. Template versions are never deleted, so the only way back is
+    `--allow-feature-loss`. See them:
+    ```bash
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id where strpos(v.source, 'HP_APP_HOST') > 0 or strpos(v.source, 'HP_APP_URL') > 0"
+    ```
+    The check also counts a version that only mentions the name, for example in a description: it errs on the side of
+    refusing.
 
 ## 4a. Tasks of an application (ADR-0042)
 
