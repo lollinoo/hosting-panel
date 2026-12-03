@@ -204,6 +204,27 @@ export async function writeSiteBackupUnconfirmed(tx: HostingPanelDatabase, backu
   await settleSiteBackupAggregate(tx, backupId);
 }
 
+/**
+ * Moves one step of an operation, only when it exists and has not ended. The plain form of `safeUpdateStep`, for the
+ * closings that run inside a transaction without an applier (the WordPress import's, which the break-glass unlock
+ * also runs).
+ */
+export async function updateOpenStep(
+  db: HostingPanelDatabase,
+  operationId: string,
+  stepKey: string,
+  status: "running" | "succeeded" | "failed" | "skipped",
+  message: string,
+): Promise<void> {
+  const [existing] = await db
+    .select({ status: operationSteps.status })
+    .from(operationSteps)
+    .where(and(eq(operationSteps.operationId, operationId), eq(operationSteps.key, stepKey)))
+    .limit(1);
+  if (!existing || isTerminalStepStatus(existing.status)) return;
+  await updateOperationStepTransactional(db, operationId, stepKey, status, message);
+}
+
 /** Executes and recovers site backup and prune operations against the executor. */
 @Injectable()
 export class SiteBackupsApplier {
@@ -932,22 +953,7 @@ export class SiteBackupsApplier {
     message: string,
     db: HostingPanelDatabase = this.dbClient.db,
   ): Promise<void> {
-    const [existing] = await db
-      .select({ status: operationSteps.status })
-      .from(operationSteps)
-      .where(
-        and(
-          eq(operationSteps.operationId, operationId),
-          eq(operationSteps.key, stepKey),
-        ),
-      )
-      .limit(1);
-
-    if (!existing || isTerminalStepStatus(existing.status)) {
-      return;
-    }
-
-    await updateOperationStepTransactional(db, operationId, stepKey, status, message);
+    await updateOpenStep(db, operationId, stepKey, status, message);
   }
 
   async #failStepAndOperation(

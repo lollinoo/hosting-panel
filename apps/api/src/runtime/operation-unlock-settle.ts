@@ -1,4 +1,4 @@
-import type { OperationKind } from "@hosting-panel/contracts";
+import { APP_STACK_TERMINAL_DEPLOYMENT_STATUSES, type OperationKind } from "@hosting-panel/contracts";
 import {
   appStackTaskRuns,
   bumpTlsDesiredGeneration,
@@ -16,12 +16,13 @@ import {
   writeAppStackBackupUnconfirmed,
 } from "../app-stacks/app-stack-backup-runtime.js";
 import { readAppStackOfOperation } from "../app-stacks/app-stack-recovery.js";
-import { writeAppStackUnconfirmed } from "../app-stacks/app-stack-settle.js";
+import { writeAppStackSettlement, writeAppStackUnconfirmed } from "../app-stacks/app-stack-settle.js";
 import { writeAppStackTaskRunUnconfirmed } from "../app-stacks/app-stack-task-runtime.js";
 import { writePanelBackupUnconfirmed } from "../backups/panel-backup-applier.js";
 import { writeSiteBackupUnconfirmed } from "../backups/site-backups-applier.js";
 import { writeSiteDownloadUnconfirmed, writeSiteRestoreUnconfirmed } from "../backups/site-restore-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { writeWordpressImportUnconfirmed } from "../sites/site-wordpress-import-applier.js";
 import { writeWordpressUpdateUnconfirmed } from "../sites/site-wordpress-applier.js";
 import { markSiteDegraded } from "./site-provisioner.js";
 
@@ -37,14 +38,19 @@ type UnlockSettler = (tx: HostingPanelDatabase, op: UnlockedOperationRow) => Pro
 /** The operation is closed and its resource already tells the truth, or there is no resource row. */
 const operationOnly: UnlockSettler = async () => {};
 
-/** What the refusal of an import says: it names what the administrator does by hand, the runbook the details. */
-export const WORDPRESS_IMPORT_UNLOCK_REFUSED =
-  "A WordPress import cannot be closed by hand: its files, its database tables and the lock that closes the site stay as the import left them, and only someone who checks them can settle them. Leave the operation to the recovery, or settle the site by hand first (docs/runbooks/break-glass-unlock.md).";
-
 const stackAction: UnlockSettler = async (tx, op) => {
   const { stack, deployment } = await readAppStackOfOperation(tx, op);
-  // As the recovery: no application, no deployment, or an application already deleted leaves nothing to settle.
-  if (!stack || !deployment || stack.deletedAt !== null) return;
+  // As the recovery: no application, no deployment, or an application of another kind already deleted leaves nothing.
+  if (!stack || !deployment) return;
+  if (stack.deletedAt !== null) {
+    // The delete's finalise already committed: its deployment is closed as the recovery closes it (the application
+    // stays deleted), so it does not stay open with a lock-less application.
+    if (op.kind === "stack.delete") {
+      const open = !(APP_STACK_TERMINAL_DEPLOYMENT_STATUSES as readonly string[]).includes(deployment.status);
+      await writeAppStackSettlement(tx, op, open ? deployment.id : null, { outcome: "succeeded", problem: null, stackStatus: "deleted" });
+    }
+    return;
+  }
   await writeAppStackUnconfirmed(tx, op, deployment.id);
 };
 
@@ -91,9 +97,7 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "site.reassign": siteDegraded,
   "site.tls.apply": async (tx) => void (await bumpTlsDesiredGeneration(tx)),
   "site.wordpress.update": writeWordpressUpdateUnconfirmed,
-  "site.wordpress.import": async () => {
-    throw new ControlPlaneError("NOT_SUPPORTED", WORDPRESS_IMPORT_UNLOCK_REFUSED);
-  },
+  "site.wordpress.import": writeWordpressImportUnconfirmed,
   "site.backups.create": siteBackupCopies,
   "site.backups.prune": siteBackupCopies,
   "site.backups.restore": (tx, op) => writeSiteRestoreUnconfirmed(tx, op.id),

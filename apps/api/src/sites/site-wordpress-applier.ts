@@ -37,6 +37,7 @@ import type { DockerExecutorPort, SiteJobKind } from "@hosting-panel/executor-co
 import {
   isAmbiguousError,
   isTerminalStepStatus,
+  writeSiteBackupUnconfirmed,
   type SiteBackupsApplier,
 } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -164,8 +165,10 @@ function updateEndAfterCopy(backupStatus: string, updateStatus: string): Outcome
 
 /**
  * The resource side of closing an update whose outcome nobody read (issue #201), inside the caller's transaction:
- * `lastUpdate`, its end audit row and the copy row, as the recovery writes them, from the steps alone. The executor is
- * not asked. A target that no longer parses or a site that is gone writes no `lastUpdate`, as the recovery does.
+ * `lastUpdate`, its end audit row and the copy row, as the recovery writes them, from the steps alone. While the copy
+ * step is open its copies close first, as the recovery closes them when it gives up (`writeSiteBackupUnconfirmed`),
+ * so none stays `running`. The executor is not asked. A target that no longer parses or a site that is gone writes no
+ * `lastUpdate`, as the recovery does.
  */
 export async function writeWordpressUpdateUnconfirmed(tx: HostingPanelDatabase, op: WordpressOperation): Promise<void> {
   const steps = new Map(
@@ -175,6 +178,10 @@ export async function writeWordpressUpdateUnconfirmed(tx: HostingPanelDatabase, 
   );
   const target = await readWordpressUpdateTarget(tx, op).catch(gone("VALIDATION_ERROR"));
   const backupStatus = steps.get("backup") ?? "skipped";
+  if (!isTerminalStepStatus(backupStatus)) {
+    const [backup] = await tx.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id)).limit(1);
+    if (backup) await writeSiteBackupUnconfirmed(tx, backup.id);
+  }
   const outcome = isTerminalStepStatus(backupStatus) ? updateEndAfterCopy(backupStatus, steps.get("update") ?? "pending") : UNKNOWN_COPY_END;
   await writeWordpressUpdateEnd(tx, op, target, outcome);
 }
