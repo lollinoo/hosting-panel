@@ -62,9 +62,9 @@ const failure = (code: ErrorCode, reason: string | undefined, ambiguousOutcome: 
     // The reason first, then the executor's mark that nothing was changed, as the executor sends them.
     details: [...(reason === undefined ? [] : [{ field: "stack", reason }]), ...(beforeChange ? [APP_STACK_REFUSED_BEFORE_CHANGE] : [])],
   });
-const definite = (reason?: string, beforeChange = false): Error =>
+const definite = (reason?: string, beforeChange = false, code?: ErrorCode): Error =>
   failure(
-    (APP_STACK_EXECUTOR_REASON_CODES as Readonly<Record<string, ErrorCode>>)[reason ?? ""] ?? "DOCKER_ENGINE_UNAVAILABLE",
+    code ?? (APP_STACK_EXECUTOR_REASON_CODES as Readonly<Record<string, ErrorCode>>)[reason ?? ""] ?? "DOCKER_ENGINE_UNAVAILABLE",
     reason,
     false,
     beforeChange,
@@ -81,7 +81,7 @@ export class FakeStackExecutor implements StackExecutorPort {
   public readonly volumesInUse = new Set<string>();
   /** Scripted answers of resolveAppStackImage (reference -> "sha256:<hex>"). */
   public readonly imageDigests = new Map<string, string>();
-  readonly #faults: { method: FakeStackMethod; mode: "definite" | "ambiguous"; reason?: string; beforeChange: boolean }[] = [];
+  readonly #faults: { method: FakeStackMethod; mode: "definite" | "ambiguous"; reason?: string; beforeChange: boolean; code?: ErrorCode }[] = [];
   readonly #health = new Map<string, "healthy" | "unhealthy">();
   readonly #unhealthyReads = new Map<string, number>();
 
@@ -103,9 +103,21 @@ export class FakeStackExecutor implements StackExecutorPort {
   /**
    * The next call of `method` throws: "definite" before any effect, "ambiguous" (OPERATION_AMBIGUOUS) after it.
    * `beforeChange` makes a definite refusal carry the executor's mark that it changed nothing (a create refused early).
+   * `code` is the code of a refusal that carries no reason (the executor's own safety checks), else the reason's own.
    */
-  public failNext(method: FakeStackMethod, mode: "definite" | "ambiguous", reason?: string, options: { readonly beforeChange?: boolean } = {}): void {
-    this.#faults.push({ method, mode, beforeChange: options.beforeChange === true, ...(reason === undefined ? {} : { reason }) });
+  public failNext(
+    method: FakeStackMethod,
+    mode: "definite" | "ambiguous",
+    reason?: string,
+    options: { readonly beforeChange?: boolean; readonly code?: ErrorCode } = {},
+  ): void {
+    this.#faults.push({
+      method,
+      mode,
+      beforeChange: options.beforeChange === true,
+      ...(reason === undefined ? {} : { reason }),
+      ...(options.code === undefined ? {} : { code: options.code }),
+    });
   }
 
   /** A running component with a health check probes this way from now on. */
@@ -131,7 +143,7 @@ export class FakeStackExecutor implements StackExecutorPort {
     this.calls.push({ method, request, ...(componentKey === undefined ? {} : { componentKey }) });
     const index = this.#faults.findIndex((f) => f.method === method);
     const fault = index < 0 ? undefined : this.#faults.splice(index, 1)[0];
-    if (fault?.mode === "definite") throw definite(fault.reason, fault.beforeChange);
+    if (fault?.mode === "definite") throw definite(fault.reason, fault.beforeChange, fault.code);
     const result = effect();
     if (fault) throw failure("OPERATION_AMBIGUOUS", undefined, true);
     return result;

@@ -163,8 +163,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      application was running (the operation ends with `RESOURCE_LOCKED`, and the status stays as it was). A stop refused
      for this reason after the web addresses were withdrawn publishes them again at once, so the application keeps
      answering and is not marked `degraded` (issue #324); only when that publishing fails too is it `degraded`, as for
-     any failed stop. A delete refused for this reason ends `delete_failed`. Wait for the other work to finish, then
-     repeat the action;
+     any failed stop. A delete refused for this reason ends `delete_failed`, and unlike the other actions it may have
+     changed something: refused at its stop it has already withdrawn the web addresses, refused at its removal (a backup
+     holds the application) it has already stopped it, so the application may be stopped or unreachable; the sentence
+     the customer reads says so (issue #324). Wait for the other work to finish, then repeat the action: asking for the
+     delete again finishes it;
    - `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_PLAN_HASH_MISMATCH` (issue #325): the executor
      refused the action as a policy denial (the operation ends with `HOST_POLICY_DENIED`, as it did before) and the
      customer is told to contact the server administrator; before this change all three read as «the software is not
@@ -177,6 +180,19 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      template pins (pull it again, or republish the template with the right fingerprint); for
      `STACK_PLAN_HASH_MISMATCH`, the plan that reached the executor does not match its own hash, which is a fault of the
      panel or of the connection between the two, not of the application: report it with the operation id.
+   - `STACK_SAFETY_REFUSED` (issue #335): the executor refused the action with `HOST_POLICY_DENIED` and sent no reason,
+     which is what its own safety checks do: the check that every body it creates keeps the hardening it requires
+     (message «The application container body breaks the … rule») and the check of the names and identifiers it uses
+     (message «Unsafe or malformed identifier for …»). Before this change such a refusal read as
+     `STACK_IMAGE_NOT_ALLOWED`, «software this server does not allow», which sent the customer and the administrator
+     looking at the software's list for a fault that is not there; `STACK_IMAGE_NOT_ALLOWED` is now only the refusal of
+     the software itself, which the executor sends with its reason. The operation still ends with `HOST_POLICY_DENIED`
+     (the HTTP status is the same), nothing was changed, and the customer is told that the server refused the change and
+     to contact the administrator; repeating the action does not help. The administrator reads the rule in the journal
+     (`sudo journalctl -u hp-docker-executor --since "1 hour ago" | grep -E "breaks the|Unsafe or malformed"`): the line
+     names the rule or the identifier. Neither is something the customer did: a body that breaks a rule is a fault of the
+     executor itself, an identifier it does not accept is a name or a key that the panel stored and the executor will not
+     use. Report the line with the operation id.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 

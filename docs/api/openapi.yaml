@@ -14188,7 +14188,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED]
         message:
           type: string
           minLength: 1
@@ -15537,12 +15537,19 @@ components:
             application does not declare; the operation fails with `HOST_POLICY_DENIED` and only the server
             administrator can fix it, by publishing a version that gives that folder a volume.
             `STACK_BUSY`: the executor refused the action because a task, a backup, a restore or another change of the
-            application was running; nothing was changed (the operation fails with `RESOURCE_LOCKED`).
+            application was running (the operation fails with `RESOURCE_LOCKED`); nothing was changed, except for a
+            delete, which may already have withdrawn the web addresses or stopped the application: it ends
+            `delete_failed`, the customer is told so, and asking for the delete again finishes it.
             `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH` and `STACK_PLAN_HASH_MISMATCH`: the executor
             refused the action as a policy denial (the operation fails with `HOST_POLICY_DENIED`, as before) because
             something else on the server uses a name or label of the application, the downloaded software does not
             match its pinned fingerprint, or the plan does not match its hash; the customer is asked to contact the
             server administrator.
+            `STACK_SAFETY_REFUSED`: the executor's own hardening check or name check refused the action and sent no
+            reason (the operation fails with `HOST_POLICY_DENIED`, as before); the customer is told that the server
+            refused the change for its own safety checks, that the action was not done, and to contact the server
+            administrator. Until this problem existed such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, which still
+            stands for the executor's refusal of the software itself.
         startedAt:
           type: string
           format: date-time
