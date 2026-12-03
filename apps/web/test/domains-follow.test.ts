@@ -1,14 +1,17 @@
-// Issue #327: the Domains tab follows each accepted change for its own full time and says when it stops. The panel is
-// driven without a DOM, with fake timers and a stand-in fetch.
+// Issues #327 and #328: the Domains tab follows each accepted change for its own full time and says when it stops, and the
+// site's header (drawn by the layout from the list read at page load) is refreshed when the tab moves the main address
+// or its certificate label. The panel is driven without a DOM, with fake timers and a stand-in fetch.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SiteDomainDto, SiteDomainsDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { els, mountWithHooks, textOf } from "./hook-runtime";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }), usePathname: () => "/", redirect: vi.fn() }));
+const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router, usePathname: () => "/", redirect: vi.fn() }));
 
 import { DomainsPanel } from "@/components/customer/domains-panel";
 
@@ -58,10 +61,12 @@ async function addAddress(p: Panel, host: string) {
   await (form(p).props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {} });
   p.render();
 }
+const makeMainButtons = (p: Panel, m: Messages = en) => els(p.tree).filter((e) => e.type === Button && textOf(e) === m.site.domains.makeMain);
 
 beforeEach(() => {
   vi.useFakeTimers();
   fetchMock.mockReset();
+  router.refresh.mockReset();
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -121,5 +126,77 @@ describe("DomainsPanel: the follow (issue #327)", () => {
     p.unmount();
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(reads()).toBe(1);
+  });
+});
+
+describe("DomainsPanel: the site's header follows the tab (issue #328)", () => {
+  const swapped = data(dom({ isPrimary: false }), dom({ id: "d2", hostname: "b.example.com", isPrimary: true }));
+  const twoSecure = data(dom(), dom({ id: "d2", hostname: "b.example.com", isPrimary: false }));
+
+  it("an accepted Make main refreshes the page once", async () => {
+    server(() => twoSecure, swapped);
+    const p = panel(twoSecure);
+    const buttons = makeMainButtons(p);
+    expect(buttons).toHaveLength(1);
+    await (buttons[0]!.props.onClick as () => Promise<void>)();
+    p.render();
+    expect(fetchMock).toHaveBeenCalledWith(`${BASE}/d2/primary`, expect.objectContaining({ method: "POST" }));
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("an accepted add refreshes the page once", async () => {
+    server(() => mainSecure);
+    const p = panel(mainSecure);
+    await addAddress(p, "b.example.com");
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused change does not refresh it", async () => {
+    fetchMock.mockResolvedValue(answer(409, { error: { code: "DOMAIN_CONFLICT", message: "m", requestId: "r", retryable: false, details: [] } }));
+    const p = panel(mainSecure);
+    await addAddress(p, "b.example.com");
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("a poll answer that turns the main address Secure refreshes it once, and the same answer again does not", async () => {
+    server(() => mainSecure);
+    const p = panel(mainSecuring);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    // the page has not rendered yet, so it reads once more: the answer is the same, the header already follows it
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    p.render();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a poll answer that moves the main address refreshes it", async () => {
+    server(() => swapped);
+    panel(data(dom({ certificate: securing }), dom({ id: "d2", hostname: "b.example.com", isPrimary: false, routed: false })));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a poll answer that changes nothing the header shows does not refresh it", async () => {
+    // the same main address and label; another address moved on and the next check time changed
+    const next = data(dom({ certificate: securing, dns: { status: "ok", checkedAt: null, nextCheckAt: "2099-02-02T00:00:00.000Z", observedA: [], observedAaaa: [] } }), dom({ id: "d2", hostname: "b.example.com", isPrimary: false, routed: false }));
+    server(() => next);
+    panel(mainSecuring);
+    await vi.advanceTimersByTimeAsync(3 * 5_000);
+    expect(reads()).toBe(3);
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("a refresh does not reset the tab: its list starts from the first `initial` only", async () => {
+    server(() => mainSecure);
+    const p = panel(mainSecure);
+    await addAddress(p, "b.example.com");
+    expect(textOf(p.tree)).toContain("b.example.com");
+    // the page rendered again with the list the server holds (here an older one): the tab keeps its own
+    p.setProps({ basePath: BASE, csrfToken: "csrf", initial: data(dom({ hostname: "older.example.com" })) });
+    p.render();
+    expect(textOf(p.tree)).toContain("b.example.com");
+    expect(textOf(p.tree)).not.toContain("older.example.com");
   });
 });

@@ -5,7 +5,7 @@ import { StatusPill } from "@/components/customer/status-pill";
 import { SiteTabs } from "@/components/customer/site-tabs";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { fetchServerSiteDomains } from "@/lib/server-api";
-import { domainView } from "@/lib/domain-view";
+import { siteHeaderView } from "@/lib/domain-view";
 import { LoadError } from "@/components/shared/load-error";
 import { findWebSiteType } from "@/site-types";
 import { getCustomerContext, getSite } from "../data";
@@ -32,10 +32,9 @@ export default async function SiteLayout({
   const locale = await getRequestLocale();
   const domains = await fetchServerSiteDomains(orgId!, siteId); // null: the pills are left out, the page still works
   const hosts = domains?.domains ?? [];
-  const mainDomain = hosts.find((d) => d.isPrimary) ?? hosts[0];
+  // The Domains tab refreshes this header when its own copy of the list changes what these three say (issue #328).
   const now = new Date();
-  const secure = mainDomain ? domainView(mainDomain, mainDomain, now).label === "secure" : false;
-  const dnsWaiting = hosts.find((d) => !d.isPrimary && domainView(d, mainDomain!, now).label === "waitingForDns");
+  const { main: mainDomain, secure, dnsWaiting } = siteHeaderView(hosts, now);
   const type = findWebSiteType(site.siteType);
   const action = type && site.status === "ready" && primary ? type.headerAction(`${secure ? "https" : "http"}://${primary.hostname}`) : null;
 
