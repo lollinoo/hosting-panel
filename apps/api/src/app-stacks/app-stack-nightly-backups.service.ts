@@ -3,11 +3,11 @@ import { APP_AUDIT_ACTIONS, appStackScheduledBackupSkip, type AppStackBackupSkip
 import {
   AppStackBackupRepositoryError,
   AppStackRepositoryError,
-  anyUsableTarget,
   appStackNightlyBackupKey,
   appendAuditEvent,
   enqueueAppStackBackupTransactional,
   getAppStackLockHolder,
+  getAppStackTargetIds,
   getNightlyRunState,
   hasActiveAppStackBackupOperation,
   hasAppStackNightlySummary,
@@ -38,9 +38,9 @@ type Dealt =
   | "queued"
   /** The night is over for this application, one way or the other (or it is gone): ask for the next. */
   | "closed"
-  /** Held for now (the clean-up has it): it is asked again on a later pass of the same run day. */
+  /** Held for now (the clean-up has it, or the default has no destination yet): it is asked again on a later pass of the same run day. */
   | "later"
-  /** Nothing can be saved on this pass: no destination, or the destination is busy answering someone else. */
+  /** Nothing can be saved on this pass: the destination is busy answering someone else. */
   | "stop";
 
 function hasCode(err: unknown, code: string): boolean {
@@ -73,9 +73,6 @@ export class AppStackNightlyBackupsService {
     // The sites come first: a run that is still going, or none yet, leaves the applications for a later pass.
     if (!state || state.nightlyRunStartedAt !== null || state.lastNightlyRunOn === null) return false;
     const runDay = state.lastNightlyRunOn;
-    if (!(await anyUsableTarget(db))) return false;
-    const targets = await resolveAppStackBackupTargets(db);
-    if (targets.length === 0) return false;
 
     let after: string | null = null;
     let waiting = false;
@@ -85,7 +82,7 @@ export class AppStackNightlyBackupsService {
       const [due] = await listDueAppStackBackupSchedules(db, { runDay, after, limit: 1 });
       if (!due) break;
       after = due.stackId;
-      const dealt = await this.#deal(due, runDay, targets);
+      const dealt = await this.#deal(due, runDay);
       if (dealt === "queued") return true;
       if (dealt === "stop") return false;
       if (dealt === "later") waiting = true;
@@ -94,7 +91,7 @@ export class AppStackNightlyBackupsService {
     return false;
   }
 
-  async #deal(due: DueAppStackBackup, runDay: string, targets: Targets): Promise<Dealt> {
+  async #deal(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
     const status = appStackScheduledBackupSkip(due.status);
     if (status !== null) return this.#close(due, runDay, status);
     const volumes = await listAppStackVolumes(this.dbClient.db, { organizationId: due.organizationId, stackId: due.stackId });
@@ -103,6 +100,9 @@ export class AppStackNightlyBackupsService {
     // would be of no use to an application that cannot be saved now.
     const held = await this.#held(due, runDay);
     if (held !== null) return held;
+    // Each application is saved where its own destinations say (ADR-0038 K13), so they are read one application at a time.
+    const targets = await resolveAppStackBackupTargets(this.dbClient.db, due.stackId);
+    if (targets.length === 0) return this.#noDestination(due, runDay);
     // A destination that would refuse the copy for lack of room is found out before the application is stopped for it.
     const room = await this.#room(targets);
     if (room === "busy") return "stop";
@@ -198,9 +198,19 @@ export class AppStackNightlyBackupsService {
     }
     if (err instanceof AppStackBackupRepositoryError) {
       if (err.code === "NO_DATA") return this.#close(due, runDay, "no_data");
-      if (err.code === "NO_DESTINATION") return "stop";
+      if (err.code === "NO_DESTINATION") return this.#noDestination(due, runDay);
     }
     return this.#failed(due, runDay, err);
+  }
+
+  /**
+   * None of the destinations this application would be saved to can be used. When its administrator chose them, that is
+   * recorded (the alert tells the administrator) and the default is never used instead; with no choice, the default has
+   * no destination at all, which is the whole server's to fix: nothing is recorded and the night waits for one.
+   */
+  async #noDestination(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
+    if ((await getAppStackTargetIds(this.dbClient.db, due.stackId)) !== null) return this.#close(due, runDay, "no_destination");
+    return "later";
   }
 
   /** One application's backup could not be queued, for a reason this phase does not know: it is closed, and the rest go on. */

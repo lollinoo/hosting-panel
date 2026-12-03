@@ -16,13 +16,16 @@ import {
   appStacks,
   auditEvents,
   backupTargets,
+  archiveBackupTarget,
   eq,
   getPolicy,
   inArray,
+  insertS3Target,
   operations,
   resourceQuotas,
   rolePermissions,
   roles,
+  setAppStackTargets,
   setPolicyTargets,
 } from "@hosting-panel/database";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,7 +34,7 @@ import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retenti
 import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
-import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
+import { APP_TEST_ALLOWLIST, APP_TEST_MASTER_KEY, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 // ADR-0038 K12 through HTTP and the scheduler's tick: the switch of an application, the nightly phase that queues one
 // backup after another, the reasons it skips an application, and the alert of a night that went wrong.
@@ -497,6 +500,128 @@ describe("application backups every night (ADR-0038 K12)", () => {
       } finally {
         warn.mockRestore();
       }
+    });
+
+    describe("the destinations chosen for an application (ADR-0038 K13)", () => {
+      let counter = 0;
+      /** A second destination, made for the test that asks: a server holds one local destination only. */
+      async function remote(): Promise<string> {
+        counter += 1;
+        return (
+          await insertS3Target(db(), APP_TEST_MASTER_KEY, {
+            name: `Remoto-${String(counter)}`,
+            endpoint: "https://s3.k13.example",
+            region: "eu-1",
+            bucket: "k13",
+            prefix: `scelta-${String(counter)}`,
+            accessKeyId: "key",
+            secretAccessKey: "secret",
+            customerSelectable: false,
+            actorId: null,
+          })
+        ).id;
+      }
+      const copiesOf = async (stackId: string) =>
+        (await db().select().from(appStackBackupCopies).where(inArray(appStackBackupCopies.backupId, (await rowsOf(stackId)).map((row) => row.id)))).map(
+          (copy) => [copy.priority, copy.targetId],
+        );
+      /** Ticks and settles until both applications have had their turn of the night. */
+      async function pass(at: Date, ...stacks: string[]): Promise<void> {
+        for (let turn = 0; turn < stacks.length; turn += 1) {
+          await scheduler().tick(at);
+          for (const other of stacks) await settle(other);
+        }
+      }
+
+      it("saves an application where its administrator chose, and one that has no choice where the default says", async () => {
+        const second = await remote();
+        const chosen = await running("scelta-fatta");
+        const plain = await running("scelta-assente");
+        await setAppStackTargets(db(), chosen, [second]);
+        await on(chosen);
+        await on(plain);
+        await pass(night(50), chosen, plain);
+        expect(await nightlyOps(chosen)).toHaveLength(1);
+        expect(await nightlyOps(plain)).toHaveLength(1);
+        expect(await copiesOf(chosen)).toEqual([[1, second]]);
+        expect(await copiesOf(plain)).toEqual([[1, LOCAL]]);
+        expect(await skipOf(chosen)).toBeNull();
+        expect(await alerts()).toEqual([]);
+        await off(chosen);
+        await off(plain);
+      });
+
+      it("records an application whose chosen destinations cannot be used as no_destination, saves the others, and never uses the default for it", async () => {
+        const gone = await remote();
+        const bad = await running("senza-destinazione");
+        const good = await running("con-destinazione");
+        await setAppStackTargets(db(), bad, [gone]);
+        await archiveBackupTarget(db(), gone);
+        await on(bad);
+        await on(good);
+        const date = day(night(51));
+        await pass(night(51), bad, good);
+
+        // Not saved on the destinations of the default, not stopped, and the night goes on to the next application.
+        expect(await nightlyOps(bad)).toHaveLength(0);
+        expect(await rowsOf(bad)).toHaveLength(0);
+        expect((await stackRow(bad)).status).toBe("running");
+        expect(await nightlyOps(good)).toHaveLength(1);
+        expect(await copiesOf(good)).toEqual([[1, LOCAL]]);
+        expect(await skipOf(bad)).toEqual({ night: date, reason: "no_destination" });
+        expect(AppStackBackupScheduleDtoSchema.parse((await schedule(bad)).body.data)).toEqual({
+          enabled: true,
+          lastSkip: { night: date, reason: "no_destination" },
+          canChange: true,
+        });
+        // It is not asked again that night, and the record of the night says what happened.
+        await pass(night(51), bad, good);
+        expect(await nightlyOps(good)).toHaveLength(1);
+        const summary = (await db().select().from(auditEvents).where(eq(auditEvents.action, "backups.app_nightly_run"))).filter(
+          (row) => (row.details as Json).date === date,
+        );
+        expect(summary).toHaveLength(1);
+        expect(summary[0]!.details).toEqual({ date, queued: 1, skipped: 1, reasons: { no_destination: 1 } });
+        // The administrator is told, with the application and the same link as the other nightly alerts.
+        expect(await alerts()).toMatchObject([
+          { kind: "app_backup_failed", severity: "warning", subject: bad, details: { stackId: bad, stackName: "senza-destinazione", reason: "no_destination" } },
+        ]);
+
+        // The administrator chooses a destination that works: the next night saves it, and the alert is gone.
+        await setAppStackTargets(db(), bad, [LOCAL]);
+        await pass(night(52), bad, good);
+        expect(await nightlyOps(bad)).toHaveLength(1);
+        expect(await copiesOf(bad)).toEqual([[1, LOCAL]]);
+        expect(await skipOf(bad)).toBeNull();
+        expect(await alerts()).toEqual([]);
+        await off(bad);
+        await off(good);
+      });
+
+      it("an application on the default that has no usable destination waits, and does not hold back one that has its own", async () => {
+        const own = await remote();
+        const inherit = await running("in-attesa");
+        const chosen = await running("a-parte");
+        await setAppStackTargets(db(), chosen, [own]);
+        await on(inherit);
+        await on(chosen);
+        await db().update(backupTargets).set({ enabled: false }).where(eq(backupTargets.id, LOCAL));
+        try {
+          await pass(night(53), inherit, chosen);
+          expect(await nightlyOps(chosen)).toHaveLength(1);
+          expect(await copiesOf(chosen)).toEqual([[1, own]]);
+          // The default has nowhere to save: nothing is recorded, as before, so the night is open until a destination is back.
+          expect(await nightlyOps(inherit)).toHaveLength(0);
+          expect(await skipOf(inherit)).toBeNull();
+        } finally {
+          await db().update(backupTargets).set({ enabled: true }).where(eq(backupTargets.id, LOCAL));
+        }
+        await pass(night(53), inherit, chosen);
+        expect(await nightlyOps(inherit)).toHaveLength(1);
+        expect(await copiesOf(inherit)).toEqual([[1, LOCAL]]);
+        await off(inherit);
+        await off(chosen);
+      });
     });
 
     it("an application the clean-up holds costs no check of the destination", async () => {
