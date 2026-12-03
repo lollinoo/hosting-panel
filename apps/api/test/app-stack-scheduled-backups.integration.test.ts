@@ -79,7 +79,9 @@ describe("application backups every night (ADR-0038 K12)", () => {
   const base = (c: HarnessCustomer) => `/v1/organizations/${c.orgId}/app-stacks`;
   const idem = () => ({ "Idempotency-Key": randomUUID() });
   const scheduler = () => h.app.nestApp.get(BackupSchedulerService);
-  const midnight = (days: number) => Math.floor(Date.now() / DAY) * DAY + days * DAY;
+  /** Read once: a file run that spans 00:00 UTC keeps its nights apart. */
+  const today = Math.floor(Date.now() / DAY) * DAY;
+  const midnight = (days: number) => today + days * DAY;
   /** The nights of this file never meet: each test takes its own. */
   const night = (days: number) => new Date(midnight(days) + 23 * 3_600_000);
   const day = (at: Date) => at.toISOString().slice(0, 10);

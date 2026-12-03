@@ -426,12 +426,14 @@ describe("tasks of an application (ADR-0042)", () => {
 
   it("stores the schedule a customer chooses and refuses anything that is not one of the four choices", async () => {
     const stackId = await running();
-    const now = Date.now();
+    const before = Date.now();
     const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    const after = Date.now();
     expect(hourly.status, hourly.raw).toBe(200);
     const task = hourly.body.data.tasks[0] as Json;
     expect(task.schedule).toEqual({ frequency: "hourly" });
-    expect(new Date(task.nextRunAt as string).getTime()).toBe((Math.floor(now / HOUR) + 1) * HOUR);
+    // The next full hour after the change; the hour may turn while the request runs.
+    expect([before, after].map((t) => (Math.floor(t / HOUR) + 1) * HOUR)).toContain(new Date(task.nextRunAt as string).getTime());
     expect(hourly.body.data.tasks[1].schedule).toEqual({ frequency: "never" });
 
     const weekly = await setSchedule(stackId, "save", { frequency: "weekly", weekday: 7, hourUtc: 3 });
@@ -479,8 +481,10 @@ describe("tasks of an application (ADR-0042)", () => {
 
   it("queues a scheduled task at its time, once, and never while the application is stopped or being changed", async () => {
     const stackId = await running();
-    expect((await setSchedule(stackId, "save", { frequency: "hourly" })).status).toBe(200);
-    const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
+    const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    expect(hourly.status, hourly.raw).toBe(200);
+    // The slot the server computed: an hour that turns between the request and this line moves nothing.
+    const slot = new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime();
     const at = (minutes: number, hours = 0) => new Date(slot + hours * HOUR + minutes * 60_000);
 
     // Before the time: nothing. At the time: one run, whoever asks and however often.
@@ -535,8 +539,10 @@ describe("tasks of an application (ADR-0042)", () => {
     // The passes below count what they queue: no other schedule is left, before or after.
     await h.dbClient.db.delete(appStackTaskSchedules);
     const stackId = await running();
-    expect((await setSchedule(stackId, "save", { frequency: "hourly" })).status).toBe(200);
-    const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
+    const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    expect(hourly.status, hourly.raw).toBe(200);
+    // The slot the server computed: an hour that turns between the request and this line moves nothing.
+    const slot = new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime();
     const at = (minutes: number) => new Date(slot + minutes * 60_000);
     const waiting = { at: at(0).toISOString(), reason: "busy", pending: true };
 
