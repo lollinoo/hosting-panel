@@ -114,6 +114,14 @@ describe("tasks of an application (ADR-0042)", () => {
     h.call(c.token, "PUT", `${base(stackId)}/tasks/${taskKey}/schedule`, body);
   const stackRow = async (stackId: string) => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
   const runRows = (stackId: string) => h.dbClient.db.select().from(appStackTaskRuns).where(eq(appStackTaskRuns.stackId, stackId));
+  // The first hour after the change the database stamped: the slot the scheduler counts from.
+  const storedSlot = async (stackId: string, taskKey = "save") => {
+    const [row] = await h.dbClient.db
+      .select()
+      .from(appStackTaskSchedules)
+      .where(and(eq(appStackTaskSchedules.stackId, stackId), eq(appStackTaskSchedules.taskKey, taskKey)));
+    return (Math.floor(row!.changedAt.getTime() / HOUR) + 1) * HOUR;
+  };
   const opRow = async (id: string) => (await h.dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
   const audits = (action: string, targetId: string) =>
     h.dbClient.db.select().from(auditEvents).where(and(eq(auditEvents.action, action), eq(auditEvents.targetId, targetId)));
@@ -483,8 +491,10 @@ describe("tasks of an application (ADR-0042)", () => {
     const stackId = await running();
     const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
     expect(hourly.status, hourly.raw).toBe(200);
-    // The slot the server computed: an hour that turns between the request and this line moves nothing.
-    const slot = new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime();
+    // The first hour after the change the database stamped, the one the scheduler counts from: an hour that turns
+    // during the request or after it moves nothing.
+    const slot = await storedSlot(stackId);
+    expect(new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime()).toBeGreaterThanOrEqual(slot);
     const at = (minutes: number, hours = 0) => new Date(slot + hours * HOUR + minutes * 60_000);
 
     // Before the time: nothing. At the time: one run, whoever asks and however often.
@@ -541,8 +551,10 @@ describe("tasks of an application (ADR-0042)", () => {
     const stackId = await running();
     const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
     expect(hourly.status, hourly.raw).toBe(200);
-    // The slot the server computed: an hour that turns between the request and this line moves nothing.
-    const slot = new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime();
+    // The first hour after the change the database stamped, the one the scheduler counts from: an hour that turns
+    // during the request or after it moves nothing.
+    const slot = await storedSlot(stackId);
+    expect(new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime()).toBeGreaterThanOrEqual(slot);
     const at = (minutes: number) => new Date(slot + minutes * 60_000);
     const waiting = { at: at(0).toISOString(), reason: "busy", pending: true };
 
