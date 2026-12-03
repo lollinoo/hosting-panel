@@ -157,13 +157,15 @@ export class AppStackTasksService {
     await guardedApp(mapAppStackError, () =>
       this.dbClient.db.transaction(async (tx) => {
         const t = tx as unknown as HostingPanelDatabase;
-        await setAppStackTaskScheduleTransactional(t, {
+        const saved = await setAppStackTaskScheduleTransactional(t, {
           organizationId: ctx.organizationId,
           stackId: stack.id,
           taskKey,
           schedule,
           changedBy: ctx.userId,
         });
+        // The same schedule saved again is not a change: nothing was written, so nothing is audited.
+        if (!saved.changed) return;
         await ctx.audit(t, {
           action: APP_AUDIT_ACTIONS.taskSchedule,
           targetType: "app_stack",
