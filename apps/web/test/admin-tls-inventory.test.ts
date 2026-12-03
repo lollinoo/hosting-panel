@@ -214,6 +214,57 @@ describe("admin certificates page", () => {
       route();
       expect(await render({})).not.toContain(unavailable);
     });
+
+    const inv = en.admin.certificates.inventory;
+    const count = (out: string, text: string) => out.split(text).length - 1;
+
+    it.each([
+      ["answers 500", { ok: false, status: 500 }],
+      ["answers 502", { ok: false, status: 502 }],
+      ["times out", { ok: false, status: 504 }],
+    ])("the account read %s: the load alert, no 'not available' text, import stays disabled", async (_name, me) => {
+      for (const sp of [{ site: "site_1" }, {}]) {
+        route({ "v1/me": me });
+        const out = await render(sp);
+        expect(count(out, unavailable)).toBe(1);
+        expect(out).not.toContain(esc(inv.importUnavailable));
+        expect(out).not.toContain(esc(inv.importHint));
+        expect(importButton(out)).toContain('disabled=""');
+      }
+    });
+
+    it("the account read answering with the capability off still says it is not available, with no alert", async () => {
+      route({ "v1/me": { ok: true, status: 200, data: { data: { platformCapabilities: { manualTlsCertificatesAvailable: false } } } } });
+      const out = await render({ site: "site_1" });
+      expect(out).toContain(esc(inv.importUnavailable));
+      expect(out).not.toContain(unavailable);
+      expect(importButton(out)).toContain('disabled=""');
+    });
+
+    it.each([
+      ["answers 500", { ok: false, status: 500 }],
+      ["answers 502", { ok: false, status: 502 }],
+      ["times out", { ok: false, status: 504 }],
+    ])("the sites read %s: the load alert, no 'pick the site first', import disabled, no site read from the URL", async (_name, sites) => {
+      route({ "v1/admin/sites": sites });
+      const out = await render({ site: "site_1" });
+      expect(count(out, unavailable)).toBe(1);
+      expect(out).not.toContain(esc(inv.importHint));
+      expect(importButton(out)).toContain('disabled=""');
+      expect(fetchUpstream.mock.calls.map(([p]) => p)).not.toContain("v1/admin/sites/site_1/domains");
+    });
+
+    it("both the account and the sites failing show one alert, not two", async () => {
+      route({ "v1/me": { ok: false, status: 500 }, "v1/admin/sites": { ok: false, status: 500 } });
+      expect(count(await render({ site: "site_1" }), unavailable)).toBe(1);
+    });
+
+    it("the sites read answering with no site still says to pick one, with no alert", async () => {
+      route({ "v1/admin/sites": { ok: true, status: 200, data: { data: { sites: [], customers: [], certificateAlerts: [] } } } });
+      const out = await render({});
+      expect(out).toContain(esc(inv.importHint));
+      expect(out).not.toContain(unavailable);
+    });
   });
 
   it("loads the chosen site's domains and certificates only for a known site", async () => {
@@ -343,6 +394,21 @@ describe("CertificateInventory", () => {
     const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
     expect(btn).toContain('disabled=""');
     expect(out).toContain(esc(en.admin.certificates.inventory.importUnavailable));
+  });
+
+  it("an unknown capability (the account read failed) says so, never that import is not available", () => {
+    const out = inventory({ siteId: "site_1", manualAvailable: null });
+    const btn = out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
+    expect(btn).toContain('disabled=""');
+    expect(out).toContain(esc(en.errors.generic));
+    expect(out).not.toContain(esc(en.admin.certificates.inventory.importUnavailable));
+    expect(out).not.toContain(esc(en.admin.certificates.inventory.importHint));
+  });
+
+  it("a failed read of the site list says so and does not ask to pick a site", () => {
+    const out = inventory({ sites: [], siteReadFailed: true });
+    expect(out).toContain(esc(en.errors.generic));
+    expect(out).not.toContain(esc(en.admin.certificates.inventory.importHint));
   });
 
   it("does not mount the wizard until Import is pressed", () => {

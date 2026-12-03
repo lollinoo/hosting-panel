@@ -38,7 +38,8 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
     : [null, null];
   // A failed read of the chosen site's domains or certificates is not an empty list: the import would compare the
   // certificate with no address. The load alert takes the import's place until both are read.
-  const siteReadFailed = siteId !== null && !(siteDomains?.ok === true && siteCertificates !== null);
+  // A failed read of the site list is the same: the picker is empty and a URL's site cannot be checked.
+  const siteReadFailed = sitesList === null || (siteId !== null && !(siteDomains?.ok === true && siteCertificates !== null));
   return (
     <>
       <TlsAlerts alerts={alerts} />
@@ -51,7 +52,7 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
           certificates={siteCertificates ?? []}
           siteReadFailed={siteReadFailed}
           query={{ filter, q }}
-          manualAvailable={me?.platformCapabilities.manualTlsCertificatesAvailable === true}
+          manualAvailable={me === null ? null : me.platformCapabilities.manualTlsCertificatesAvailable === true}
           csrfToken={csrfToken}
           now={new Date().toISOString()}
         />
