@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   addAppStackDomainsTransactional,
   addAppTemplateVersion,
+  archiveAppTemplate,
   appStackComponents,
   appStackDeployments,
   appStackDomains,
@@ -375,6 +376,42 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
       { key: "port", value: 8080 },
       { key: "title", value: "Hello" },
     ]);
+  });
+
+  it("a deploy of a revision keeps the installed version of a template that is no longer published only when it says it changes private values alone (#299)", async () => {
+    await organization("org_sl_keep");
+    const t = await template("sl-keep");
+    const created = await create("org_sl_keep", { templateVersionId: t.versionId });
+    const stack = await ready(created.stack.id);
+    const v2 = await addAppTemplateVersion(db(), {
+      templateId: t.templateId,
+      createdBy: null,
+      version: { source: "source v2", specVersion: 1, compiledSchema: {}, specHash: hex("keep v2") },
+    });
+    await updateAppTemplate(db(), { templateId: t.templateId, defaultVersionId: v2.version.id });
+    const before = await keysOf(stack.id);
+
+    // The same refusal as before, for any deploy that does not say so, and for a plan of another version.
+    await expect(enqueue(stack, "stack.deploy", { revision: revisionFor(stack) })).rejects.toMatchObject({ code: "TEMPLATE_UNPUBLISHED" });
+    await expect(
+      enqueue(stack, "stack.deploy", { revision: revisionFor(stack, { templateVersionId: v2.version.id }), privateValuesOnly: true }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_UNPUBLISHED" });
+    // The flag is for a deploy: an upgrade to the version that is not published is refused as it was.
+    await expect(enqueue(stack, "stack.upgrade", { revision: revisionFor(stack), privateValuesOnly: true })).rejects.toMatchObject({
+      code: "TEMPLATE_UNPUBLISHED",
+    });
+    expect(await keysOf(stack.id)).toEqual(before);
+
+    const kept = await enqueue(stack, "stack.deploy", { revision: revisionFor(stack), privateValuesOnly: true });
+    expect(kept.revision).toMatchObject({ revisionNumber: 2, templateVersionId: t.versionId });
+    expect(kept.stack).toMatchObject({ templateVersionId: t.versionId, desiredRevisionId: kept.revision!.id });
+    expect(await keysOf(stack.id)).toMatchObject({ revisions: 2 });
+
+    // A template that is archived keeps its installed versions deployable the same way.
+    const again = await ready(stack.id);
+    await archiveAppTemplate(db(), t.templateId);
+    const archived = await enqueue(again, "stack.deploy", { revision: revisionFor(again), privateValuesOnly: true });
+    expect(archived.revision).toMatchObject({ revisionNumber: 3, templateVersionId: t.versionId });
   });
 
   it("a settle that takes back an upgrade or a rollback leaves the rows its request wrote as they were before it, quota included", async () => {

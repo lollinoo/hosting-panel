@@ -110,6 +110,7 @@ import {
   parameterValuesOf,
   pathTargetsMissing,
   revisionFromPlan,
+  onlyPrivateValuesDiffer,
   sameEntries,
   secretVersionsOf,
   validatedSpec,
@@ -152,6 +153,8 @@ type Candidate = {
   readonly ask?: readonly { readonly key: string; readonly label: string }[];
   /** Upgrade: the keys the stack had a stored value of when the candidate was read. */
   readonly stored?: ReadonlySet<string>;
+  /** Deploy: the plan differs from the desired one only in its private values, so the installed version is kept (#299). */
+  readonly privateValuesOnly?: boolean;
 };
 /** A private value given with an upgrade; it reaches only app_stack_secrets. */
 type TypedSecret = { readonly parameterKey: string; readonly value: string };
@@ -586,7 +589,7 @@ export class AppStacksService {
     if (await this.#keyUsed(ctx)) return this.#enqueue(ctx, stack, "stack.deploy", input, null);
     const candidate = await this.#deployCandidate(stack, input.parameters);
     if (candidate.newRevision) await this.#assertDomainTargets(stack, candidate.plan);
-    return this.#enqueue(ctx, stack, "stack.deploy", input, candidate.newRevision ? candidate.revision : null);
+    return this.#enqueue(ctx, stack, "stack.deploy", input, candidate.newRevision ? candidate.revision : null, false, [], [], candidate.privateValuesOnly);
   }
 
   public act(ctx: AppStackRequestContext, stack: AppStackRow, kind: "stack.start" | "stack.stop" | "stack.restart"): Promise<AppStackWriteResult> {
@@ -723,6 +726,7 @@ export class AppStacksService {
     destroyData = false,
     generate: readonly AppSecretToGenerate[] = [],
     typed: readonly TypedSecret[] = [],
+    privateValuesOnly = false,
   ): Promise<AppStackWriteResult> {
     const action = ACTIONS[kind];
     const requestHash = canonicalRequestHash({ route: action, organizationId: ctx.organizationId, stackId: stack.id, body });
@@ -736,6 +740,7 @@ export class AppStacksService {
         requestHash,
         revision,
         destroyData,
+        privateValuesOnly,
       });
       if (!r.idempotentReplay) {
         // After the queue accepted the request: a locked or replayed one stores nothing.
@@ -783,14 +788,21 @@ export class AppStacksService {
       this.validation,
     );
     const desired = await this.#desired(stack);
-    const newRevision =
-      desired === null || desired.revision.planHash !== c.plan.planHash || (parameters !== undefined && !sameEntries(c.entries, stored));
-    if (newRevision && !(await getPublishedAppTemplateVersion(db, { templateVersionId: stack.templateVersionId, lock: false }))) {
+    const publicChanged = parameters !== undefined && !sameEntries(c.entries, stored);
+    const newRevision = desired === null || desired.revision.planHash !== c.plan.planHash || publicChanged;
+    // A replaced private value is the one change that never depends on the catalog (ADR-0035 AP5, issue #299): the plan
+    // equals the desired one but for its private values, checked from the two plans, never from the request.
+    const privateValuesOnly = newRevision && desired !== null && !publicChanged && onlyPrivateValuesDiffer(desired.plan, c.plan);
+    if (
+      newRevision &&
+      !privateValuesOnly &&
+      !(await getPublishedAppTemplateVersion(db, { templateVersionId: stack.templateVersionId, lock: false }))
+    ) {
       throw desired === null
         ? draftOutdated()
         : refusal("templateVersionId", "STACK_TEMPLATE_UNPUBLISHED", "Install the current version with an upgrade first.");
     }
-    return { version, ...c, newRevision };
+    return { version, ...c, newRevision, privateValuesOnly };
   }
 
   async #upgradeCandidate(

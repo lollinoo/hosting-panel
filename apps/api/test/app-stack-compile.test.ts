@@ -10,6 +10,7 @@ import {
   domainTargetsMissing,
   entriesOf,
   entriesOfValues,
+  onlyPrivateValuesDiffer,
   parameterValuesOf,
   revisionFromPlan,
   sameEntries,
@@ -161,6 +162,47 @@ describe("compileRevision", () => {
   it("refuses a missing required secret with STACK_SECRET_MISSING", () => {
     const err = thrown(() => compileRevision(compileInput([], new Map()), options));
     expect(err.details).toEqual([expect.objectContaining({ field: "parameters.app_secret", reason: "STACK_SECRET_MISSING" })]);
+  });
+});
+
+describe("onlyPrivateValuesDiffer (issue #299)", () => {
+  /** notes-demo + an optional private value that feeds a file of the app. */
+  const OPTIONAL = SOURCE.replace(
+    "x-hp-parameters:\n",
+    "x-hp-parameters:\n  - key: mail_password\n    label: Mail password\n    type: secret\n    required: false\n    customer: true\n",
+  ).replace("      - name: APP_SECRET_FILE\n        secret: app_secret\n", "      - name: APP_SECRET_FILE\n        secret: app_secret\n      - name: MAIL_PASSWORD_FILE\n        secret: mail_password\n");
+  const planOf = (input: { source?: string; secrets: Array<[string, number]>; workers?: number; templateVersionId?: string }) =>
+    compileRevision(
+      {
+        source: input.source ?? OPTIONAL,
+        parameters: [{ key: "worker_count", value: input.workers ?? 2 }],
+        secretVersions: new Map(input.secrets),
+        ids: { ...IDS, templateVersionId: input.templateVersionId ?? IDS.templateVersionId, revisionId: `srev_${(input.workers ?? 2).toString().padStart(24, "0")}` },
+      },
+      options,
+    ).plan;
+
+  it("is true for a plan that pins other versions of the private values, and for a plan that is the same", () => {
+    const desired = planOf({ secrets: [["app_secret", 1]] });
+    const next = planOf({ secrets: [["app_secret", 4]] });
+    expect(next.planHash).not.toBe(desired.planHash);
+    expect(onlyPrivateValuesDiffer(desired, next)).toBe(true);
+    expect(onlyPrivateValuesDiffer(desired, desired)).toBe(true);
+  });
+
+  it("is true when the next plan uses a private value that was never set before, and false when the one it had is gone", () => {
+    const without = planOf({ secrets: [["app_secret", 2]] });
+    const withIt = planOf({ secrets: [["app_secret", 2], ["mail_password", 1]] });
+    expect(withIt.planHash).not.toBe(without.planHash);
+    expect(onlyPrivateValuesDiffer(without, withIt)).toBe(true);
+    expect(onlyPrivateValuesDiffer(withIt, without)).toBe(false);
+  });
+
+  it("is false for any other change: a public value, another source of the same application, another version of the template", () => {
+    const desired = planOf({ secrets: [["app_secret", 1]] });
+    expect(onlyPrivateValuesDiffer(desired, planOf({ secrets: [["app_secret", 2]], workers: 3 }))).toBe(false);
+    expect(onlyPrivateValuesDiffer(desired, planOf({ source: OPTIONAL.replace("memory: 512M", "memory: 640M"), secrets: [["app_secret", 2]] }))).toBe(false);
+    expect(onlyPrivateValuesDiffer(desired, planOf({ secrets: [["app_secret", 2]], templateVersionId: "atv_fedcba987654321012345678" }))).toBe(false);
   });
 });
 

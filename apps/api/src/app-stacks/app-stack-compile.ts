@@ -1,4 +1,11 @@
-import { sumAppStackPlanResources, type AppTemplateParameterEntry, type AppTemplateSpec, type ApprovedStackPlan } from "@hosting-panel/contracts";
+import {
+  appStackComponentSecretEnvironment,
+  sumAppStackPlanResources,
+  type AppStackPlanHashSource,
+  type AppTemplateParameterEntry,
+  type AppTemplateSpec,
+  type ApprovedStackPlan,
+} from "@hosting-panel/contracts";
 import type {
   AppStackDomainRow,
   AppStackParameterRow,
@@ -6,6 +13,7 @@ import type {
   AppStackSecretMetadata,
   NewAppStackRevision,
 } from "@hosting-panel/database";
+import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import {
   compileAppStackPlan,
   validateAppTemplateSource,
@@ -56,6 +64,30 @@ export function secretVersionsOf(meta: readonly AppStackSecretMetadata[]): Map<s
   const versions = new Map<string, number>();
   for (const { parameterKey, version } of meta) versions.set(parameterKey, Math.max(version, versions.get(parameterKey) ?? 0));
   return versions;
+}
+
+/**
+ * Whether `next` is `desired` but for its private values: the version of one the plan pins, or one the earlier plan did
+ * not use yet because it was never set. The versions go out of both plans and the rest, hashed as a plan is, must be
+ * equal: a public value, a setting of the source or an image the panel allows today that differs is a difference (#299).
+ */
+export function onlyPrivateValuesDiffer(desired: ApprovedStackPlan, next: ApprovedStackPlan): boolean {
+  const used = new Set(desired.components.flatMap((c) => [...c.secretFiles.map((f) => `${c.key}\0f${f.envName}`), ...appStackComponentSecretEnvironment(c).map((e) => `${c.key}\0e${e.name}`)]));
+  const withoutVersions = (plan: ApprovedStackPlan): AppStackPlanHashSource => {
+    const components = plan.components.map((c) => ({
+      ...c,
+      secretFiles: c.secretFiles.filter((f) => used.has(`${c.key}\0f${f.envName}`)).map((f) => ({ ...f, version: 0 })),
+      ...("secretEnvironment" in c
+        ? {
+            secretEnvironment: c.secretEnvironment
+              .filter((e) => used.has(`${c.key}\0e${e.name}`))
+              .map((e) => ({ ...e, pieces: e.pieces.map((piece) => ("version" in piece ? { ...piece, version: 0 } : piece)) })),
+          }
+        : {}),
+    }));
+    return { schemaVersion: plan.schemaVersion, templateVersionId: plan.templateVersionId, components, volumes: plan.volumes, ingress: plan.ingress } as AppStackPlanHashSource;
+  };
+  return computeAppStackPlanHash(withoutVersions(desired)) === computeAppStackPlanHash(withoutVersions(next));
 }
 
 /** compileAppStackPlan; not ok → throws customerIssuesError(issues). Entries are sorted by key before compiling. */
