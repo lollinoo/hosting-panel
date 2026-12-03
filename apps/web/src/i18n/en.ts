@@ -411,6 +411,7 @@ export const en: Messages = {
       phpApply: "Change version",
       phpHint: "Your site restarts for a few seconds.",
       phpStopped: "Start the site first, then change the PHP version.",
+      phpNotOffered: "This PHP version isn't available for this site.",
       dangerTitle: "Danger zone",
       dangerHint: "Deleting an application cannot be undone.",
       delete: "Delete application",

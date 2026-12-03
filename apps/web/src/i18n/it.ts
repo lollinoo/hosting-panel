@@ -412,6 +412,7 @@ export const it = {
       phpApply: "Cambia versione",
       phpHint: "Il sito si riavvia per qualche secondo.",
       phpStopped: "Avvia prima il sito, poi cambia la versione di PHP.",
+      phpNotOffered: "Questa versione di PHP non è disponibile per questo sito.",
       dangerTitle: "Zona pericolosa",
       dangerHint: "L'eliminazione di un'applicazione non si può annullare.",
       delete: "Elimina l'applicazione",
