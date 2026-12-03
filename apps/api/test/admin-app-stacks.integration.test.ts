@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 const ROUTE = "/v1/admin/app-stacks";
-const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname"];
+const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings"];
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -80,6 +80,7 @@ describe("GET /v1/admin/app-stacks", () => {
       versionNumber: 1,
       status: "running",
       primaryHostname: null,
+      olderSettings: false,
     });
 
     const before = await h.counts();
@@ -220,6 +221,126 @@ describe("GET /v1/admin/app-stacks", () => {
     expect(res.body.data.truncated).toBe(true);
     expect(res.body.data.stacks).toHaveLength(200);
     expect(res.body.data.stacks[199].id).toBe("stk_199");
+  });
+
+  describe("#172: the applications that run with settings of an earlier release", () => {
+    const setBody = (stackId: string, componentKey: string, bodyCurrent: boolean | null) =>
+      h.dbClient.db
+        .insert(appStackComponents)
+        .values({ stackId, organizationId: stackId.startsWith("stk_b") ? h.b.orgId : h.a.orgId, componentKey, bodyCurrent })
+        .onConflictDoUpdate({ target: [appStackComponents.stackId, appStackComponents.componentKey], set: { bodyCurrent } });
+    const idsOf = (res: { body: Json }) => (res.body.data.stacks as Json[]).map((s) => s.id);
+
+    it("marks an application when any container of it is older, and lists only those with ?olderSettings=true", async () => {
+      const ids = await h.publish();
+      await stacks(h, ids, h.a, [
+        { id: "stk_a1", name: "Current" },
+        { id: "stk_a2", name: "Older" },
+        { id: "stk_a3", name: "Unread" },
+        { id: "stk_a4", name: "Mixed" },
+      ]);
+      await stacks(h, ids, h.b, [{ id: "stk_b1", name: "Other" }]);
+      await setBody("stk_a1", "web", true);
+      await setBody("stk_a2", "web", false);
+      await setBody("stk_a3", "web", null);
+      await setBody("stk_a4", "web", true);
+      await setBody("stk_a4", "db", false);
+      await setBody("stk_b1", "web", true);
+
+      const all = await h.call(h.adminToken, "GET", ROUTE);
+      expect(all.status, all.raw).toBe(200);
+      expect(Object.fromEntries((all.body.data.stacks as Json[]).map((s) => [s.id, s.olderSettings]))).toEqual({
+        stk_a1: false,
+        stk_a2: true,
+        stk_a3: false,
+        stk_a4: true,
+        stk_b1: false,
+      });
+
+      const before = await h.counts();
+      const older = await h.call(h.adminToken, "GET", `${ROUTE}?olderSettings=true`);
+      expect(older.status, older.raw).toBe(200);
+      // In the order of the list: by customer, then name ("Mixed" before "Older").
+      expect(idsOf(older)).toEqual(["stk_a4", "stk_a2"]);
+      expect(older.body.data.truncated).toBe(false);
+      for (const stack of older.body.data.stacks as Json[]) expect(Object.keys(stack).sort()).toEqual([...ROW_KEYS].sort());
+      expect(await h.counts()).toEqual(before);
+
+      // The reading that follows a redeploy clears it, and the list follows.
+      await setBody("stk_a2", "web", true);
+      await setBody("stk_a4", "db", null);
+      expect(idsOf(await h.call(h.adminToken, "GET", `${ROUTE}?olderSettings=true`))).toEqual([]);
+    });
+
+    it("chooses the older applications before the cap of 200, so one past it is still found", async () => {
+      const ids = await h.publish();
+      const n = (i: number) => String(i).padStart(3, "0");
+      await stacks(
+        h,
+        ids,
+        h.a,
+        Array.from({ length: 201 }, (_, i) => ({ id: `stk_${n(i)}`, name: `s${n(i)}` })),
+      );
+      await setBody("stk_200", "web", false);
+
+      const unfiltered = await h.call(h.adminToken, "GET", ROUTE);
+      expect(unfiltered.body.data.truncated).toBe(true);
+      expect(idsOf(unfiltered)).not.toContain("stk_200");
+
+      const older = await h.call(h.adminToken, "GET", `${ROUTE}?olderSettings=true`);
+      expect(older.status, older.raw).toBe(200);
+      expect(idsOf(older)).toEqual(["stk_200"]);
+      expect(older.body.data.truncated).toBe(false);
+    });
+
+    it("takes false as the whole list, ignores other keys, and refuses any other value of the filter with 400", async () => {
+      const ids = await h.publish();
+      await stacks(h, ids, h.a, [
+        { id: "stk_a1", name: "Current" },
+        { id: "stk_a2", name: "Older" },
+      ]);
+      await setBody("stk_a2", "web", false);
+
+      for (const query of ["olderSettings=false", "older=true", "olderSettings=false&x=y"]) {
+        const res = await h.call(h.adminToken, "GET", `${ROUTE}?${query}`);
+        expect(res.status, query).toBe(200);
+        expect(idsOf(res), query).toEqual(["stk_a1", "stk_a2"]);
+      }
+      for (const query of ["olderSettings=1", "olderSettings=", "olderSettings=TRUE", "olderSettings=true&olderSettings=false"]) {
+        const res = await h.call(h.adminToken, "GET", `${ROUTE}?${query}`);
+        expect(res.status, query).toBe(400);
+        expect(res.body.error.code).toBe("VALIDATION_ERROR");
+      }
+    });
+
+    it("says it on the page of one application, the customer's and the administrator's", async () => {
+      const ids = await h.publish();
+      const created = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks`, { templateVersionId: ids.versionId, name: "aged", deploy: false }, { "Idempotency-Key": "key-aged" });
+      expect(created.status, created.raw).toBe(201);
+      const stackId = created.body.data.stackId as string;
+      const secret = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/secrets`, { parameterKey: "app_secret", value: "first-value" });
+      expect(secret.status, secret.raw).toBe(200);
+      const deploy = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/deploy`, {}, { "Idempotency-Key": "deploy-aged" });
+      expect(deploy.status, deploy.raw).toBe(202);
+      const [row] = await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId));
+      await h.dbClient.db.update(appStacks).set({ status: "running", appliedRevisionId: row!.desiredRevisionId }).where(eq(appStacks.id, stackId));
+      const readings = await h.dbClient.db.select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId));
+      expect(readings.length).toBeGreaterThan(1);
+      const own = () => h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}`);
+      const admin = () => h.call(h.adminToken, "GET", `${ROUTE}/${stackId}`);
+
+      expect((await own()).body.data.olderSettings).toBe(false);
+      expect((await admin()).body.data.olderSettings).toBe(false);
+
+      await h.dbClient.db
+        .update(appStackComponents)
+        .set({ bodyCurrent: false })
+        .where(and(eq(appStackComponents.stackId, stackId), eq(appStackComponents.componentKey, readings[0]!.componentKey)));
+      expect((await own()).body.data.olderSettings).toBe(true);
+      expect((await admin()).body.data.olderSettings).toBe(true);
+      // The line is a boolean: no container name, label or id comes with it.
+      for (const res of [await own(), await admin()]) expect(res.raw).not.toMatch(/io\.hostingpanel|body_?version|bodyCurrent|body_current/i);
+    });
   });
 
   it("refuses an owner and a collaborator with 403 and one denied audit row each, and an anonymous call with 401", async () => {

@@ -45,6 +45,7 @@ export class AdminAppStacksService {
       versionNumber: detail.templateVersionNumber,
       status: detail.status,
       primaryHostname: detail.primaryHostname,
+      olderSettings: detail.olderSettings,
       components: detail.components.map((c) => ({ key: c.key, health: c.health })),
     };
   }

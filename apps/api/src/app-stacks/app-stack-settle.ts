@@ -44,7 +44,7 @@ export interface AppStackSettlement {
   readonly restoreReplaced?: boolean;
   readonly health?: {
     readonly observedAt: Date;
-    readonly components: readonly { componentKey: string; health: AppStackComponentHealth }[];
+    readonly components: readonly { componentKey: string; health: AppStackComponentHealth; bodyCurrent?: boolean | null }[];
   };
   /** Outcome failed: that step "failed"; null = every open step "failed". */
   readonly failedStep?: AppStackStepKey | null;

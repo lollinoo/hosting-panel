@@ -194,6 +194,10 @@ describe("AppStackRuntime (RT3)", () => {
     Object.fromEntries(
       (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.health]),
     );
+  const bodiesOf = async (stackId: string) =>
+    Object.fromEntries(
+      (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.bodyCurrent]),
+    );
   const volumesOf = async (stackId: string) =>
     Object.fromEntries((await db().select().from(appStackVolumes).where(eq(appStackVolumes.stackId, stackId))).map((v) => [v.volumeKey, v.status]));
   const addDomain = (stackId: string, componentKey = "web") =>
@@ -686,6 +690,39 @@ describe("AppStackRuntime (RT3)", () => {
       expect(fake.stack(stackId).components.get("web")!.componentHash).toBe(computeAppStackComponentHash(rev.plan as ApprovedStackPlan, "web"));
       expect(await stepsOf(rollback)).toEqual(done("stack.rollback"));
       expect((await stackOf(stackId)).appliedRevisionId).toBe(back.revisionId);
+    });
+  });
+
+  describe("the settings of a container (#172)", () => {
+    it("a deploy writes that every container has the settings of this release, and a redeploy replaces one that has not", async () => {
+      const { stackId } = await running([CACHE, WEB]);
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: true });
+
+      // An update of the panel after this application was installed: its web container was built by the release before.
+      fake.olderSettings(stackId, "web");
+      await db().update(appStackComponents).set({ bodyCurrent: false }).where(eq(appStackComponents.stackId, stackId));
+      expect(await bodiesOf(stackId)).toEqual({ cache: false, web: false });
+
+      const redeploy = await enqueue(stackId, "stack.deploy");
+      expect(await run(redeploy)).toBeUndefined();
+
+      const created = fake.calls.find((c) => c.method === "createAppStackComponents");
+      expect(created).toBeDefined();
+      expect(fake.stack(stackId).components.get("web")!.bodyCurrent).toBe(true);
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: true });
+    });
+
+    it("a failed upgrade that took a container away stores no settings for it, and what the read found for the others", async () => {
+      const webFirst = component("web");
+      const { stackId } = await running([webFirst, CACHE]);
+      await db().update(appStackComponents).set({ bodyCurrent: false }).where(eq(appStackComponents.stackId, stackId));
+      const v2 = revision(stackId, [{ ...webFirst, environment: [{ name: "CACHE_HOST", value: "cache" }] }, CACHE]);
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(await enqueue(stackId, "stack.upgrade", v2)), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "missing" });
+      expect(await bodiesOf(stackId)).toEqual({ cache: true, web: null });
     });
   });
 

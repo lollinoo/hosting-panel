@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req } from "@nestjs/common";
 import {
   APP_STACK_LOG_TAIL_DEFAULT,
+  AdminAppStacksQuerySchema,
   AppStackLogsQuerySchema,
   type AdminAppStackDto,
   type AdminAppStacksDto,
@@ -34,10 +35,10 @@ export class AdminAppStacksController {
 
   /** Read-only list for the administrator's «Applicazioni» page (ADR-0035 §9). */
   @Get()
-  public async list(@Req() req: FastifyRequest): Promise<{ data: AdminAppStacksDto }> {
+  public async list(@Req() req: FastifyRequest, @Query() rawQuery?: RawQuery): Promise<{ data: AdminAppStacksDto }> {
     await requireServerAdmin(this.authz, req, null, "app_stack");
     requireAppFeature(this.gate, "applicationStacksAvailable");
-    return { data: await this.templates.adminStacks() };
+    return { data: await this.templates.adminStacks(AdminAppStacksQuerySchema.parse(rawQuery ?? {})) };
   }
 
   /** The page of one customer's application: its customer and its components. */
