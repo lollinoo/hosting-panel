@@ -788,6 +788,18 @@ describe("@hosting-panel/host-agent & Linux/systemd infrastructure (HCP-SPEC-003
       expect(text.indexOf("tcp dport 22 accept")).toBeLessThan(text.indexOf("ip saddr @blocked_v4 drop"));
     });
 
+    it("the input chain accepts the reply of a link-local DHCPv6 server, and no other udp (issue #285)", async () => {
+      const text = await readFile(REPO_DEDICATED_NFTABLES_RULESET_PATH, "utf8");
+      const raw = /chain input \{\n([\s\S]*?)\n {2}\}/.exec(text)![1]!.split("\n").map((l) => l.trim());
+      const input = raw.filter((l) => l && !l.startsWith("#"));
+      const reply = "ip6 saddr fe80::/10 ip6 daddr fe80::/10 udp sport 547 udp dport 546 accept";
+      // The server answers a multicast request by unicast, which conntrack does not pair: only this line lets it in.
+      expect(input.filter((l) => /\budp\b/.test(l))).toEqual([reply]);
+      expect(input.indexOf(reply)).toBeGreaterThan(input.indexOf("ip6 nexthdr ipv6-icmp accept"));
+      expect(input.indexOf(reply)).toBeLessThan(input.findIndex((l) => l.startsWith("tcp dport")));
+      expect(raw[raw.indexOf(reply) - 1]).toMatch(/^# \S/);
+    });
+
     it("baseline allows 3000 only from docker bridges", async () => {
       const text = await readFile(REPO_DEDICATED_NFTABLES_RULESET_PATH, "utf8");
       const lines = text.split("\n").filter((l) => l.includes("3000")).map((l) => l.trim());
