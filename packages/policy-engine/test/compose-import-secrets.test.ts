@@ -134,6 +134,83 @@ describe("a secret under a name that holds one", () => {
   });
 });
 
+// ADR-0036 §4, 6 (#49): a setting in the closed form is kept as written and declared plain; anything wider stays dropped.
+describe("a setting under a name that looks like a secret's", () => {
+  const KEPT = "changed ENV_SETTING_KEPT";
+  const DROPPED = "dropped ENV_SETTING_DROPPED";
+
+  it("keeps a switch or a whole number, declared plain, and says so", () => {
+    const result = run(web("environment:", '  PASSWORD_AUTH_ENABLED: "yes"', "  PASSWORD_MIN_LENGTH: 8", "  TOKEN_REFRESH_ENABLED: false"));
+    expect(environmentOf(result)).toEqual([
+      { name: "PASSWORD_AUTH_ENABLED", value: "yes" },
+      { name: "PASSWORD_MIN_LENGTH", value: "8" },
+      { name: "TOKEN_REFRESH_ENABLED", value: "false" },
+    ]);
+    expect(keysOf(result)).toEqual([]);
+    expect(result.ok && result.source.match(/^ {8}plain: true$/gm)).toHaveLength(3);
+    expect(result.ok && result.source).toContain('      - name: "PASSWORD_AUTH_ENABLED"\n        value: "yes"\n        plain: true\n');
+    expect(secretNotes(result)).toEqual([
+      `${KEPT} services.web.environment.PASSWORD_AUTH_ENABLED`,
+      `${KEPT} services.web.environment.PASSWORD_MIN_LENGTH`,
+      `${KEPT} services.web.environment.TOKEN_REFRESH_ENABLED`,
+    ]);
+    expect(messagesOf(result, "ENV_SETTING_KEPT")[0]).toBe(
+      "The name of PASSWORD_AUTH_ENABLED looks like a secret's and its value is plainly a setting (a switch or a whole number): it is kept as written and declared 'plain: true'. Check that it is no secret.",
+    );
+  });
+
+  // A switch is read as a number is: under a name whose last word is a secret word (DB_PASSWORD) it can be the password itself.
+  it.each(["yes", "true", "on", "1", "0"])("drops the switch %s under a name that ends in a secret word, and keeps it under one that does not", (value) => {
+    const result = run(
+      web("environment:", `  MARIADB_RANDOM_ROOT_PASSWORD: "${value}"`, `  DB_PASSWORD: "${value}"`, `  API_KEY: "${value}"`, `  PASSWORD_AUTH_ENABLED: "${value}"`),
+    );
+    expect(environmentOf(result)).toEqual([{ name: "PASSWORD_AUTH_ENABLED", value }]);
+    expect(keysOf(result)).toEqual([]);
+    expect(secretNotes(result)).toEqual([
+      `${DROPPED} services.web.environment.MARIADB_RANDOM_ROOT_PASSWORD`,
+      `${DROPPED} services.web.environment.DB_PASSWORD`,
+      `${DROPPED} services.web.environment.API_KEY`,
+      `${KEPT} services.web.environment.PASSWORD_AUTH_ENABLED`,
+    ]);
+    expect(messagesOf(result, "ENV_SETTING_DROPPED")[1]).toBe(
+      "The name of DB_PASSWORD ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.",
+    );
+    expect(result.ok && result.source.match(/^ {8}plain: true$/gm)).toHaveLength(1);
+  });
+
+  it("keeps a name that does not look like a secret to the template check without the declaration", () => {
+    const result = run(web("environment:", '  BYPASS_MODE: "on"', "  SESSION_COOKIE_NAME: sid"));
+    expect(result.ok && result.source).not.toContain("plain");
+    expect(secretNotes(result)).toEqual([]);
+  });
+
+  it.each([
+    ["a path", "/data/key"],
+    ["a unit", "15m"],
+    ["a decimal", "0.5"],
+    ["enabled", "enabled"],
+    ["disabled", "disabled"],
+  ])("still drops %s", (_name, value) => {
+    // PASSWORD_MIN_LENGTH ends in a word that is no secret's, so every one of these is a setting for the importer.
+    const result = run(web("environment:", `  PASSWORD_MIN_LENGTH: "${value}"`));
+    expect(environmentOf(result)).toEqual([]);
+    expect(secretNotes(result)).toEqual([`${DROPPED} services.web.environment.PASSWORD_MIN_LENGTH`]);
+    expect(result.ok && result.source).not.toContain("plain");
+  });
+
+  it("still drops a variable whose default is a switch: its value is the parameter's, not the file's", () => {
+    const result = run(web("environment:", '  MARIADB_RANDOM_ROOT_PASSWORD: "${RANDOM_ROOT:-yes}"'));
+    expect(environmentOf(result)).toEqual([]);
+    expect(secretNotes(result)).toEqual([`${DROPPED} services.web.environment.MARIADB_RANDOM_ROOT_PASSWORD`]);
+  });
+
+  it("still makes a secret of a number under a name that ends in the secret word", () => {
+    const result = run(web("environment:", "  DB_PASSWORD: 12345678"));
+    expect(environmentOf(result)).toEqual([{ name: "DB_PASSWORD", secretParameter: "db_password" }]);
+    expect(result.ok && result.source).not.toContain("plain");
+  });
+});
+
 describe("a secret in the password of an address", () => {
   it("takes it out when the address has no user", () => {
     const result = run(web("environment:", `  REDIS_URL: "redis://:${MARKER}@redis:6379/0"`));

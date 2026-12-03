@@ -460,6 +460,84 @@ describe("secrets in the environment", () => {
   });
 });
 
+// ADR-0036 §4 item 6 (#49): a plain value in a closed form may sit under a name that looks like a secret, when declared.
+describe("a declared plain value under a name that looks like a secret", () => {
+  const plain = (name: string, value: string, ...more: Edit[]): unknown =>
+    build([env(0, "name"), name], [env(0, "value"), value], [env(0, "plain"), true], ...more);
+  const pathOf = (key: string): string => `services.web.environment[0].${key}`;
+  const codesOf = (document: unknown): string[] => errorsOf(document).map((issue) => `${issue.code} ${issue.path}`);
+
+  it.each(["yes", "no", "true", "false", "on", "off", "YES", "True", "oFf", "0", "1", "300", "007", "999999999"])("accepts %s", (value) => {
+    const spec = specOf(plain("MARIADB_RANDOM_ROOT_PASSWORD", value));
+    // The plan reads an ordinary environment value: the flag is not carried past the validator.
+    expect(spec.services.find((service) => service.key === "web")?.environment[0]).toEqual({ name: "MARIADB_RANDOM_ROOT_PASSWORD", value });
+  });
+
+  it.each(["BLOG_PASSWORD", "ADMIN_TOKEN", "SECRET_KEY", "PASSWORD", "PASSWORD_MIN_LENGTH"])("accepts the name %s", (name) => {
+    expect(validateAppTemplate(plain(name, "1")).ok).toBe(true);
+  });
+
+  it.each([
+    ["a path", "/var/lib/x"],
+    ["a unit", "10s"],
+    ["a decimal", "1.5"],
+    ["a negative number", "-1"],
+    ["ten digits", "1234567890"],
+    ["a sign", "+5"],
+    ["a switch with a space", "yes "],
+    ["another word", "enabled"],
+    ["a string that is a secret", "hunter2hunter2"],
+    ["an empty string", ""],
+    ["a placeholder", "${site_title}"],
+    ["a secret placeholder", "${db_password}"],
+    ["a switch beside a placeholder", "yes${site_title}"],
+  ])("refuses %s", (_name, value) => {
+    expect(codesOf(plain("MARIADB_RANDOM_ROOT_PASSWORD", value))).toEqual([`ENV_PLAIN_VALUE_INVALID ${pathOf("value")}`]);
+  });
+
+  it("never says what the value was", () => {
+    const issue = errorsOf(plain("MARIADB_RANDOM_ROOT_PASSWORD", "hunter2hunter2")).find((e) => e.code === "ENV_PLAIN_VALUE_INVALID");
+    expect(issue?.message).not.toContain("hunter2");
+    expect(issue?.reason).toBe(APP_TEMPLATE_ISSUE_REASON.ENV_PLAIN_VALUE_INVALID);
+  });
+
+  it.each<Row>([
+    ["a name that does not look like a secret", plain("LOG_LEVEL", "yes"), "ENV_PLAIN_NOT_NEEDED", pathOf("plain")],
+    ["PORT, which is no secret either", plain("PORT", "8080"), "ENV_PLAIN_NOT_NEEDED", pathOf("plain")],
+    ["a secret entry", build([env(2, "plain"), true]), "ENV_PLAIN_NOT_NEEDED", "services.web.environment[2].plain"],
+    ["a reserved name", plain("DOCKER_PASSWORD", "1"), "ENV_NAME_RESERVED", pathOf("name")],
+    ["an HP_ name", plain("HP_PASSWORD", "1"), "ENV_NAME_RESERVED", pathOf("name")],
+    ["a *_FILE name", plain("DB_PASSWORD_FILE", "1"), "ENV_NAME_RESERVED", pathOf("name")],
+    ["a name that is not valid", plain("db-password", "1"), "ENV_NAME_INVALID", pathOf("name")],
+  ])("still refuses plain: true on %s", (_name, document, code, path) => {
+    refused(document, code, path);
+  });
+
+  // Only the literal true declares: anything else is no declaration, so the name is refused as it always was.
+  it.each([false, "true", "yes", 1, 0, null, {}])("refuses plain: %j, which is only ever true", (flag) => {
+    expect(codesOf(plain("MARIADB_RANDOM_ROOT_PASSWORD", "yes", [env(0, "plain"), flag]))).toEqual([
+      `ENV_NAME_SECRET_LIKE ${pathOf("name")}`,
+      `TYPE_MISMATCH ${pathOf("plain")}`,
+    ]);
+  });
+
+  it("does not let a value that looks like a credential through: it is no closed form, and the value rule still applies", () => {
+    expect(codesOf(plain("MARIADB_RANDOM_ROOT_PASSWORD", "https://admin:hunter2hunter2@host/"))).toEqual([
+      `ENV_PLAIN_VALUE_INVALID ${pathOf("value")}`,
+      `ENV_VALUE_SECRET_LIKE ${pathOf("value")}`,
+    ]);
+  });
+
+  it("does not waive the name rule of an entry that is not declared", () => {
+    refused(build([env(0, "name"), "MARIADB_RANDOM_ROOT_PASSWORD"], [env(0, "value"), "yes"]), "ENV_NAME_SECRET_LIKE", pathOf("name"));
+  });
+
+  it("is a key of the environment entry in a v2 source only", () => {
+    expect(APP_TEMPLATE_KEY_LEVELS_V2.environmentEntry.allowed).toEqual(["name", "value", "secret", "plain"]);
+    expect(APP_TEMPLATE_KEY_LEVELS.environmentEntry.allowed).toEqual(["name", "value", "secret"]);
+  });
+});
+
 describe("a v1 source never gains a v2 power", () => {
   const asV1 = (...edits: Edit[]): unknown =>
     build(
@@ -496,6 +574,12 @@ describe("a v1 source never gains a v2 power", () => {
     ["a secret hidden from the customer", [[param(1, "customer"), false]], "PARAM_SECRET_NOT_CUSTOMER", "x-hp-parameters[1].customer"],
     ["a secret in an environment value", [[web("environment"), [{ name: "DSN", value: "x:${db_password}" }]]], "INTERP_SECRET_PARAMETER", "services.web.environment[0].value"],
     ["a secret as a variable", [[web("environment"), [{ name: "DB_PASSWORD", secret: "db_password" }]]], "ENV_SECRET_NAME_INVALID", "services.web.environment[0].name"],
+    [
+      "a plain value declared under a name that looks like a secret",
+      [[web("environment"), [{ name: "MARIADB_RANDOM_ROOT_PASSWORD", value: "yes", plain: true }]]],
+      "KEY_UNKNOWN",
+      "services.web.environment[0].plain",
+    ],
   ])("refuses %s", (_name, edits, code, path) => {
     expect(v1Errors(asV1(...edits))).toContainEqual(expect.objectContaining({ path, code, reason: APP_TEMPLATE_ISSUE_REASON[code] }));
   });

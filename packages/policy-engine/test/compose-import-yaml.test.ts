@@ -220,4 +220,12 @@ describe("the three fixtures every other test imports", () => {
     const result = importComposeToAppTemplate({ compose, digests: new Map(images.map((image, index) => [image, digest(index + 1)])) });
     expect({ images, result: JSON.parse(JSON.stringify(result)) }).toEqual(golden[name]);
   });
+
+  // The import page sends its overrides as a list, empty when the administrator changed nothing (#49): the same draft.
+  it.each(Object.keys(golden))("%s imports to the same draft with an empty list of overrides", (name) => {
+    const compose = fixture(`${name}.yml`);
+    const images = listComposeImages(compose);
+    const result = importComposeToAppTemplate({ compose, parameters: [], digests: new Map(images.map((image, index) => [image, digest(index + 1)])) });
+    expect({ images, result: JSON.parse(JSON.stringify(result)) }).toEqual(golden[name]);
+  });
 });

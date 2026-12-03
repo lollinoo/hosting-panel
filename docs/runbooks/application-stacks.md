@@ -1465,3 +1465,40 @@ or recreates anything because of it.
    exists. An application with no `standard` component left (rolled back to a version 1 template, or a component
    changed to the strict profile) has its sizes cleared at its next measure, within about a quarter hour, and the alert
    ends. A deleted application leaves no alert.
+
+## 20. Administrator: review a draft imported from Compose
+
+**Importa da Compose** in **Amministrazione › Modelli** gives a draft and a report, and saves nothing (`ADR-0036` §8.8,
+item 11, and §4, item 6). What is generated has to be read by a person before the template is created. Only a server
+administrator imports a Compose file: a customer never sees the draft, the report or a generated secret.
+
+1. **Parameters.** Under the draft, the **Parameters** step lists every parameter of the draft with two choices.
+   - **Label.** The importer labels a parameter with the name of the variable in the file (`DB_PASSWORD`), and the
+     customer reads that label when the application is created. Write the one the customer should read.
+   - **Filled in by.** A secret the importer generated is shown to nobody, and the customer does not know it. Choose
+     **The customer fills it in** for a secret the customer must type (the key of a service the customer already
+     uses); it stays a secret parameter, stored encrypted and never shown back. The default is **The platform generates
+     it**. A parameter that is no secret shows **Not a secret** and has no choice.
+   - **Apply** imports the file again with these choices, so what was edited in the draft by hand is lost (the page
+     asks before it does). A choice that names no parameter of the draft, or one it cannot apply to, is not applied and
+     the report has a `PARAMETER_OVERRIDE_UNKNOWN` line for it.
+2. **The create button.** It stays off while a parameter still has the name of a variable of the file as its label,
+   and the page says which ones. Write a label in the Parameters step and apply it, or in the source of the draft.
+3. **A category the panel has no name for.** A category written in the header of the file that is none of the panel's
+   is shown as written in the catalog. The page warns about it next to the draft: choose one of the known categories
+   and press **Import again with this category**, or keep it. The new import keeps the choices of the last **Apply**.
+4. **A switch or a number under a name that looks like a secret.** A variable such as `PASSWORD_AUTH_ENABLED: "yes"`
+   or `PASSWORD_MIN_LENGTH: 8` has a name the template check reads as a secret's, and a plain value under such a name
+   is refused. When the value is a switch (`true`, `false`, `yes`, `no`, `on`, `off`, any case, and `0` or `1`) or a
+   whole number of at most nine digits, and the last word of the name is no secret word (`PASSWORD`, `TOKEN`, `KEY`,
+   `COOKIE` and the like), the importer keeps it and writes `plain: true` on the entry, with one `ENV_SETTING_KEPT`
+   line in the report. `plain: true` is a declaration that the value is no secret, nothing more: the template check
+   refuses it for any other value, and for a name that does not look like a secret's. Read each `ENV_SETTING_KEPT`
+   line and make sure the value is a setting (a number under `PASSWORD_ADMIN` is kept too, and can be a password).
+   A switch under a name that ends in a secret word (`DB_PASSWORD: "1"`, `MARIADB_RANDOM_ROOT_PASSWORD: "yes"`) is
+   dropped with `ENV_SETTING_DROPPED`, because it can be the secret itself: when it is a setting, add
+   the entry yourself, with `plain: true`, in the source of the draft. A path, an amount with a unit (`15m`), a decimal
+   and words such as `enabled` stay dropped, with `ENV_SETTING_DROPPED`.
+5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
+   `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
+   allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.

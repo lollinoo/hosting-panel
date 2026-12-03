@@ -3092,6 +3092,22 @@ x-hp-ingress:
         level: { refused: "Rifiutato ({n})", dropped: "Tolto ({n})", changed: "Modificato ({n})", info: "Note ({n})" },
         again: "Importa un altro file",
         draft: "Bozza del modello",
+        parameters: "Parametri",
+        parametersHint:
+          "Ogni parametro ha come etichetta il nome della variabile nel file, e il cliente legge quell'etichetta: scrivi quella che vuoi. La piattaforma non mostra mai al cliente un segreto che genera; scegli «Lo inserisce il cliente» per un segreto che il cliente deve digitare. «Applica» importa di nuovo il file con le tue scelte: le modifiche fatte alla bozza qui sotto andranno perse.",
+        labelOf: "Etichetta di {key}",
+        filledBy: "Chi lo compila",
+        filledByOf: "Chi compila {key}",
+        filledByPlatform: "La piattaforma lo genera",
+        filledByCustomer: "Lo inserisce il cliente",
+        notSecret: "Non è un segreto",
+        apply: "Applica",
+        rawLabels:
+          "Questi parametri hanno ancora come etichetta il nome di una variabile del file: {keys}. Scrivi per ognuno un'etichetta che il cliente possa leggere, nel passo «Parametri» qui sopra (poi «Applica») o nel sorgente qui sotto.",
+        categoryUnknown:
+          "La categoria della bozza, «{category}», non è una di quelle che la piattaforma sa nominare: il catalogo la mostra com'è scritta. Scegli una delle categorie note e importa di nuovo, oppure lasciala.",
+        categoryChoose: "Scegli una categoria",
+        categoryAgain: "Importa di nuovo con questa categoria",
       },
       reasons: {
         STACK_TEMPLATE_INVALID: "Il sorgente non è valido.",

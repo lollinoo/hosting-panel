@@ -12,10 +12,11 @@ import {
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { isMapping } from "./compose-import-document.js";
-import { describeGenerate, type DraftParameter, type ParameterRegistry, type VariableCensus } from "./compose-import-parameters.js";
+import { describeSecret, type DraftParameter, type ParameterRegistry, type VariableCensus } from "./compose-import-parameters.js";
 import type { ImportReport } from "./compose-import-report.js";
 import {
   checkByHand,
+  endsInSecretWord,
   hidesUrlPassword,
   holdsUrlPassword,
   isPlainSetting,
@@ -26,7 +27,7 @@ import {
   urlPasswordsIn,
 } from "./compose-import-secrets.js";
 import { classifyComposeVariable, scanComposeValue, type ComposeScan } from "./compose-import-variables.js";
-import { envNameProblem, envValueProblem } from "./site-template-env.js";
+import { envNameProblem, envValueProblem, isClosedSetting } from "./site-template-env.js";
 
 /** One variable of the file with a name the platform accepts; `written` is its value as the file gives it. */
 export interface ComposeEnvEntry {
@@ -36,7 +37,8 @@ export interface ComposeEnvEntry {
   readonly scan: ComposeScan;
 }
 
-export type DraftEnvEntry = { readonly name: string; readonly value: string } | { readonly name: string; readonly secret: string };
+/** `plain` declares a closed-form setting (a switch or a whole number) under a name the template check reads as a secret's. */
+export type DraftEnvEntry = { readonly name: string; readonly value: string; readonly plain?: true } | { readonly name: string; readonly secret: string };
 
 export interface DraftEnvironment {
   readonly entries: readonly DraftEnvEntry[];
@@ -195,11 +197,10 @@ export function convertComposeEnvironment(
   const ingress: { port: number | null; path: TemplatePath }[] = [];
 
   const replaced = (entry: ComposeEnvEntry, parameter: DraftParameter): void => {
-    const made = parameter.secret ? describeGenerate(parameter.generate) : "";
     report.changed(
       "SECRET_GENERATED",
       entry.path,
-      `The value of ${entry.name} is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter '${parameter.key}' (${made}). The value of the file is not kept.`,
+      `The value of ${entry.name} is a secret, or stands under a name that looks like one: it is replaced by the ${describeSecret(parameter, true)}. The value of the file is not kept.`,
     );
     out.push({ name: entry.name, secret: parameter.key });
   };
@@ -236,10 +237,30 @@ export function convertComposeEnvironment(
       continue;
     }
     if (reserved && isSetting(entry)) {
+      // Only a literal in the closed form stays: a variable would make a parameter, and a path or a unit is not one the template check accepts as plain.
+      const literal = literalOf(entry);
+      // A switch is read as a number is: under a name that ends in a secret word it can be the secret itself.
+      if (literal !== null && isClosedSetting(literal) && endsInSecretWord(name)) {
+        report.dropped(
+          "ENV_SETTING_DROPPED",
+          entry.path,
+          `The name of ${name} ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.`,
+        );
+        continue;
+      }
+      if (literal !== null && isClosedSetting(literal)) {
+        out.push({ name, value: literal, plain: true });
+        report.changed(
+          "ENV_SETTING_KEPT",
+          entry.path,
+          `The name of ${name} looks like a secret's and its value is plainly a setting (a switch or a whole number): it is kept as written and declared 'plain: true'. Check that it is no secret.`,
+        );
+        continue;
+      }
       report.dropped(
         "ENV_SETTING_DROPPED",
         entry.path,
-        `The name of ${name} looks like a secret's and its value is plainly a setting (a switch, a number or a path): a template cannot carry a plain value under such a name, and a generated secret would mean something else, so the variable is dropped.`,
+        `The name of ${name} looks like a secret's and its value is plainly a setting (a path, an amount with a unit or a decimal, or a word like enabled): a template carries a plain value under such a name only as a switch or a whole number, and a generated secret would mean something else, so the variable is dropped.`,
       );
       continue;
     }
@@ -375,7 +396,7 @@ export function convertComposeEnvironment(
       report.changed(
         "SECRET_EXTRACTED",
         entry.path,
-        `A part of the value of ${name} is a secret (the password of an address, or a secret the file also writes elsewhere): that part is replaced by the generated secret parameter '${key}', and the rest of the value is kept.${check}`,
+        `A part of the value of ${name} is a secret (the password of an address, or a secret the file also writes elsewhere): that part is replaced by the ${registry.describe(key, false)}, and the rest of the value is kept.${check}`,
       );
     }
     if (asWritten) report.info("SECRET_ADDRESS_UNCLEAR", entry.path, unreadableAddress(`the value of ${name}`, true));

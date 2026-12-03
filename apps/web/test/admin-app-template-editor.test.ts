@@ -420,6 +420,55 @@ describe("AppTemplateEditor", () => {
     expect(sets).toContainEqual([1, INVALID]);
   });
 
+  describe("a save the parent holds back (saveBlockedReason, #49)", () => {
+    const WHY = "Write a label the customer can read.";
+    const holdBack = vi.fn((parameters: AppTemplateValidationDto["parameters"]) => (parameters.some((p) => p.key === "title") ? WHY : null));
+    const withReason = (over: Record<number, unknown> = {}) =>
+      callHooks(AppTemplateEditor, { csrfToken: "csrf", initialSource: SOURCE, target: CREATE, saveBlockedReason: holdBack }, en, { 5: "notes", ...over });
+    beforeEach(() => {
+      holdBack.mockClear();
+    });
+
+    it("a valid verdict the parent holds back says why and turns the create button off", () => {
+      const out = html(en, withReason({ 1: VALID }).tree);
+      expect(holdBack).toHaveBeenCalledWith(VALID.parameters);
+      expect(out).toMatch(disabledButton(t.editor.saveCreate));
+      expect(out).toMatch(new RegExp(`role="status"[^>]*><div[^>]*>${WHY}`));
+    });
+
+    it("a verdict the parent lets through, no verdict and an invalid one leave the button as it was, and ask nothing", () => {
+      const open = { ...VALID, parameters: [VALID.parameters[1]!] };
+      expect(html(en, withReason({ 1: open }).tree)).not.toMatch(disabledButton(t.editor.saveCreate));
+      expect(html(en, withReason({ 1: open }).tree)).not.toContain(WHY);
+      holdBack.mockClear();
+      for (const result of [null, INVALID]) {
+        const out = html(en, withReason({ 1: result }).tree);
+        expect(out).not.toMatch(disabledButton(t.editor.saveCreate));
+        expect(out).not.toContain(WHY);
+      }
+      expect(holdBack).not.toHaveBeenCalled();
+    });
+
+    it("an edit drops the verdict, so the button is on until the next check; that check decides, and a verdict held back is not saved", async () => {
+      answer(VALID, [{ status: 201, body: { data: { id: "atpl_x" } } }]);
+      const { tree, sets } = withReason();
+      expect(html(en, tree)).not.toMatch(disabledButton(t.editor.saveCreate));
+      await click(tree, t.editor.saveCreate);
+      expect(sent("/api/admin/app-templates")).toEqual([]);
+      expect(router.push).not.toHaveBeenCalled();
+      expect(sets).toContainEqual([1, VALID]);
+      expect(sets.at(-1)).toEqual([3, null]);
+    });
+
+    it("a verdict the parent lets through is saved as usual", async () => {
+      const open = { ...VALID, parameters: [VALID.parameters[1]!] };
+      answer(open, [{ status: 201, body: { data: { id: "atpl_x" } } }]);
+      await click(withReason().tree, t.editor.saveCreate);
+      expect(sent("/api/admin/app-templates")).toHaveLength(1);
+      expect(router.push).toHaveBeenCalledWith("/admin/templates/apps/atpl_x");
+    });
+  });
+
   it("create: slug_taken is an error on the slug field; after a lost reply it says the save may have succeeded", async () => {
     answer(VALID, [refusal(409, "ALREADY_EXISTS", "slug_taken")]);
     let run = editor(CREATE, { 5: "notes" });

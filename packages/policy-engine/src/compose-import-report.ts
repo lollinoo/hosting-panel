@@ -33,7 +33,8 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "ENV_PASSTHROUGH_DROPPED", // dropped
   "ENV_DUPLICATE_DROPPED", // dropped
   "ENV_VALUE_DROPPED", // dropped
-  "ENV_SETTING_DROPPED", // dropped: a plain setting under a name the platform keeps for secrets
+  "ENV_SETTING_KEPT", // changed: a switch or a whole number under a name the platform keeps for secrets (not one that ends in a secret word), declared 'plain: true'
+  "ENV_SETTING_DROPPED", // dropped: any other plain setting under such a name (a path, a unit, a decimal), or a switch under a name that ends in a secret word
   "ENV_VARIABLE_SYNTAX", // dropped
   "ENV_URL_VARIABLE_DROPPED", // dropped
   "ENV_TOO_MANY", // refused
@@ -50,6 +51,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "PARAMETER_REQUIRED", // changed
   "PARAMETER_DEFAULT_DROPPED", // changed
   "PARAMETERS_TOO_MANY", // refused
+  "PARAMETER_OVERRIDE_UNKNOWN", // dropped: the administrator's choice names no parameter of the draft, or one it cannot apply to
   "INGRESS_FROM_VARIABLE", // changed
   "INGRESS_PORT_DEFAULTED", // info
   "INGRESS_PORT_UNKNOWN", // refused

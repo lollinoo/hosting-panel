@@ -10,6 +10,7 @@ import {
   type AppTemplateParameter,
   type TemplatePath,
 } from "@hosting-panel/contracts";
+import type { ParameterOverrides } from "./compose-import-overrides.js";
 import { clip, type ComposeImportCode, type ComposeImportLevel, type ImportReport } from "./compose-import-report.js";
 import { holdsUrlPassword, isDistinctiveSecret, isPlainSetting, looksSecretName } from "./compose-import-secrets.js";
 import { classifyComposeVariable } from "./compose-import-variables.js";
@@ -20,8 +21,10 @@ export const DEFAULT_GENERATE: AppSecretGenerate = Object.freeze({ kind: "passwo
 /** The file may write this many different secrets in the clear; a template has room for far fewer. */
 export const LITERAL_SECRETS_MAX = 64;
 
+/** `generate: null` is a secret the customer types in when installing (an override of the import page), not one the platform makes. */
+export type SecretDraftParameter = { readonly key: string; readonly label: string; readonly secret: true; readonly generate: AppSecretGenerate | null };
 export type DraftParameter =
-  | { readonly key: string; readonly label: string; readonly secret: true; readonly generate: AppSecretGenerate }
+  | SecretDraftParameter
   | { readonly key: string; readonly label: string; readonly secret: false; readonly default: string; readonly customer: boolean };
 
 interface Note {
@@ -44,6 +47,13 @@ const isStringDefault = (text: string): boolean => appTemplateValueProblem(STRIN
 
 export const describeGenerate = (generate: AppSecretGenerate): string =>
   generate.kind === "base64" ? `base64 of ${generate.length} random bytes` : `${generate.kind} of ${generate.length} characters`;
+
+/** A secret parameter as a note names it, after an article: the platform generates it, or the customer fills it in. */
+export function describeSecret(parameter: DraftParameter, detailed: boolean): string {
+  if (!parameter.secret) return `parameter '${parameter.key}'`;
+  if (parameter.generate === null) return `secret parameter '${parameter.key}', which the customer fills in`;
+  return `generated secret parameter '${parameter.key}'${detailed ? ` (${describeGenerate(parameter.generate)})` : ""}`;
+}
 
 interface Sighting {
   fallback: string | null;
@@ -120,7 +130,26 @@ export class ParameterRegistry {
   constructor(
     private readonly report: ImportReport,
     private readonly census: VariableCensus,
+    /** What the administrator decided about the parameters of a first draft, by the key it gave them. */
+    private readonly overrides: ParameterOverrides = new Map(),
   ) {}
+
+  /** The label the administrator chose for a parameter, else the one the importer derived. */
+  private labelOf(key: string, label: string): string {
+    return this.overrides.get(key)?.label ?? label;
+  }
+
+  /** A secret parameter: the platform generates it, unless the administrator handed it to the customer. */
+  private secret(key: string, label: string, generate: AppSecretGenerate): SecretDraftParameter {
+    const customer = this.overrides.get(key)?.filledBy === "customer";
+    return { key, label: this.labelOf(key, label), secret: true, generate: customer ? null : generate };
+  }
+
+  /** How a note names the parameter with this key. */
+  describe(key: string, detailed: boolean): string {
+    const parameter = this.entries.get(key)?.parameter;
+    return parameter === undefined ? `parameter '${key}'` : describeSecret(parameter, detailed);
+  }
 
   /** A key the validator accepts, derived from a variable name. */
   private allocate(name: string): string {
@@ -175,10 +204,12 @@ export class ParameterRegistry {
     let parameter: DraftParameter;
     if (kind.kind === "generated") {
       const key = this.allocate(variable.replace(/^SERVICE_/, ""));
-      const made = `the generated secret parameter '${key}' (${describeGenerate(kind.generate)})`;
-      parameter = this.add({ key, label, secret: true, generate: kind.generate }, [
+      const secret = this.secret(key, label, kind.generate);
+      const made = `the ${describeSecret(secret, true)}`;
+      parameter = this.add(secret, [
         { level: "info", code: "SECRET_FROM_VARIABLE", message: `The variable ${shown} became ${made}.` },
-        ...(kind.adjusted === null
+        // The kind and the length asked by the variable matter only to a secret the platform generates.
+        ...(kind.adjusted === null || secret.generate === null
           ? []
           : [
               {
@@ -202,18 +233,19 @@ export class ParameterRegistry {
         entry.notes.push({
           level: "changed",
           code: "SECRET_GENERATED",
-          message: `The default of the variable ${shown} is a secret the file writes elsewhere too: the variable stands for the same generated secret parameter '${shared.key}'. The default is not kept.`,
+          message: `The default of the variable ${shown} is a secret the file writes elsewhere too: the variable stands for the same ${describeSecret(shared, false)}. The default is not kept.`,
         });
         this.byVariable.set(variable, shared.key);
         return shared;
       }
       const key = this.allocate(variable);
       if (facts.secret) {
-        parameter = this.add({ key, label, secret: true, generate: DEFAULT_GENERATE }, [
+        const secret = this.secret(key, label, DEFAULT_GENERATE);
+        parameter = this.add(secret, [
           {
             level: "changed",
             code: "SECRET_GENERATED",
-            message: `The variable ${shown} holds a secret: it became the generated secret parameter '${key}' (${describeGenerate(DEFAULT_GENERATE)}); a default written in the file is not kept.`,
+            message: `The variable ${shown} holds a secret: it became the ${describeSecret(secret, true)}; a default written in the file is not kept.`,
           },
         ]);
         // Another variable with the same default, or the same text written in the clear, is the same secret.
@@ -223,7 +255,7 @@ export class ParameterRegistry {
         const conflict: Note[] = facts.conflict
           ? [{ level: "changed", code: "PARAMETER_DEFAULT_DROPPED", message: `The variable ${shown} has more than one default in the file: only the first is kept.` }]
           : [];
-        parameter = this.add({ key, label, secret: false, default: kept ? (facts.fallback ?? "") : "", customer: !kept }, [
+        parameter = this.add({ key, label: this.labelOf(key, label), secret: false, default: kept ? (facts.fallback ?? "") : "", customer: !kept }, [
           kept
             ? { level: "info", code: "PARAMETER_FROM_VARIABLE", message: `The variable ${shown} became the parameter '${key}' with the default of the file.` }
             : {
@@ -251,7 +283,7 @@ export class ParameterRegistry {
     if (existing !== undefined) return existing;
     const key = this.allocate(envName);
     this.remember(literal, key);
-    const parameter = this.add({ key, label: clip(envName, LIMITS.parameterLabel), secret: true, generate: DEFAULT_GENERATE }, []);
+    const parameter = this.add(this.secret(key, clip(envName, LIMITS.parameterLabel), DEFAULT_GENERATE), []);
     if (this.full) this.overflow = parameter;
     return parameter;
   }
@@ -263,7 +295,7 @@ export class ParameterRegistry {
     if (existing !== undefined) return existing;
     const key = this.allocate(envName);
     this.byWritten.set(written, key);
-    return this.add({ key, label: clip(envName, LIMITS.parameterLabel), secret: true, generate: DEFAULT_GENERATE }, []);
+    return this.add(this.secret(key, clip(envName, LIMITS.parameterLabel), DEFAULT_GENERATE), []);
   }
 
   /**

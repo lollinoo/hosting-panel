@@ -5525,7 +5525,7 @@ paths:
         names by tag, the server asks its registry for the digest (a read-only lookup, up to 8 images, which can
         take some tens of seconds); an image the registry does not know is refused in the report by name. Passwords and
         keys written in the file become secrets the platform generates at installation, and are never returned.
-        Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
+        `parameters` lets the administrator label them and hand a secret to the customer. Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
         the capability flag `applicationTemplatesAvailable` is false, or when the file names an image without a digest
         on a server that cannot run applications.
       requestBody:
@@ -14757,6 +14757,38 @@ components:
           type: string
           pattern: "^[a-z][a-z0-9-]{0,31}$"
           description: The category of the draft; without it, the `# category:` comment at the head of the file, or `apps`
+        parameters:
+          type: array
+          maxItems: 32
+          description: >-
+            What the administrator decided about the parameters of a first draft, by the key that draft gave each one
+            (the page imports the file once, shows the parameters, and imports again with these). A key the draft does
+            not have, or a `customer` choice for a parameter that is not a secret, is ignored with one
+            `PARAMETER_OVERRIDE_UNKNOWN` line in the report. Without it the draft is the one the file alone gives.
+          items:
+            $ref: "#/components/schemas/ImportComposeParameter"
+
+    ImportComposeParameter:
+      type: object
+      additionalProperties: false
+      required: [key]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,31}$"
+          description: The key of a parameter of the first draft; each key at most once, and none starts with `hp_`
+        label:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: The label of the parameter, in plain text (no control character)
+        filledBy:
+          type: string
+          enum: [platform, customer]
+          description: >-
+            For a secret parameter. `platform` (what the first draft does) is a secret the platform generates at
+            installation; `customer` is a secret the customer types in when installing, stored encrypted and never
+            shown back.
 
     CreateAppTemplateInput:
       type: object
