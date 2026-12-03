@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HostTelemetryWireSchema,
+  IPC_NONCE_REFUSED_REASON,
   IpcNonceReplayCache,
   findForbiddenPublicDtoKeys,
   generateEd25519IpcKeyPair,
@@ -429,11 +430,17 @@ describe("@hosting-panel/host-agent & Linux/systemd infrastructure (HCP-SPEC-003
       expect(refused.json.error).toMatchObject({
         code: "IDEMPOTENCY_CONFLICT",
         message: "IPC nonce cache is full, request rejected",
+        details: [{ message: "IPC nonce cache is full, request rejected", reason: IPC_NONCE_REFUSED_REASON }],
       });
       // The refused nonce was not recorded, and the first nonce is still refused as a replay.
       const replay = await get(fullSocketPath, "nonce-full-first-0001", nowMs);
       expect(replay.statusCode).toBe(409);
-      expect(replay.json.error).toMatchObject({ message: "Replayed IPC nonce rejected" });
+      expect(replay.json.error).toMatchObject({
+        message: "Replayed IPC nonce rejected",
+        details: [{ message: "Replayed IPC nonce rejected", reason: IPC_NONCE_REFUSED_REASON }],
+      });
+      // Any other refusal is not marked as a refused nonce.
+      expect(beforeStart.json.error).toMatchObject({ details: [] });
 
       // Once the nonces are out of their window they make room again.
       nowMs += 61_000;

@@ -50,6 +50,7 @@ import {
   createErrorEnvelope,
   findPlaintextSecretKeys,
   findUnsafeDockerInputFields,
+  ipcRefusalDetails,
   redactSensitiveString,
   validateServiceVolumeMount,
   verifyIpcRequest,
@@ -461,6 +462,7 @@ export class DockerExecutorIpcServer {
           code: verification.code,
           message: verification.reason,
           requestId,
+          details: ipcRefusalDetails(verification),
         }),
       );
       return;

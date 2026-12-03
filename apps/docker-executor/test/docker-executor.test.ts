@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  IPC_NONCE_REFUSED_REASON,
   IpcNonceReplayCache,
   RESTIC_IMAGE,
   generateEd25519IpcKeyPair,
@@ -418,6 +419,7 @@ describe("@hosting-panel/docker-executor (Wave 2A — HCP-SPEC-003)", () => {
     expect(refused.json.error).toMatchObject({
       code: "IDEMPOTENCY_CONFLICT",
       message: "IPC nonce cache is full, request rejected",
+      details: [{ message: "IPC nonce cache is full, request rejected", reason: IPC_NONCE_REFUSED_REASON }],
     });
     // The refused nonce was not recorded, and the first nonce is still refused as a replay.
     const replayHeaders = signIpcRequest({
@@ -434,7 +436,12 @@ describe("@hosting-panel/docker-executor (Wave 2A — HCP-SPEC-003)", () => {
       headers: { ...replayHeaders },
     });
     expect(replay.statusCode).toBe(409);
-    expect(replay.json.error).toMatchObject({ message: "Replayed IPC nonce rejected" });
+    expect(replay.json.error).toMatchObject({
+      message: "Replayed IPC nonce rejected",
+      details: [{ message: "Replayed IPC nonce rejected", reason: IPC_NONCE_REFUSED_REASON }],
+    });
+    // Any other refusal is not marked as a refused nonce.
+    expect(beforeStart.json.error).toMatchObject({ details: [] });
 
     // Once the nonces are out of their window they make room again.
     nowMs += 61_000;

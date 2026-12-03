@@ -10,7 +10,7 @@ import {
   verify as cryptoVerify,
   type KeyObject,
 } from "node:crypto";
-import type { ErrorCode } from "./errors.js";
+import type { ErrorCode, ErrorDetail } from "./errors.js";
 
 export const IPC_SIGNATURE_HEADERS = Object.freeze({
   keyId: "x-hp-key-id",
@@ -218,6 +218,39 @@ export interface FailedIpcVerification {
   readonly code: "UNAUTHENTICATED" | "IDEMPOTENCY_CONFLICT";
   readonly httpStatusText: "UNAUTHORIZED" | "CONFLICT";
   readonly reason: string;
+}
+
+/**
+ * `ErrorDetail.reason` a daemon puts on its answer to a refused nonce (a replay, or a cache full of
+ * live nonces). A daemon answers IDEMPOTENCY_CONFLICT for nothing else, but the API receives that code
+ * from other places too, where it means the caller's idempotency key was reused: this mark is how the
+ * API tells them apart without reading the message.
+ */
+export const IPC_NONCE_REFUSED_REASON = "ipc_nonce_refused";
+
+/** The `details` a daemon sends with a failed verification: the mark for a refused nonce, nothing else. */
+export function ipcRefusalDetails(verification: FailedIpcVerification): ErrorDetail[] {
+  return verification.code === "IDEMPOTENCY_CONFLICT"
+    ? [{ message: verification.reason, reason: IPC_NONCE_REFUSED_REASON }]
+    : [];
+}
+
+/** True for an error (a daemon client error, or the like) that carries a daemon's refused-nonce answer. */
+export function isIpcNonceRefusal(error: unknown): boolean {
+  if (error === null || typeof error !== "object") {
+    return false;
+  }
+  const { code, details } = error as { readonly code?: unknown; readonly details?: unknown };
+  return (
+    code === "IDEMPOTENCY_CONFLICT" &&
+    Array.isArray(details) &&
+    details.some(
+      (detail: unknown) =>
+        detail !== null &&
+        typeof detail === "object" &&
+        (detail as { readonly reason?: unknown }).reason === IPC_NONCE_REFUSED_REASON,
+    )
+  );
 }
 
 export type VerifyIpcRequestResult = VerifiedIpcContext | FailedIpcVerification;

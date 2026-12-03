@@ -4,11 +4,14 @@ import {
   DEFAULT_IPC_NONCE_MAX_ENTRIES,
   DEFAULT_IPC_NONCE_TTL_MS,
   IpcAuthError,
+  IPC_NONCE_REFUSED_REASON,
   IpcNonceReplayCache,
   assertValidIpcRequest,
   buildCanonicalIpcPayload,
   computeIpcBodySha256,
   generateEd25519IpcKeyPair,
+  ipcRefusalDetails,
+  isIpcNonceRefusal,
   signIpcRequest,
   verifyIpcRequest,
   type IpcSigningKey,
@@ -359,6 +362,29 @@ describe("@hosting-panel/contracts — Signed IPC Auth & Anti-Replay (AC-F2-02)"
 
       expect(verifyAt(nonceCache, signAt("nonce-at-start-0001", createdAtMs), at).ok).toBe(true);
       expect(verifyAt(nonceCache, signAt("nonce-after-start-01", createdAtMs + 1), at).ok).toBe(true);
+    });
+
+    it("marks the refusal of a nonce, a replay or a full cache, and no other refusal", () => {
+      const nonceCache = new IpcNonceReplayCache({ maxEntries: 1, createdAtMs: nowMs - 1_000 });
+      const headers = signAt("nonce-mark-first-001", nowMs);
+      expect(verifyAt(nonceCache, headers, nowMs).ok).toBe(true);
+
+      const replay = verifyAt(nonceCache, headers, nowMs);
+      const full = verifyAt(nonceCache, signAt("nonce-mark-second-01", nowMs), nowMs);
+      const expired = verifyAt(nonceCache, signAt("nonce-mark-expired-1", nowMs - 40_000), nowMs);
+      for (const refusal of [replay, full]) {
+        if (refusal.ok) throw new Error("expected a refusal");
+        expect(ipcRefusalDetails(refusal)).toEqual([{ message: refusal.reason, reason: IPC_NONCE_REFUSED_REASON }]);
+      }
+      if (expired.ok || full.ok) throw new Error("expected a refusal");
+      expect(ipcRefusalDetails(expired)).toEqual([]);
+
+      expect(isIpcNonceRefusal({ code: "IDEMPOTENCY_CONFLICT", details: ipcRefusalDetails(full) })).toBe(true);
+      expect(isIpcNonceRefusal({ code: "IDEMPOTENCY_CONFLICT", details: [] })).toBe(false);
+      expect(isIpcNonceRefusal({ code: "IDEMPOTENCY_CONFLICT" })).toBe(false);
+      expect(isIpcNonceRefusal({ code: "NOT_FOUND", details: [{ message: "x", reason: IPC_NONCE_REFUSED_REASON }] })).toBe(false);
+      expect(isIpcNonceRefusal(null)).toBe(false);
+      expect(isIpcNonceRefusal("IDEMPOTENCY_CONFLICT")).toBe(false);
     });
 
     it("records the time it was created, now by default", () => {

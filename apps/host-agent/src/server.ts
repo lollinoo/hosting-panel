@@ -19,8 +19,10 @@ import {
   HostTelemetryWireSchema,
   IpcNonceReplayCache,
   createErrorEnvelope,
+  ipcRefusalDetails,
   verifyIpcRequest,
   type ErrorCode,
+  type ErrorDetail,
   type HostAgentHealthResponse,
   type IpcVerificationKeyring,
   type RuntimeBackend,
@@ -197,6 +199,7 @@ function sendErrorResponse(
   code: ErrorCode,
   message: string,
   requestId: string,
+  details?: readonly ErrorDetail[],
 ): void {
   sendJsonResponse(
     res,
@@ -205,6 +208,7 @@ function sendErrorResponse(
       code,
       message,
       requestId,
+      ...(details !== undefined ? { details } : {}),
     }),
   );
 }
@@ -440,6 +444,7 @@ export class HostAgentIpcServer {
         verification.code,
         verification.reason,
         requestId,
+        ipcRefusalDetails(verification),
       );
       return;
     }
