@@ -36,7 +36,16 @@ const WORKER_STORAGE_DESCRIPTION =
 const WORDPRESS_DESCRIPTION_1 =
   "Un sito WordPress con il suo database. Le password del database sono generate dalla piattaforma: non c'è nulla da inserire. Dopo aver collegato il dominio, apri subito il sito e completa la configurazione iniziale di WordPress (titolo, utente e password dell'amministratore): finché non lo fai, chiunque raggiunga l'indirizzo può farlo al posto tuo. Sito e database sono conservati anche quando l'applicazione viene cancellata, salvo richiesta esplicita.";
 
-const WORDPRESS_DESCRIPTION = `${WORDPRESS_DESCRIPTION_1} Puoi caricare file fino a 64 MB.`;
+/** The description of version 2, as it shipped. */
+const WORDPRESS_DESCRIPTION_2 = `${WORDPRESS_DESCRIPTION_1} Puoi caricare file fino a 64 MB.`;
+
+/**
+ * Version 3 tells what the application does not do: it sends no mail, so the mail of WordPress (a lost password, a new
+ * user, a form notice) needs a plugin that sends it through the customer's own mail account (#176, ADR-0018: an
+ * application does not use the panel's outgoing relay). The text is cut to fit the 500 characters of a description.
+ */
+const WORDPRESS_DESCRIPTION =
+  "Un sito WordPress con il suo database, con password generate dalla piattaforma. Collegato il dominio, apri subito il sito e completa la configurazione iniziale: finché non lo fai, chiunque raggiunga l'indirizzo può farlo al posto tuo. Sito e database restano anche se cancelli l'applicazione, salvo richiesta. Carica file fino a 64 MB. L'applicazione non invia email da sola: per password dimenticata, nuovi utenti e avvisi dei moduli serve un plugin di posta collegato al tuo account email.";
 
 const httpCache: AppBuiltInTemplate = Object.freeze({
   templateId: "atpl_http_cache",
@@ -252,6 +261,27 @@ function wordpressSource(description: string, extra: { readonly command: readonl
   ].join("\n");
 }
 
+/** What versions 2 and 3 add to the wordpress component of version 1: the start command and the one environment line. */
+const WORDPRESS_FROM_VERSION_2 = {
+  // The image's own start program, with the PHP limits for uploads on its command line (ADR-0036): the image's
+  // default is 2 MB, too small for the themes and plugins WordPress uploads. No shell, no file written.
+  command: ['    command: ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"]'],
+  // The image runs this one line of PHP in wp-config.php, at every request: the site's address is the host name it
+  // is asked by, lower-cased, when that begins and ends with a letter or digit, with an optional port (the proxy's
+  // ports are configurable, so the browser may send one); otherwise WordPress keeps its stored address. So it answers
+  // on every address of the application instead of sending visitors back to the first one. The proxy forwards only
+  // the application's own addresses. Neither WordPress nor the image's wp-config.php uses $hcp_host, and it is no
+  // hp_ name, which the real-Docker acceptance gate refuses in a request. The line runs in the global scope of the
+  // request, so it unsets its variable at the end. A "$$" is one "$" for PHP.
+  environment: [
+    "      - name: WORDPRESS_CONFIG_EXTRA",
+    `        value: "$$hcp_host = isset($$_SERVER['HTTP_HOST']) ? strtolower($$_SERVER['HTTP_HOST']) : ''; if (preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$$/D', $$hcp_host)) { define('WP_HOME', ((isset($$_SERVER['HTTPS']) && $$_SERVER['HTTPS'] === 'on') ? 'https' : 'http') . '://' . $$hcp_host); define('WP_SITEURL', WP_HOME); } unset($$hcp_host);"`,
+  ],
+} as const;
+
+/** The fixed id of the built-in WordPress template: the application page knows an application made from it by this id (#176). */
+export const APP_BUILT_IN_WORDPRESS_TEMPLATE_ID = "atpl_wordpress_mariadb";
+
 /**
  * WordPress with its database, in the extended format (ADR-0036 §2.9), written for this repository. Both components run
  * with the "standard" profile: the official images start as root and drop to their own user. The two database
@@ -259,33 +289,19 @@ function wordpressSource(description: string, extra: { readonly command: readonl
  * managed WordPress site of the panel: no automatic install, no backup, no file or database tools.
  */
 const wordpressMariadb: AppBuiltInTemplate = Object.freeze({
-  templateId: "atpl_wordpress_mariadb",
-  versionId: "atv_wordpress_mariadb_2",
+  templateId: APP_BUILT_IN_WORDPRESS_TEMPLATE_ID,
+  versionId: "atv_wordpress_mariadb_3",
   slug: "wordpress-mariadb",
   name: "WordPress in contenitore",
   category: "content",
   description: WORDPRESS_DESCRIPTION,
   descriptionEn:
-    "A WordPress site with its own database. The platform generates the database passwords: there is nothing to type. After you connect the domain, open the site right away and complete the first-time setup of WordPress (title, administrator user and password): until you do, anyone who reaches the address can do it in your place. The site and the database are kept even when the application is deleted, unless deletion is explicitly requested. You can upload files of up to 64 MB.",
-  source: wordpressSource(WORDPRESS_DESCRIPTION, {
-    // The image's own start program, with the PHP limits for uploads on its command line (ADR-0036): the image's
-    // default is 2 MB, too small for the themes and plugins WordPress uploads. No shell, no file written.
-    command: ['    command: ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"]'],
-    // The image runs this one line of PHP in wp-config.php, at every request: the site's address is the host name it
-    // is asked by, lower-cased, when that begins and ends with a letter or digit, with an optional port (the proxy's
-    // ports are configurable, so the browser may send one); otherwise WordPress keeps its stored address. So it answers
-    // on every address of the application instead of sending visitors back to the first one. The proxy forwards only
-    // the application's own addresses. Neither WordPress nor the image's wp-config.php uses $hcp_host, and it is no
-    // hp_ name, which the real-Docker acceptance gate refuses in a request. The line runs in the global scope of the
-    // request, so it unsets its variable at the end. A "$$" is one "$" for PHP.
-    environment: [
-      "      - name: WORDPRESS_CONFIG_EXTRA",
-      `        value: "$$hcp_host = isset($$_SERVER['HTTP_HOST']) ? strtolower($$_SERVER['HTTP_HOST']) : ''; if (preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$$/D', $$hcp_host)) { define('WP_HOME', ((isset($$_SERVER['HTTPS']) && $$_SERVER['HTTPS'] === 'on') ? 'https' : 'http') . '://' . $$hcp_host); define('WP_SITEURL', WP_HOME); } unset($$hcp_host);"`,
-    ],
-  }),
-  // Version 1 as it shipped: the stacks installed on it are offered version 2.
+    "A WordPress site with its own database and generated passwords. After you connect the domain, open the site at once and complete the first-time setup: until you do, anyone who reaches the address can do it in your place. The site and database are kept if you delete the application, unless you ask otherwise. You can upload files up to 64 MB. The application sends no mail by itself: for lost-password mail, new-user mail and form notices you need a mail plugin connected to your own mail account.",
+  source: wordpressSource(WORDPRESS_DESCRIPTION, WORDPRESS_FROM_VERSION_2),
+  // Versions 1 and 2 as they shipped: the stacks installed on them are offered version 3, which changes no component.
   previousVersions: Object.freeze([
     Object.freeze({ versionId: "atv_wordpress_mariadb_1", source: wordpressSource(WORDPRESS_DESCRIPTION_1, { command: [], environment: [] }) }),
+    Object.freeze({ versionId: "atv_wordpress_mariadb_2", source: wordpressSource(WORDPRESS_DESCRIPTION_2, WORDPRESS_FROM_VERSION_2) }),
   ]),
 });
 
