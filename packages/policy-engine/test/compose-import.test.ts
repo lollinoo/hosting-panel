@@ -92,6 +92,7 @@ describe("WordPress with MariaDB", () => {
       { name: "WORDPRESS_DB_PASSWORD", secretParameter: "password_wordpress" },
       { name: "WORDPRESS_DB_NAME", value: "${wordpress_db_name}" },
       { name: "WORDPRESS_TABLE_PREFIX", value: "wp_" },
+      { name: "SITE_ADDRESS", value: "${HP_APP_HOST}" },
     ]);
     expect(service(spec, "mariadb").environment).toEqual([
       { name: "MARIADB_DATABASE", value: "${wordpress_db_name}" },
@@ -131,7 +132,7 @@ describe("WordPress with MariaDB", () => {
       "info SECRET_FROM_VARIABLE services.wordpress.environment.WORDPRESS_DB_USER",
       "info SECRET_FROM_VARIABLE services.wordpress.environment.WORDPRESS_DB_PASSWORD",
       "info PARAMETER_FROM_VARIABLE services.wordpress.environment.WORDPRESS_DB_NAME",
-      "dropped ENV_URL_VARIABLE_DROPPED services.wordpress.environment.SITE_ADDRESS",
+      "changed ENV_URL_VARIABLE_MAPPED services.wordpress.environment.SITE_ADDRESS",
       "dropped PORTS_DROPPED services.wordpress.ports",
       "changed INGRESS_FROM_VARIABLE services.wordpress.environment.SITE_ADDRESS",
       "changed HEALTHCHECK_CONVERTED services.wordpress.healthcheck",
@@ -329,6 +330,44 @@ describe("tracker with PostgreSQL and Redis", () => {
       "changed COMMAND_SPLIT services.redis.command",
       "info LIMITS_DEFAULTED services.redis",
     ]);
+  });
+});
+
+describe("the address of the application in an invented application", () => {
+  const compose = fixture("app-address-values");
+  const result = run(compose);
+
+  it("maps the host to HP_APP_HOST and the address with its scheme to HP_APP_URL, and keeps the text around them", () => {
+    const spec = specOf(result);
+    expect(spec.ingress).toEqual([{ service: "ledger", port: 8080 }]);
+    expect(service(spec, "ledger").environment).toEqual([
+      { name: "LEDGER_COOKIE_DOMAIN", value: "${HP_APP_HOST}" },
+      { name: "LEDGER_PUBLIC_URL", value: "${HP_APP_URL}" },
+      { name: "LEDGER_OAUTH_CALLBACK", value: "${HP_APP_URL}/auth/callback" },
+      { name: "LEDGER_ALLOWED_ORIGINS", value: "https://${HP_APP_HOST},http://localhost:8080" },
+      { name: "LEDGER_MAIL_FROM", value: "ledger@${HP_APP_HOST}" },
+      { name: "LEDGER_DATABASE_URL", value: "postgres://ledger:${password_db}@db:5432/ledger" },
+    ]);
+  });
+
+  it("drops the declaration entry, keeps the route it asks for and lists each mapped value", () => {
+    expect(notes(result).filter((note) => note.includes("ENV_URL_VARIABLE") || note.includes("INGRESS"))).toEqual([
+      "dropped ENV_URL_VARIABLE_DROPPED services.ledger.environment[0]",
+      "changed ENV_URL_VARIABLE_MAPPED services.ledger.environment[1]",
+      "changed ENV_URL_VARIABLE_MAPPED services.ledger.environment[2]",
+      "changed ENV_URL_VARIABLE_MAPPED services.ledger.environment[3]",
+      "changed ENV_URL_VARIABLE_MAPPED services.ledger.environment[4]",
+      "changed ENV_URL_VARIABLE_MAPPED services.ledger.environment[5]",
+      "changed INGRESS_FROM_VARIABLE services.ledger.environment[0]",
+    ]);
+    expect(result.report.find((note) => note.code === "ENV_URL_VARIABLE_MAPPED")?.message).toBe(
+      "The environment variable LEDGER_COOKIE_DOMAIN names the public address of the service: the address stands in its place as the platform value HP_APP_HOST, the primary address of the application, and is empty while the application has none.",
+    );
+  });
+
+  it("writes the platform values as text of the draft, with no parameter made for them", () => {
+    expect(result.ok && result.source).toContain('value: "${HP_APP_URL}/auth/callback"');
+    expect(specOf(result).parameters.map((parameter) => parameter.key)).toEqual(["password_db"]);
   });
 });
 

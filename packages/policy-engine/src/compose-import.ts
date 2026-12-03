@@ -244,10 +244,11 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
   const drafts: DraftService[] = [];
   const graph: { key: string; dependsOn: string[] }[] = [];
   const ingress: { service: string; port: number }[] = [];
+  const serviceNames = services.map((service) => service.name);
   for (const { name, path, raw, environment: entries } of services) {
     const image = convertImage(report, own(raw, "image"), [...path, "image"], digests);
     const command = convertCommand(report, registry, own(raw, "command"), [...path, "command"]);
-    const environment = convertComposeEnvironment(report, registry, entries, [...path, "environment"]);
+    const environment = convertComposeEnvironment(report, registry, entries, [...path, "environment"], { service: name, services: serviceNames });
     const mounts = convertMounts(report, book, own(raw, "volumes"), [...path, "volumes"]);
     const published = readContainerPorts(report, own(raw, "ports"), [...path, "ports"]);
     const filePorts = distinct([...readExpose(report, own(raw, "expose"), [...path, "expose"]), ...published.ports]);

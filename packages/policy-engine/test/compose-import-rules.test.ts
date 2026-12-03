@@ -422,18 +422,21 @@ describe("SERVICE_ variables that become generated secrets", () => {
 });
 
 describe("SERVICE_FQDN_ and SERVICE_URL_ variables", () => {
-  it("makes an ingress entry on the port of the suffix, drops the variable and adds the health check the entry needs", () => {
+  it("makes an ingress entry on the port of the suffix, maps the variable and adds the health check the entry needs", () => {
     const result = run(web("environment:", "  APP_URL: ${SERVICE_FQDN_WEB_3000}", "  KEPT: x"));
     const spec = specOf(result);
     expect(spec.ingress).toEqual([{ service: "web", port: 3000 }]);
     expect(serviceOf(result)).toMatchObject({
-      environment: [{ name: "KEPT", value: "x" }],
+      environment: [
+        { name: "APP_URL", value: "${HP_APP_HOST}" },
+        { name: "KEPT", value: "x" },
+      ],
       expose: [3000],
       healthcheck: { kind: "tcp", port: 3000, intervalSeconds: 10, timeoutSeconds: 3 },
     });
     expect(notes(result)).toEqual([
       "changed IMAGE_PINNED services.web.image",
-      "dropped ENV_URL_VARIABLE_DROPPED services.web.environment.APP_URL",
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.APP_URL",
       "changed INGRESS_FROM_VARIABLE services.web.environment.APP_URL",
       "info HEALTHCHECK_ADDED services.web.healthcheck",
       "info LIMITS_DEFAULTED services.web",
@@ -453,7 +456,7 @@ describe("SERVICE_FQDN_ and SERVICE_URL_ variables", () => {
   it("takes the container side of 'ports' when nothing is exposed, also inside a longer value", () => {
     const result = run(web("environment:", "  APP_URL: https://${SERVICE_FQDN_WEB}/x", "ports:", '  - "8080:8081"'));
     expect(specOf(result).ingress).toEqual([{ service: "web", port: 8081 }]);
-    expect(serviceOf(result).environment).toEqual([]);
+    expect(serviceOf(result).environment).toEqual([{ name: "APP_URL", value: "https://${HP_APP_HOST}/x" }]);
   });
 
   it("uses port 80, with a note, when the file names no port at all", () => {
@@ -482,6 +485,123 @@ describe("SERVICE_FQDN_ and SERVICE_URL_ variables", () => {
     const lines = (count: number): string[] => Array.from({ length: count }, (_unused, index) => `  U${index}: \${SERVICE_FQDN_WEB_${3000 + index}}`);
     expect(specOf(run(web("environment:", ...lines(8)))).ingress).toHaveLength(8);
     expectRefused(run(web("environment:", ...lines(9))), "refused INGRESS_TOO_MANY services");
+  });
+});
+
+describe("the address of the application inside a value", () => {
+  const two = (...lines: string[]): string =>
+    file("services:", "  web:", `    image: ${IMAGE}`, ...lines.map((line) => `    ${line}`), "  admin:", `    image: ${IMAGE}`);
+  const environmentOf = (result: ComposeImportResult, key = "web"): unknown => serviceOf(result, key).environment;
+
+  it("maps SERVICE_FQDN_ to the host and SERVICE_URL_ to the address with its scheme, and keeps the text around", () => {
+    const result = run(
+      web(
+        "environment:",
+        "  HOST: ${SERVICE_FQDN_WEB}",
+        "  ADDRESS: ${SERVICE_URL_WEB}",
+        "  CALLBACK: ${SERVICE_URL_WEB}/callback",
+        "  ORIGIN: https://${SERVICE_FQDN_WEB_8080}/app?next=${SERVICE_URL_WEB_8080}",
+        "  PRICE: $$${SERVICE_FQDN_WEB}$$",
+      ),
+    );
+    expect(environmentOf(result)).toEqual([
+      { name: "HOST", value: "${HP_APP_HOST}" },
+      { name: "ADDRESS", value: "${HP_APP_URL}" },
+      { name: "CALLBACK", value: "${HP_APP_URL}/callback" },
+      { name: "ORIGIN", value: "https://${HP_APP_HOST}/app?next=${HP_APP_URL}" },
+      { name: "PRICE", value: "$$${HP_APP_HOST}$$" },
+    ]);
+    expect(specOf(result).ingress).toEqual([
+      { service: "web", port: 80 },
+      { service: "web", port: 8080 },
+    ]);
+    expect(notes(result).filter((note) => note.includes("ENV_URL_VARIABLE"))).toEqual([
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.HOST",
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.ADDRESS",
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.CALLBACK",
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.ORIGIN",
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.PRICE",
+    ]);
+  });
+
+  it("does not keep a default written in the variable: the platform always has the value", () => {
+    const result = run(web("environment:", "  A: ${SERVICE_URL_WEB:-http://localhost:8080}", "  B: ${SERVICE_FQDN_WEB-localhost}/x"));
+    expect(environmentOf(result)).toEqual([
+      { name: "A", value: "${HP_APP_URL}" },
+      { name: "B", value: "${HP_APP_HOST}/x" },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("localhost");
+  });
+
+  it("still drops an entry whose name is the variable, written as a bare name or with a value", () => {
+    const result = run(web("environment:", "  - SERVICE_FQDN_WEB_3000", "  - SERVICE_URL_WEB=ignored", "  - KEPT=x"));
+    expect(environmentOf(result)).toEqual([{ name: "KEPT", value: "x" }]);
+    expect(notes(result).filter((note) => note.includes("ENV_URL_VARIABLE"))).toEqual([
+      "dropped ENV_URL_VARIABLE_DROPPED services.web.environment[0]",
+      "dropped ENV_URL_VARIABLE_DROPPED services.web.environment[1]",
+    ]);
+    expect(specOf(result).ingress).toEqual([
+      { service: "web", port: 3000 },
+      { service: "web", port: 80 },
+    ]);
+  });
+
+  it("maps the reference of a service to its own address, and drops the reference to the address of another service of the file", () => {
+    const result = run(two("environment:", "  OWN: ${SERVICE_URL_WEB}", "  OTHER: ${SERVICE_URL_ADMIN}/panel", "  BOTH: ${SERVICE_FQDN_WEB} ${SERVICE_FQDN_ADMIN_3000}", "  KEPT: x"));
+    expect(environmentOf(result)).toEqual([
+      { name: "OWN", value: "${HP_APP_URL}" },
+      { name: "KEPT", value: "x" },
+    ]);
+    expect(notes(result).filter((note) => note.includes("ENV_URL_VARIABLE"))).toEqual([
+      "changed ENV_URL_VARIABLE_MAPPED services.web.environment.OWN",
+      "dropped ENV_URL_VARIABLE_DROPPED services.web.environment.OTHER",
+      "dropped ENV_URL_VARIABLE_DROPPED services.web.environment.BOTH",
+    ]);
+  });
+
+  it("reads a service name with a '-' as the name of the variable with a '_'", () => {
+    const compose = file(
+      "services:",
+      "  web-app:",
+      `    image: ${IMAGE}`,
+      "    environment:",
+      "      OWN: ${SERVICE_URL_WEB_APP_8080}",
+      "      OTHER: ${SERVICE_URL_WEB}",
+      "  web:",
+      `    image: ${IMAGE}`,
+      "    environment:",
+      "      OWN: ${SERVICE_URL_WEB_3000}",
+      "      OTHER: ${SERVICE_URL_WEB_APP}",
+    );
+    const result = run(compose);
+    expect(environmentOf(result, "web-app")).toEqual([{ name: "OWN", value: "${HP_APP_URL}" }]);
+    expect(environmentOf(result, "web")).toEqual([{ name: "OWN", value: "${HP_APP_URL}" }]);
+  });
+
+  it("keeps the other variables of the value as they are", () => {
+    const result = run(web("environment:", "  LINK: ${SERVICE_URL_WEB}/${PREFIX:-docs}/${SUFFIX}"));
+    expect(environmentOf(result)).toEqual([{ name: "LINK", value: "${HP_APP_URL}/${prefix}/${suffix}" }]);
+    expect(specOf(result).parameters.map((parameter) => parameter.key)).toEqual(["prefix", "suffix"]);
+  });
+
+  it("keeps the secret an address holds as a secret, next to the address of the application", () => {
+    const result = run(web("environment:", "  DATABASE: postgres://app:${SERVICE_PASSWORD_DB}@${SERVICE_FQDN_WEB}/db"));
+    expect(specOf(result).parameters.map((parameter) => parameter.key)).toEqual(["password_db"]);
+    expect(environmentOf(result)).toEqual([{ name: "DATABASE", value: "postgres://app:${password_db}@${HP_APP_HOST}/db" }]);
+  });
+
+  it("replaces the value under a name that looks like a secret's by a generated secret, as for any other value", () => {
+    const result = run(web("environment:", "  SESSION_TOKEN: ${SERVICE_URL_WEB}"));
+    expect(environmentOf(result)).toEqual([{ name: "SESSION_TOKEN", secretParameter: "session_token" }]);
+    expect(notes(result)).toContain("changed SECRET_GENERATED services.web.environment.SESSION_TOKEN");
+    expect(notes(result)).not.toContain("changed ENV_URL_VARIABLE_MAPPED services.web.environment.SESSION_TOKEN");
+  });
+
+  it("counts the longest address in the place of the variable against the limit of a value", () => {
+    const room = 4096 - "https://".length - 253;
+    const result = run(web("environment:", `  FITS: ${"x".repeat(room)}\${SERVICE_URL_WEB}`, `  LONG: ${"y".repeat(room + 1)}\${SERVICE_URL_WEB}`));
+    expect(environmentOf(result)).toEqual([{ name: "FITS", value: `${"x".repeat(room)}\${HP_APP_URL}` }]);
+    expect(notes(result).filter((note) => note.includes("ENV_VALUE_DROPPED"))).toEqual(["dropped ENV_VALUE_DROPPED services.web.environment.LONG"]);
   });
 });
 

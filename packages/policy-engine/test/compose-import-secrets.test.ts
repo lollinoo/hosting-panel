@@ -70,7 +70,7 @@ function converted(environment: Readonly<Record<string, string>>): DraftEnvEntry
   recordEnvironmentVariables(census, entries);
   const registry = new ParameterRegistry(report, census);
   claimLiteralSecrets(registry, census, [entries]);
-  return [...convertComposeEnvironment(report, registry, entries, path).entries];
+  return [...convertComposeEnvironment(report, registry, entries, path, { service: "web", services: ["web"] }).entries];
 }
 
 describe("a secret under a name that holds one", () => {
