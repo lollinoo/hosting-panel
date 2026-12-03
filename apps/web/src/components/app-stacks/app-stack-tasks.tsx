@@ -14,7 +14,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { useTimeText } from "@/components/shared/local-time";
+import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-time";
 import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
@@ -33,6 +33,10 @@ function localHour(hour: number, locale: string): string {
   date.setUTCHours(hour, 0, 0, 0);
   return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date);
 }
+/** A choice of the form: the UTC hour (its value), and the reader's local time beside it once the zone is known. */
+function hourOptionText(t: Messages["apps"]["tasks"]["schedule"], hour: number, locale: string, mounted: boolean): string {
+  return mounted ? format(t.hourOption, { utc: utcHour(hour), local: localHour(hour, locale) }) : format(t.hourOptionUtc, { utc: utcHour(hour) });
+}
 
 const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 /** 1 (Monday) to 7 (Sunday). */
@@ -45,19 +49,26 @@ const SHORT_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
  * The schedule in words: the day and the whole hour in UTC, the reference, and beside them the day and the hour of the
  * next time it runs in the reader's time zone. Both come from that one moment, so they belong together even when the
  * zone puts the hour on the other side of midnight, and the hour follows a change of clock between now and then.
- * `at` is for the tests: the moment taken as now and the zone (the browser's by default).
+ * `at` is for the tests: the moment taken as now and the zone (the browser's by default). `local: false` is what the
+ * component passes until it is mounted in the browser: the server does not know the reader's zone, so the sentence
+ * names the UTC day and hour alone, the same text on the server and in the browser's first render.
  */
 export function appStackTaskScheduleText(
   m: Messages,
   schedule: AppStackTaskSchedule,
   locale: string,
-  at: { now?: Date; timeZone?: string } = {},
+  at: { now?: Date; timeZone?: string; local?: boolean } = {},
 ): string {
   const t = m.apps.tasks.schedule;
   if (schedule.frequency === "never") return t.never;
   if (schedule.frequency === "hourly") return t.hourly;
   const next = appStackTaskSlotAfter(schedule, at.now ?? new Date());
   if (next === null) return t.never;
+  if (at.local === false) {
+    return schedule.frequency === "daily"
+      ? format(t.dailyUtc, { utc: utcHour(schedule.hourUtc) })
+      : format(t.weeklyUtc, { utc: utcHour(schedule.hourUtc), day: weekdayName(m, schedule.weekday) });
+  }
   const timeZone = at.timeZone;
   const hours = {
     utc: utcHour(schedule.hourUtc),
@@ -121,7 +132,9 @@ export function AppStackTasks({
   }, [initial]);
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/tasks`;
   // The rule of the other panels: UTC and named on the server and in the browser's first render, then the reader's zone.
-  const when = useTimeText(locale);
+  // The schedule sentence and the hour choices follow it: no local hour until the zone is known.
+  const mounted = useReaderZone();
+  const when = (iso: string) => formatTime(iso, locale, zoneShown(mounted));
 
   async function send(name: string, method: string, url: string, body: object, done: string): Promise<unknown> {
     if (busy) return null;
@@ -211,7 +224,7 @@ export function AppStackTasks({
                   {offReason}
                 </p>
               )}
-              <p>{appStackTaskScheduleText(m, task.schedule, locale)}</p>
+              <p>{appStackTaskScheduleText(m, task.schedule, locale, { local: mounted })}</p>
               {task.nextRunAt && <p className="text-muted-foreground">{format(t.next, { date: when(task.nextRunAt) })}</p>}
               {task.skipped && (
                 <p className="text-muted-foreground">
@@ -285,7 +298,7 @@ export function AppStackTasks({
                       >
                         {Array.from({ length: 24 }, (_, h) => (
                           <option key={h} value={h}>
-                            {format(t.schedule.hourOption, { utc: utcHour(h), local: localHour(h, locale) })}
+                            {hourOptionText(t.schedule, h, locale, mounted)}
                           </option>
                         ))}
                       </select>

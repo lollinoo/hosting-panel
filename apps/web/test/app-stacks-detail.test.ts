@@ -2091,8 +2091,64 @@ describe("scheduled tasks", () => {
     }
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: before the page is mounted the schedule and the hour choices name the UTC hour only, mounted they add the reader's zone (#108)", (locale, m) => {
+    const t = m.apps.tasks.schedule;
+    const zone = "Asia/Kolkata";
+    const when = { now: new Date("2026-11-24T10:00:00.000Z"), timeZone: zone };
+    const localOf = (iso: string) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: zone }).format(new Date(iso));
+    const OWN_ZONE = /your time zone|nel tuo fuso orario/;
+    const daily: AppStackTaskSchedule = { frequency: "daily", hourUtc: 23 };
+    const weekly: AppStackTaskSchedule = { frequency: "weekly", weekday: 1, hourUtc: 23 };
+    // The sentence, with the option the component passes before it is mounted: the UTC part alone, no local hour or day.
+    const dailyUtc = appStackTaskScheduleText(m, daily, locale, { ...when, local: false });
+    const weeklyUtc = appStackTaskScheduleText(m, weekly, locale, { ...when, local: false });
+    expect(dailyUtc).toBe(format(t.dailyUtc, { utc: "23:00" }));
+    expect(weeklyUtc).toBe(format(t.weeklyUtc, { day: m.apps.tasks.weekdays.d1, utc: "23:00" }));
+    for (const text of [dailyUtc, weeklyUtc]) {
+      expect(text).toContain("23:00 UTC");
+      expect(text).not.toMatch(OWN_ZONE);
+      expect(text).not.toContain(localOf("2026-11-24T23:00:00.000Z"));
+    }
+    // "Never" and "every hour" have no hour to name either way.
+    expect(appStackTaskScheduleText(m, { frequency: "never" }, locale, { local: false })).toBe(t.never);
+    expect(appStackTaskScheduleText(m, { frequency: "hourly" }, locale, { local: false })).toBe(t.hourly);
+    // Without the option, as before: the reader's local hour and day.
+    expect(appStackTaskScheduleText(m, daily, locale, when)).toBe(format(t.daily, { utc: "23:00", local: localOf("2026-11-24T23:00:00.000Z") }));
+
+    // The page as the server renders it (not mounted), then mounted.
+    const sunday = format(t.weeklyUtc, { day: m.apps.tasks.weekdays.d7, utc: "03:00" });
+    const server = html(callHooks(AppStackTasks, props, m).out, m);
+    expect(server).toContain(sunday);
+    expect(server).not.toMatch(OWN_ZONE);
+    const mounted = html(callHooks(AppStackTasks, props, m, { 9: true }).out, m);
+    expect(mounted).toContain(appStackTaskScheduleText(m, TASKS[0]!.schedule, locale));
+    expect(mounted).toMatch(OWN_ZONE);
+    expect(mounted).not.toContain(sunday);
+
+    // The hour choices: the stored value is the UTC hour in both, the text is "05:00 UTC" until mounted.
+    const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
+    const hourOptions = (state: Record<number, unknown>) =>
+      [...html(callHooks(AppStackTasks, props, m, { ...editing, ...state }).out, m).matchAll(/<option value="(\d+)"[^>]*>([^<]*)<\/option>/g)].filter(([, , text]) =>
+        /\bUTC\b/.test(text!),
+      );
+    const before = hourOptions({});
+    expect(before).toHaveLength(24);
+    for (const [, value, text] of before) {
+      expect(text).toBe(format(t.hourOptionUtc, { utc: `${String(value).padStart(2, "0")}:00` }));
+      expect(text).not.toMatch(OWN_ZONE);
+    }
+    const after = hourOptions({ 9: true });
+    expect(after).toHaveLength(24);
+    for (const [, value, text] of after) expect(text).toBe(format(t.hourOption, { utc: `${String(value).padStart(2, "0")}:00`, local: local(Number(value), locale) }));
+    expect(after.map(([, v]) => Number(v))).toEqual(before.map(([, v]) => Number(v)));
+  });
+
   it("each task shows its name, its schedule, the skipped time and how the last run went", () => {
-    const h = html(callHooks(AppStackTasks, props).out);
+    // Mounted (slot 9): the schedule sentence has the reader's local hour too (#108).
+    const h = html(callHooks(AppStackTasks, props, en, { 9: true }).out);
     expect(h).toContain(en.apps.tasks.intro);
     expect(h).toMatch(/<h3[^>]*>Save now<\/h3>/);
     expect(h).toContain(appStackTaskScheduleText(en, TASKS[0]!.schedule, "en"));
@@ -2111,7 +2167,8 @@ describe("scheduled tasks", () => {
   it("a caller who may not control the application reads its tasks and has no button or form to run or schedule one (#217)", () => {
     // The schedule form is open in the state given, and the run is off for a reason: a caller without the right gets neither.
     const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
-    const read = callHooks(AppStackTasks, { ...props, canControl: false, run: { allowed: false, reason: "busy" as const } }, en, editing).out;
+    // Mounted (slot 9), so the schedule sentence is the one with the reader's local hour (#108).
+    const read = callHooks(AppStackTasks, { ...props, canControl: false, run: { allowed: false, reason: "busy" as const } }, en, { ...editing, 9: true }).out;
     expect(buttons(read, en.apps.tasks.runNow)).toHaveLength(0);
     expect(buttons(read, en.apps.tasks.schedule.change)).toHaveLength(0);
     expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
@@ -2237,7 +2294,8 @@ describe("scheduled tasks", () => {
 
   it("the schedule form has labelled choices and saves exactly what was chosen; the answered list replaces the rows", async () => {
     const editing = { 4: "save", 5: { frequency: "weekly", hourUtc: 5, weekday: 2 } };
-    const h = html(callHooks(AppStackTasks, props, en, editing).out);
+    // Mounted (slot 9): the choices carry the reader's local time beside the UTC hour; before, the UTC hour alone (#108).
+    const h = html(callHooks(AppStackTasks, props, en, { ...editing, 9: true }).out);
     for (const field of ["frequency", "weekday", "hour"]) {
       expect(h).toMatch(new RegExp(`<label[^>]*for="app-task-save-${field}"`));
       expect(h).toMatch(new RegExp(`<select[^>]*id="app-task-save-${field}"`));
