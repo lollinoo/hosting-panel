@@ -291,7 +291,8 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    while a row exists in `app_stack_links`, whatever its state, or while an application that is not deleted is on a
    template of the category `database` (MariaDB, PostgreSQL, Valkey), linked or not, and the target release does not
    list that feature. A release without databases has no image row for MariaDB or PostgreSQL: its executor refuses the
-   plan of such an application (`STACK_IMAGE_NOT_ALLOWED`) at the next stop, backup, restart or reboot of the server.
+   plan of such an application (`STACK_IMAGE_NOT_ALLOWED`) when it next starts or restarts a component, so after a stop,
+   a backup or a restart the database does not start again.
    See what blocks, the links first and then the databases:
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, consumer_stack_id, provider_stack_id, state from app_stack_links"
