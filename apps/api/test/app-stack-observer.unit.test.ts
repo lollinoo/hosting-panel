@@ -9,6 +9,7 @@ import type {
 import {
   and,
   appStackComponents,
+  appStackBackups,
   appStackDeployments,
   appStackDomains,
   appStackLinks,
@@ -90,6 +91,9 @@ describe("AppStackObserverService (PGlite)", () => {
   let sizesFail: Set<string>;
   /** A promise it returns holds the size read until it settles. */
   let onSizesRead: () => void | Promise<void>;
+  /** The jobs the executor was told to discard the archive of, and whether it refuses (#357). */
+  let discarded: string[];
+  let discardFails: boolean;
 
   const bodyOf = (key: string): { bodyCurrent?: boolean } => (key in settings ? { bodyCurrent: settings[key]! } : {});
   const observation = (stackId: string): AppStackStatusIpcResult => {
@@ -140,6 +144,12 @@ describe("AppStackObserverService (PGlite)", () => {
         calls.push({ method: "syncAppStackLinks", stackId: req.stackId });
         const links = req.consumerStackIds.map((consumerStackId) => ({ consumerStackId, outcome: "connected" }));
         return Promise.resolve({ container: true, links, disconnected: [] });
+      },
+      backups: (req: { action: string; jobId: string }) => {
+        calls.push({ method: "backups" });
+        if (discardFails) return Promise.reject(new Error("executor down"));
+        discarded.push(req.jobId);
+        return Promise.resolve({ discarded: true });
       },
       getCertificateStatus: (req: { failuresSince: string }) => {
         calls.push({ method: "getCertificateStatus" });
@@ -387,9 +397,12 @@ describe("AppStackObserverService (PGlite)", () => {
     sizes = new Map();
     sizesFail = new Set();
     onSizesRead = () => undefined;
+    discarded = [];
+    discardFails = false;
   });
 
   afterEach(async () => {
+    await db().delete(appStackBackups);
     await db().delete(appStacks);
     await db().delete(outboxEvents);
     await db().delete(operations);
@@ -930,6 +943,125 @@ describe("AppStackObserverService (PGlite)", () => {
       }
       expect(statusReads()).toHaveLength(1);
       expect(sizeReads()).toEqual([]);
+    });
+  });
+
+  describe("the archive of a deleted application (#357)", () => {
+    /** A good backup of the application; `archive` is the job whose tar the executor holds for it. */
+    async function backup(stackId: string, archive: { readonly job: string; readonly status: "preparing" | "ready" | "failed" } | null) {
+      counter += 1;
+      const id = `abk_obs_${String(counter)}`;
+      await db()
+        .insert(appStackBackups)
+        .values({
+          id,
+          stackId,
+          organizationId: ORG,
+          kind: "manual",
+          status: "succeeded",
+          operationId: `op_obs_bk_${String(counter)}`,
+          volumeKeys: ["data"],
+          ...(archive === null
+            ? {}
+            : { archiveOperationId: archive.job, archiveStatus: archive.status, archiveReadyUntil: archive.status === "ready" ? at(30) : null }),
+        });
+      return id;
+    }
+    const markOf = async (backupId: string) =>
+      (await db().select({ job: appStackBackups.archiveOperationId, status: appStackBackups.archiveStatus }).from(appStackBackups).where(eq(appStackBackups.id, backupId)))[0]!;
+
+    it("the first pass releases the archive of an application deleted while no one released it", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      const kept = await backup(gone.id, { job: "arc_gone", status: "ready" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(discarded).toEqual(["arc_gone"]);
+      // The executor answered: the row stops naming a file that is no longer there, so the next start does not ask again.
+      expect(await markOf(kept)).toEqual({ job: null, status: null });
+    });
+
+    it("asks once: the next pass, and the next start, find nothing to release", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_once", status: "ready" });
+      const first = observer();
+
+      await first.reconcileOnce(NOW);
+      await first.reconcileOnce(at(1));
+      await observer().reconcileOnce(at(2));
+
+      expect(discarded).toEqual(["arc_once"]);
+    });
+
+    it("a preparing or a failed archive is released too: the executor may hold its file", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_prep", status: "preparing" });
+      await backup(gone.id, { job: "arc_fail", status: "failed" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect([...discarded].sort()).toEqual(["arc_fail", "arc_prep"]);
+    });
+
+    it("never touches a live application's archive, a deleted one's backup without one, or a backup of an application it does not know", async () => {
+      const live = await seedStack({ status: "running" });
+      await backup(live.id, { job: "arc_live", status: "ready" });
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, null);
+      await backup("stk_obs_unknown", { job: "arc_orphan", status: "ready" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(discarded).toEqual([]);
+      expect(calls.filter((c) => c.method === "backups")).toEqual([]);
+    });
+
+    it("an executor that refuses does not stop the pass, and the mark stays for the next start", async () => {
+      discardFails = true;
+      const gone = await seedStack({ status: "deleted" });
+      const kept = await backup(gone.id, { job: "arc_refused", status: "ready" });
+      const live = await seedStack({ status: "running" });
+
+      await expect(observer().reconcileOnce(NOW)).resolves.toBeUndefined();
+
+      // The health pass ran after the refusal.
+      expect(statusReads()).toContain(live.id);
+      expect(await markOf(kept)).toEqual({ job: "arc_refused", status: "ready" });
+
+      discardFails = false;
+      await observer().reconcileOnce(at(1));
+      expect(discarded).toEqual(["arc_refused"]);
+      expect(await markOf(kept)).toEqual({ job: null, status: null });
+    });
+
+    it("a refusal on one application does not keep the others' archives", async () => {
+      const first = await seedStack({ status: "deleted" });
+      await backup(first.id, { job: "arc_a", status: "ready" });
+      const second = await seedStack({ status: "deleted" });
+      await backup(second.id, { job: "arc_b", status: "ready" });
+      let asked = 0;
+      const base = executor();
+      const flaky = { ...base, backups: (req: { jobId: string }) => (asked++ === 0 ? Promise.reject(new Error("once")) : (base.backups as (r: unknown) => Promise<unknown>)(req)) };
+
+      await new AppStackObserverService(
+        client,
+        flaky as unknown as DockerExecutorPort,
+        dns,
+        { runtimeBackend: "local-simulator", domainReconcileIntervalMs: null } as ControlPlaneRuntimeConfig,
+        { triggerAsync } as unknown as OutboxWorkerService,
+      ).reconcileOnce(NOW);
+
+      expect(asked).toBe(2);
+      expect(discarded).toHaveLength(1);
+    });
+
+    it("nothing is asked when the runtime is disabled", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_off", status: "ready" });
+
+      await observer({ runtimeBackend: "disabled" }).reconcileOnce(NOW);
+
+      expect(discarded).toEqual([]);
     });
   });
 

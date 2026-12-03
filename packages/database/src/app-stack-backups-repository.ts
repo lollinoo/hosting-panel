@@ -774,6 +774,21 @@ export async function listAppStackBackupsForRetention(db: DatabaseExecutor, stac
     .orderBy(desc(appStackBackups.startedAt), desc(appStackBackups.id));
 }
 
+/**
+ * The deleted applications that still have a backup with an archive mark, the latest deleted first (#357). A delete the
+ * recovery or an unlock settled released none, and the mark is what says the executor may still hold a file.
+ */
+export async function listDeletedAppStacksWithArchive(db: DatabaseExecutor, limit: number): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ stackId: appStackBackups.stackId, deletedAt: appStacks.deletedAt })
+    .from(appStackBackups)
+    .innerJoin(appStacks, eq(appStacks.id, appStackBackups.stackId))
+    .where(and(isNotNull(appStacks.deletedAt), isNotNull(appStackBackups.archiveOperationId), isNotNull(appStackBackups.archiveStatus)))
+    .orderBy(desc(appStacks.deletedAt), asc(appStackBackups.stackId))
+    .limit(limit);
+  return rows.map((r) => r.stackId);
+}
+
 export async function deleteAppStackBackupCopies(db: DatabaseExecutor, copyIds: readonly string[]): Promise<void> {
   if (copyIds.length === 0) return;
   await db.delete(appStackBackupCopies).where(inArray(appStackBackupCopies.id, [...copyIds]));

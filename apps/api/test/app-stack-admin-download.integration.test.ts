@@ -500,6 +500,8 @@ describe("the administrator's download of an application backup (#61)", () => {
       await settle(stackId);
       expect((await stackRow(stackId)).deletedAt).not.toBeNull();
       expect(spy.mock.calls.map(([req]) => req).filter((req) => req.action === "discardArchive")).toContainEqual({ action: "discardArchive", jobId: archive });
+      // The executor answered, so the row no longer names the archive: the observer's start-up release (#357) skips it.
+      expect(await rowOf(backupId)).toMatchObject({ archiveOperationId: null, archiveStatus: null });
     } finally {
       spy.mockRestore();
     }
