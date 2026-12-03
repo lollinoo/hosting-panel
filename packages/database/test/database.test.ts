@@ -14,6 +14,7 @@ import {
   eq,
   hosts,
   organizations,
+  quotaReservations,
   rebindDockerResourceTransactional,
   releaseQuotaReservationTransactional,
   reserveQuotaTransactional,
@@ -245,6 +246,53 @@ describe("@hosting-panel/database — Phase 1 Docker-Native Architecture & Invar
       .from(resourceQuotas)
       .where(eq(resourceQuotas.id, quota.id));
     expect(revertedQuota?.usedSites).toBe(1);
+  });
+
+  it("5b. a reservation key is looked up inside its organization: another organization never gets the reservation back", async () => {
+    const [acmeQuota] = await client.db
+      .select()
+      .from(resourceQuotas)
+      .where(eq(resourceQuotas.organizationId, DEMO_IDS.organizations.acme));
+    const [betaQuota] = await client.db
+      .select()
+      .from(resourceQuotas)
+      .where(eq(resourceQuotas.organizationId, DEMO_IDS.organizations.beta));
+
+    const first = await reserveQuotaTransactional(client.db, {
+      organizationId: DEMO_IDS.organizations.acme,
+      resourceQuotaId: acmeQuota!.id,
+      idempotencyKey: "idem_shared_key",
+      demand: { sites: 1 },
+    });
+    expect(first.idempotentReplay).toBe(false);
+    expect(first.reservation.organizationId).toBe(DEMO_IDS.organizations.acme);
+
+    // The key is unique table-wide: the other organization is told it is taken, and the first one's row is not returned.
+    const rejected = await reserveQuotaTransactional(client.db, {
+      organizationId: DEMO_IDS.organizations.beta,
+      resourceQuotaId: betaQuota!.id,
+      idempotencyKey: "idem_shared_key",
+      demand: { sites: 1 },
+    }).then(
+      () => null,
+      (err: unknown) => err as Error & { code?: string },
+    );
+    expect(rejected).toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    expect(rejected?.message).not.toContain(first.reservation.id);
+    expect(rejected?.message).not.toContain("idem_shared_key");
+
+    // The owner of the key still replays it.
+    const replay = await reserveQuotaTransactional(client.db, {
+      organizationId: DEMO_IDS.organizations.acme,
+      resourceQuotaId: acmeQuota!.id,
+      idempotencyKey: "idem_shared_key",
+      demand: { sites: 1 },
+    });
+    expect(replay.idempotentReplay).toBe(true);
+    expect(replay.reservation.id).toBe(first.reservation.id);
+
+    const rows = await client.db.select().from(quotaReservations).where(eq(quotaReservations.idempotencyKey, "idem_shared_key"));
+    expect(rows.map((row) => row.organizationId)).toEqual([DEMO_IDS.organizations.acme]);
   });
 
   it("6. createSiteTransactional, createServiceWithRevisionTransactional & appendStackRevisionTransactional", async () => {
