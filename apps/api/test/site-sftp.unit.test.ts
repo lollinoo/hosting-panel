@@ -1237,7 +1237,7 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
   it("refuses the 13th change that restarts the shared SFTP server for one organisation in an hour, before the queue, the database and the executor", async () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
-    vi.useFakeTimers({ toFake: ["Date"], now: t0 });
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
     const alice = await service.createUser(siteA, "alice"); // 1: the site's first account
     await service.createUser(siteA, "bob"); // a second account does not restart the server: not counted
     const bob = [...repoState.users.values()].find((u) => u.username.endsWith("_bob"))!;
@@ -1271,11 +1271,11 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
 
     // Refused calls are not counted: half an hour later three more are refused, and an hour after
     // the first twelve a full twelve pass again.
-    vi.setSystemTime(t0 + 30 * 60_000);
+    vi.advanceTimersByTime(30 * 60_000);
     for (let i = 0; i < 3; i += 1) {
       await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     }
-    vi.setSystemTime(t0 + 61 * 60_000);
+    vi.advanceTimersByTime(31 * 60_000);
     for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
 
@@ -1286,20 +1286,35 @@ describe("SiteSftpService & SiteSftpController (unit)", () => {
     await service.ensureApplied(true);
   });
 
-  it("twelve changes made while the clock ran ahead do not refuse for more than an hour once the clock is set right (issue #317)", async () => {
+  it("twelve changes made while the clock ran ahead hold for an hour of real time, whatever the clock did after (issue #317)", async () => {
     const t0 = Date.parse("2026-11-17T10:00:00Z");
-    // The clock runs three hours ahead for the twelve changes, then it is set right.
-    vi.useFakeTimers({ toFake: ["Date"], now: t0 + 3 * 3_600_000 });
+    // The wall clock runs three hours ahead for the twelve changes.
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 + 3 * 3_600_000 });
     const alice = await service.createUser(siteA, "alice"); // 1
     for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
 
-    // A time later than now is read as now: the twelve were just made, so they still hold, but for an hour from now.
+    // The clock is set right (the wall clock only: no time passes) and nothing is asked for two hours.
     vi.setSystemTime(t0);
+    vi.advanceTimersByTime(2 * 3_600_000);
+    // Two hours have passed since the twelve, so the next change is allowed, and the sentence "in the last hour" is true.
+    for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
-    vi.setSystemTime(t0 + 59 * 60_000);
+  });
+
+  it("the clock set back an hour does not shorten or lengthen the hour the twelve changes hold for (issue #317)", async () => {
+    const t0 = Date.parse("2026-11-17T10:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date", "performance"], now: t0 });
+    const alice = await service.createUser(siteA, "alice"); // 1
+    for (let i = 0; i < 11; i += 1) await service.resetPassword(siteA, alice.user.id); // 2..12
+
+    // Thirty minutes pass and the wall clock is moved back three hours: the twelve are still thirty minutes old.
+    vi.advanceTimersByTime(30 * 60_000);
+    vi.setSystemTime(t0 - 3 * 3_600_000);
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
-    vi.setSystemTime(t0 + 61 * 60_000);
+    vi.advanceTimersByTime(29 * 60_000);
+    await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    vi.advanceTimersByTime(2 * 60_000);
     for (let i = 0; i < 12; i += 1) await service.resetPassword(siteA, alice.user.id);
     await expect(service.resetPassword(siteA, alice.user.id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
   });

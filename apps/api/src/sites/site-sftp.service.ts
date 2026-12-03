@@ -543,14 +543,14 @@ export class SiteSftpService {
    * Runs a route's change that restarts the shared SFTP server, at most 12 per organisation in any hour;
    * the 13th is refused before the queue. A change that fails is not counted. While the 12 are spent every
    * new account is refused too, and a removal (`always`) still runs and is counted, so the restarts of an
-   * hour stay bounded by 12 plus the accounts that exist (R207 a.5).
+   * hour stay bounded by 12 plus the accounts that exist (R207 a.5). The times come from a clock that never goes back
+   * (`performance.now()`): a wall clock that ran ahead and was set right would hold the count for hours.
    */
   async #limitRestart<T>(organizationId: string, restartsServer: boolean, change: () => Promise<T>, always = false): Promise<T> {
-    const now = Date.now();
-    // Drop what is older than an hour, so the map only holds organisations of the last hour. A time later than now
-    // (the clock ran ahead and was set right) is read as now, so a change is never held for more than an hour from now.
+    const now = performance.now();
+    // Drop what is older than an hour, so the map only holds organisations of the last hour.
     for (const [org, times] of this.restarts) {
-      const recent = times.map((t) => Math.min(t, now)).filter((t) => now - t < HOUR_MS);
+      const recent = times.filter((t) => now - t < HOUR_MS);
       if (recent.length === 0) this.restarts.delete(org);
       else this.restarts.set(org, recent);
     }
