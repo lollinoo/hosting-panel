@@ -240,6 +240,9 @@ describe("maskAppStackLogLines", () => {
     const out = on("stdout");
     const err = on("stderr");
     const masked = APP_STACK_LOG_MASK;
+    // A value that alternates the empty line with `count` distinct one-character lines (3 characters for each: 5,400 are
+    // about 16 KiB): the empty text has `count` lines that may follow it and as many that may come before it.
+    const alternating = (first: number, count: number): string => Array.from({ length: count }, (_, i) => String.fromCharCode(first + i)).join("\n\n");
 
     it("masks the pieces of a value printed over consecutive lines, and shows them when other output comes between", () => {
       expect(maskAppStackLogLines([out("password=Zq9"), out("abc rest")], ["Zq9\nabc"])).toEqual([out(`password=${masked}`), out(`${masked} rest`)]);
@@ -295,6 +298,40 @@ describe("maskAppStackLogLines", () => {
       expect(maskAppStackLogLines([out("a=Zq9"), out(""), out("abc")], ["Zq9\n\nabc"])).toEqual([out(`a=${masked}`), out(""), out(masked)]);
     });
 
+    it("masks the lines of a value that ends or begins with a line break where they are printed next to another line", () => {
+      // `abcde\n` printed whole: the line break ends the log line and the empty line it leaves comes before the next one.
+      expect(maskAppStackLogLines([out("abcde"), out("next")], ["abcde\n"])).toEqual([out(masked), out("next")]);
+      expect(maskAppStackLogLines([out("k=abcde"), out("next")], ["abcde\n"])).toEqual([out(`k=${masked}`), out("next")]);
+      expect(maskAppStackLogLines([out("ab"), out("cd"), out("next")], ["ab\ncd\n"])).toEqual([out(masked), out(masked), out("next")]);
+      // `\nabcde`: the empty line before the first line is the end of the log line before it.
+      expect(maskAppStackLogLines([out("note"), out("abcde")], ["\nabcde"])).toEqual([out("note"), out(masked)]);
+      expect(maskAppStackLogLines([out("note"), out("ab"), out("cd")], ["\nab\ncd"])).toEqual([out("note"), out(masked), out(masked)]);
+      expect(maskAppStackLogLines([out("note"), out("abcde"), out("next")], ["\nabcde\n"])).toEqual([out("note"), out(masked), out("next")]);
+    });
+
+    it("shows such a line where nothing follows it or precedes it in its stream, and where the line break does not end it", () => {
+      const last = [out("next"), out("abcde")];
+      expect(maskAppStackLogLines(last, ["abcde\n"])).toEqual(last);
+      const first = [out("abcde"), out("next")];
+      expect(maskAppStackLogLines(first, ["\nabcde"])).toEqual(first);
+      const across = [out("abcde"), err("next")];
+      expect(maskAppStackLogLines(across, ["abcde\n"])).toEqual(across);
+      const alone = [out("abcde")];
+      expect(maskAppStackLogLines(alone, ["abcde\n"])).toEqual(alone);
+      // The line goes on after the piece: the line break does not end it.
+      const goesOn = [out("abcdefg"), out("next")];
+      expect(maskAppStackLogLines(goesOn, ["abcde\n"])).toEqual(goesOn);
+    });
+
+    it("stays linear for a value whose empty line has thousands of neighbours and a read of thousands of ordinary lines", () => {
+      const value = alternating(0x4e00, 5_400);
+      const printed = Array.from({ length: 30_000 }, (_, i) => out(`GET /${i} 200`));
+      const started = performance.now();
+      const result = maskAppStackLogLines(printed, [value]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(result).toEqual(printed);
+    });
+
     it("keeps the single-line rules for a value of one line and for the pieces of six characters or more", () => {
       const lines = [out("k=Zq9abc"), out("Zq9"), out("abc")];
       expect(maskAppStackLogLines(lines, ["Zq9abc"])).toEqual([out(`k=${masked}`), out("Zq9"), out("abc")]);
@@ -328,10 +365,6 @@ describe("maskAppStackLogLines", () => {
       expect(performance.now() - started).toBeLessThan(2_000);
       expect(result).toEqual(printed.map(() => out(masked)));
     });
-
-    // A value of about 16 KiB that alternates the empty line with 5,400 distinct one-character lines: the empty text has
-    // 5,400 lines that may follow it and 5,400 that may come before it.
-    const alternating = (first: number, count: number): string => Array.from({ length: count }, (_, i) => String.fromCharCode(first + i)).join("\n\n");
 
     it("stays linear against a value that puts the empty line next to thousands of others and a read of 64 KiB of empty lines", () => {
       const value = alternating(0x4e00, 5_400);

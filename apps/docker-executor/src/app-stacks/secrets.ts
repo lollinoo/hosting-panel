@@ -393,6 +393,13 @@ function valueLineRuns(lines: readonly ServiceLogLine[], sources: readonly strin
         if (value.empty >= 0) add(WHOLE_LINE, value.empty, 0, 0);
         continue;
       }
+      // The empty line of a value is the nothing at the start of a log line, after the break that ended the line before,
+      // and the nothing at its end, before its own break. It has no size, so it is never masked: it joins the run to the
+      // line that comes before it or after it.
+      if (value.empty >= 0) {
+        add(LINE_START, value.empty, 0, 0);
+        add(LINE_END, value.empty, source.length, source.length);
+      }
       let node = 0;
       for (let i = 0; i < Math.min(source.length, value.longest); i++) {
         const child = value.forward.child.get(node * 65536 + source.charCodeAt(i));
@@ -445,9 +452,9 @@ function valueLineRuns(lines: readonly ServiceLogLine[], sources: readonly strin
       // first (`direct`). So a pair of log lines costs at most (its leaving nodes) x (its arriving nodes), however many
       // lines may follow or precede a text. A log line has at most one leaving node for each length of a text that ends
       // it and one arriving node for each length of a text that starts it, so at most min(its length, the longest line
-      // of a value) of each; and the texts that start one log line have different lengths, so the values of S characters
-      // in all give at most sqrt(2S) of them. The cost of a read is then at most sqrt(2S) times the nodes of its lines (a
-      // factor of the values, not of the read). The links of one pair may come in any order: they join two different log
+      // of a value) of each, and the empty text one more; and the texts that start one log line have different lengths,
+      // so the values of S characters in all give at most sqrt(2S) + 1 of them. The cost of a read is then at most
+      // sqrt(2S) + 1 times the nodes of its lines (a factor of the values, not of the read). The links of one pair may come in any order: they join two different log
       // lines, and the passes below need only the links of a pair to come before those of the next one.
       const fromLeaving = leavingCost + arriving.length;
       const fromArriving = arrivingCost + leaving.length;
