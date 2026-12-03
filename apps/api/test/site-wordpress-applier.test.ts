@@ -6,6 +6,7 @@ import {
   type SiteWordpressUpdateRequest,
 } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   and,
   appendAuditEvent,
   auditEvents,
@@ -35,6 +36,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { totpCodeAt } from "../src/auth/totp.js";
 import { SiteBackupsApplier } from "../src/backups/site-backups-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
@@ -56,13 +58,30 @@ import { startUnreadableExecutor, UNREADABLE_BODY, type UnreadableExecutor } fro
 const events = vi.hoisted(() => [] as string[]);
 // Set to make the next move of an operation to "failed" throw.
 const failTransition = vi.hoisted(() => ({ on: false }));
+// The operation id of every write of the copy row of an end, whoever made it.
+const copySettles = vi.hoisted(() => [] as string[]);
 vi.mock("@hosting-panel/database", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hosting-panel/database")>();
   return {
     ...actual,
-    transitionOperation: async (...args: Parameters<typeof actual.transitionOperation>) => {
-      if (failTransition.on && args[2] === "failed") throw new Error("database went away");
-      return actual.transitionOperation(...args);
+    // The last write of an end (the move to "failed" after its rows) throws inside the transaction, so it rolls back.
+    settleOperation: async (...args: Parameters<typeof actual.settleOperation>) => {
+      const [db, id, outcome, write, after] = args;
+      if (!write) return actual.settleOperation(...args);
+      return actual.settleOperation(
+        db,
+        id,
+        outcome,
+        async (tx) => {
+          await write(tx);
+          if (failTransition.on && outcome.status === "failed") throw new Error("database went away");
+        },
+        after,
+      );
+    },
+    settleSiteBackup: async (...args: Parameters<typeof actual.settleSiteBackup>) => {
+      copySettles.push(args[1]);
+      return actual.settleSiteBackup(...args);
     },
     renewOperationLease: async (...args: Parameters<typeof actual.renewOperationLease>) => {
       events.push(`lease:${String(args[2])}`);
@@ -163,6 +182,7 @@ describe("SiteWordpressApplier", () => {
     vi.restoreAllMocks();
     events.length = 0;
     failTransition.on = false;
+    copySettles.length = 0;
     sim.wordpressOnline = true;
     sim.wordpressSites.clear();
     await dbClient.db
@@ -540,6 +560,32 @@ describe("SiteWordpressApplier", () => {
       });
       expect(SiteWordpressStateDtoSchema.parse((await stored())!.state).problem).toBeNull();
       expect(await finishedAudits(op.id)).toHaveLength(1);
+    });
+
+    // Issue #201: the unlock takes the status "unknown" only, so the pass that waits on a call is a recovery pass.
+    it("a break-glass unlock while the pass waits on a call: its end leaves the unlock's lastUpdate, its one audit row and its copy row", async () => {
+      const op = await unknownUpdate(true, { backup: "skipped", update: "unknown" });
+      const seen: { lastUpdate: unknown; copy: unknown } = { lastUpdate: null, copy: null };
+      const real = sim.runSiteJob.bind(sim);
+      const calls: string[] = [];
+      vi.spyOn(sim, "runSiteJob").mockImplementation(async (req) => {
+        calls.push(req.kind);
+        if (req.kind === "wordpress.inspect") {
+          await runBreakGlassUnlock({ dbClient, operationId: op.id, reason: "checked by hand" });
+          seen.lastUpdate = (await stored())?.lastUpdate ?? null;
+          seen.copy = await copyRow(op.id);
+        }
+        return real(req);
+      });
+      await applier().recover(op).catch(() => null);
+      expect(calls).toEqual(["wordpress.settle", "wordpress.inspect"]);
+      expect(seen.lastUpdate).toMatchObject({ operationId: op.id, status: "failed", problem: "outcome_unknown" });
+      expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
+      // The pass that was waiting on the call wrote nothing over the unlock's end.
+      expect((await stored())!.lastUpdate).toEqual(seen.lastUpdate);
+      expect(await finishedAudits(op.id)).toHaveLength(1);
+      expect(await copyRow(op.id)).toEqual(seen.copy);
+      expect(copySettles.filter((id) => id === op.id)).toHaveLength(1);
     });
 
     it("an update that never started is interrupted without any job", async () => {

@@ -9,6 +9,7 @@ import {
   listAppStackVolumes,
   operationSteps,
   settleOperation,
+  type DatabaseExecutor,
   type operations,
 } from "@hosting-panel/database";
 import { appStackPort, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
@@ -23,7 +24,7 @@ import {
   type ObservedAppStack,
 } from "./app-stack-runtime-policy.js";
 import { closeUnconfirmedOperation, type RecoveryOutcome, type RecoveryReadBound } from "../runtime/recovery-read-bound.js";
-import { parkAppStackOperationUnknown, settleAppStackOperation, writeAppStackSettlement } from "./app-stack-settle.js";
+import { parkAppStackOperationUnknown, settleAppStackOperation, writeAppStackUnconfirmed } from "./app-stack-settle.js";
 
 // Spec §10.1, A17: an operation in doubt is settled from what the executor shows, never by continuing or replaying it.
 // A failed read keeps it unknown (lock and quota held) for the next pass; the read is a GET, never in doubt itself.
@@ -32,6 +33,19 @@ import { parkAppStackOperationUnknown, settleAppStackOperation, writeAppStackSet
 const INTERRUPTED = APP_STACK_FAILURE.OPERATION_INTERRUPTED;
 // No route set hashes to this (an empty one is null): the observer's next pass rewrites routes of unconfirmed content.
 const ROUTES_UNCONFIRMED = appStackRoutesHash([]);
+
+/** The application an operation changes and the deployment it carries, as stored (either may be missing). */
+export async function readAppStackOfOperation(db: DatabaseExecutor, op: typeof operations.$inferSelect) {
+  const [deployment] = await db
+    .select()
+    .from(appStackDeployments)
+    .where(and(eq(appStackDeployments.operationId, op.id), eq(appStackDeployments.organizationId, op.organizationId)));
+  const [stack] = await db
+    .select()
+    .from(appStacks)
+    .where(and(eq(appStacks.id, op.resourceId), eq(appStacks.organizationId, op.organizationId)));
+  return { stack, deployment };
+}
 
 /** Read-only: one getAppStackStatus, a pure verdict, one settle transaction. Never a mutating StackExecutorPort call. */
 export async function recoverAppStackOperation(
@@ -42,14 +56,7 @@ export async function recoverAppStackOperation(
   const { db } = deps;
   const kind = op.kind as AppStackOperationKind;
   const scope = { organizationId: op.organizationId, stackId: op.resourceId };
-  const [deployment] = await db
-    .select()
-    .from(appStackDeployments)
-    .where(and(eq(appStackDeployments.operationId, op.id), eq(appStackDeployments.organizationId, op.organizationId)));
-  const [stack] = await db
-    .select()
-    .from(appStacks)
-    .where(and(eq(appStacks.id, op.resourceId), eq(appStacks.organizationId, op.organizationId)));
+  const { stack, deployment } = await readAppStackOfOperation(db, op);
 
   if (!stack || !deployment || (stack.deletedAt !== null && kind !== "stack.delete")) {
     await settleOperation(db, op.id, { status: "failed", errorCode: INTERRUPTED.code, errorMessage: INTERRUPTED.text });
@@ -98,14 +105,7 @@ export async function recoverAppStackOperation(
     // undone or repeated. The application is left `unknown` (to be checked; every action is offered again); a delete
     // leaves it `delete_failed`, as when nothing can be read, whose only action is Delete again, and the executor's
     // removal passes over what the first one already removed.
-    const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) =>
-      writeAppStackSettlement(tx, op, deployment.id, {
-        outcome: "failed",
-        problem: "OPERATION_AMBIGUOUS",
-        stackStatus: kind === "stack.delete" ? "delete_failed" : "unknown",
-        failedStep: null,
-      }),
-    );
+    const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) => writeAppStackUnconfirmed(tx, op, deployment.id));
     return closed ? "unconfirmed" : "pending";
   }
   reads?.answered(op.id);

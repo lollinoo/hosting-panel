@@ -70,6 +70,20 @@ interface RunEnd {
   readonly outputTruncated: boolean;
 }
 
+/** A run whose outcome nobody knows: it ran, or it did not, and what it printed is lost. */
+function lostEnd(run: AppStackTaskRunRow): RunEnd {
+  return { status: "unknown", problem: "outcome_lost", exitCode: null, startedAt: run.startedAt, endedAt: new Date(), output: "", outputTruncated: false };
+}
+
+/**
+ * The resource side of closing a run whose outcome nobody read (issues #183 and #201), inside the caller's transaction:
+ * the run is closed as one whose outcome is lost and is never started again. A run already closed is left as it is. The
+ * worker's give-up and the break-glass unlock both close with this.
+ */
+export async function writeAppStackTaskRunUnconfirmed(tx: HostingPanelDatabase, run: AppStackTaskRunRow): Promise<void> {
+  await finishAppStackTaskRun(tx, { runId: run.id, ...lostEnd(run) });
+}
+
 /** Why the executor did not start a run it refused for sure (nothing ran). */
 export function appStackTaskRefusalProblem(err: unknown): AppStackTaskRunProblem {
   const e = err as { code?: unknown; reason?: unknown } | null | undefined;
@@ -207,13 +221,13 @@ export class AppStackTaskRuntime {
    * Issue #183: the reads of the run have failed, for a reason waiting does not cure, for the whole bound. The run is
    * closed as one whose outcome is lost and is never started again; the operation gets its own code and text and an audit
    * row. Released, the lock lets a new run or a change of the containers be asked: while the old run still goes, the
-   * executor refuses both (STACK_BUSY). An operation that is no longer unknown (unlocked by hand meanwhile) is left as
-   * it is, its run too.
+   * executor refuses both (STACK_BUSY). An operation that is no longer unknown (unlocked by hand meanwhile, which closed the
+   * run with it) is left as it is.
    */
   async #unconfirmed(op: OperationRow, run: AppStackTaskRunRow, giveUp: RecoveryGiveUp | null): Promise<RecoveryOutcome> {
     if (giveUp === null) return "pending";
     const closed = await closeUnconfirmedOperation(this.#db, op.id, giveUp, async (tx) => {
-      await this.#finish(tx, run, this.#lost(run));
+      await writeAppStackTaskRunUnconfirmed(tx, run);
       await this.#closeSteps(tx, op.id, "failed", RECOVERY_UNCONFIRMED_TEXT);
     });
     return closed ? "unconfirmed" : "pending";
@@ -259,7 +273,7 @@ export class AppStackTaskRuntime {
   }
 
   #lost(run: AppStackTaskRunRow): RunEnd {
-    return { status: "unknown", problem: "outcome_lost", exitCode: null, startedAt: run.startedAt, endedAt: new Date(), output: "", outputTruncated: false };
+    return lostEnd(run);
   }
 
   /** One transaction: the row of the run, the step and the operation. */

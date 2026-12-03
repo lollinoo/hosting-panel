@@ -21,6 +21,9 @@ const SITE_URL = "/api/bff/orgs/o1/operations/op_1";
 const RAW = "Sessione non autenticata o scaduta";
 
 const operation = (status: string) => ({ id: "op_1", status, kind: "host.maintenance", resourceId: null, steps: [] });
+// An operation an administrator closed by hand (issue #201): failed, with the code and the English sentence of the server.
+const SERVER_TEXT = "An administrator closed this action by hand because its outcome was never confirmed. Check the state before you try again.";
+const closedByHand = { ...operation("failed"), errorCode: "OPERATION_AMBIGUOUS", errorMessage: SERVER_TEXT };
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const refusal = (status: number) => answer(status, { error: { code: "X", message: RAW, requestId: "r", retryable: false, details: [] } });
 const fetchMock = vi.fn();
@@ -135,6 +138,25 @@ describe("OperationTimeline: the host page's operation panel (issue #329)", () =
     expect(textOf(p.tree)).toContain(en.admin.operation.status.succeeded);
   });
 
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: an operation closed without knowing how it ended says so in the page's language, not the server's sentence (issue #201)", async (_n, m) => {
+    fetchMock.mockResolvedValue(answer(200, { data: closedByHand }));
+    const p = host(m);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    p.render();
+    expect(textOf(p.tree)).toContain(m.admin.operation.errorUnconfirmed);
+    expect(textOf(p.tree)).not.toContain(SERVER_TEXT);
+    // Another failure keeps the sentence the server gave.
+    fetchMock.mockResolvedValue(answer(200, { data: { ...operation("failed"), errorCode: "INTERNAL_ERROR", errorMessage: "The disk is full." } }));
+    const other = host(m);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    other.render();
+    expect(textOf(other.tree)).toContain("The disk is full.");
+    expect(textOf(other.tree)).not.toContain(m.admin.operation.errorUnconfirmed);
+  });
+
   it("stops reading when the panel is closed", async () => {
     fetchMock.mockResolvedValue(answer(200, { data: operation("processing") }));
     const p = host();
@@ -197,6 +219,29 @@ describe("SiteProgress: the site setup card (issue #329)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)("%s: a setup closed without knowing how it ended asks to look at the site first, and still offers Try again (issue #201)", async (_n, m) => {
+    fetchMock.mockResolvedValue(answer(200, { data: closedByHand }));
+    const p = setup(m);
+    await vi.advanceTimersByTimeAsync(2_000);
+    p.render();
+    expect(textOf(p.tree)).toContain(m.site.progress.unconfirmed);
+    expect(textOf(p.tree)).not.toContain(m.site.progress.failed);
+    expect(textOf(p.tree)).not.toContain(SERVER_TEXT);
+    expect(textOf(p.tree)).toContain(m.site.progress.retry);
+  });
+
+  it("a failed setup that is not in doubt keeps its own sentence", async () => {
+    fetchMock.mockResolvedValue(answer(200, { data: { ...operation("failed"), errorCode: "INTERNAL_ERROR", errorMessage: "x" } }));
+    const p = setup();
+    await vi.advanceTimersByTimeAsync(2_000);
+    p.render();
+    expect(textOf(p.tree)).toContain(en.site.progress.failed);
+    expect(textOf(p.tree)).not.toContain(en.site.progress.unconfirmed);
   });
 
   it("a finished setup refreshes the page once and is not read again", async () => {

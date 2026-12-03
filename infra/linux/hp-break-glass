@@ -15,4 +15,5 @@ export DATABASE_URL
 exec runuser -u hp-api -- env \
   HP_SECRETS_MASTER_KEY_FILE=/etc/hosting-panel/secrets-master.key \
   HP_BREAKGLASS_KEY_FILE=/etc/hosting-panel/breakglass-jwt.key \
+  HP_PANEL_DUMP_DIR=/var/lib/hosting-panel/panel-dump \
   /usr/bin/node /opt/hosting-panel/current/apps/api/dist/cli/break-glass.js "$@"

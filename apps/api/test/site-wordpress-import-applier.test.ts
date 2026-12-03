@@ -5,6 +5,7 @@ import {
   type SiteWordpressLastImportDto,
 } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   and,
   auditEvents,
   createDatabaseClient,
@@ -32,6 +33,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { totpCodeAt } from "../src/auth/totp.js";
 import { SiteBackupsApplier } from "../src/backups/site-backups-applier.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
+import { runBreakGlassUnlock } from "../src/cli/break-glass.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
@@ -49,13 +51,30 @@ import { startUnreadableExecutor, UNREADABLE_BODY, type UnreadableExecutor } fro
 const events = vi.hoisted(() => [] as string[]);
 // Set to make the next move of an operation to an end status throw.
 const failTransition = vi.hoisted(() => ({ on: false }));
+// The operation id of every write of the copy row of an end, whoever made it.
+const copySettles = vi.hoisted(() => [] as string[]);
 vi.mock("@hosting-panel/database", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hosting-panel/database")>();
   return {
     ...actual,
-    transitionOperation: async (...args: Parameters<typeof actual.transitionOperation>) => {
-      if (failTransition.on && (args[2] === "failed" || args[2] === "succeeded")) throw new Error("database went away");
-      return actual.transitionOperation(...args);
+    // The last write of an end (the move to its end status after its rows) throws inside the transaction, so it rolls back.
+    settleOperation: async (...args: Parameters<typeof actual.settleOperation>) => {
+      const [db, id, outcome, write, after] = args;
+      if (!write) return actual.settleOperation(...args);
+      return actual.settleOperation(
+        db,
+        id,
+        outcome,
+        async (tx) => {
+          await write(tx);
+          if (failTransition.on) throw new Error("database went away");
+        },
+        after,
+      );
+    },
+    settleSiteBackup: async (...args: Parameters<typeof actual.settleSiteBackup>) => {
+      copySettles.push(args[1]);
+      return actual.settleSiteBackup(...args);
     },
     renewOperationLease: async (...args: Parameters<typeof actual.renewOperationLease>) => {
       events.push(`lease:${String(args[2])}`);
@@ -195,6 +214,7 @@ describe("SiteWordpressImportApplier", () => {
     vi.restoreAllMocks();
     hooks.clear();
     events.length = 0;
+    copySettles.length = 0;
     failTransition.on = false;
     quiet = false;
     // The simulator has no public reset of its one-shot import knobs; drop any a test left unconsumed.
@@ -924,6 +944,44 @@ describe("SiteWordpressImportApplier", () => {
       expect((await steps(op.id))["finish"]).toBe("succeeded");
       expect(await finishedAudits(op.id)).toHaveLength(1);
       expect(sim.files.importState(svcId)).toEqual({ gate: false, plans: [] });
+    });
+
+    describe("a break-glass unlock while a pass waits on a call (issue #201)", () => {
+      const switched = { ...before, unpack: "succeeded", database: "succeeded", switch: "succeeded", finish: "running" };
+
+      /**
+       * Makes the next import.finish unlock the operation first, as an administrator does while the call runs. Only a
+       * recovery pass can wait on a call of an operation the unlock accepts: it takes the status "unknown" only.
+       */
+      function unlockDuringFinish(opId: string) {
+        const seen: { lastImport: SiteWordpressLastImportDto | null; copy: unknown } = { lastImport: null, copy: null };
+        hook("import.finish", async (req) => {
+          await runBreakGlassUnlock({ dbClient, operationId: opId, reason: "checked by hand" });
+          seen.lastImport = await lastImport();
+          seen.copy = (await dbClient.db.select().from(siteBackups).where(eq(siteBackups.operationId, opId)))[0] ?? null;
+          return sim.files.handle(req as SiteFilesRequest) as never;
+        });
+        return seen;
+      }
+
+      async function expectUnlockKept(opId: string, seen: ReturnType<typeof unlockDuringFinish>) {
+        expect(seen.lastImport).toMatchObject({ operationId: opId, outcome: "unconfirmed", reason: "other" });
+        expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
+        // The pass that was waiting on the call wrote nothing over the unlock's end.
+        expect(await lastImport()).toEqual(seen.lastImport);
+        expect(await finishedAudits(opId)).toHaveLength(1);
+        expect((await dbClient.db.select().from(siteBackups).where(eq(siteBackups.operationId, opId)))[0]).toEqual(seen.copy);
+        expect(copySettles.filter((id) => id === opId)).toHaveLength(1);
+      }
+
+      it("the end of the recovery pass leaves the unlock's lastImport, its one audit row and its copy row", async () => {
+        const calls = log();
+        const op = await unknownImport(switched, { copy: true, switched: true });
+        const seen = unlockDuringFinish(op.id);
+        await applier().recover(op).catch(() => null);
+        expect(names(calls)).toContain("import.finish");
+        await expectUnlockKept(op.id, seen);
+      });
     });
 
     describe("a recovery whose calls keep failing is closed as not confirmed (issue #199)", () => {

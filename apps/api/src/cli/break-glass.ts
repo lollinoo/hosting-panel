@@ -1,16 +1,18 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { redactSensitiveString } from "@hosting-panel/contracts";
 import { isInvokedDirectly } from "@hosting-panel/contracts/invoked-directly";
 import {
   appendAuditEvent,
   createDatabaseClient,
   eq,
-  unlockOperationBreakGlassTransactional,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { OidcService, type IssuedJwtResult } from "../auth/oidc.service.js";
+import { panelDumpFile } from "../backups/panel-backup-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
+import { unlockOperationBreakGlass } from "../runtime/operation-unlock-settle.js";
 
 export const MAX_BREAK_GLASS_TOKEN_TTL_SECONDS = 300;
 export const DEFAULT_BREAKGLASS_KEY_FILE = "/etc/hosting-panel/breakglass-jwt.key";
@@ -60,6 +62,10 @@ export interface RunBreakGlassUnlockInput {
   readonly operationId: string;
   readonly reason: string;
   readonly actorId?: string | null;
+  /** Where the panel copy leaves its dump (HP_PANEL_DUMP_DIR); absent or relative removes nothing. */
+  readonly panelDumpDir?: string | null;
+  /** Where a failure to remove the dump is told; it never carries the path. */
+  readonly warn?: (message: string) => void;
 }
 
 export interface IssueBreakGlassEmergencyTokenInput {
@@ -78,12 +84,44 @@ export interface BreakGlassEmergencyTokenResult {
   readonly ttlSeconds: number;
 }
 
+/**
+ * Unlocks an operation: it is closed and its resource is settled with the closing of its kind, in one transaction
+ * (issue #201). A panel copy leaves a dump file behind, which no transaction can undo: it is removed after the unlock
+ * committed, as the worker removes it after its own closing. That removal is best effort (a failure is told without
+ * the path, and the sweep at the next start of the API removes the file anyway).
+ */
 export async function runBreakGlassUnlock(input: RunBreakGlassUnlockInput) {
-  return unlockOperationBreakGlassTransactional(input.dbClient.db, {
+  const result = await unlockOperationBreakGlass(input.dbClient.db, {
     operationId: input.operationId,
     reason: input.reason,
     actorId: input.actorId ?? null,
   });
+  if (result.operation.kind === "panel.backups.create") {
+    const dir = input.panelDumpDir === undefined ? process.env["HP_PANEL_DUMP_DIR"]?.trim() : input.panelDumpDir?.trim();
+    if (dir && isAbsolute(dir)) {
+      try {
+        await rm(panelDumpFile(dir, result.operation.id), { force: true });
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        const warn = input.warn ?? ((message: string) => void process.stderr.write(`${message}\n`));
+        warn(
+          `The unlock was written, but the dump file of the panel copy could not be removed${typeof code === "string" ? ` (${code})` : ""}. The next start of the API removes it.`,
+        );
+      }
+    }
+  }
+  return result;
+}
+
+/** What the unlock prints: the closed operation, the sentence its page shows, and the audit row. */
+export function describeBreakGlassUnlock(result: Awaited<ReturnType<typeof runBreakGlassUnlock>>) {
+  return {
+    operationId: result.operation.id,
+    status: result.operation.status,
+    errorCode: result.operation.errorCode,
+    errorMessage: result.operation.errorMessage,
+    auditEventId: result.auditEvent.id,
+  };
 }
 
 export async function issueBreakGlassEmergencyToken(
@@ -234,14 +272,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
         operationId,
         reason,
       });
-      process.stdout.write(
-        `${JSON.stringify({
-          operationId: result.operation.id,
-          status: result.operation.status,
-          errorCode: result.operation.errorCode,
-          auditEventId: result.auditEvent.id,
-        })}\n`,
-      );
+      process.stdout.write(`${JSON.stringify(describeBreakGlassUnlock(result))}\n`);
       return;
     }
 

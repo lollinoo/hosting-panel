@@ -9,12 +9,12 @@ import {
   operations,
   seedPhase1Dataset,
   transitionOperation,
-  unlockOperationBreakGlassTransactional,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { ExecutorIpcClientError } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -261,7 +261,7 @@ describe("closeUnconfirmedOperation (issue #183)", () => {
 
   it("does nothing to an operation the administrator unlocked between the last failed read and the closing", async () => {
     const id = await unknownOp();
-    await unlockOperationBreakGlassTransactional(dbClient.db, { operationId: id, reason: "checked by hand" });
+    await unlockOperationBreakGlass(dbClient.db, { operationId: id, reason: "checked by hand" });
     const before = await opRow(id);
     let wrote = false;
     expect(await closeUnconfirmedOperation(dbClient.db, id, { minutesWaited: 30, failure: "error_code" }, async () => {
@@ -269,7 +269,7 @@ describe("closeUnconfirmedOperation (issue #183)", () => {
     })).toBe(false);
     expect(wrote).toBe(false);
     expect(await opRow(id)).toEqual(before);
-    expect(before).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+    expect(before).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
     expect(await audits(id, RECOVERY_UNCONFIRMED_AUDIT_ACTION)).toHaveLength(0);
   });
 

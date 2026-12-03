@@ -1,8 +1,10 @@
 import { canTransitionAppStack, type AppStackComponentHealth, type AppStackStatus, type AppStackStepKey } from "@hosting-panel/contracts";
 import {
+  ACTIVE_OPERATION_LOCK_STATUSES,
   and,
   appStacks,
   eq,
+  operations,
   operationSteps,
   recordAppStackComponentHealthTransactional,
   settleOperation,
@@ -11,7 +13,6 @@ import {
   updateOperationStepTransactional,
   type DatabaseExecutor,
   type HostingPanelDatabase,
-  type operations,
 } from "@hosting-panel/database";
 import {
   APP_STACK_STEP_DONE_TEXT,
@@ -131,6 +132,21 @@ export async function writeAppStackSettlement(
   }
 }
 
+/**
+ * What an operation whose outcome nobody read leaves behind (issues #183 and #201): the deployment fails with
+ * OPERATION_AMBIGUOUS and the application is left `unknown`, to be checked (every action is offered again); a delete
+ * leaves `delete_failed`, whose only action is Delete again. Nothing is sent and nothing is undone, since what the
+ * action did is not known. The worker's give-up and the break-glass unlock both close a stack operation with this.
+ */
+export function writeAppStackUnconfirmed(tx: HostingPanelDatabase, op: OperationRow, deploymentId: string | null): Promise<void> {
+  return writeAppStackSettlement(tx, op, deploymentId, {
+    outcome: "failed",
+    problem: "OPERATION_AMBIGUOUS",
+    stackStatus: op.kind === "stack.delete" ? "delete_failed" : "unknown",
+    failedStep: null,
+  });
+}
+
 /** Ambiguity: deployment unknown (problem OPERATION_AMBIGUOUS) and stack unknown (deleting stays deleting), one tx. Never throws. */
 export async function parkAppStackOperationUnknown(
   db: HostingPanelDatabase,
@@ -141,6 +157,10 @@ export async function parkAppStackOperationUnknown(
     await db.transaction(async (tx) => {
       const current = await lockedStatus(tx, op);
       if (current === null) return;
+      // An operation closed meanwhile (an administrator's unlock, issue #201, or the closing of a recovery) has settled
+      // its deployment and its stack: parking them again would overwrite what it wrote.
+      const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
+      if (row && !(ACTIVE_OPERATION_LOCK_STATUSES as readonly string[]).includes(row.status)) return;
       const stackStatus = current !== "deleting" && canTransitionAppStack(current, "unknown") ? "unknown" : null;
       const scope = { organizationId: op.organizationId, stackId: op.resourceId };
       if (deploymentId === null) {

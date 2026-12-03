@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findForbiddenPublicDtoKeys } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   DEMO_IDS,
+  and,
   auditEvents,
   claimPendingOutboxEvents,
   completeOutboxEvent,
@@ -21,6 +23,7 @@ import {
   listHostAgentHeartbeats,
   listUnsettledOperations,
   markExpiredOperationsUnknownTransactional,
+  operationSteps,
   operations,
   outboxEvents,
   recordObservedStateReconciliationTransactional,
@@ -595,18 +598,64 @@ describe("@hosting-panel/database — Phase 2 Runtime, AES-256-GCM Secrets, Outb
       unlockOperationBreakGlassTransactional(client.db, {
         operationId: enqueued.operation.id,
         reason: "   ",
+        settleResource: async () => undefined,
       }),
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
 
-    // Break-glass unlock transitions 'unknown' -> 'failed' (OPERATION_INTERRUPTED) and writes system audit
+    const [before] = await client.db.select().from(operations).where(eq(operations.id, enqueued.operation.id));
+    // #201: the resource is settled in the same transaction. A hook that writes and then fails undoes the whole unlock:
+    // the operation, its steps and the audit row stay as they were, and so does what the hook wrote.
+    await expect(
+      unlockOperationBreakGlassTransactional(client.db, {
+        operationId: enqueued.operation.id,
+        reason: "Verified via SSH that nftables command did not apply before power loss",
+        actorId: DEMO_IDS.users.infra,
+        settleResource: async (tx) => {
+          await tx.update(operations).set({ errorMessage: "written by the hook" }).where(eq(operations.id, enqueued.operation.id));
+          throw new Error("the resource could not be settled");
+        },
+      }),
+    ).rejects.toThrow("the resource could not be settled");
+    const [untouched] = await client.db.select().from(operations).where(eq(operations.id, enqueued.operation.id));
+    expect(untouched).toEqual(before);
+    expect(untouched).toMatchObject({ status: "unknown", lockKey });
+    expect(
+      (await client.db.select().from(operationSteps).where(eq(operationSteps.operationId, enqueued.operation.id))).map((s) => s.status),
+    ).toEqual(["unknown"]);
+    expect(
+      await client.db.select().from(auditEvents).where(and(eq(auditEvents.action, "breakglass.operation.unlock"), eq(auditEvents.targetId, enqueued.operation.id))),
+    ).toEqual([]);
+    await expect(
+      enqueueOperationTransactional(client.db, {
+        organizationId: DEMO_IDS.organizations.acme,
+        kind: "host.maintenance",
+        resourceType: "host",
+        resourceId: DEMO_IDS.hosts.acme,
+        idempotencyKey: "idem-host-maint-blocked-again",
+        lockKey,
+      }),
+    ).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+
+    // Break-glass unlock transitions 'unknown' -> 'failed' (OPERATION_AMBIGUOUS, its own sentence) and writes system audit.
+    // The hook runs first, on the locked row, while the steps are still as the operation left them.
+    let seen: { status: string; steps: string[] } | null = null;
     const unlocked = await unlockOperationBreakGlassTransactional(client.db, {
       operationId: enqueued.operation.id,
       reason: "Verified via SSH that nftables command did not apply before power loss",
       actorId: DEMO_IDS.users.infra,
+      settleResource: async (tx, operation) => {
+        seen = {
+          status: operation.status,
+          steps: (await tx.select().from(operationSteps).where(eq(operationSteps.operationId, operation.id))).map((s) => s.status),
+        };
+      },
     });
 
+    expect(seen).toEqual({ status: "unknown", steps: ["unknown"] });
     expect(unlocked.operation.status).toBe("failed");
-    expect(unlocked.operation.errorCode).toBe("OPERATION_INTERRUPTED");
+    expect(unlocked.operation.errorCode).toBe("OPERATION_AMBIGUOUS");
+    expect(unlocked.operation.errorMessage).toBe(BREAK_GLASS_UNLOCK_TEXT);
+    expect(unlocked.operation.errorMessage).not.toContain("Verified via SSH");
     expect(unlocked.auditEvent.actorType).toBe("system");
     expect(unlocked.auditEvent.action).toBe("breakglass.operation.unlock");
     expect(unlocked.auditEvent.details).toMatchObject({

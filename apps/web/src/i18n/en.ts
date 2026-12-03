@@ -138,6 +138,7 @@ export const en: Messages = {
       publish_site: "Publishing the site",
       finish: "Done",
       failed: "We could not finish setting up your site. Try again — if it fails again, contact your administrator.",
+      unconfirmed: "We could not confirm how setting up your site ended. Check your site, then try again — if it fails again, contact your administrator.",
       retry: "Try again",
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
@@ -1997,6 +1998,8 @@ export const en: Messages = {
         "The operation was interrupted or timed out after being sent and is in the unknown state. The exclusive lock stays held: the reconciler reads the observed state without replaying the request.",
       errorTitle: "Operation error: [{code}]",
       errorFallback: "The asynchronous run did not succeed.",
+      // An action closed without knowing how it ended: by the panel after it could not read the answer, or by an administrator by hand (issue #201).
+      errorUnconfirmed: "The outcome of this action could not be confirmed. Check the current state before you try again.",
       pollTitle: "Operation notice",
       pollFailed: "Unable to refresh the operation status.",
       pollOffline: "Connection temporarily unavailable.",

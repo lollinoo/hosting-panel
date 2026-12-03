@@ -17,6 +17,7 @@ import {
   appStackVolumes,
   and,
   auditEvents,
+  BREAK_GLASS_UNLOCK_TEXT,
   createAppStackTransactional,
   createAppTemplate,
   createDatabaseClient,
@@ -34,7 +35,6 @@ import {
   resourceQuotas,
   sql,
   transitionOperation,
-  unlockOperationBreakGlassTransactional,
   updateAppTemplate,
   updateOperationStepTransactional,
   type AppStackWriteResult,
@@ -53,6 +53,7 @@ import {
   APP_STACK_STEP_FAILED_TEXT,
 } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -903,15 +904,14 @@ describe("recoverAppStackOperation (RT4)", () => {
     expect(await recoverBounded(write, flaky(fault), reads)).toBe("pending");
     await clock.sleep(RECOVERY_READ_GIVE_UP_MS);
     const unlockFirst = async () => {
-      await unlockOperationBreakGlassTransactional(db(), { operationId: write.operation!.id, reason: "checked by hand" });
+      await unlockOperationBreakGlass(db(), { operationId: write.operation!.id, reason: "checked by hand" });
     };
     expect(await recoverBounded(write, flaky(fault, unlockFirst), reads)).toBe("pending");
 
-    expect(await opOf(write)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
-    expect((await opOf(write)).errorMessage).toContain("Break-glass unlock");
+    expect(await opOf(write)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
     expect(await unconfirmedAudits(write)).toHaveLength(0);
-    // The unlock touches no resource row, and neither does the closing that found it ended.
-    expect(await deploymentOf(write)).toMatchObject({ status: "unknown", problem: "OPERATION_AMBIGUOUS" });
+    // The unlock settled the resource as the closing does (issue #201), and the closing that found it ended writes nothing.
+    expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: "OPERATION_AMBIGUOUS" });
     expect((await stackOf(stackId)).status).toBe("unknown");
   });
 
