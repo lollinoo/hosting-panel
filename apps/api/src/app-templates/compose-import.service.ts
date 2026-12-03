@@ -39,6 +39,7 @@ export class ComposeImportService {
       compose: input.compose,
       ...(input.name === undefined ? {} : { name: input.name }),
       ...(input.category === undefined ? {} : { category: input.category }),
+      ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
       digests,
     });
     if (!result.ok) return { source: null, report: result.report, validation: null };
