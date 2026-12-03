@@ -25,9 +25,10 @@ import {
   roles,
   setPolicyTargets,
 } from "@hosting-panel/database";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retention.js";
+import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
@@ -438,6 +439,113 @@ describe("application backups every night (ADR-0038 K12)", () => {
       await off(stackId);
     });
 
+    it("an application whose backup cannot be queued is closed as queue_failed, the others are saved, and it is not asked again", async () => {
+      const bad = await running("chiave-presa");
+      const good = await running("chiave-libera");
+      await on(bad);
+      await on(good);
+      const date = day(night(40));
+      // Another request of the organisation holds the key of this application's night.
+      await db().insert(operations).values({
+        id: `op_${randomUUID().replace(/-/g, "")}`,
+        organizationId: h.a.orgId,
+        kind: "stack.stop",
+        status: "succeeded",
+        resourceType: "stack",
+        resourceId: bad,
+        requestedByUserId: h.a.userId,
+        idempotencyKey: `app-backup:${bad}:${date}`,
+        requestHash: "f".repeat(64),
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const lines = () => warn.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("app_nightly_backup_queue_failed"));
+      try {
+        // Whichever of the two comes first, the night goes on to the other.
+        await scheduler().tick(night(40));
+        await settle(good);
+        await scheduler().tick(night(40));
+        await settle(good);
+        expect(await nightlyOps(good)).toHaveLength(1);
+        expect(await rowsOf(good)).toMatchObject([{ kind: "scheduled", status: "succeeded" }]);
+        expect((await opsOf(bad)).map((op) => op.kind)).not.toContain("stack.backup");
+        expect(await rowsOf(bad)).toHaveLength(0);
+        expect(await skipOf(bad)).toEqual({ night: date, reason: "queue_failed" });
+        expect(await skipOf(good)).toBeNull();
+
+        // One line, with the application and the code of the error, and nothing else.
+        expect(lines()).toHaveLength(1);
+        expect(JSON.parse(lines()[0]!)).toEqual({ event: "app_nightly_backup_queue_failed", stackId: bad, code: "IDEMPOTENCY_CONFLICT" });
+
+        // The night is over for it: another pass asks for no more, and the record of the night says what happened.
+        await scheduler().tick(night(40));
+        await scheduler().tick(night(40));
+        expect(lines()).toHaveLength(1);
+        expect(await nightlyOps(good)).toHaveLength(1);
+        const summary = (await db().select().from(auditEvents).where(eq(auditEvents.action, "backups.app_nightly_run"))).filter(
+          (row) => (row.details as Json).date === date,
+        );
+        expect(summary).toHaveLength(1);
+        expect(summary[0]!.details).toEqual({ date, queued: 1, skipped: 1, reasons: { queue_failed: 1 } });
+        // A log and a count, no alert.
+        expect(await alerts()).toEqual([]);
+        // The tab reads it like any other skip.
+        expect(AppStackBackupScheduleDtoSchema.parse((await schedule(bad)).body.data)).toEqual({
+          enabled: true,
+          lastSkip: { night: date, reason: "queue_failed" },
+          canChange: true,
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("an application the clean-up holds costs no check of the destination", async () => {
+      const stackId = await stopped("in-pulizia-senza-prova");
+      await on(stackId);
+      await ensurePlatformOpsOrg(db());
+      expect(await enqueueAppStackPrune(db(), stackId)).toBe(true);
+      const calls = vi.spyOn(h.sim, "backups");
+      const checks = () => calls.mock.calls.filter(([request]) => (request as { action?: string }).action === "test").length;
+      try {
+        await scheduler().tick(night(42));
+        // The destination is asked with restic, and the application cannot be saved now: it is not asked at all.
+        expect(checks()).toBe(0);
+        expect(await nightlyOps(stackId)).toHaveLength(0);
+        expect(await skipOf(stackId)).toBeNull();
+        expect(await settle(stackId)).toBe("stopped");
+        await scheduler().tick(night(42));
+        expect(checks()).toBeGreaterThan(0);
+        expect(await nightlyOps(stackId)).toHaveLength(1);
+      } finally {
+        calls.mockRestore();
+      }
+      await settle(stackId);
+      await off(stackId);
+    });
+
+    it("two processes that queue at the same moment queue one application", async () => {
+      const one = await running("insieme-uno");
+      const two = await running("insieme-due");
+      await on(one);
+      await on(two);
+      const runDay = day(night(41));
+      const phase = h.app.nestApp.get(AppStackNightlyBackupsService) as unknown as {
+        queue(due: { stackId: string; organizationId: string; status: AppStackStatus }, runDay: string): Promise<string>;
+      };
+      const due = (stackId: string) => ({ stackId, organizationId: h.a.orgId, status: "running" as const });
+      const answers = await Promise.all([phase.queue(due(one), runDay), phase.queue(due(two), runDay)]);
+      // The one that came second finds a backup waiting and leaves its application for a later pass.
+      expect([...answers].sort()).toEqual(["queued", "stop"]);
+      expect((await nightlyOps(one)).length + (await nightlyOps(two)).length).toBe(1);
+      const queued = (await nightlyOps(one)).length === 1 ? one : two;
+      const other = queued === one ? two : one;
+      expect(await skipOf(other)).toBeNull();
+      expect((await stackRow(other)).status).toBe("running");
+      await settle(queued);
+      await off(one);
+      await off(two);
+    });
+
     it("an application switched on today is first saved by the next night, never the moment it is switched on", async () => {
       await scheduler().tick(night(10));
       const stackId = await running("appena-acceso");
@@ -483,6 +591,35 @@ describe("application backups every night (ADR-0038 K12)", () => {
       expect(await alerts()).toHaveLength(1);
       await off(stackId);
       expect(await alerts()).toEqual([]);
+    });
+
+    it("is not raised again by a switch turned off and on, for a backup that failed before it", async () => {
+      const stackId = await running("riacceso");
+      await on(stackId);
+      await scheduler().tick(night(16));
+      expect(await nightlyOps(stackId)).toHaveLength(1);
+      h.sim.backupState.failNext("other");
+      await settle(stackId);
+      expect(await alerts()).toHaveLength(1);
+
+      await off(stackId);
+      expect(await alerts()).toEqual([]);
+      await on(stackId);
+      // The backup that failed is older than the switch: the owner turned it off for that.
+      expect(await alerts()).toEqual([]);
+
+      // A night of this life of the switch that fails raises it again.
+      await scheduler().tick(night(17));
+      if ((await nightlyOps(stackId)).length < 2) {
+        // The clean-up of the failed copy goes first and holds the application: the night asks again once it is done.
+        await settle(stackId);
+        await scheduler().tick(night(17));
+      }
+      expect(await nightlyOps(stackId)).toHaveLength(2);
+      h.sim.backupState.failNext("other");
+      await settle(stackId);
+      expect(await alerts()).toMatchObject([{ subject: stackId, details: { reason: "failed" } }]);
+      await off(stackId);
     });
 
     it("keeps the unknown outcome of an operation as the alert it is, and adds nothing of its own", async () => {

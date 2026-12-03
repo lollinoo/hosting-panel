@@ -13,6 +13,7 @@ import {
   hasAppStackNightlySummary,
   listAppStackVolumes,
   listDueAppStackBackupSchedules,
+  lockNightlyRunState,
   markAppStackBackupSchedule,
   resolveAppStackBackupTargets,
   resolveDispatchTarget,
@@ -98,20 +99,36 @@ export class AppStackNightlyBackupsService {
     if (status !== null) return this.#close(due, runDay, status);
     const volumes = await listAppStackVolumes(this.dbClient.db, { organizationId: due.organizationId, stackId: due.stackId });
     if (!volumes.some((volume) => volume.status === "present")) return this.#close(due, runDay, "no_data");
+    // Whoever holds the application is read before the destination is asked: the question runs restic, and the answer
+    // would be of no use to an application that cannot be saved now.
+    const held = await this.#held(due, runDay);
+    if (held !== null) return held;
     // A destination that would refuse the copy for lack of room is found out before the application is stopped for it.
     const room = await this.#room(targets);
     if (room === "busy") return "stop";
     if (room === "no_space") return this.#close(due, runDay, "no_space");
-    return this.#queue(due, runDay);
+    return this.queue(due, runDay);
   }
 
-  async #queue(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
+  /**
+   * Queues the backup of one application. Not a `#` method, so the test can run two of them at the same moment: the
+   * transaction takes the lock of the sites' run state, so two API processes never queue an application each, and asks
+   * again inside it whether a backup or a restore is waiting.
+   */
+  private async queue(due: DueAppStackBackup, runDay: string): Promise<Dealt> {
     const db = this.dbClient.db;
     const key = appStackNightlyBackupKey(due.stackId, runDay);
     let queuedNow = false;
+    let raced = false;
     try {
       await db.transaction(async (raw) => {
         const tx = raw as unknown as HostingPanelDatabase;
+        await lockNightlyRunState(tx);
+        // Another process queued one since this pass looked: this application waits for the next pass.
+        if (await hasActiveAppStackBackupOperation(tx)) {
+          raced = true;
+          return;
+        }
         const written = await enqueueAppStackBackupTransactional(tx, {
           organizationId: due.organizationId,
           stackId: due.stackId,
@@ -147,17 +164,30 @@ export class AppStackNightlyBackupsService {
     } catch (err) {
       return this.#refused(due, runDay, err);
     }
+    if (raced) return "stop";
     return queuedNow ? "queued" : "closed";
   }
 
-  /** What a refusal at the last moment means: the application changed, the clean-up has it, or something else holds it. */
+  /**
+   * Null when nothing holds the application. Otherwise what the pass does with it: the platform's own clean-up is brief
+   * and asks nobody, so the application waits for it; anything else is an operation of the customer's.
+   */
+  async #held(due: DueAppStackBackup, runDay: string): Promise<Dealt | null> {
+    const holder = await getAppStackLockHolder(this.dbClient.db, due.stackId);
+    if (holder === null) return null;
+    if (holder.kind === "stack.prune") return "later";
+    return this.#close(due, runDay, "operation_in_progress");
+  }
+
+  /**
+   * What a refusal at the last moment means: the application changed, the clean-up has it, or something else holds it.
+   * An error that is none of these never stops the phase: that application is closed for the night as `queue_failed`, one
+   * line says which and with what code, and the pass goes on to the next one.
+   */
   async #refused(due: DueAppStackBackup, runDay: string, err: unknown): Promise<Dealt> {
     if (hasCode(err, "RESOURCE_LOCKED")) {
-      const holder = await getAppStackLockHolder(this.dbClient.db, due.stackId);
-      // The platform's own clean-up is brief and asks nobody: the application waits for it. Anything else is an
-      // operation of the customer's.
-      if (holder === null || holder.kind === "stack.prune") return "later";
-      return this.#close(due, runDay, "operation_in_progress");
+      // The lock was taken between the look and the insert: whoever has it now says what the application waits for.
+      return (await this.#held(due, runDay)) ?? "later";
     }
     if (err instanceof AppStackRepositoryError) {
       if (err.code === "NOT_FOUND") return "closed";
@@ -169,7 +199,15 @@ export class AppStackNightlyBackupsService {
       if (err.code === "NO_DATA") return this.#close(due, runDay, "no_data");
       if (err.code === "NO_DESTINATION") return "stop";
     }
-    throw err;
+    return this.#failed(due, runDay, err);
+  }
+
+  /** One application's backup could not be queued, for a reason this phase does not know: it is closed, and the rest go on. */
+  async #failed(due: DueAppStackBackup, runDay: string, err: unknown): Promise<Dealt> {
+    // The id of the panel's own row and the code of the error: never the message, which may carry what a driver saw.
+    const code = typeof err === "object" && err !== null && "code" in err && typeof (err as { code?: unknown }).code === "string" ? (err as { code: string }).code : "INTERNAL_ERROR";
+    console.warn(JSON.stringify({ event: "app_nightly_backup_queue_failed", stackId: due.stackId, code }));
+    return this.#close(due, runDay, "queue_failed");
   }
 
   async #close(due: DueAppStackBackup, runDay: string, skip: AppStackBackupSkipReason): Promise<Dealt> {
