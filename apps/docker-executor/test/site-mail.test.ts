@@ -44,6 +44,8 @@ describe("site mail files", () => {
     // The old reading took every token of the whole header value, a display name and a comment included.
     expect(program).not.toMatch(/preg_match_all\([^\n]*\$h\[2\]/);
     expect(program).toContain("hp_rcpts($h[2])");
+    // A list written with `;` ends its entries there too, outside a quoted string and a comment.
+    expect(program).toContain("elseif ($c === ',' || $c === ';')");
     // It still runs under `php -n` with core functions only, and a CR or LF in an address is still refused.
     expect(program).toContain("function hp_addr($a)");
     expect(program).toContain("hp_addr($r)");
@@ -204,6 +206,18 @@ describe("sendmail shim (real php)", () => {
       expect(await recipientsOf("To: a@x.example, A <a@x.example>,\r\n b@y.example")).toEqual(["a@x.example", "b@y.example"]);
       // A group is read as before: its members are the recipients, the group name is not.
       expect(await recipientsOf("To: Team: A <a@x.example>, b@y.example;")).toEqual(["a@x.example", "b@y.example"]);
+    });
+
+    it.skipIf(!hasPhp)("mails every entry of a list separated by a semicolon, and not a semicolon inside a quoted name", async () => {
+      expect(await recipientsOf("To: A <a@x.example>; b@y.example")).toEqual(["a@x.example", "b@y.example"]);
+      expect(await recipientsOf("To: a@x.example; b@y.example, c@z.example")).toEqual(["a@x.example", "b@y.example", "c@z.example"]);
+      // A semicolon in a quoted string or a comment does not split, and the name still gives no address.
+      expect(await recipientsOf('To: "Smith; John" <j@x.example>')).toEqual(["j@x.example"]);
+      expect(await recipientsOf("To: j@x.example (Smith; old@x.example)")).toEqual(["j@x.example"]);
+    });
+
+    it.skipIf(!hasPhp)("reads an empty group as before: it adds no recipient, and a valid Cc is still mailed", async () => {
+      expect(await recipientsOf("To: undisclosed-recipients:;\r\nCc: a@x.example")).toEqual(["a@x.example"]);
     });
 
     it.skipIf(!hasPhp)("fails with no recipients when a line holds an address only in a name or a comment", async () => {

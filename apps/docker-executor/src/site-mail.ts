@@ -57,8 +57,8 @@ function hp_entry($entry) {
     preg_match_all('/[^\s<>,;:"]+@[^\s<>,;:"]+/', $entry, $found);
     return $found[0];
 }
-/* The recipients of a To, Cc or Bcc value: entries end at a comma outside a quoted string and a comment, and neither
-   gives an address. */
+/* The recipients of a To, Cc or Bcc value: entries end at a comma or a semicolon outside a quoted string and a comment,
+   and neither gives an address. */
 function hp_rcpts($value) {
     $rcpt = array();
     $entry = '';
@@ -82,7 +82,7 @@ function hp_rcpts($value) {
         } elseif ($c === '(') {
             $depth = 1;
             $entry .= ' ';
-        } elseif ($c === ',') {
+        } elseif ($c === ',' || $c === ';') {
             $rcpt = array_merge($rcpt, hp_entry($entry));
             $entry = '';
         } else {
