@@ -1567,7 +1567,7 @@ and `${HP_APP_URL}` (`https://` and the host). Only a v2 template can, and only 
 command, a task command and a v1 template refuse them as unknown variables. A Compose file imported by an administrator
 (procedure 17) gets them from `SERVICE_FQDN_<name>` (the host) and `SERVICE_URL_<name>` (the URL). The value is the
 **primary address** of the application, one per application, not the address of one component. Design record:
-`docs/architecture/adr/0036-application-templates.md` §8.12 and `docs/architecture/adr/0037-application-routing-options.md` R14.
+`docs/architecture/adr/0036-extended-application-format.md` §8.12 and `docs/architecture/adr/0037-application-routing-options.md` R14.
 
 1. **Which address is the primary.** The first address that does not redirect; of several added in one request, the first of
    the request. A customer owner or a hosting administrator of the organisation (`app.update`) chooses another one on the
