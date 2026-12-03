@@ -46,6 +46,7 @@ import {
   or,
   organizations,
   resolveEffectiveTargets,
+  resolvePanelTargets,
   serviceInstances,
   siteBackups,
   sites,
@@ -221,6 +222,10 @@ export class AdminHealthService {
     // The nightly run skips these sites without a trace, so the administrator is told: same site eligibility and effective-target
     // resolution as the scheduler, and only once some target is usable (a fresh install is not an alert per site).
     if (await anyUsableTarget(db)) {
+      // The nightly panel copy is skipped without a trace too: same condition as the scheduler (the copy is set up, the panel policy has a usable target).
+      if (this.config.panelDump && (await resolvePanelTargets(db)).length === 0) {
+        push({ kind: "panel_backup_without_target", subject: "panel", since: null, details: {} });
+      }
       const own = new Set((await db.select({ siteId: backupPolicies.siteId }).from(backupPolicies).where(eq(backupPolicies.scope, "site"))).map((p) => p.siteId));
       let inheritedUsable: boolean | null = null;
       const eligible = await db

@@ -413,6 +413,7 @@ describe("notifications (ADR-0040)", () => {
         backupFailed(theirs.siteId, "Sito Anna"),
         // Kinds for the administrator only, also when they name the customer's own site.
         { kind: "backup_site_without_target", severity: "warning", subject: mine.siteId, since: null, details: { siteId: mine.siteId, siteName: "Sito Mario" } } as AdminAlertDto,
+        { kind: "panel_backup_without_target", severity: "warning", subject: "panel", since: null, details: {} } as AdminAlertDto,
         disk(),
         // A certificate the panel does not know, and an alert that names neither a site nor a certificate, are of no customer.
         manualCertificate("warning"),
@@ -439,7 +440,7 @@ describe("notifications (ADR-0040)", () => {
 
       const server = outbound.to(ADMIN_HOOK);
       expect(server).toHaveLength(1);
-      expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(8);
+      expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(9);
     });
 
     it("forgets without a word the alerts of a group that is turned off", async () => {

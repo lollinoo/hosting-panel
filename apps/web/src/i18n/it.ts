@@ -1590,6 +1590,7 @@ export const it = {
         backup_storage_test_failed: "L'ultima prova dello spazio di backup non è riuscita il {date}. Apri Backup, controlla le impostazioni dello spazio, poi usa di nuovo Prova la connessione.",
         backup_target_space_low: "La cartella dei backup su questo server sta finendo lo spazio ({free} liberi su {total}). Apri Backup, libera spazio o monta un disco più grande, poi usa di nuovo Prova la connessione.",
         backup_site_without_target: "Il sito {site} non ha una destinazione di backup utilizzabile, quindi ogni notte viene saltato. Apri Backup, scegli una destinazione attiva per il sito (o per tutti i siti) e salva.",
+        panel_backup_without_target: "La copia del pannello non ha una destinazione di backup utilizzabile, quindi ogni notte viene saltata. Apri Backup, scegli una destinazione attiva per la copia del pannello e salva.",
         backup_partial: "Il backup di {site} del {date} è riuscito in una destinazione e non nell'altra. Il sito è protetto solo dalla copia riuscita. Apri Backup, controlla la destinazione che ha fallito e fai un nuovo backup.",
         component_down: "{part}: {state}. {reason}. {fix}",
         site_container_down: "{site}: il sito dovrebbe essere attivo, ma il suo container è \"{observed}\". Controlla il suo log nella pagina Log, poi usa Riavvia nella sua riga in Container dei siti.",
