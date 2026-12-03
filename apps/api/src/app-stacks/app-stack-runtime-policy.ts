@@ -518,6 +518,22 @@ export function appStackRoutesFollowAddresses(
 }
 
 /**
+ * ADR-0036 section 8.12: whether a change of the primary address of an application that reads it is taken, with the deploy
+ * of the new value queued in the same transaction. The application runs (its routes follow the addresses), or it failed or
+ * is unknown with nothing in progress on it: a template that was installed without an address exits on the empty URL and
+ * settles failed, and the address is what repairs it, so a deploy queued as for a running one gives it the value. A stopped
+ * application is not taken: its start compiles the new plan, and the customer starts it first.
+ */
+export function appStackTakesAddressDeploy(
+  stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
+  last: { readonly kind: string; readonly status: OperationStatus } | undefined,
+): boolean {
+  if (appStackRoutesFollowAddresses(stack, last)) return true;
+  if (stack.status !== "failed" && stack.status !== "unknown") return false;
+  return last === undefined || isTerminalOperationStatus(last.status);
+}
+
+/**
  * ADR-0037: when a change of the routing options reaches the route file. "shortly": the observer rewrites it now, or
  * its own route refresh is under way (it reads the addresses when it runs, and the pass after it sees a change it
  * missed). "at_start": nothing of the stack is published (never installed, or stopped, which withdraws the routes) and

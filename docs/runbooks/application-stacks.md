@@ -1581,8 +1581,11 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
 4. **When the change is refused.** The value cannot wait for a start that reads the plan as it is, so the change is refused,
    and nothing is written, when no deploy can carry it: `409 RESOURCE_LOCKED` while another action or a run of a task is in
    progress on the application (the customer tries again when it ends), and a refusal that names the status when the
-   application is stopped, failed, of unknown state or was never installed (start or repair it first). An installed version
-   that no longer compiles keeps the earlier behaviour: the address is changed and no revision is queued.
+   application is stopped (start it first). An application that failed or is of unknown state, with no action in progress,
+   takes the change and its deploy is queued as for a running one: a template that was installed without an address exits on
+   the empty URL and settles failed, and its first address is what repairs it. An application that was never installed takes
+   the address and queues nothing, its first deploy reads it. An installed version that no longer compiles keeps the earlier
+   behaviour: the address is changed and no revision is queued.
 5. **Install, redeploy, upgrade.** Each of them reads the primary when it compiles, so a new revision always has the current
    address. A version that was unpublished since can still be redeployed when the new plan differs from the running one
    only in private values or in the address.

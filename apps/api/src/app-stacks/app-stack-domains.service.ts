@@ -50,6 +50,7 @@ import {
   appStackAddressRemovable,
   appStackOptionsApply,
   appStackRoutesFollowAddresses,
+  appStackTakesAddressDeploy,
 } from "./app-stack-runtime-policy.js";
 import { apr1Verifier } from "./apr1.js";
 import type { AppStackRequestContext } from "./app-stacks.service.js";
@@ -311,13 +312,13 @@ export class AppStackDomainsService {
       const candidate = await addressRevision(t, this.validation, locked, host);
       if (candidate !== null) {
         const last = await lastOperation(t, locked.id);
-        if (!appStackRoutesFollowAddresses(locked, last)) {
+        if (!appStackTakesAddressDeploy(locked, last)) {
           // An open action holds the application: nothing is waited for here, the customer tries again when it ends.
           if (last !== undefined && !isTerminalOperationStatus(last.status)) {
             const message = "Another action is still running on this application. Try again when it ends.";
             throw appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: "operation_running" }, true);
           }
-          // Stopped, failed or never installed: a deploy would start it, and the value cannot wait for a start that reads
+          // Stopped, or a stop that did not finish: a deploy would start it, and the value cannot wait for a start that reads
           // the plan as it is.
           throw notNow(locked, last, "This application reads its own web address, so this change cannot reach it");
         }

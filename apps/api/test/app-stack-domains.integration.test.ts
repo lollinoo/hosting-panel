@@ -753,6 +753,49 @@ x-hp-ingress:
       expect(await rows(stackId)).toHaveLength(0);
     });
 
+    // A template that reads its address and was installed without one exits on the empty URL and settles failed: the address
+    // is what repairs it, so the change is taken and its deploy queued, as for a running one.
+    it.each(["failed", "unknown"] as const)("a %s application with nothing in progress takes its first address, and the deploy that carries it is queued", async (status) => {
+      const stackId = await running();
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const before = await revisionsOf(stackId);
+
+      const res = await add(stackId, appDomain(`${status}.reader.test`));
+      expect(res.status, res.raw).toBe(201);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions.map((r) => r.revisionNumber)).toEqual([1, 2]);
+      expect(before).toHaveLength(1);
+      expect(planEnv(revisions[1]!)).toEqual([
+        { name: "SITE_HOST", value: `${status}.reader.test` },
+        { name: "SITE_URL", value: `https://${status}.reader.test` },
+      ]);
+      const queued = await queuedByAddress(stackId);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.requestedByUserId).toBe(h.a.userId);
+      expect(await refreshes(stackId)).toHaveLength(0);
+      expect((await stackOf(stackId)).desiredRevisionId).toBe(revisions[1]!.id);
+
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual([`SITE_HOST=${status}.reader.test`, `SITE_URL=https://${status}.reader.test`]);
+    });
+
+    it("a failed application another operation holds refuses the change, and a stopped one still does", async () => {
+      const stackId = await running();
+      await h.dbClient.db.update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+      const open = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/deploy`, {}, { "Idempotency-Key": randomUUID() });
+      expect(open.status, open.raw).toBe(202);
+      const before = await h.counts();
+      const held = await add(stackId, appDomain("held.reader.test"));
+      expectRefusal(held, 409, "RESOURCE_LOCKED", { field: "status", reason: "operation_running" });
+      expect(await h.counts()).toEqual(before);
+      await settle(stackId);
+
+      const stopped = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stopped}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stopped);
+      expectRefusal(await add(stopped, appDomain("still-stopped.reader.test")), 409, "RESOURCE_LOCKED", { field: "status", reason: "stopped" });
+    });
+
     it("an application that was never installed takes an address and queues nothing: its first deploy reads it", async () => {
       const res = await createStack(h.a, reader.versionId, false);
       const stackId = res.body.data.stackId as string;
