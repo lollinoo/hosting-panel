@@ -7253,7 +7253,8 @@ paths:
         `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
         for each new address, so a customer who removes every address is asked again. Once an address is open to
         everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
-        affected. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        affected. The first address of an application is its primary address (`isPrimary`, ADR-0037 R14); a later one
+        is not. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7309,7 +7310,10 @@ paths:
         `redirect_chain`), and an address that redirects takes no password and no path. Each path points at an entry
         point of both the revision that runs and the desired one (`unknown_ingress`, `details[0].field:
         pathRoutes.<n>.componentKey`); an address being removed is no destination (`redirect_target`) and takes no
-        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). A change
+        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). The primary
+        address of the application cannot redirect (`VALIDATION_ERROR`, `details[0].field: redirectToDomainId`,
+        `details[0].reason: primary_redirect`): choose another primary address first, with `primary: true` on that
+        address. The reply lists the addresses with `isPrimary` as settled by the change. A change
         either reaches every route file of the application that may be
         published or is refused: on a running application the route refresh is queued in the same request; while a
         route file may be in place that the panel cannot rewrite now (an action in progress other than the panel's own
@@ -7386,8 +7390,9 @@ paths:
         status` and `details[0].reason` the status (`stop_unfinished` after a stop that did not finish), and the
         address is kept. While a run of a task of the application executes (ADR-0042, at most its time limit) the
         refresh cannot be queued: a removal that has to withdraw a published route is refused with the same 409,
-        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. No
-        Idempotency-Key.
+        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. Removing the
+        primary address promotes the oldest address left that does not redirect and is not being removed (ADR-0037
+        R14), and an application with none left has no primary. No Idempotency-Key.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -15678,13 +15683,25 @@ components:
       type: object
       additionalProperties: false
       required: [redirectToDomainId, compression, protection, pathRoutes]
-      description: The four routing options of a web address (ADR-0037), always sent together
+      description: >-
+        The four routing options of a web address (ADR-0037), always sent together, and optionally the choice of the
+        primary address
       properties:
         redirectToDomainId:
           nullable: true
-          description: Another web address of the same application; visitors are sent there, path and query kept
+          description: >-
+            Another web address of the same application; visitors are sent there, path and query kept. The primary
+            address cannot redirect
           allOf:
             - $ref: "#/components/schemas/AppEntityId"
+        primary:
+          type: boolean
+          enum: [true]
+          description: >-
+            Makes this address the primary one of the application (ADR-0037 R14): the address that a template reads as
+            its own (`HP_APP_HOST`, `HP_APP_URL`). Only `true` is accepted; the previous primary stops being it. Leave it
+            out to keep the primary as it is. An address that redirects cannot be chosen, so `primary: true` together with
+            a `redirectToDomainId` is refused (`VALIDATION_ERROR`, `details[0].field: primary`)
         compression:
           type: boolean
         protection:
@@ -16374,7 +16391,7 @@ components:
 
     AppStackDomainDto:
       type: object
-      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing]
+      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing, isPrimary]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -16427,6 +16444,13 @@ components:
             The address was removed and still answers until the application's route file without it is published. It
             keeps its hostname until then, takes no change, is no redirect destination and counts in no limit; it then
             leaves the list.
+        isPrimary:
+          type: boolean
+          description: >-
+            The primary address of the application (ADR-0037 R14): at most one in the list. The first address of an
+            application is the primary; the customer can choose another one; removing it promotes the oldest address
+            that does not redirect. It never redirects and is never an address being removed. An application whose
+            addresses all redirect or are being removed has none.
 
     CreateAppStackLinkInput:
       type: object

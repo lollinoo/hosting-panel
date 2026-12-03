@@ -128,6 +128,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0036_app_stack_component_body_current.sql",
       "0037_app_stack_backup_schedule.sql",
       "0038_app_stack_component_writable_size.sql",
+      "0038_app_stack_primary_address.sql",
       "0039_app_stack_backup_archive.sql",
     ]);
 

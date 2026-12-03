@@ -481,6 +481,96 @@ describe("application stack domains HTTP API (H6)", () => {
     }, 30_000);
   });
 
+  describe("the primary address (ADR-0037 R14)", () => {
+    const OFF = { redirectToDomainId: null, compression: false, protection: null, pathRoutes: [] };
+    const patch = (stackId: string, domainId: string, body: Json, c: HarnessCustomer = h.a) =>
+      h.call(c.token, "PATCH", `${base(c, stackId)}/${domainId}`, body);
+    const primaries = (res: Reply) => (res.body.data as Json[]).filter((d) => d.isPrimary === true).map((d) => d.hostname);
+    const idOf = (res: Reply, hostname: string) => (res.body.data as Json[]).find((d) => d.hostname === hostname)!.id as string;
+
+    it("the first address is the primary; a later one is not; the list and the rows agree", async () => {
+      const stackId = await draft();
+      const first = await add(stackId, appDomain("first.example.test"));
+      expect(first.status, first.raw).toBe(201);
+      expect(primaries(first)).toEqual(["first.example.test"]);
+      const second = await add(stackId, appDomain("second.example.test"));
+      expect(primaries(second)).toEqual(["first.example.test"]);
+      const listed = await h.call(h.a.token, "GET", base(h.a, stackId));
+      expect(primaries(listed)).toEqual(["first.example.test"]);
+      expect((await rows(stackId)).filter((r) => r.isPrimary).map((r) => r.hostname)).toEqual(["first.example.test"]);
+    });
+
+    it("a customer chooses the primary with the options of the address as they are, and the choice is audited", async () => {
+      const stackId = await draft();
+      await add(stackId, appDomain("one.example.test"));
+      const added = await add(stackId, appDomain("two.example.test"));
+      const twoId = idOf(added, "two.example.test");
+      const res = await patch(stackId, twoId, { ...OFF, compression: true, primary: true });
+      expect(res.status, res.raw).toBe(200);
+      expect(primaries(res)).toEqual(["two.example.test"]);
+      expect((res.body.data as Json[]).find((d) => d.id === twoId)).toMatchObject({ compression: true, isPrimary: true });
+      expect((await rows(stackId)).filter((r) => r.isPrimary).map((r) => r.hostname)).toEqual(["two.example.test"]);
+      const updates = await audits("app.stack.domain.update", stackId);
+      expect(updates.at(-1)!.details).toMatchObject({ domainId: twoId, primary: true });
+      // Saving the options of the other address without the choice changes nothing about who is primary.
+      const oneId = idOf(res, "one.example.test");
+      expect(primaries(await patch(stackId, oneId, { ...OFF, compression: true }))).toEqual(["two.example.test"]);
+    });
+
+    it("the primary cannot redirect, and a redirecting address cannot be chosen, whatever the order of the checks", async () => {
+      const stackId = await draft();
+      const one = await add(stackId, appDomain("keep.example.test"));
+      const keepId = idOf(one, "keep.example.test");
+      const other = await add(stackId, appDomain("other.example.test"));
+      const otherId = idOf(other, "other.example.test");
+      const before = await h.counts();
+      // The primary redirecting away is refused with its own reason, on the field of the form.
+      expectRefusal(await patch(stackId, keepId, { ...OFF, redirectToDomainId: otherId }), 400, "VALIDATION_ERROR", {
+        field: "redirectToDomainId",
+        reason: "primary_redirect",
+      });
+      // The same request that chooses the primary and redirects is refused before it reaches the service.
+      expect((await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId, primary: true })).status).toBe(400);
+      expect(await h.counts()).toEqual(before);
+      // A redirecting address cannot be chosen: it must first stop redirecting.
+      expect((await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId })).status).toBe(200);
+      expectRefusal(await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId, primary: true }), 400, "VALIDATION_ERROR");
+      expect(primaries(await h.call(h.a.token, "GET", base(h.a, stackId)))).toEqual(["keep.example.test"]);
+      // Choosing it in the same request that clears its redirect is what the form sends, and it is accepted.
+      const chosen = await patch(stackId, otherId, { ...OFF, primary: true });
+      expect(chosen.status, chosen.raw).toBe(200);
+      expect(primaries(chosen)).toEqual(["other.example.test"]);
+      expect((chosen.body.data as Json[]).find((d) => d.id === otherId)).toMatchObject({ redirectToDomainId: null, isPrimary: true });
+    });
+
+    it("removing the primary promotes the oldest address left; removing the last one leaves none", async () => {
+      const stackId = await draft();
+      const first = await add(stackId, appDomain("a1.example.test"));
+      await add(stackId, appDomain("a2.example.test"));
+      const third = await add(stackId, appDomain("a3.example.test"));
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(first, "a1.example.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      expect(primaries(removed)).toEqual(["a2.example.test"]);
+      const chosen = await patch(stackId, idOf(third, "a3.example.test"), { ...OFF, primary: true });
+      expect(primaries(chosen)).toEqual(["a3.example.test"]);
+      const left = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(chosen, "a3.example.test")}`);
+      expect(primaries(left)).toEqual(["a2.example.test"]);
+      const none = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(left, "a2.example.test")}`);
+      expect(none.body.data).toEqual([]);
+      expect((await rows(stackId)).filter((r) => r.isPrimary)).toEqual([]);
+    });
+
+    it("an application of another organisation is not reached, and an address of another application is not chosen", async () => {
+      const stackId = await draft();
+      const sibling = await draft();
+      const mine = await add(stackId, appDomain("own-primary.example.test"));
+      const theirs = await add(sibling, appDomain("sibling-primary.example.test"));
+      expectRefusal(await patch(stackId, idOf(theirs, "sibling-primary.example.test"), { ...OFF, primary: true }), 404, "NOT_FOUND");
+      expectRefusal(await patch(stackId, idOf(mine, "own-primary.example.test"), { ...OFF, primary: true }, h.b), 404, "NOT_FOUND");
+      expect(primaries(await h.call(h.a.token, "GET", base(h.a, sibling)))).toEqual(["sibling-primary.example.test"]);
+    });
+  });
+
   it("refuses an add while the application is being deleted, and a foreign stack is 404", async () => {
     const stackId = await draft();
     await h.dbClient.db.update(appStacks).set({ status: "deleting" }).where(eq(appStacks.id, stackId));

@@ -141,6 +141,7 @@ function domain(hostname: string, componentKey: string, internalPort: number, pa
     createdAt: NOW,
     updatedAt: NOW,
     removalRequestedAt: null,
+    isPrimary: false,
     ...patch,
   };
 }

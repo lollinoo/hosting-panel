@@ -598,6 +598,7 @@ erDiagram
         text status "pending, active, failed"
         text cert_status "none, requested, active, failed (solo ACME)"
         timestamptz removal_requested_at "in rimozione: tiene il nome finché un file di route senza di esso non è pubblicato, o NULL (0033)"
+        boolean is_primary "l'indirizzo primario dell'applicazione, uno solo (indice unico parziale): quello che un template legge come HP_APP_HOST (0038)"
     }
 
     app_stack_deployments {
@@ -925,3 +926,7 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0039 (`0039_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
   - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
   - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.
+- **Versione 0038 (`0038_app_stack_primary_address.sql`, `ADR-0037` R14, `ADR-0036` §8.12, issue #46, additiva)**:
+  - Colonna `app_stack_domains.is_primary BOOLEAN NOT NULL DEFAULT false` e indice unico parziale `uq_app_stack_domains_one_primary ON (stack_id) WHERE is_primary`: l'indirizzo primario dell'applicazione, quello che un template legge come `HP_APP_HOST` e `HP_APP_URL`. Un solo indirizzo per applicazione, come `uq_domains_one_primary_per_site` per i siti.
+  - Backfill: per ogni applicazione che non ne ha già uno segnato, il più vecchio indirizzo che non reindirizza e non è in rimozione (a parità di istante decide il nome). Rieseguire la migrazione non disfa la scelta del cliente.
+  - Nessun `CHECK` che vieti un primario che reindirizza o è in rimozione, e nessun cancello del downgrade: la release precedente, dopo un rollback automatico, non nomina la colonna, scrive reindirizzamenti e rimozioni anche sull'indirizzo segnato e non segna i nuovi. Il repository tiene la regola e riassesta il segno alla modifica successiva; chi legge (`appStackPrimaryDomain`) ignora un segno che non vale più.

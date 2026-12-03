@@ -239,7 +239,8 @@ describe("routing options of an application address over HTTP (ADR-0037)", () =>
 
   describe("redirect to another address of the same application", () => {
     it("points one address at another, and the destination's removal clears only the redirect", async () => {
-      const { stackId, ids } = await withAddresses(["www", "apex"] as const);
+      // The apex is added first, so it is the primary (ADR-0037 R14) and the destination; www is the one that redirects.
+      const { stackId, ids } = await withAddresses(["apex", "www"] as const);
       const res = await patch(stackId, ids.www, { ...OFF, compression: true, redirectToDomainId: ids.apex });
       expect(res.status, res.raw).toBe(200);
       expect((res.body.data as Json[]).find((d) => d.id === ids.www)).toMatchObject({ redirectToDomainId: ids.apex, compression: true });
@@ -249,7 +250,8 @@ describe("routing options of an application address over HTTP (ADR-0037)", () =>
       const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${ids.apex}`);
       expect(removed.status, removed.raw).toBe(200);
       expect(removed.body.data).toHaveLength(1);
-      expect(removed.body.data[0]).toMatchObject({ id: ids.www, redirectToDomainId: null, compression: true });
+      // The primary was the destination: the address left stops redirecting and is the primary now.
+      expect(removed.body.data[0]).toMatchObject({ id: ids.www, redirectToDomainId: null, compression: true, isPrimary: true });
     });
 
     it("refuses itself, an unknown address, and an address of another application or of another organisation, all alike", async () => {
@@ -268,7 +270,8 @@ describe("routing options of an application address over HTTP (ADR-0037)", () =>
     });
 
     it("refuses a chain in both directions", async () => {
-      const { stackId, ids } = await withAddresses(["one", "two", "three"] as const);
+      // The first address is the primary (ADR-0037 R14) and cannot redirect: it is the one the others point at.
+      const { stackId, ids } = await withAddresses(["three", "one", "two"] as const);
       expect((await patch(stackId, ids.one, { ...OFF, redirectToDomainId: ids.two })).status).toBe(200);
       const before = await h.counts();
       // three → one: the destination already redirects. two → three: an address others redirect to cannot redirect.

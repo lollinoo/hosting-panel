@@ -27,6 +27,7 @@ import {
   appStackDeploymentDto,
   appStackDetailDto,
   appStackDomainDto,
+  appStackDomainDtos,
   appStackSummaryDto,
 } from "../src/app-stacks/app-stack-dto.js";
 import { appStackAddressesHash, appStackRoutePlan, appStackRoutesHash } from "../src/app-stacks/app-stack-runtime-policy.js";
@@ -126,6 +127,7 @@ const domain = (id: string, hostname: string, status: AppStackDomainRow["status"
   createdAt: NOW,
   updatedAt: NOW,
   removalRequestedAt: null,
+  isPrimary: false,
 });
 const revision: AppStackRevisionRow = {
   id: REVISION,
@@ -637,12 +639,37 @@ describe("row mappers", () => {
       protection: null,
       pathRoutes: [],
       removing: false,
+      isPrimary: false,
     });
     expect(AppStackDomainDtoSchema.strict().parse(dto)).toEqual(dto);
     // Issue #112: an address being removed says so, in no proxy word.
     const going = appStackDomainDto({ ...domain("sdom_2", "old.example.test", "active"), removalRequestedAt: NOW });
     expect(going.removing).toBe(true);
     expect(AppStackDomainDtoSchema.strict().parse(going)).toEqual(going);
+  });
+
+  it("says which address is the primary: the one the repository finds, whatever the stored flags say (ADR-0037 R14)", () => {
+    const flagged = { ...domain("sdom_1", "b.example.test", "active"), isPrimary: true };
+    expect(appStackDomainDto(flagged).isPrimary).toBe(true);
+    expect(appStackDomainDto(domain("sdom_2", "a.example.test", "active")).isPrimary).toBe(false);
+    // A list is asked for who is the primary: an address the previous release wrote carries no flag.
+    const rows = [domain("sdom_3", "c.example.test", "active"), { ...domain("sdom_4", "d.example.test", "active"), createdAt: new Date(NOW.getTime() + 1000) }];
+    expect(appStackDomainDtos(rows).map((d) => [d.hostname, d.isPrimary])).toEqual([
+      ["c.example.test", true],
+      ["d.example.test", false],
+    ]);
+    // A flag on an address that redirects, or that is being removed, is no primary: the next that qualifies is.
+    const stale = [
+      { ...domain("sdom_5", "a.example.test", "active"), isPrimary: true, redirectToDomainId: "sdom_6" },
+      domain("sdom_6", "b.example.test", "active"),
+      { ...domain("sdom_7", "c.example.test", "active"), removalRequestedAt: NOW },
+    ];
+    expect(appStackDomainDtos(stale).map((d) => [d.hostname, d.isPrimary])).toEqual([
+      ["a.example.test", false],
+      ["b.example.test", true],
+      ["c.example.test", false],
+    ]);
+    expect(appStackDomainDtos([])).toEqual([]);
   });
 
   it("maps the routing options of a domain row: the user name, never the verifier of the password", () => {

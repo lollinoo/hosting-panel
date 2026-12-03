@@ -592,9 +592,13 @@ export const appStackDomains = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     // 0033: set while the published route file may still hold the name; the row is deleted once a file without it is.
     removalRequestedAt: timestamp("removal_requested_at", { withTimezone: true }),
+    // 0038 (ADR-0037 R14): the address a template reads as HP_APP_HOST. At most one per stack, and a live one that does not
+    // redirect; the repository keeps that (no CHECK: the previous release writes both without knowing the flag).
+    isPrimary: boolean("is_primary").notNull().default(false),
   },
   (t) => [
     unique("uq_app_stack_domains_hostname").on(t.hostname),
+    uniqueIndex("uq_app_stack_domains_one_primary").on(t.stackId).where(sql`${t.isPrimary}`),
     unique("uq_app_stack_domains_stack_id").on(t.stackId, t.id),
     stackOrg("fk_app_stack_domains_stack_org", t),
     foreignKey({

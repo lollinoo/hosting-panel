@@ -39,7 +39,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import { recentlyChecked } from "../sites/domain-policy.js";
 import { DATABASE_CLIENT_TOKEN } from "../tokens.js";
 import { validatedSpec } from "./app-stack-compile.js";
-import { appStackDomainDto, assignedAddressDetails } from "./app-stack-dto.js";
+import { appStackDomainDtos, assignedAddressDetails } from "./app-stack-dto.js";
 import { mapAppStackError } from "./app-stack-errors.js";
 import { AppStackObserverService } from "./app-stack-observer.service.js";
 import {
@@ -74,7 +74,7 @@ export class AppStackDomainsService {
   ) {}
 
   public async list(stack: AppStackRow): Promise<AppStackDomainDto[]> {
-    return (await this.#rows(stack)).map(appStackDomainDto);
+    return appStackDomainDtos(await this.#rows(stack));
   }
 
   /**
@@ -144,7 +144,13 @@ export class AppStackDomainsService {
           organizationId: ctx.organizationId,
           stackId: stack.id,
           domainId,
-          routing: { redirectToDomainId: input.redirectToDomainId, compression: input.compression, protection, pathRoutes: input.pathRoutes },
+          routing: {
+            redirectToDomainId: input.redirectToDomainId,
+            compression: input.compression,
+            protection,
+            pathRoutes: input.pathRoutes,
+            primary: input.primary,
+          },
         });
         // The stack row is locked now: an upgrade or rollback committed since the first check is the plan to match, and
         // no action can start or settle before this answer is committed.
@@ -165,6 +171,7 @@ export class AppStackDomainsService {
             protectedAs: after.accessUsername,
             passwordSet: password !== undefined,
             pathRoutes: after.pathRoutes,
+            ...(input.primary === true ? { primary: true } : {}),
           },
         });
         return { applies: when, queued: when === "shortly" && (await this.#queueRefresh(t, locked, "refuse")) };

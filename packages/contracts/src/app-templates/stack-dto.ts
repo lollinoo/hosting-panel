@@ -282,6 +282,7 @@ export const AppStackDomainDtoSchema = z.object({
   checkedAt: IsoDateTimeSchema.nullable(), // dns_checked_at
   ...AppStackDomainRoutingDtoShape, // ADR-0037
   removing: z.boolean(), // being removed: it keeps its name until its route is withdrawn, and takes no change (issue #112)
+  isPrimary: z.boolean(), // the address a template reads as its own (ADR-0037 R14): at most one, never a redirect, never one being removed
 });
 export type AppStackDomainDto = z.infer<typeof AppStackDomainDtoSchema>;
 export const APP_STACK_DIFF_CHANGES = ["added", "updated", "removed", "unchanged"] as const;

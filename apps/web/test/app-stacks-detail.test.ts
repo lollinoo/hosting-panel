@@ -159,6 +159,7 @@ const DOMAIN: AppStackDomainDto = {
   protection: null,
   pathRoutes: [],
   removing: false,
+  isPrimary: true,
 };
 const BACKUPS: AppStackBackupsDto = {
   backups: [
@@ -1367,7 +1368,7 @@ describe("web addresses", () => {
     canUpdate: true,
     ...over,
   });
-  const SECOND: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", componentKey: "admin", port: 9000, status: "pending", certificateStatus: "requested", certificateExpiresAt: null };
+  const SECOND: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", componentKey: "admin", port: 9000, status: "pending", certificateStatus: "requested", certificateExpiresAt: null, isPrimary: false };
 
   it("a caller who may not update the application reads its addresses and has no way to add, change or remove one (#217)", () => {
     // The options and the removal are open in the state given: a caller without the right must not get them either.
@@ -2103,7 +2104,7 @@ describe("address options (ADR-0037)", () => {
     { componentKey: "web", port: 8080 },
     { componentKey: "admin", port: 9000 },
   ];
-  const SECOND: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", status: "pending", certificateStatus: "requested", certificateExpiresAt: null };
+  const SECOND: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", status: "pending", certificateStatus: "requested", certificateExpiresAt: null, isPrimary: false };
   const THIRD: AppStackDomainDto = { ...SECOND, id: "sdom_3", hostname: "old.example.test", redirectToDomainId: "sdom_2" };
   const PASSWORD = "correct horse battery";
   const PLAIN = { redirectTo: "", compression: false, protect: false, username: "", password: "", paths: [] };

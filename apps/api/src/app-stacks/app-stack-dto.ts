@@ -13,6 +13,7 @@ import {
   type AppTemplateSpec,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
+import { appStackPrimaryDomain } from "@hosting-panel/database";
 import type {
   AppStackBackupCopyRow,
   AppStackBackupRow,
@@ -206,7 +207,11 @@ export function appStackDetailDto(input: {
   };
 }
 
-export function appStackDomainDto(row: AppStackDomainRow): AppStackDomainDto {
+/**
+ * `isPrimary` is the stored flag, unless the caller says who the primary is (appStackDomainDtos): the flag of an address that
+ * redirects or is being removed, or the lack of one on rows the previous release wrote, never reaches the customer.
+ */
+export function appStackDomainDto(row: AppStackDomainRow, primaryId?: string | null): AppStackDomainDto {
   return {
     id: row.id,
     hostname: row.hostname,
@@ -228,7 +233,14 @@ export function appStackDomainDto(row: AppStackDomainRow): AppStackDomainDto {
       stripPrefix: path.stripPrefix,
     })),
     removing: row.removalRequestedAt !== null,
+    isPrimary: primaryId === undefined ? row.isPrimary : primaryId === row.id,
   };
+}
+
+/** The addresses of a stack, the primary one marked as appStackPrimaryDomain finds it: what a template reads is what is shown. */
+export function appStackDomainDtos(rows: readonly AppStackDomainRow[]): AppStackDomainDto[] {
+  const primary = appStackPrimaryDomain(rows);
+  return rows.map((row) => appStackDomainDto(row, primary?.id ?? null));
 }
 
 export function appStackDeploymentDto(
