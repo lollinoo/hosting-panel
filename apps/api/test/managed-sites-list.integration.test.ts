@@ -297,6 +297,30 @@ describe("GET /v1/organizations/:orgId/managed-sites", () => {
     expect(unknown.body).toEqual(expect.objectContaining({ data: [], page: { nextCursor: null, hasMore: false } }));
   });
 
+  it("GET …/sites puts same-named sites in id order, so a walk by cursor returns each site once", async () => {
+    // Written in the opposite order of their ids: without a tie-break the rows come back in the order they were written.
+    const second = await addSite(orgId, "Same", ["same-b.it"], { id: "site_b" });
+    const first = await addSite(orgId, "Same", ["same-a.it"], { id: "site_a" });
+    const third = await addSite(orgId, "Same", ["same-c.it"], { id: "site_c" });
+    const last = await addSite(orgId, "Zed", ["zed.it"]);
+
+    expect((await getSites()).body.data.map((r: Json) => r.id)).toEqual([first, second, third, last]);
+    for (const limit of [1, 2, 3]) {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const res: { status: number; body: Json } = await call(
+          "GET",
+          `/v1/organizations/${orgId}/sites?limit=${limit}${cursor ? `&cursor=${cursor}` : ""}`,
+        );
+        expect(res.status).toBe(200);
+        seen.push(...res.body.data.map((r: Json) => r.id as string));
+        cursor = res.body.page.nextCursor as string | null;
+      } while (cursor);
+      expect(seen, `limit=${limit}`).toEqual([first, second, third, last]);
+    }
+  });
+
   it("a member denied site.read on one site does not see it, as on GET …/sites", async () => {
     const hidden = await addSite(orgId, "Hidden", ["hidden.it"]);
     const shown = await addSite(orgId, "Shown", ["shown.it"]);
