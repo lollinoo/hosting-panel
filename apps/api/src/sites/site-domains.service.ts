@@ -44,10 +44,10 @@ import { lockDnsProviderRow } from "../certificates/dns-provider.service.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import { DATABASE_CLIENT_TOKEN, DOCKER_EXECUTOR_TOKEN } from "../tokens.js";
 import {
-  MANUAL_CHECK_MIN_INTERVAL_MS,
   certRetryAt,
   certificateUsable,
   manualCertRetryAt,
+  recentlyChecked,
   routesPending,
 } from "./domain-policy.js";
 import { DomainReconcilerService } from "./domain-reconciler.service.js";
@@ -370,7 +370,7 @@ export class SiteDomainsService {
   public async check(siteId: string, organizationId: string, domainId: string): Promise<SiteDomainsDto> {
     const row = await this.findDomain(siteId, organizationId, domainId);
     const now = new Date();
-    if (row.dnsCheckedAt && now.getTime() - row.dnsCheckedAt.getTime() < MANUAL_CHECK_MIN_INTERVAL_MS) {
+    if (recentlyChecked(row.dnsCheckedAt, now)) {
       return this.list(siteId, organizationId);
     }
     const retryAt = manualCertRetryAt(now, row);

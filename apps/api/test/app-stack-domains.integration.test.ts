@@ -278,6 +278,26 @@ describe("application stack domains HTTP API (H6)", () => {
     expect(await audits("app.stack.domain.check", stackId)).toHaveLength(0);
   });
 
+  it("checks DNS now when the last check is stamped later than now (#298)", async () => {
+    const stackId = await draft();
+    const added = await add(stackId, appDomain("ahead.example.test"));
+    const domainId = added.body.data[0].id as string;
+    await h.dbClient.db
+      .update(appStackDomains)
+      .set({ dnsAttempts: 3, dnsCheckedAt: new Date(Date.now() + 3_600_000), dnsNextCheckAt: new Date(Date.now() + 7_200_000) })
+      .where(eq(appStackDomains.id, domainId));
+    reconcile.mockClear();
+
+    const res = await h.call(h.a.token, "POST", `${base(h.a, stackId)}/${domainId}/check`);
+
+    expect(res.status, res.raw).toBe(200);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(reconcile).toHaveBeenCalledWith(h.a.orgId, stackId, expect.any(Date), { forceDnsIds: [domainId] });
+    const [written] = await rows(stackId);
+    expect(written!.dnsAttempts).toBe(0);
+    expect(written!.dnsNextCheckAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
   it("answers the write even when the reconcile fails", async () => {
     const stackId = await draft();
     reconcile.mockRejectedValueOnce(new Error("dns down"));

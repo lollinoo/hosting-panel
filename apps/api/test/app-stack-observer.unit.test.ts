@@ -71,6 +71,8 @@ describe("AppStackObserverService (PGlite)", () => {
   let reportFails: boolean;
   let answers: Map<string, { a: string[]; aaaa: string[] }>;
   let lookups: string[];
+  /** The `failuresSince` of every certificate read. */
+  let askedSince: string[];
   let triggerAsync: ReturnType<typeof vi.fn>;
 
   const observation = (stackId: string): AppStackStatusIpcResult => {
@@ -113,8 +115,9 @@ describe("AppStackObserverService (PGlite)", () => {
         const links = req.consumerStackIds.map((consumerStackId) => ({ consumerStackId, outcome: "connected" }));
         return Promise.resolve({ container: true, links, disconnected: [] });
       },
-      getCertificateStatus: () => {
+      getCertificateStatus: (req: { failuresSince: string }) => {
         calls.push({ method: "getCertificateStatus" });
+        askedSince.push(req.failuresSince);
         return reportFails ? Promise.reject(new Error("proxy down")) : Promise.resolve(report);
       },
     }) as unknown as DockerExecutorPort;
@@ -314,6 +317,7 @@ describe("AppStackObserverService (PGlite)", () => {
     reportFails = false;
     answers = new Map();
     lookups = [];
+    askedSince = [];
     triggerAsync = vi.fn();
   });
 
@@ -789,6 +793,117 @@ describe("AppStackObserverService (PGlite)", () => {
       const row = await domainRow("store.example.com");
       expect(row).toMatchObject({ certStatus: "requested", certRequestedAt: at(-30), certExpiresAt: null });
       expect(await audits(row.id)).toEqual([]);
+    });
+  });
+
+  // #298: a clock that ran ahead and was set right leaves stored times in the future. They must not hold the loop back.
+  describe("times stamped one hour ahead of the clock", () => {
+    const requestedAhead = (hostname: string, over: Partial<typeof appStackDomains.$inferInsert> = {}) =>
+      seedStack({
+        status: "stopped",
+        domains: [{ hostname, status: "active", dnsStatus: "ok", certStatus: "requested", certRequestedAt: at(60), ...over }],
+      });
+    const failureAt = (hostname: string, when: Date): CertificateStatusReport["failures"] => [
+      { hostname, at: when.toISOString(), kind: "obtain", problem: "not_pointing", detail: "refused" },
+    ];
+
+    it("the next pass looks the name up", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [{ hostname: "ahead.example.com", dnsStatus: "not_found", dnsAttempts: 3, dnsCheckedAt: at(60), dnsNextCheckAt: at(60 + 360) }],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(lookups).toEqual(["ahead.example.com"]);
+      expect(await domainRow("ahead.example.com")).toMatchObject({
+        dnsStatus: "ok",
+        dnsAttempts: 0,
+        dnsCheckedAt: NOW,
+        dnsNextCheckAt: nextDnsCheckAt(NOW, "ok", 3),
+      });
+    });
+
+    it("a name checked at a normal time and due later is left alone", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [{ hostname: "normal.example.com", dnsStatus: "not_found", dnsAttempts: 3, dnsCheckedAt: at(-1), dnsNextCheckAt: at(5) }],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(lookups).toEqual([]);
+      expect(await domainRow("normal.example.com")).toMatchObject({ dnsStatus: "not_found", dnsAttempts: 3, dnsCheckedAt: at(-1) });
+    });
+
+    it("an order with a reported failure becomes failed", async () => {
+      await requestedAhead("bad.example.com");
+      report = { ...report, failures: failureAt("bad.example.com", NOW) };
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("bad.example.com")).toMatchObject({
+        certStatus: "failed",
+        certProblem: "not_pointing",
+        certAttempts: 1,
+        certRetryAt: certRetryAt(NOW, "not_pointing", 0),
+      });
+      // The proxy is asked for failures since a time that has come, not since one hour ahead.
+      expect(askedSince.map((s) => Date.parse(s) <= NOW.getTime())).toEqual([true]);
+    });
+
+    it("an order with no failure is closed after 10 minutes of real time", async () => {
+      await requestedAhead("open.example.com");
+
+      await observer().reconcileOnce(NOW);
+      expect(await domainRow("open.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: NOW });
+      await observer().reconcileOnce(at(9));
+      expect((await domainRow("open.example.com")).certStatus).toBe("requested");
+      await observer().reconcileOnce(at(10));
+
+      expect(await domainRow("open.example.com")).toMatchObject({ certStatus: "failed", certProblem: "other", certRetryAt: at(25) });
+    });
+
+    it("a name with DNS ready is ordered although its last order is stamped ahead", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [{ hostname: "go.example.com", status: "active", dnsStatus: "ok", certStatus: "none", certRequestedAt: at(60) }],
+      });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("go.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: NOW });
+    });
+
+    it("a name whose last order is at a normal time keeps the 15 minutes between two orders", async () => {
+      await seedStack({
+        status: "stopped",
+        domains: [{ hostname: "gap.example.com", status: "active", dnsStatus: "ok", certStatus: "none", certRequestedAt: at(-5) }],
+      });
+
+      await observer().reconcileOnce(NOW);
+      expect((await domainRow("gap.example.com")).certStatus).toBe("none");
+      await observer().reconcileOnce(at(10));
+
+      expect(await domainRow("gap.example.com")).toMatchObject({ certStatus: "requested", certRequestedAt: at(10) });
+    });
+
+    it("a failure replaces a retry time stamped beyond the longest backoff", async () => {
+      await requestedAhead("far.example.com", { certRequestedAt: at(-2), certRetryAt: at(3 * 24 * 60) });
+      report = { ...report, failures: failureAt("far.example.com", at(-1)) };
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("far.example.com")).toMatchObject({ certStatus: "failed", certRetryAt: at(15) });
+    });
+
+    it("a failure keeps a retry time within the longest backoff, as before", async () => {
+      await requestedAhead("near.example.com", { certRequestedAt: at(-2), certRetryAt: at(23 * 60) });
+      report = { ...report, failures: failureAt("near.example.com", at(-1)) };
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await domainRow("near.example.com")).toMatchObject({ certStatus: "failed", certRetryAt: at(23 * 60) });
     });
   });
 

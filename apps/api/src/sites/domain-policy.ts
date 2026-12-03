@@ -117,16 +117,53 @@ export function nextDnsCheckAt(now: Date, status: DnsStatus, attempts: number): 
   return after(now, [1, 2, 5, 10, 30, 60][attempts] ?? 360);
 }
 
+/** The longest wait between two certificate orders: the last step of the backoff, and the rate limit. */
+export const MAX_CERT_RETRY_MS = 1440 * MIN;
+
 /** `attempts` is the count BEFORE this failure is recorded; the caller increments afterwards. */
 export function certRetryAt(now: Date, problem: CertProblem, attempts: number): Date {
   if (problem === "rate_limited") return after(now, 1440);
   return after(now, [15, 60, 180, 360][attempts] ?? 1440);
 }
 
+/**
+ * The retry time a failed order gets: the later of the backoff and the time already stored, so a failure never brings a
+ * retry forward. A stored time beyond the longest backoff was stamped by a clock that ran ahead, and is dropped.
+ */
+export function failedRetryAt(now: Date, problem: CertProblem, attempts: number, stored: Date | null): Date {
+  const kept = stored !== null && stored.getTime() <= now.getTime() + MAX_CERT_RETRY_MS ? stored.getTime() : 0;
+  return new Date(Math.max(certRetryAt(now, problem, attempts).getTime(), kept));
+}
+
 /** A `requested` host with no certificate and no reported failure after this long counts as failed `other`. */
 export const CERT_REQUEST_TIMEOUT_MS = 10 * MIN;
 export const MANUAL_CHECK_MIN_INTERVAL_MS = 10_000;
 export const MANUAL_CERT_RETRY_GAP_MS = 15 * MIN;
+
+/**
+ * A stored time, never later than `now`. A clock that ran ahead and was set right leaves times in the future, and a
+ * check that waits for them waits for the clock to catch up (#298).
+ */
+export function notLaterThan(stored: Date, now: Date): Date {
+  return stored.getTime() > now.getTime() ? now : stored;
+}
+
+/** A name is looked up when its time came. A last check stamped later than now shows the time set with it is not to be trusted. */
+export function dnsCheckDue(row: Pick<DomainRow, "dnsNextCheckAt" | "dnsCheckedAt">, now: Date): boolean {
+  return row.dnsNextCheckAt <= now || (row.dnsCheckedAt !== null && row.dnsCheckedAt > now);
+}
+
+/** "Check now" is held back by a check under 10 seconds old, never by one stamped later than now. */
+export function recentlyChecked(checkedAt: Date | null, now: Date): boolean {
+  if (checkedAt === null) return false;
+  const age = now.getTime() - checkedAt.getTime();
+  return age >= 0 && age < MANUAL_CHECK_MIN_INTERVAL_MS;
+}
+
+/** True 15 minutes after the last order, and when no order is known. An order stamped later than now holds nothing back. */
+export function orderGapPassed(requestedAt: Date | null, now: Date): boolean {
+  return requestedAt === null || requestedAt > now || now.getTime() - requestedAt.getTime() >= MANUAL_CERT_RETRY_GAP_MS;
+}
 
 /** The earlier retry time "Check now" may set, or null for no change. */
 export function manualCertRetryAt(
@@ -135,7 +172,7 @@ export function manualCertRetryAt(
 ): Date | null {
   // No request time means the 15-min gap cannot be enforced: fail closed.
   if (row.certStatus !== "failed" || row.certProblem === "rate_limited" || !row.certRequestedAt) return null;
-  const earliest = Math.max(now.getTime(), row.certRequestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS);
+  const earliest = orderGapPassed(row.certRequestedAt, now) ? now.getTime() : row.certRequestedAt.getTime() + MANUAL_CERT_RETRY_GAP_MS;
   const t = row.certRetryAt ? Math.min(earliest, row.certRetryAt.getTime()) : earliest;
   return new Date(t);
 }

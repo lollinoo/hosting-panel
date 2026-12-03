@@ -250,6 +250,10 @@ describe("per-domain certificate challenge", () => {
 
   it("switching a failed domain clears the failure but keeps the 15-minute gap", async () => {
     const siteId = await httpFailed("port_80_blocked");
+    // The test clock runs a minute ahead of the real one, and the switch reconciles at the real time: an order stamped
+    // later than now holds nothing back (#298). The order moves to a real past time, the test clock with it.
+    t0 = new Date(Date.now() - MIN);
+    await dbClient.db.update(domains).set({ certRequestedAt: at(0) }).where(eq(domains.hostname, "hotel.it"));
     expect((await patch(siteId, "dns-01")).status).toBe(200);
     expect(await dom("hotel.it")).toMatchObject({
       certChallenge: "dns-01",
