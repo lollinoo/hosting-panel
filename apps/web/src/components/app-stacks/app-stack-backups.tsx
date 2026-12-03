@@ -9,6 +9,7 @@ import {
   type AppStackAllowedAction,
   type AppStackBackupDto,
   type AppStackBackupsDto,
+  type AppStackLinksDto,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -32,6 +33,14 @@ export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["st
 };
 
 const muted = "text-sm text-muted-foreground";
+
+/**
+ * Whether the application uses at least one database (ADR-0039): its links, read for the page already, list them. A
+ * database lists the applications that use it, which is not the same, and a failed read says nothing, so neither counts.
+ */
+export function hasLinkedDatabases(links: AppStackLinksDto | null): boolean {
+  return links !== null && links.role === "application" && links.links.length > 0;
+}
 
 export function canConfirmRestore(typed: string, name: string, busy: boolean): boolean {
   return typed === name && !busy;
@@ -86,6 +95,7 @@ export function AppStackBackups({
   busy: held,
   backups,
   database = false,
+  linkedDatabases = false,
 }: {
   orgId: string;
   stackId: string;
@@ -99,6 +109,8 @@ export function AppStackBackups({
   backups: AppStackBackupsDto | null;
   /** The application is a database (`isDatabase` of its detail): the texts name its connected applications, not web addresses. */
   database?: boolean;
+  /** It uses at least one database (`hasLinkedDatabases`): their data are in no backup of this application (issue #269). */
+  linkedDatabases?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.backups;
@@ -118,6 +130,8 @@ export function AppStackBackups({
   if (backups.unavailableReason !== null && backups.backups.length === 0) return <p className={muted}>{t.unavailable[backups.unavailableReason]}</p>;
 
   const when = (iso: string) => <LocalTime iso={iso} locale={locale} />;
+  // A database's own page never says it: its data are in its own backups.
+  const otherData = linkedDatabases && !database ? ` ${t.linkedDatabases}` : "";
   const offer = { actions, busy: held, status, stale };
   const block = appStackBackupBlock(m, backups, "stack.backup", offer);
   const restoreBlock = appStackBackupBlock(m, backups, "stack.restore", offer);
@@ -175,7 +189,7 @@ export function AppStackBackups({
 
   return (
     <div className="space-y-3">
-      <p className={muted}>{t.intro}</p>
+      <p className={muted}>{`${t.intro}${otherData}`}</p>
       <p className={muted}>{database ? t.stopNoteDatabase : t.stopNote}</p>
       <div className="space-y-2">
         <Button type="button" disabled={block !== null} aria-describedby={block !== null ? "app-backup-block" : undefined} onClick={() => show(null)}>
@@ -267,7 +281,7 @@ export function AppStackBackups({
             <form onSubmit={restore} className="space-y-4">
               <DialogHeader>
                 <DialogTitle>{t.restoreTitle}</DialogTitle>
-                <DialogDescription>{format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}</DialogDescription>
+                <DialogDescription>{`${format(database ? t.restoreBodyDatabase : t.restoreBody, { date: timeText(source.startedAt) })}${otherData}`}</DialogDescription>
               </DialogHeader>
               <p className={muted}>{t.restoreFailNote}</p>
               <div className="space-y-2">

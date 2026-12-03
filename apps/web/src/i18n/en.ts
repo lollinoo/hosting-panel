@@ -1434,6 +1434,8 @@ export const en: Messages = {
       reachable: "Reachable",
       unreachable: "Unreachable",
       noTelemetry: "Live telemetry is not available with runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "The host agent did not answer. Live telemetry shows again when it answers; see its status below.",
       noHeartbeat: "No heartbeat recorded",
       heartbeat: "v{version} • seen at {time}",
       waiting: "waiting",
@@ -3417,6 +3419,9 @@ x-hp-ingress:
     },
     backups: {
       intro: "A backup is a copy of the application's data that you can go back to. It is not made automatically: you create it from here.",
+      // Shown only for an application that uses a database: a database has its own volumes and its own backups (issue #269).
+      linkedDatabases:
+        "The data of the databases this application uses are not in these backups: back them up and restore them from each database's page.",
       stopNote: "During the copy the application is stopped and its web addresses do not answer; at the end it starts again by itself.",
       // A database has no web address: what it loses while it is stopped is its connected applications (issue #192).
       stopNoteDatabase:
@@ -3546,6 +3551,8 @@ x-hp-ingress:
       destroyData: "Also delete the application's data",
       keepNote: "If you leave this box unticked the data is kept.",
       destroyWarning: "The data will be deleted for good and cannot be recovered.",
+      destroyBackupsNote:
+        "Copies of this application's data in its backups stay in the backup storage until they expire, then they are removed; they cannot be restored from the panel.",
       confirm: "Delete the application",
       confirmWithData: "Delete application and data",
       deleting: "Deleting…",
@@ -3580,11 +3587,15 @@ x-hp-ingress:
         hourly: "It runs by itself every hour.",
         daily: "It runs by itself every day at {utc} UTC ({local} in your time zone).",
         weekly: "It runs by itself every {day} at {utc} UTC ({localDay} {local} in your time zone).",
+        // Before the page is mounted in the browser the reader's zone is not known: the UTC hour alone (#108).
+        dailyUtc: "It runs by itself every day at {utc} UTC.",
+        weeklyUtc: "It runs by itself every {day} at {utc} UTC.",
         change: "Change when it runs",
         frequency: "When it runs by itself",
         option: { never: "Never", hourly: "Every hour", daily: "Every day", weekly: "Every week" },
         hour: "Hour",
         hourOption: "{utc} UTC ({local} in your time zone)",
+        hourOptionUtc: "{utc} UTC",
         weekday: "Day (UTC)",
         save: "Save",
       },

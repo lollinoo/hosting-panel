@@ -1459,6 +1459,8 @@ export const it = {
       reachable: "Raggiungibile",
       unreachable: "Non raggiungibile",
       noTelemetry: "Telemetria in tempo reale non disponibile con runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "L'agente dell'host non ha risposto. La telemetria in tempo reale torna quando risponde di nuovo; il suo stato è qui sotto.",
       noHeartbeat: "Nessun heartbeat registrato",
       heartbeat: "v{version} • visto alle {time}",
       waiting: "in attesa",
@@ -3445,6 +3447,8 @@ x-hp-ingress:
     },
     backups: {
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
+      linkedDatabases:
+        "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
       // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
       stopNoteDatabase:
@@ -3575,6 +3579,8 @@ x-hp-ingress:
       destroyData: "Elimina anche i dati dell'applicazione",
       keepNote: "Se non selezioni questa casella i dati restano conservati.",
       destroyWarning: "I dati saranno eliminati definitivamente e non si potranno recuperare.",
+      destroyBackupsNote:
+        "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
       confirm: "Elimina l'applicazione",
       confirmWithData: "Elimina applicazione e dati",
       deleting: "Eliminazione…",
@@ -3609,11 +3615,15 @@ x-hp-ingress:
         hourly: "Parte da sola ogni ora.",
         daily: "Parte da sola ogni giorno alle {utc} UTC ({local} nel tuo fuso orario).",
         weekly: "Parte da sola ogni {day} alle {utc} UTC ({localDay} alle {local} nel tuo fuso orario).",
+        // Prima che la pagina sia nel browser il fuso di chi legge non è noto: solo l'ora UTC (#108).
+        dailyUtc: "Parte da sola ogni giorno alle {utc} UTC.",
+        weeklyUtc: "Parte da sola ogni {day} alle {utc} UTC.",
         change: "Cambia quando parte",
         frequency: "Quando parte da sola",
         option: { never: "Mai", hourly: "Ogni ora", daily: "Ogni giorno", weekly: "Ogni settimana" },
         hour: "Ora",
         hourOption: "{utc} UTC ({local} nel tuo fuso orario)",
+        hourOptionUtc: "{utc} UTC",
         weekday: "Giorno (UTC)",
         save: "Salva",
       },

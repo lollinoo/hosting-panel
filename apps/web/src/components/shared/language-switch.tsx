@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { LOCALE_COOKIE, type Locale } from "@/i18n";
+import { errorMessage, LOCALE_COOKIE, type Locale } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
@@ -12,11 +13,12 @@ export function LanguageSwitch({ csrfToken, className }: { csrfToken?: string; c
   const locale = useLocale();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // The sentence the last choice left: a page kept open across a new sign-in is to be reloaded, any other refusal is a general failure.
+  const [failed, setFailed] = useState<string | null>(null);
 
   async function choose(next: Locale) {
     if (next === locale || busy) return;
-    setFailed(false);
+    setFailed(null);
     if (csrfToken) {
       setBusy(true);
       try {
@@ -25,9 +27,12 @@ export function LanguageSwitch({ csrfToken, className }: { csrfToken?: string; c
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
           body: JSON.stringify({ locale: next }),
         });
-        if (!res.ok) return setFailed(true);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => null)) as { error?: { code?: string; details?: { reason?: string }[] } } | null;
+          return setFailed(refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason) === CSRF_STALE_CODE ? errorMessage(m, CSRF_STALE_CODE) : m.errors.generic);
+        }
       } catch {
-        return setFailed(true);
+        return setFailed(m.errors.generic);
       } finally {
         setBusy(false);
       }
@@ -57,7 +62,7 @@ export function LanguageSwitch({ csrfToken, className }: { csrfToken?: string; c
       </div>
       {failed && (
         <span role="alert" className="text-destructive">
-          {m.errors.generic}
+          {failed}
         </span>
       )}
     </div>
