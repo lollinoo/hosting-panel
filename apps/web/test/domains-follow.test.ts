@@ -196,6 +196,8 @@ describe("DomainsPanel: the site's header follows the tab (issue #328)", () => {
     // the page rendered again with the list the server holds (here an older one): the tab keeps its own
     p.setProps({ basePath: BASE, csrfToken: "csrf", initial: data(dom({ hostname: "older.example.com" })) });
     p.render();
+    // a second render shows any state an effect set from the new `initial` during the first one
+    p.render();
     expect(textOf(p.tree)).toContain("b.example.com");
     expect(textOf(p.tree)).not.toContain("older.example.com");
   });
