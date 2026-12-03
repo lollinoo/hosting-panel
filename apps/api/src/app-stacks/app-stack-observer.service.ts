@@ -343,14 +343,15 @@ export class AppStackObserverService {
     const port = this.executor;
     if (!isStackExecutor(port)) return;
     const db = this.dbClient.db;
-    const never = sql`'-infinity'::timestamptz`;
-    const measuredAt = sql`(SELECT min(coalesce(${appStackComponents.writableObservedAt}, ${never})) FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id})`;
+    // The oldest time of a row that has one, as the health pass reads it: a row no measure writes (a component the applied
+    // plan does not have yet) must not keep the stack due for ever, and only a stack with no time at all is never measured.
+    const measuredAt = sql`(SELECT min(${appStackComponents.writableObservedAt}) FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id})`;
     const dueBefore = new Date(now.getTime() - APP_STACK_MEASURE_EVERY_MS);
     const candidates: StackRef[] = await db
       .select({ stackId: appStacks.id, organizationId: appStacks.organizationId, appliedRevisionId: appStacks.appliedRevisionId })
       .from(appStacks)
-      .where(and(observable, hasStandardComponent, sql`${measuredAt} <= ${dueBefore.toISOString()}::timestamptz`))
-      .orderBy(sql`${measuredAt} ASC`, asc(appStacks.id))
+      .where(and(observable, hasStandardComponent, sql`(${measuredAt} IS NULL OR ${measuredAt} <= ${dueBefore.toISOString()}::timestamptz)`))
+      .orderBy(sql`${measuredAt} ASC NULLS FIRST`, asc(appStacks.id))
       .limit(APP_STACK_MEASURE_BATCH);
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;

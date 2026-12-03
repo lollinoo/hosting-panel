@@ -746,6 +746,29 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(await shown(other.id)).toEqual([["app", 4 * GIB], ["cache", null]]);
     });
 
+    it("a stack with a row its applied plan has no component for is measured once, then waits its turn like the others", async () => {
+      // Rows follow the desired plan: after an upgrade that adds a component and fails, "app" has a row the applied plan
+      // does not name, and nothing writes it. Two such stacks used to be always due and always first.
+      const odd1 = await seedStack({ status: "running", only: "cache", standard: ["cache"] });
+      const odd2 = await seedStack({ status: "running", only: "cache", standard: ["cache"] });
+      const ordinary = await seedStack({ status: "running", standard: ["app"], measured: { at: at(-60), bytes: { app: GIB } } });
+      const o = observer();
+
+      await o.reconcileOnce(NOW);
+      expect(sizeReads()).toEqual([odd1.id, odd2.id]);
+
+      calls = [];
+      await o.reconcileOnce(at(1));
+      expect(sizeReads()).toEqual([ordinary.id]);
+
+      calls = [];
+      await o.reconcileOnce(at(3));
+      expect(sizeReads()).toEqual([]);
+      // Their quarter hour is up: they are read again, as every other stack is.
+      await o.reconcileOnce(at(17));
+      expect(sizeReads()).toEqual([odd1.id, odd2.id]);
+    });
+
     it.each([
       ["stopped", (id: string) => db().update(appStacks).set({ status: "stopped" }).where(eq(appStacks.id, id))],
       ["taken by an operation", (id: string) => insertOperation(id, "unknown", null)],
