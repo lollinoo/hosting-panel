@@ -84,6 +84,14 @@ describe("application refusal texts", () => {
     expect(reasons.STACK_BUSY).not.toMatch(contact);
   });
 
+  it.each(locales)("%s: a delete that was refused as busy may have stopped the application, and the sentence says asking again finishes it (#324)", (name, m) => {
+    const text = (m.apps.reasons as Record<string, string>).STACK_BUSY!;
+    expect(text).toMatch(name === "en" ? /already be stopped or unreachable/i : /già ferma o irraggiungibile/i);
+    expect(text).toMatch(name === "en" ? /asking for the delete again finishes it/i : /chiedere di nuovo l'eliminazione la completa/i);
+    // The wait-and-retry advice of every other refused action stays.
+    expect(text).toMatch(name === "en" ? /wait for it to finish, then try again/i : /attendi che finisca, poi riprova/i);
+  });
+
   const WORDS = {
     it: {
       cpu_limit_reached:

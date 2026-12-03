@@ -1879,7 +1879,11 @@ describe("AppStackRuntime (RT3)", () => {
         fake.failNext("stopAppStack", "definite", "STACK_BUSY");
         const del = await enqueue(stackId, "stack.delete");
 
-        expectFailure(await run(del), "STACK_BUSY");
+        const refused = await run(del);
+        expectFailure(refused, "STACK_BUSY");
+        // It may already have withdrawn the routes or stopped the application: the text says so (#324).
+        expect((refused as ControlPlaneError).message).toMatch(/already be stopped or unreachable/i);
+        expect((refused as ControlPlaneError).message).toMatch(/asking for the delete again finishes it/i);
 
         expect((await stackOf(stackId)).status).toBe("delete_failed");
         expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: "STACK_BUSY" });

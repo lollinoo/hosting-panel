@@ -115,10 +115,11 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     },
     STACK_VOLUME_IN_USE: { code: "RESOURCE_LOCKED", text: "The application's data is still in use. Try again in a few minutes." },
     // The executor refuses a change while a task of the application runs, or a backup, a restore or another change:
-    // the customer is told what to wait for, not that the server failed (#324).
+    // the customer is told what to wait for, not that the server failed (#324). A delete refused this way may have
+    // withdrawn the web addresses or stopped the application already, so the last sentence is the delete's.
     STACK_BUSY: {
       code: "RESOURCE_LOCKED",
-      text: "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again.",
+      text: "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again. If you asked to delete it, it may already be stopped or unreachable: asking for the delete again finishes it.",
     },
     // The executor's three policy refusals that are not about the software's list (#325). Each one is a fault of this
     // server that only its administrator can look into: never "not allowed", never "try again".

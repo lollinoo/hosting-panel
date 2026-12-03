@@ -155,6 +155,16 @@ describe("fixed texts, problems and codes", () => {
     expect(text).not.toMatch(/unavailable|administrator/i);
   });
 
+  it("tells a customer whose delete was refused that the application may already be stopped, and that asking again finishes it (#324)", () => {
+    // A delete refused at the stop leaves the routes withdrawn, one refused at the removal leaves the application stopped:
+    // the sentence for the stops and the restarts, "nothing changed", would not be true for it.
+    const { text } = APP_STACK_FAILURE.STACK_BUSY;
+    expect(text).toMatch(/delete/i);
+    expect(text).toMatch(/already be stopped or unreachable/i);
+    expect(text).toMatch(/asking for the delete again finishes it/i);
+    expect(text).not.toMatch(BANNED);
+  });
+
   it("never names the machinery in a customer text", () => {
     expect(Object.keys(APP_STACK_STEP_DONE_TEXT)).toEqual([...APP_STACK_STEP_KEYS]);
     const texts = [

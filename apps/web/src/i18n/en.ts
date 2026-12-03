@@ -3795,7 +3795,7 @@ x-hp-ingress:
       STACK_IMAGE_VOLUME_UNCOVERED:
         "This application's software keeps data in a folder the application does not declare. The server administrator must publish a version that gives that folder its own storage.",
       STACK_BUSY:
-        "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again.",
+        "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again. If you asked to delete it, it may already be stopped or unreachable: asking for the delete again finishes it.",
       STACK_NAMESPACE_CONFLICT:
         "Something else on this server is using a name this application needs, so this action was not done. Contact the server administrator.",
       STACK_IMAGE_DIGEST_MISMATCH:

@@ -163,8 +163,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      application was running (the operation ends with `RESOURCE_LOCKED`, and the status stays as it was). A stop refused
      for this reason after the web addresses were withdrawn publishes them again at once, so the application keeps
      answering and is not marked `degraded` (issue #324); only when that publishing fails too is it `degraded`, as for
-     any failed stop. A delete refused for this reason ends `delete_failed`. Wait for the other work to finish, then
-     repeat the action;
+     any failed stop. A delete refused for this reason ends `delete_failed`, and unlike the other actions it may have
+     changed something: refused at its stop it has already withdrawn the web addresses, refused at its removal (a backup
+     holds the application) it has already stopped it, so the application may be stopped or unreachable; the sentence
+     the customer reads says so (issue #324). Wait for the other work to finish, then repeat the action: asking for the
+     delete again finishes it;
    - `STACK_NAMESPACE_CONFLICT`, `STACK_IMAGE_DIGEST_MISMATCH`, `STACK_PLAN_HASH_MISMATCH` (issue #325): the executor
      refused the action as a policy denial (the operation ends with `HOST_POLICY_DENIED`, as it did before) and the
      customer is told to contact the server administrator; before this change all three read as «the software is not

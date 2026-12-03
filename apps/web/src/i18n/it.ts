@@ -3824,7 +3824,7 @@ x-hp-ingress:
       STACK_IMAGE_VOLUME_UNCOVERED:
         "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",
       STACK_BUSY:
-        "L'applicazione è occupata con un'attività, un backup o un'altra modifica, quindi l'azione non è stata eseguita. Attendi che finisca, poi riprova.",
+        "L'applicazione è occupata con un'attività, un backup o un'altra modifica, quindi l'azione non è stata eseguita. Attendi che finisca, poi riprova. Se hai chiesto di eliminarla, potrebbe essere già ferma o irraggiungibile: chiedere di nuovo l'eliminazione la completa.",
       STACK_NAMESPACE_CONFLICT:
         "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       STACK_IMAGE_DIGEST_MISMATCH:
