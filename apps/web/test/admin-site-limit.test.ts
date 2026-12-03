@@ -188,6 +188,15 @@ describe("adminSiteErrorText", () => {
     }
   });
 
+  it("says the site is being deleted when its delete was asked, not that another change runs (#322)", () => {
+    for (const [, m] of locales) {
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "delete_requested" })).toBe(m.site.manage.deleteRequested);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "delete_requested" })).not.toBe(m.errors.RESOURCE_LOCKED);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED" })).toBe(m.errors.RESOURCE_LOCKED);
+      expect(adminSiteErrorText(m, { code: "RESOURCE_LOCKED", reason: "other" })).toBe(m.errors.RESOURCE_LOCKED);
+    }
+  });
+
   it("any other refusal keeps its generic text", () => {
     for (const [, m] of locales) {
       // QUOTA_EXCEEDED has no sentence of its own in the shared catalog: without the reason it is the generic one.

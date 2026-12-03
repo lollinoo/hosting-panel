@@ -786,6 +786,20 @@ describe("panel copy line, storage figures and the administrator's restore (C1)"
     }
   });
 
+  it("a restore of a site whose delete was asked says the site is being deleted, not that another change runs (#322)", () => {
+    for (const m of [en, itMsgs]) {
+      const deleting = {
+        error: { code: "RESOURCE_LOCKED", details: [{ field: "siteId", message: "m", reason: "delete_requested" }] },
+      };
+      expect(adminRestoreErrorText(m, 409, deleting)).toBe(m.site.manage.deleteRequested);
+      expect(backupApiErrorText(m, 409, deleting, "sites")).toBe(m.site.manage.deleteRequested);
+      expect(adminRestoreErrorText(m, 409, deleting)).not.toBe(m.errors.RESOURCE_LOCKED);
+      // A 409 for another reason, or for none, keeps the text it had.
+      expect(adminRestoreErrorText(m, 409, { error: { code: "RESOURCE_LOCKED", details: [{ reason: "not_ready" }] } })).toBe(m.admin.backups.errors.notReady);
+      expect(adminRestoreErrorText(m, 409, { error: { code: "RESOURCE_LOCKED", details: [{ reason: "other" }] } })).toBe(m.errors.RESOURCE_LOCKED);
+    }
+  });
+
   it("the shared dialog shows the administrator's texts when given", () => {
     for (const m of [en, itMsgs]) {
       const t = m.admin.backups.restore;

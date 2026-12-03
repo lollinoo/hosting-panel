@@ -42,6 +42,7 @@ import { refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 import { keyFor, settleKey, type KeptKeys } from "@/lib/keyed-send";
+import { siteChangeErrorMessage } from "@/lib/site-delete";
 
 const BASE = "/api/admin/backups";
 const EMPTY_CELL = "\u2014";
@@ -237,7 +238,9 @@ export function backupApiErrorText(
     if (details.some((d) => d.message === "not_ready" || d.reason === "not_ready")) {
       return t.errors.notReady;
     }
-    return errorMessage(m, "RESOURCE_LOCKED");
+    // A restore of a site whose delete was asked says so, instead of "another change is running" (#322).
+    const deleting = details.some((d) => d.message === "delete_requested" || d.reason === "delete_requested");
+    return siteChangeErrorMessage(m, "RESOURCE_LOCKED", deleting ? "delete_requested" : undefined);
   }
   return errorMessage(m, code);
 }

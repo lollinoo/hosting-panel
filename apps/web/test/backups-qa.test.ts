@@ -554,6 +554,20 @@ describe("backups web BFF, timeouts, polling, and copy QA", () => {
     );
   });
 
+  it("a restore of a site whose delete was asked says the site is being deleted, not that another change runs (#322)", () => {
+    for (const m of [en, itCatalog]) {
+      const deleting = {
+        error: { code: "RESOURCE_LOCKED", details: [{ field: "siteId", message: "m", reason: "delete_requested" }] },
+      };
+      const got = backupErrorText(m, 409, deleting, { action: "restore" });
+      expect(got).toEqual({ kind: "error", message: m.site.manage.deleteRequested });
+      expect(got.message).not.toBe(m.errors.RESOURCE_LOCKED);
+      // A 409 for another reason, or for none, keeps the text it had.
+      expect(backupErrorText(m, 409, { error: { code: "RESOURCE_LOCKED", details: [{ reason: "not_ready" }] } }).message).toBe(m.site.backups.errors.notReady);
+      expect(backupErrorText(m, 409, { error: { code: "RESOURCE_LOCKED", details: [{ reason: "other" }] } }).message).toBe(m.errors.RESOURCE_LOCKED);
+    }
+  });
+
   it("defines all 33 BACKUP_PROBLEMS in IT/EN for admin and customer and never repeats key names as customer copy", () => {
     expect(BACKUP_PROBLEMS).toHaveLength(33);
 
