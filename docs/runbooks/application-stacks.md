@@ -779,10 +779,11 @@ administrator's console has no such action, and nobody writes proxy configuratio
    The route files of addresses published before this release get the limit when the executor starts
    (`sudo systemctl restart hp-docker-executor` does it again): it rewrites each `app_<stackId>.yml` whose content
    would change and leaves the others alone, so the proxy reloads once for each protected stack, and no application is
-   redeployed. A failure is logged as `app_routes_rerender_failed` and does not stop the start; the file is then
-   rewritten by the next change of the stack's addresses. A file with a route line that does not parse, or whose route
-   lines hold no address (only a hand edit does that), is never rewritten or deleted: the line
-   `app_stack_routes_left_as_is` names its stack id and the file stays as it is. The limits of the check, which are the limits of the
+   redeployed. A file is left as it is, never rewritten or deleted, and the line `app_stack_routes_left_as_is` names its
+   stack id, in three cases: a route line in it does not parse, its route lines hold no address (only a hand edit does
+   either), or the write of the new file is refused or fails. Only a failure of the whole pass is logged as
+   `app_routes_rerender_failed`. Neither stops the start, and the file is then rewritten by the next change of the
+   stack's addresses. The limits of the check, which are the limits of the
    feature: a proxy reload resets every count; the two entry points of an address (HTTP and HTTPS) count separately;
    someone who tries one password every few seconds, or one from each of many addresses, is slowed but not stopped.
    The strength of the password is a separate matter (issue #347).
