@@ -181,6 +181,9 @@ export interface ReserveQuotaInput {
   readonly actorId?: string;
 }
 
+/** The name PostgreSQL gave the UNIQUE of quota_reservations.idempotency_key in 0001_phase1_docker_native.sql. */
+const QUOTA_RESERVATION_KEY_CONSTRAINT = "quota_reservations_idempotency_key_key";
+
 export async function reserveQuotaTransactional(
   db: HostingPanelDatabase,
   input: ReserveQuotaInput,
@@ -263,7 +266,8 @@ export async function reserveQuotaTransactional(
         .returning();
     } catch (err) {
       // The key is another organization's (or an identical request still in flight): say so without naming the row or the key.
-      if (extractPgUniqueConstraintText(err)?.includes("idempotency_key")) {
+      // The index's own name, not the column's: the failed statement's text names idempotency_key whatever index refused it.
+      if (extractPgUniqueConstraintText(err)?.includes(QUOTA_RESERVATION_KEY_CONSTRAINT)) {
         throw createRepoError("The idempotency key is already in use.", "IDEMPOTENCY_CONFLICT");
       }
       throw err;

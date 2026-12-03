@@ -24,6 +24,7 @@ import {
   serviceInstances,
   serviceTemplates,
   sites,
+  sql,
   stackRevisions,
   transitionOperation,
   type DatabaseClient,
@@ -293,6 +294,43 @@ describe("@hosting-panel/database — Phase 1 Docker-Native Architecture & Invar
 
     const rows = await client.db.select().from(quotaReservations).where(eq(quotaReservations.idempotencyKey, "idem_shared_key"));
     expect(rows.map((row) => row.organizationId)).toEqual([DEMO_IDS.organizations.acme]);
+  });
+
+  it("5c. a reservation is told as a taken key only when the key's own unique index refuses it", async () => {
+    // The index the key's UNIQUE column gets from PostgreSQL: reserveQuotaTransactional names it, not the column.
+    const named = await client.db.execute(
+      sql`SELECT conname FROM pg_constraint WHERE conrelid = 'quota_reservations'::regclass AND contype = 'u'`,
+    );
+    expect(named.rows.map((row) => row["conname"])).toEqual(["quota_reservations_idempotency_key_key"]);
+
+    const [acmeQuota] = await client.db
+      .select()
+      .from(resourceQuotas)
+      .where(eq(resourceQuotas.organizationId, DEMO_IDS.organizations.acme));
+    // Another unique index on the same insert: the failed statement's text still names the idempotency_key column.
+    await client.db.execute(
+      sql`CREATE UNIQUE INDEX tmp_uq_qres_probe ON quota_reservations (resource_quota_id, cpu_milli) WHERE cpu_milli = 777`,
+    );
+    try {
+      const probe = (idempotencyKey: string) =>
+        reserveQuotaTransactional(client.db, {
+          organizationId: DEMO_IDS.organizations.acme,
+          resourceQuotaId: acmeQuota!.id,
+          idempotencyKey,
+          demand: { cpuMilli: 777 },
+        });
+      await probe("idem_probe_one");
+      const refused = await probe("idem_probe_two").then(
+        () => null,
+        (err: unknown) => err as Error & { code?: string },
+      );
+      expect(refused).toBeInstanceOf(Error);
+      expect(refused?.code).not.toBe("IDEMPOTENCY_CONFLICT");
+      const rows = await client.db.select().from(quotaReservations).where(eq(quotaReservations.idempotencyKey, "idem_probe_two"));
+      expect(rows).toEqual([]);
+    } finally {
+      await client.db.execute(sql`DROP INDEX tmp_uq_qres_probe`);
+    }
   });
 
   it("6. createSiteTransactional, createServiceWithRevisionTransactional & appendStackRevisionTransactional", async () => {
