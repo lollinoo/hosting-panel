@@ -81,6 +81,8 @@ export function AppStackDomains({
   const [username, setUsername] = useState(SETUP_USERNAME);
   // Counts the addresses added: the suggestion starts over with each one.
   const [suggestions, setSuggestions] = useState(0);
+  // The field of the add form that the shown refusal is about, so that a screen reader reads it on that field.
+  const [invalid, setInvalid] = useState<"username" | "password" | null>(null);
   // router.refresh() keeps client state: take the fresh server rows.
   useEffect(() => {
     if (initial) setRows(initial);
@@ -102,6 +104,7 @@ export function AppStackDomains({
   async function send(name: string, method: string, url: string, body: object): Promise<{ data?: unknown; applies?: unknown } | null> {
     setBusy(true);
     setError(null);
+    setInvalid(null);
     setNotice(null);
     const sent = await keyedSend(keys.current, csrfToken, name, method, url, body);
     setBusy(false);
@@ -138,7 +141,8 @@ export function AppStackDomains({
       const user = username.trim();
       const password = passwordRef.current?.value ?? "";
       const why = password === "" ? null : appRoutePasswordProblem(password, user);
-      const problem = !APP_ROUTE_USERNAME_PATTERN.test(user)
+      const badUser = !APP_ROUTE_USERNAME_PATTERN.test(user);
+      const problem = badUser
         ? t.options.problems.username
         : password === ""
           ? t.options.problems.passwordRequired
@@ -149,6 +153,7 @@ export function AppStackDomains({
               : null;
       if (problem !== null) {
         setError(problem);
+        setInvalid(badUser ? "username" : "password");
         return;
       }
       body.protection = { username: user, password };
@@ -164,6 +169,7 @@ export function AppStackDomains({
 
   function open(id: string) {
     setError(null);
+    setInvalid(null);
     setNotice(null);
     setEditing(id);
   }
@@ -304,6 +310,8 @@ export function AppStackDomains({
                       spellCheck={false}
                       maxLength={32}
                       readOnly={busy}
+                      aria-invalid={invalid === "username" || undefined}
+                      aria-describedby={invalid === "username" ? "app-domain-add-problem" : undefined}
                     />
                   </div>
                   <div className="space-y-1">
@@ -316,7 +324,8 @@ export function AppStackDomains({
                       spellCheck={false}
                       maxLength={128}
                       readOnly={busy}
-                      aria-describedby="app-domain-add-password-note"
+                      aria-invalid={invalid === "password" || undefined}
+                      aria-describedby={`app-domain-add-password-note${invalid === "password" ? " app-domain-add-problem" : ""}`}
                     />
                     <p id="app-domain-add-password-note" className="text-sm text-muted-foreground">
                       {t.options.passwordNew}
@@ -326,7 +335,10 @@ export function AppStackDomains({
                       id="app-domain-add-password"
                       fieldRef={passwordRef}
                       busy={busy}
-                      onSuggest={() => setError(null)}
+                      onSuggest={() => {
+                        setError(null);
+                        setInvalid(null);
+                      }}
                     />
                   </div>
                   <p role="status" className="text-sm font-medium sm:col-span-2">
@@ -352,7 +364,7 @@ export function AppStackDomains({
         </p>
       )}
       {error && !edited && (
-        <Alert variant="destructive" role="alert">
+        <Alert id="app-domain-add-problem" variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}

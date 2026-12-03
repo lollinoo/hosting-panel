@@ -1470,6 +1470,39 @@ describe("web addresses", () => {
       expect(h).toContain(text);
     });
 
+    it("the refused field is marked invalid and points at the sentence; the other field and a refusal of the server are not", async () => {
+      const weak = callHooks(AppStackDomains, open, en, { 1: "blog.example.test" }, refs("password1234"));
+      await submit(weak.out);
+      expect(weak.sets).toContainEqual([11, "password"]);
+      const badName = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 9: "bad name" }, refs(PASSWORD));
+      await submit(badName.out);
+      expect(badName.sets).toContainEqual([11, "username"]);
+      const marked = (state: Record<number, unknown>) => callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 4: "x", ...state }, refs("")).out;
+      const onPassword = marked({ 11: "password" });
+      expect(field(onPassword, "app-domain-add-password")).toMatchObject({
+        "aria-invalid": true,
+        "aria-describedby": "app-domain-add-password-note app-domain-add-problem",
+      });
+      expect(field(onPassword, "app-domain-add-username")?.["aria-invalid"]).toBeUndefined();
+      expect(html(onPassword)).toMatch(/id="app-domain-add-problem"[^>]*role="alert"|role="alert"[^>]*id="app-domain-add-problem"/);
+      const onName = marked({ 11: "username" });
+      expect(field(onName, "app-domain-add-username")).toMatchObject({ "aria-invalid": true, "aria-describedby": "app-domain-add-problem" });
+      expect(field(onName, "app-domain-add-password")).toMatchObject({ "aria-describedby": "app-domain-add-password-note" });
+      expect(field(onName, "app-domain-add-password")?.["aria-invalid"]).toBeUndefined();
+      // a refusal of the server names no field, and a new request or a suggestion clears the mark
+      keyedSend.mockResolvedValue({ ok: false, code: "VALIDATION_ERROR", reason: "protection_required" });
+      const server = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 11: "password" }, refs(PASSWORD));
+      await submit(server.out);
+      expect(server.sets).toContainEqual([11, null]);
+      expect(server.sets.filter(([k, v]) => k === 11 && v !== null)).toEqual([]);
+      const suggested = callHooks(AppStackDomains, open, en, { 1: "blog.example.test", 4: "x", 11: "password" }, refs(""));
+      (suggestionOf(suggested.out)!.props.onSuggest as () => void)();
+      expect(suggested.sets).toEqual([
+        [4, null],
+        [11, null],
+      ]);
+    });
+
     it("offers the suggestion beside its own password field; a good add empties the field, shows it as hidden again and starts the suggestion over", async () => {
       const input = { value: "", type: "password" };
       const kept = [{ current: {} as unknown }, { current: input as unknown }];
