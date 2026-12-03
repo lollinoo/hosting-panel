@@ -12,6 +12,7 @@ import {
   requireIdempotencyKey,
   resolveRequestId,
 } from "../common/control-plane.error.js";
+import { canonicalRequestHash } from "../common/request-hash.js";
 import { enqueueHostJob, HOST_SERVICE_JOB } from "../host/host-jobs.js";
 import { DATABASE_CLIENT_TOKEN, HOST_AGENT_TOKEN } from "../tokens.js";
 
@@ -45,6 +46,7 @@ export class AdminHostController {
       job: HOST_SERVICE_JOB[service],
       actorId: auth.user.id,
       idempotencyKey,
+      requestHash: canonicalRequestHash({ route: "admin.host_service.restart", service, reason }),
       audit: {
         action: "admin.host_service.restart",
         targetType: "host_service",

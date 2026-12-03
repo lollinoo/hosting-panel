@@ -470,6 +470,7 @@ describe("A20 / §20 sentinel: application stacks leave WordPress sites untouche
       job: j,
       actorId,
       idempotencyKey: randomUUID(),
+      requestHash: "a".repeat(64),
       audit: { action: "admin.host_service.restart", targetType: "host", targetId: null, details: {}, ipAddress: null, userAgent: null },
     });
     const reasonOf = async (j: Parameters<typeof enqueueHostJob>[1]["job"]): Promise<string | { operationId: string }> => {

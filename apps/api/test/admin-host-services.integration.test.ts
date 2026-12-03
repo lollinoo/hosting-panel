@@ -48,10 +48,10 @@ describe("admin host services: restart, Health and journals", () => {
     return ((await res.json()) as Json).data.accessToken as string;
   }
 
-  async function call(method: string, path: string, as: string, body?: unknown): Promise<{ status: number; body: Json; raw: string }> {
+  async function call(method: string, path: string, as: string, body?: unknown, key = randomUUID()): Promise<{ status: number; body: Json; raw: string }> {
     const res = await fetch(`${app.baseUrl!}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+      headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/json", "Idempotency-Key": key },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const raw = await res.text();
@@ -99,8 +99,8 @@ describe("admin host services: restart, Health and journals", () => {
     await dbClient.close();
   });
 
-  const restart = (service: string, body: unknown = { reason: REASON }, as = adminToken) =>
-    call("POST", `/v1/admin/host-services/${service}/restart`, as, body);
+  const restart = (service: string, body: unknown = { reason: REASON }, as = adminToken, key = randomUUID()) =>
+    call("POST", `/v1/admin/host-services/${service}/restart`, as, body, key);
   const opOf = async (id: string) => (await dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
   const rowsOf = async (action: string, operationId?: string) =>
     (await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, action))).filter(
@@ -160,6 +160,18 @@ describe("admin host services: restart, Health and journals", () => {
     const second = await restart("host_agent");
     expect([second.status, second.body.error?.code, second.body.error?.details?.[0]?.reason]).toEqual([409, "RESOURCE_LOCKED", "host_job_running"]);
     expect(await rowsOf("admin.host_service.restart")).toHaveLength(1);
+  });
+
+  it("a key reused with the same body gives back the first restart; with another body it is refused 409 IDEMPOTENCY_CONFLICT", async () => {
+    await start();
+    const key = randomUUID();
+    const first = await restart("web", { reason: REASON }, adminToken, key);
+    const again = await restart("web", { reason: `  ${REASON}  ` }, adminToken, key);
+    expect([first.status, again.status, again.body.data.operationId]).toEqual([202, 202, first.body.data.operationId]);
+    const other = await restart("web", { reason: "Another reason for the restart" }, adminToken, key);
+    expect([other.status, other.body.error?.code]).toEqual([409, "IDEMPOTENCY_CONFLICT"]);
+    expect(await rowsOf("admin.host_service.restart")).toHaveLength(1);
+    expect(await dbClient.db.select().from(operations).where(eq(operations.kind, "host.job"))).toHaveLength(1);
   });
 
   it("a restart of the executor during an active backup gets 409 site_work_running and never asks the agent", async () => {
