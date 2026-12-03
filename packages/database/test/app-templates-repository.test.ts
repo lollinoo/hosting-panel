@@ -104,6 +104,50 @@ describe("@hosting-panel/database - app templates repository", () => {
     expect(await listAppTemplates(db())).toHaveLength(before);
   });
 
+  it("refuses the slug of a built-in template with SLUG_TAKEN, seeded or not, and stores nothing", async () => {
+    const before = (await listAppTemplates(db())).length;
+    for (const slug of ["valkey", "http-cache"]) {
+      expect(
+        await codeOf(createAppTemplate(db(), { slug, name: "Mine", description: null, category: "web", firstVersion: version("# x\n"), createdBy: null })),
+        slug,
+      ).toBe("SLUG_TAKEN");
+    }
+    expect(await listAppTemplates(db())).toHaveLength(before);
+  });
+
+  it("changes the slug of a template that is not built-in, reports old and new, and frees the old one", async () => {
+    const { template } = await fresh();
+    const { template: updated, changes } = await updateAppTemplate(db(), { templateId: template.id, slug: `${template.slug}-renamed` });
+    expect(updated.slug).toBe(`${template.slug}-renamed`);
+    expect(changes).toEqual([{ field: "slug", from: template.slug, to: `${template.slug}-renamed` }]);
+    expect((await updateAppTemplate(db(), { templateId: template.id, slug: updated.slug })).changes).toEqual([]);
+    const { template: other } = await createAppTemplate(db(), {
+      slug: template.slug, name: "Takes the old slug", description: null, category: "web", firstVersion: version("# x\n"), createdBy: null,
+    });
+    expect(other.slug).toBe(template.slug);
+  });
+
+  it("refuses a slug another template holds, a slug a built-in uses, and any slug of a built-in or archived template", async () => {
+    const { template } = await fresh();
+    const { template: holder } = await fresh();
+    const slugOf = async (id: string) => (await getAppTemplate(db(), id))?.slug;
+    expect(await codeOf(updateAppTemplate(db(), { templateId: template.id, slug: holder.slug, name: "Half" }))).toBe("SLUG_TAKEN");
+    expect(await codeOf(updateAppTemplate(db(), { templateId: template.id, slug: "valkey", name: "Half" }))).toBe("SLUG_TAKEN");
+    expect(await slugOf(template.id)).toBe(template.slug);
+    expect((await getAppTemplate(db(), template.id))?.name).toBe("Notes");
+
+    await ensureBuiltInAppTemplates(db(), [
+      { templateId: "atpl_keep_slug", versionId: "atv_keep_slug_1", slug: "keep-slug", name: "Keep", description: null, category: "web", version: version("# keep\n") },
+    ]);
+    expect(await codeOf(updateAppTemplate(db(), { templateId: "atpl_keep_slug", slug: "kept-no-more" }))).toBe("BUILT_IN");
+    expect(await slugOf("atpl_keep_slug")).toBe("keep-slug");
+    expect((await updateAppTemplate(db(), { templateId: "atpl_keep_slug", slug: "keep-slug", name: "Still renamable" })).template.name).toBe("Still renamable");
+
+    const { template: archived } = await fresh();
+    await archiveAppTemplate(db(), archived.id);
+    expect(await codeOf(updateAppTemplate(db(), { templateId: archived.id, slug: "archived-free" }))).toBe("ARCHIVED");
+  });
+
   it("numbers added versions and does not store the latest source and hash twice", async () => {
     const { template } = await fresh();
     const v2 = await add(template.id, "# v2\n");

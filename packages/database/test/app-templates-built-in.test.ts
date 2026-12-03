@@ -180,6 +180,49 @@ describe("@hosting-panel/database - built-in app templates", () => {
     });
   });
 
+  describe("an administrator's template holds the slug of a built-in (PGlite)", () => {
+    let client: DatabaseClient;
+    const db = () => client.db;
+    const taken = { id: "atpl_admin_valkey", slug: "valkey", name: "Il mio Valkey", category: "database" };
+
+    beforeEach(async () => {
+      client = createDatabaseClient({ mode: "pglite" });
+      await client.migrate();
+      // Written by a release that did not know the built-in: the row exists before the seed.
+      await db().insert(appTemplates).values(taken);
+    }, 120_000);
+
+    afterEach(async () => {
+      await client.close();
+    });
+
+    it("skips that one built-in, names its slug, leaves the other template alone and seeds the rest, again the same on a second start", async () => {
+      expect(await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems())).toEqual(["valkey"]);
+      expect(await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems())).toEqual(["valkey"]);
+      const rows = await db().select().from(appTemplates).orderBy(appTemplates.id);
+      expect(rows.map((t) => [t.id, t.slug, t.builtIn])).toEqual([
+        ["atpl_admin_valkey", "valkey", false],
+        ["atpl_http_cache", "http-cache", true],
+        ["atpl_mariadb", "mariadb", true],
+        ["atpl_postgresql", "postgresql", true],
+        ["atpl_wordpress_mariadb", "wordpress-mariadb", true],
+        ["atpl_worker_storage", "worker-storage", true],
+      ]);
+      expect(await getAppTemplate(db(), "atpl_admin_valkey")).toMatchObject({ name: "Il mio Valkey", category: "database", builtIn: false, enabled: false });
+      const versions = await db().select({ templateId: appTemplateVersions.templateId }).from(appTemplateVersions);
+      expect(versions.some((v) => v.templateId === "atpl_valkey")).toBe(false);
+      expect(await getAppTemplate(db(), "atpl_valkey")).toBeNull();
+    });
+
+    it("returns no slug when nothing is in the way, and adds the built-in at the first start after the other template is renamed", async () => {
+      expect(await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems().filter((i) => i.slug !== "valkey"))).toEqual([]);
+      await updateAppTemplate(db(), { templateId: taken.id, slug: "valkey-mio" });
+      expect(await ensureBuiltInAppTemplates(db(), builtInAppTemplateItems())).toEqual([]);
+      expect(await getAppTemplate(db(), "atpl_valkey")).toMatchObject({ slug: "valkey", builtIn: true, defaultVersionId: "atv_valkey_2" });
+      expect(await getAppTemplate(db(), taken.id)).toMatchObject({ slug: "valkey-mio" });
+    });
+  });
+
   describe("an installation seeded before WordPress version 2 (PGlite)", () => {
     let client: DatabaseClient;
     const db = () => client.db;
