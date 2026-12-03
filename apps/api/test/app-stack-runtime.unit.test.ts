@@ -1980,6 +1980,61 @@ describe("AppStackRuntime (RT3)", () => {
     });
   });
 
+  describe("a policy refusal that is not about the software's list is told as it is (#325)", () => {
+    const WEB_V2 = { ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] };
+    const REASONS = ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const;
+    /** What the customer reads: the administrator is the one to contact, and the software is never called not allowed. */
+    const toldAsIs = (reason: (typeof REASONS)[number]) => {
+      const { code, text } = APP_STACK_FAILURE[reason];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_IMAGE_NOT_ALLOWED.text);
+      return text;
+    };
+
+    it.each(REASONS)("%s: a first deploy fails with that problem, not with the list of software", async (reason) => {
+      const text = toldAsIs(reason);
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", reason, { beforeChange: true });
+
+      expectFailure(await run(write), reason);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: reason });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it.each(REASONS)("%s: an upgrade of a running application leaves it running and stores that problem", async (reason) => {
+      const text = toldAsIs(reason);
+      const { stackId, rev } = await running([CACHE, WEB]);
+      const v2 = revision(stackId, [CACHE, WEB_V2]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", v2);
+      fake.failNext("createAppStackComponents", "definite", reason, { beforeChange: true });
+
+      expectFailure(await run(upgrade), reason);
+
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await deploymentOf(upgrade)).toMatchObject({ status: "failed", revisionId: v2.revisionId, problem: reason });
+      expect(await opOf(upgrade.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+    });
+
+    it.each(REASONS)("%s: a delete ends delete_failed with that problem and can be asked again", async (reason) => {
+      const text = toldAsIs(reason);
+      const { stackId } = await running([CACHE, WEB]);
+      fake.failNext("removeAppStack", "definite", reason);
+      const del = await enqueue(stackId, "stack.delete");
+
+      expectFailure(await run(del), reason);
+
+      expect((await stackOf(stackId)).status).toBe("delete_failed");
+      expect(await deploymentOf(del)).toMatchObject({ status: "failed", problem: reason });
+      expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
+      expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
   describe("route refresh (the observer's system stack.deploy, trigger routes)", () => {
     const NOT_NEEDED = ["reserve", "pull", "prepare", "create", "start", "health"] as const;
     const refreshSteps = (publish: [string, string] = ["succeeded", APP_STACK_STEP_DONE_TEXT.publish]) => ({

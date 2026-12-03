@@ -82,6 +82,9 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_HEALTH_TIMEOUT",
   "STACK_VOLUME_IN_USE",
   "STACK_BUSY",
+  "STACK_NAMESPACE_CONFLICT",
+  "STACK_IMAGE_DIGEST_MISMATCH",
+  "STACK_PLAN_HASH_MISMATCH",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -116,6 +119,20 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     STACK_BUSY: {
       code: "RESOURCE_LOCKED",
       text: "The application is busy with a task, a backup or another change, so this action was not done. Wait for it to finish, then try again.",
+    },
+    // The executor's three policy refusals that are not about the software's list (#325). Each one is a fault of this
+    // server that only its administrator can look into: never "not allowed", never "try again".
+    STACK_NAMESPACE_CONFLICT: {
+      code: "HOST_POLICY_DENIED",
+      text: "Something else on this server is using a name this application needs, so this action was not done. Contact the server administrator.",
+    },
+    STACK_IMAGE_DIGEST_MISMATCH: {
+      code: "HOST_POLICY_DENIED",
+      text: "The software downloaded for this application is not the one that was approved, so this action was not done. Contact the server administrator.",
+    },
+    STACK_PLAN_HASH_MISMATCH: {
+      code: "HOST_POLICY_DENIED",
+      text: "The settings of this application did not reach the server intact, so this action was not done. Contact the server administrator.",
     },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",

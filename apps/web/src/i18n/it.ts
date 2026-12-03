@@ -3057,6 +3057,9 @@ x-hp-ingress:
         STACK_PARAMETER_INVALID: "Valore di parametro non valido.",
         STACK_IMAGE_VOLUME_UNCOVERED: "L'immagine dichiara una cartella su cui non è montato alcun volume del componente: pubblica una versione che dia un volume a quella cartella.",
         STACK_BUSY: "L'applicazione è occupata con un'attività, un backup o un'altra modifica.",
+        STACK_NAMESPACE_CONFLICT: "Un oggetto sul server usa il nome o l'etichetta dell'applicazione.",
+        STACK_IMAGE_DIGEST_MISMATCH: "L'immagine scaricata non corrisponde all'impronta fissata.",
+        STACK_PLAN_HASH_MISMATCH: "Il piano non corrisponde alla sua impronta.",
         slug_taken: "Esiste già un modello con questo slug.",
         template_archived: "Il modello è archiviato.",
         built_in: "I modelli di sistema non si archiviano.",
@@ -3818,6 +3821,12 @@ x-hp-ingress:
         "Il software di questa applicazione conserva dati in una cartella che l'applicazione non dichiara. L'amministratore del server deve pubblicare una versione che dia a quella cartella un proprio spazio di archiviazione.",
       STACK_BUSY:
         "L'applicazione è occupata con un'attività, un backup o un'altra modifica, quindi l'azione non è stata eseguita. Attendi che finisca, poi riprova.",
+      STACK_NAMESPACE_CONFLICT:
+        "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_IMAGE_DIGEST_MISMATCH:
+        "Il software scaricato per questa applicazione non è quello che era stato approvato, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
+      STACK_PLAN_HASH_MISMATCH:
+        "Le impostazioni di questa applicazione non sono arrivate integre al server, quindi l'azione non è stata eseguita. Contatta l'amministratore del server.",
       name_taken: "Hai già un'applicazione con questo nome.",
       status: "Non è possibile ora: l'applicazione è nello stato «{status}».",
       notNow: "Questa azione non è disponibile in questo momento. Ricarica la pagina per vedere le azioni che puoi usare ora.",

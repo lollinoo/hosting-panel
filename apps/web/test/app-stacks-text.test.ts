@@ -64,6 +64,26 @@ describe("application refusal texts", () => {
     expect(appStackRefusalText(m, "ALREADY_EXISTS", "name_taken")).toBe(m.apps.reasons.name_taken);
   });
 
+  it.each(locales)("%s: the executor's refusals that only the administrator can look into say so, and none says the software is not approved (#325)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const contact = name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i;
+    const approved = name === "en" ? /not approved|not allowed/i : /non è approvato|non consentit/i;
+    const texts = new Set<string>();
+    for (const reason of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_PLAN_HASH_MISMATCH"] as const) {
+      const text = appStackProblemText(m, reason) ?? "";
+      expect(text, reason).toBe(reasons[reason]);
+      expect(text, reason).toMatch(contact);
+      expect(text, reason).not.toMatch(approved);
+      expect(text, reason).not.toBe(reasons.STACK_IMAGE_NOT_ALLOWED);
+      expect(text, reason).not.toMatch(/docker|container|contenitor|image|immagin|digest|hash/i);
+      texts.add(text);
+    }
+    expect(texts.size).toBe(3);
+    // A busy application is for later, not for the administrator (#324).
+    expect(appStackProblemText(m, "STACK_BUSY")).toBe(reasons.STACK_BUSY);
+    expect(reasons.STACK_BUSY).not.toMatch(contact);
+  });
+
   const WORDS = {
     it: {
       cpu_limit_reached:

@@ -73,7 +73,24 @@ import {
 export type AppStackSimStep =
   | "pull" | "prepare" | "create" | "start" | "restart" | "stop" | "routes" | "unpublish" | "remove" | "remove_components" | "links"
   | "status" | "logs" | "resolve";
-export type AppStackSimFault = "engine_unavailable" | "pull_failed" | "ambiguous_before" | "ambiguous_after";
+/**
+ * What the next call of a step meets. The last three are the engine's refusals as a policy denial (#325): the call is
+ * refused before it changes anything, with the reason of the same name.
+ */
+export type AppStackSimFault =
+  | "engine_unavailable"
+  | "pull_failed"
+  | "ambiguous_before"
+  | "ambiguous_after"
+  | "namespace_conflict"
+  | "image_digest_mismatch"
+  | "plan_hash_mismatch";
+
+const POLICY_FAULTS = {
+  namespace_conflict: ["STACK_NAMESPACE_CONFLICT", "An object on this server uses the name or label of this application stack"],
+  image_digest_mismatch: ["STACK_IMAGE_DIGEST_MISMATCH", "The downloaded software does not match its pinned fingerprint"],
+  plan_hash_mismatch: ["STACK_PLAN_HASH_MISMATCH", "The application plan does not match its hash"],
+} as const;
 
 export interface SimulatedAppStacksOptions {
   readonly secretsRootDir: string | null;
@@ -613,6 +630,10 @@ export class SimulatedAppStacks implements StackExecutorPort {
       throw new ExecutorCodedError("Simulated Docker Engine is currently unreachable", "DOCKER_ENGINE_UNAVAILABLE");
     }
     if (fault === "ambiguous_before") throw ambiguous();
+    if (fault === "namespace_conflict" || fault === "image_digest_mismatch" || fault === "plan_hash_mismatch") {
+      const [reason, message] = POLICY_FAULTS[fault];
+      throw new AppStackExecutorError(reason, message);
+    }
     // Like the engine: the task is asked before the change lock, and the executor does not trust the API's lock.
     if (WITHOUT_TASK.has(step) && this.options.taskRunning?.(call.stackId) === true) {
       throw new AppStackExecutorError("STACK_BUSY", "A task of this application stack is running");

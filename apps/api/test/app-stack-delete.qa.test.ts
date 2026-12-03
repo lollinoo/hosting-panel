@@ -3,6 +3,7 @@ import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST } from "@hosting-panel/cont
 import {
   and,
   appStackComponents,
+  appStackDeployments,
   appStackDomains,
   appStacks,
   appStackSecrets,
@@ -15,6 +16,7 @@ import {
 import type { AppStackSimFault, AppStackSimStep, InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
+import { APP_STACK_FAILURE } from "../src/app-stacks/app-stack-runtime-policy.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness } from "./fixtures/app-stack-harness.js";
@@ -405,6 +407,35 @@ describe("application stacks delete and data retention (Q4: A18)", () => {
       expect(Object.keys(engine(stackId).volumes)).toEqual([]);
       expect(engine(stackId).routes).toEqual([]);
       expect((await quota()).services).toBeLessThan(charged.services);
+    }, 60_000);
+
+    // The engine's three policy refusals that are not about the list of software (#325): the delete ends delete_failed
+    // with the refusal's own problem and sentence, nothing is purged, and the customer can ask again.
+    it.each([
+      ["namespace_conflict", "STACK_NAMESPACE_CONFLICT"],
+      ["image_digest_mismatch", "STACK_IMAGE_DIGEST_MISMATCH"],
+      ["plan_hash_mismatch", "STACK_PLAN_HASH_MISMATCH"],
+    ] as const)("a %s refused at remove ends delete_failed with the problem %s, its own sentence and nothing purged (#325)", async (fault, problem) => {
+      const { stackId, name } = await running();
+      const secretRows = (await secretsOf(stackId)).length;
+      sim.appStacks.failNextAppStackStep("remove", fault);
+
+      expect((await del(stackId, name, true)).status).toBe(202);
+      await drain(stackId);
+
+      expect(await lastOp(stackId)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: APP_STACK_FAILURE[problem].text });
+      expect(APP_STACK_FAILURE[problem].text).toMatch(/contact the server administrator/i);
+      expect(APP_STACK_FAILURE[problem].text).not.toMatch(/not allowed|does not allow/i);
+      expect((await stackRow(stackId)).status).toBe("delete_failed");
+      const [deployment] = (await h.dbClient.db.select().from(appStackDeployments).where(eq(appStackDeployments.stackId, stackId))).slice(-1);
+      expect(deployment).toMatchObject({ status: "failed", problem });
+      expect((await secretsOf(stackId)).length).toBe(secretRows);
+      expect((await volumesOf(stackId)).map((v) => v.status)).toEqual(["present"]);
+      expect(Object.keys(engine(stackId).containers).length).toBeGreaterThan(0);
+
+      expect((await del(stackId, name, true)).status).toBe(202);
+      await drain(stackId);
+      expect((await stackRow(stackId)).status).toBe("deleted");
     }, 60_000);
 
     it("a failed delete without the flag, retried without the flag, still keeps the data", async () => {
