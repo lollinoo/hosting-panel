@@ -425,6 +425,11 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     const statusRead = api("app-stacks/app-stack-health-commands.ts");
     expect(statusRead).toMatch(/return port\.getAppStackStatus\(\s*healthCommands\.length === 0\s*\? \{ stackId: ref\.stackId, organizationId: ref\.organizationId \}\s*: \{ stackId: ref\.stackId, organizationId: ref\.organizationId, healthCommands: \[\.\.\.healthCommands\] \},\s*\);/);
     expect([...statusRead.matchAll(/port\.getAppStackStatus\(/g)]).toHaveLength(1);
+    // The command comes from the validated template version, never from the plan or a request.
+    expect(statusRead).toMatch(/const result = validateAppTemplateSource\(version\.source, deps\.validation \?\? \{\}\);\s*if \(!result\.ok\) return \[\];/);
+    expect(statusRead).toMatch(/const declared = result\.spec\.services\.find\(\(service\) => service\.key === key\)\?\.healthcheck;/);
+    expect(statusRead).toMatch(/return \[\{ componentKey: key, command: \[\.\.\.declared\.command\], intervalSeconds: declared\.intervalSeconds \}\];/);
+    expect([...statusRead.matchAll(/command:/g)]).toHaveLength(1);
     expect(observer).toMatch(/const plan = await this\.#appliedPlan\(stack\);\s*if \(plan === null\) return false;/);
     // The runtime reads the stored plan through one switch of `readAppStackPlan`, and exactly two calls ask for it: the
     // plan a deploy replaces and the applied revision the recovery of a deploy compares. Every other read of a plan (the
