@@ -668,6 +668,11 @@ erDiagram
         text restore_status "running, succeeded, failed o NULL"
         boolean incomplete_data "ha copiato dati lasciati a metà da un ripristino fallito"
         boolean left_incomplete "pre_restore: il suo ripristino ha lasciato i dati a metà"
+        text archive_operation_id "il download: l'operazione che prepara il tar (0038)"
+        text archive_status "preparing, ready, failed o NULL"
+        text archive_problem "classe stabile o NULL"
+        timestamptz archive_ready_until "fine dell'ora in cui il tar resta sull'esecutore"
+        text archive_target_id FK "la destinazione da cui il tar è stato letto; NULL se non c'è più"
     }
     app_stack_backup_copies {
         text id PK
@@ -687,6 +692,7 @@ Note di lettura:
 - Una copia punta alla sua destinazione con `RESTRICT`: una destinazione che conserva copie di applicazioni non si cancella.
 - `left_incomplete` ha senso solo sulle righe `pre_restore`, `incomplete_data` su tutte (K5): finché l'ultima operazione dell'applicazione che decide (un ripristino non annullato o un'altra azione riuscita; mai un backup o una pulizia) è un ripristino il cui backup di sicurezza ha `left_incomplete`, la più recente di dati interi non è mai rimossa (K7) e la pagina la indica per tornare indietro.
 - `snapshot_id` non esce mai dal database verso un DTO, una riga di audit o un payload dell'outbox.
+- Le cinque colonne `archive_*` (`0038`, K13) descrivono il tar che l'amministratore scarica: sono tutte `NULL` quando nessun tar è stato chiesto, e il tar è transitorio (l'esecutore lo toglie dopo un'ora e a ogni riavvio). `archive_target_id` ha `ON DELETE SET NULL`: una destinazione tolta non blocca nulla.
 
 ### 2.5 Estensione ADR-0039: collegamenti fra un database e un'applicazione
 
@@ -913,3 +919,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0037 (`0037_app_stack_backup_schedule.sql`, `ADR-0038` K12, issue #59, additiva)**:
   - Tabella `app_stack_backup_schedules`, una riga per applicazione (nessuna riga = spento): `enabled`, `enabled_at` (l'ultima accensione: un backup partito prima non fa avviso), `last_run_on` (la notte, giorno UTC dell'esecuzione dei siti), `last_skip` (il motivo di un salto, fra `operation_in_progress`, `degraded`, `failed`, `unknown`, `no_data`, `no_space`, `not_ready`, `queue_failed`), `updated_by` (`ON DELETE SET NULL`). Chiave esterna composta verso `app_stacks(id, organization_id)` con `ON DELETE CASCADE`.
   - `app_stack_backups.kind` accetta anche `scheduled`. La release precedente, dopo un rollback automatico, non nomina la tabella e non scrive il tipo nuovo; non sa leggere un backup `scheduled`, quindi `hp-update` rifiuta il downgrade finché ne esiste uno (funzione `app-backup-schedule`).
+- **Versione 0038 (`0038_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
+  - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
+  - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.
