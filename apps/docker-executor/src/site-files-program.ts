@@ -5,8 +5,17 @@ import { writeFileAtomically } from "./traefik-config.js";
 
 export const DEFAULT_SITE_FILES_DIR = "/var/lib/hosting-panel/site-files";
 
+/**
+ * What the core needs of a type: its root, its protected paths and its own functions and dispatch branches. A site type
+ * is one; the files of an application's volume (ADR-0045) are another, with no protected path and no op of its own but one.
+ */
+export interface SiteFilesProgramSpec {
+  readonly files: Pick<ExecutorSiteType["files"], "protectedPaths" | "programFunctions" | "programDispatch">;
+  readonly def: { readonly files: { readonly mountPath: string } };
+}
+
 /** The helper program of a site type: the core with the type's root, protected paths and own ops. */
-export function buildSiteFilesProgram(t: ExecutorSiteType): string {
+export function buildSiteFilesProgram(t: SiteFilesProgramSpec): string {
   const protectedList = t.files.protectedPaths.map((p) => `'${p}'`).join(", ");
   const protectedDir = t.files.protectedPaths.map((p) => `$targetRel === '${p}'`).join(" || ") || "false";
   // Runs inside the hardened helper container (php 8.1+, zip+json extensions only, no shell-outs).
