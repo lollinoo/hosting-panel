@@ -495,6 +495,7 @@ export const it = {
         leaveWarning: "Ci sono caricamenti in corso. Se lasci questa pagina verranno interrotti.",
         sessionEnded:
           "La sessione è scaduta. Accedi di nuovo in un'altra scheda, poi scegli Riprova: il caricamento riparte da dove si era fermato.",
+        unanswered: "Il pannello non ha risposto. Riprova tra poco: il caricamento riparte da dove si era fermato.",
         replaceTitle: "Sostituire i file esistenti?",
         replaceBody:
           "Questi file esistono già in questa cartella: {names}. Se li sostituisci, le versioni attuali andranno perse.",
