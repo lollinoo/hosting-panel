@@ -154,6 +154,7 @@ describe("alert sentences and links (a, b, c)", () => {
     expect(alertText(en, A.manual_certificate_expiring)).toContain("hotel-cert");
     expect(itMsgs.admin.health.alerts.manual_certificate_expiring).not.toBe(en.admin.health.alerts.manual_certificate_expiring);
     expect(itMsgs.admin.health.openCertificates).not.toBe(en.admin.health.openCertificates);
+    expect(itMsgs.admin.health.openApp).not.toBe(en.admin.health.openApp);
     expect(alertText(en, A.operation_unknown)).toContain('--operation-id op1 --reason "<why>"');
     // The panel copy alert names the page's own words: Backups, and the "Panel copy" section of its Policy tab.
     expect(alertText(en, A.panel_backup_without_target)).toBe(
@@ -208,7 +209,7 @@ describe("alert sentences and links (a, b, c)", () => {
       restore_stuck: { href: "/admin/backups", label: "openBackups" },
       operation_unknown: null,
       operation_stuck: null,
-      app_backup_failed: { href: "/admin/backups", label: "openBackups" },
+      app_backup_failed: { href: "/admin/apps/stk_1", label: "openApp" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });
     expect(alertLink(apiDown)).toBeNull();
@@ -228,7 +229,9 @@ describe("alert sentences and links (a, b, c)", () => {
       expect(failed).not.toBe(room);
       // An application with no customer yet reads as unassigned, never as "null".
       expect(alertText(m, at("failed", null))).toContain(`team-notes (${t.unassigned})`);
-      expect(alertLink(at("no_space", "Acme"))).toEqual({ href: "/admin/backups", label: "openBackups" });
+      // The page of the application itself has its backups: not the Backups page, which lists the sites'.
+      expect(alertLink(at("no_space", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
+      expect(t.openApp).toBeTruthy();
     }
   });
 

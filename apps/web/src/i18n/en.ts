@@ -1541,7 +1541,7 @@ export const en: Messages = {
       unassigned: "Unassigned", never: "Never", noDrift: "None", unknownDate: "an unknown date",
       stale: "Not seen recently: this state may be old.",
       usedPercent: "{percent}% used",
-      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates",
+      openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates", openApp: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",
@@ -3514,6 +3514,7 @@ x-hp-ingress:
           no_data: "the application has no data to save",
           no_space: "the server did not have enough free space (the application was not stopped): contact your hosting provider",
           not_ready: "the application was being created or deleted",
+          queue_failed: "the backup could not be queued: contact your hosting provider",
         },
       },
       status: { running: "In progress", succeeded: "Completed", partial: "Partial", failed: "Failed" },

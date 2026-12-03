@@ -1566,7 +1566,7 @@ export const it = {
       unassigned: "Non assegnato", never: "Mai", noDrift: "Nessuna", unknownDate: "una data sconosciuta",
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
       usedPercent: "{percent}% usato",
-      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati",
+      openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati", openApp: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",
@@ -3541,6 +3541,7 @@ x-hp-ingress:
           no_data: "l'applicazione non ha dati da salvare",
           no_space: "il server non aveva abbastanza spazio libero (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
           not_ready: "l'applicazione era in creazione o in eliminazione",
+          queue_failed: "non è stato possibile mettere in coda il backup: contatta il tuo fornitore di hosting",
         },
       },
       status: { running: "In corso", succeeded: "Completato", partial: "Parziale", failed: "Non riuscito" },

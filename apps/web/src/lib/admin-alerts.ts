@@ -80,7 +80,7 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
   }
 }
 
-export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" };
+export type AlertLink = { href: string; label: "openDomains" | "openBackups" | "openLog" | "openCertificates" | "openApp" };
 
 /** Where the next step of an alert is done, or null when it is done on the server. */
 export function alertLink(a: AdminAlertDto): AlertLink | null {
@@ -99,10 +99,12 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
     case "backup_site_without_target":
     case "panel_backup_without_target":
     case "backup_partial":
-    case "app_backup_failed":
     case "restore_undo_incomplete":
     case "restore_stuck":
       return { href: "/admin/backups", label: "openBackups" };
+    case "app_backup_failed":
+      // The application's own page: its backups are not on the Backups page, which lists the sites'.
+      return { href: `/admin/apps/${a.details.stackId}`, label: "openApp" };
     case "site_container_down":
       return { href: `/admin/logs?source=site:${a.details.siteId}`, label: "openLog" };
     case "component_down":
