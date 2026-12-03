@@ -20,6 +20,7 @@ import {
   eq,
   inArray,
   operations,
+  operationSteps,
   renewOperationLease,
   settleOperation,
   sql,
@@ -137,11 +138,19 @@ export async function enqueueHostJob(db: HostingPanelDatabase, input: EnqueueHos
 }
 
 type HostJobResult = (typeof HOST_JOB_RESULTS)[number];
-/** How a job ended: its exit status, or the code of a request that never started it. */
-export type HostJobEnd = { readonly exitStatus: number | null } | { readonly notStarted: ErrorCode };
+/**
+ * How a job ended: its exit status, the code of a request that never started it, or a job the agent had accepted that
+ * no longer reads as this run, for example after the server restarted (ADR 0028 limit 24).
+ */
+export type HostJobEnd = { readonly exitStatus: number | null } | { readonly notStarted: ErrorCode } | { readonly interrupted: true };
 
 const FAILED_MESSAGE = "The job ended with an error. Read its log on the Logs page, then try again.";
 const NOT_STARTED_MESSAGE = "The job did not start. Check Health, then try again.";
+const INTERRUPTED_MESSAGE =
+  "The job stopped before it ended, for example because the server restarted. Read its log on the Logs page and check Health before you try again.";
+// The run step stays pending, with the first text, until the agent has answered the request; then it runs, with the second.
+const STARTING_TEXT = "Starting the job";
+const RUNNING_TEXT = "Running the job";
 const SUCCEEDED_RESULTS: readonly HostJobResult[] = ["succeeded", "updated", "already_current"];
 
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
@@ -161,15 +170,18 @@ type HostJobRead = HostJobState | "not_supported" | null;
 const readHostJob = (hostAgent: HostAgentPort, job: HostJob): Promise<HostJobRead> =>
   hostAgent.readHostJob(job).catch((err: unknown) => (codeOf(err) === "NOT_SUPPORTED" ? "not_supported" : null));
 
-/** The end a read job state means for the operation, or null while it is not over. */
-function endOf(state: HostJobRead, opStartMs: number, nowMs: number): HostJobEnd | null {
+/**
+ * The end a read job state means for the operation, or null while it is not over. `requestReached` is true once the agent
+ * had answered the request: a run that then does not read as ours was cut short, it did not fail to start.
+ */
+function endOf(state: HostJobRead, opStartMs: number, nowMs: number, requestReached: boolean): HostJobEnd | null {
   if (state === null) return null; // an agent out of reach is not an end, also past the deadline
   // R202 2.1, R203 1.2: the agent answers NOT_SUPPORTED on a job call only when the units are missing.
   if (state === "not_supported") return nowMs - opStartMs > HOST_JOB_START_DEADLINE_MS ? { notStarted: "NOT_SUPPORTED" } : null;
   // R198 2.5: systemd gives whole seconds, so the operation's start is cut to its second.
   const ours = state.startedAt !== null && Date.parse(state.startedAt) >= Math.floor(opStartMs / 1000) * 1000;
   if (ours && (state.state === "succeeded" || state.state === "failed")) return { exitStatus: state.exitStatus };
-  if (!ours && nowMs - opStartMs > HOST_JOB_START_DEADLINE_MS) return { notStarted: "OPERATION_INTERRUPTED" };
+  if (!ours && nowMs - opStartMs > HOST_JOB_START_DEADLINE_MS) return requestReached ? { interrupted: true } : { notStarted: "OPERATION_INTERRUPTED" };
   return null;
 }
 
@@ -193,11 +205,12 @@ export async function settleHostJob(db: HostingPanelDatabase, op: OperationRow, 
   const result: HostJobResult =
     "notStarted" in end ? "not_started" : exitStatus === null ? "failed" : hostJobResult(job, exitStatus, changed);
   const ok = SUCCEEDED_RESULTS.includes(result);
-  const message = "notStarted" in end ? NOT_STARTED_MESSAGE : FAILED_MESSAGE;
+  const message = "notStarted" in end ? NOT_STARTED_MESSAGE : "interrupted" in end ? INTERRUPTED_MESSAGE : FAILED_MESSAGE;
+  const errorCode: ErrorCode = "notStarted" in end ? end.notStarted : "interrupted" in end ? "OPERATION_INTERRUPTED" : "HOST_JOB_FAILED";
   return settleOperation(
     db,
     op.id,
-    ok ? { status: "succeeded" } : { status: "failed", errorCode: "notStarted" in end ? end.notStarted : "HOST_JOB_FAILED", errorMessage: message },
+    ok ? { status: "succeeded" } : { status: "failed", errorCode, errorMessage: message },
     async (tx) => {
       await updateOperationStepTransactional(tx, op.id, "run", ok ? "succeeded" : "failed", ok ? "Job finished" : message);
       await appendAuditEvent(tx, {
@@ -235,21 +248,25 @@ export async function executeHostJob(
   // The row the worker passes predates its move to processing, which set startedAt.
   const [current] = await db.select({ startedAt: operations.startedAt }).from(operations).where(eq(operations.id, op.id));
   const startMs = (current?.startedAt ?? op.startedAt ?? op.submittedAt).getTime();
-  await updateOperationStepTransactional(db, op.id, "run", "running", "Running the job");
+  // Pending until the agent has answered: a lapsed lease rewrites only a running step, so recovery can still read it.
+  await updateOperationStepTransactional(db, op.id, "run", "pending", STARTING_TEXT);
+  let requestReached = false;
   try {
     await hostAgent.requestHostJob(job);
+    requestReached = true;
   } catch (err) {
     const code = codeOf(err);
     if (code === "RESOURCE_LOCKED" || code === "HOST_AGENT_UNAVAILABLE" || code === "NOT_SUPPORTED") {
       await settleHostJob(db, op, { notStarted: code });
       return;
     }
-    // Anything else (OPERATION_AMBIGUOUS) may have started it: the polling finds out.
+    // Anything else (OPERATION_AMBIGUOUS) may have started it: the polling finds out, and no mark says it did.
   }
+  if (requestReached) await updateOperationStepTransactional(db, op.id, "run", "running", RUNNING_TEXT);
   for (;;) {
     const state = await readHostJob(hostAgent, job);
     if (signal?.aborted) return;
-    const end = endOf(state, startMs, now());
+    const end = endOf(state, startMs, now(), requestReached);
     if (end) {
       await settleHostJob(db, op, end);
       return;
@@ -268,7 +285,13 @@ export async function recoverHostJob(
   op: OperationRow,
 ): Promise<"settled" | "pending"> {
   const state = await readHostJob(hostAgent, op.resourceId as HostJob);
-  const end = endOf(state, (op.startedAt ?? op.submittedAt).getTime(), Date.now());
+  // The run step runs once the agent has answered the request; a lapsed lease then reads it unknown, a stop before it left it pending.
+  const [step] = await db
+    .select({ status: operationSteps.status })
+    .from(operationSteps)
+    .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "run")));
+  const requestReached = step?.status === "running" || step?.status === "unknown";
+  const end = endOf(state, (op.startedAt ?? op.submittedAt).getTime(), Date.now(), requestReached);
   if (!end) return "pending";
   await settleHostJob(db, op, end);
   return "settled";
