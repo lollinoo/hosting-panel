@@ -173,6 +173,49 @@ describe("admin certificates page", () => {
     expect(out).not.toContain(en.admin.certificates.inventory.empty);
   });
 
+  describe("with a site chosen and a read of that site failing (issue #345)", () => {
+    const route = (over: Record<string, unknown> = {}) => {
+      const table: Record<string, unknown> = {
+        "v1/admin/tls-certificates/alerts": { ok: true, status: 200, data: { data: [] } },
+        "v1/admin/dns-provider": { ok: true, status: 200, data: { data: { provider: null, fieldsSet: [], updatedAt: null, applied: true, ready: false } } },
+        "v1/admin/sites": { ok: true, status: 200, data: { data: { sites: [{ id: "site_1", name: "Shop", owner: { organizationId: "o", name: "Acme" } }], customers: [], certificateAlerts: [] } } },
+        "v1/me": { ok: true, status: 200, data: { data: { platformCapabilities: { manualTlsCertificatesAvailable: true } } } },
+        "v1/admin/sites/site_1/domains": { ok: true, status: 200, data: { data: { domains: [] } } },
+        "v1/admin/sites/site_1/tls-certificates": { ok: true, status: 200, data: { data: [] } },
+        ...over,
+      };
+      fetchUpstream.mockImplementation(async (path: string) =>
+        table[path] ?? (path.startsWith("v1/admin/tls-certificates?") ? { ok: true, status: 200, data: { data: [] } } : { ok: false, status: 404 }),
+      );
+    };
+    const importButton = (out: string) => out.match(/<button[^>]*>[^<]*Import a certificate for the chosen site<\/button>/)![0];
+    const unavailable = esc(en.errors.generic);
+
+    it.each([
+      ["its domains read answers 500", { "v1/admin/sites/site_1/domains": { ok: false, status: 500 } }],
+      ["its domains read times out", { "v1/admin/sites/site_1/domains": { ok: false, status: 504 } }],
+      ["its domains read is a 404", { "v1/admin/sites/site_1/domains": { ok: false, status: 404 } }],
+      ["its certificates read answers 502", { "v1/admin/sites/site_1/tls-certificates": { ok: false, status: 502 } }],
+    ])("%s: the load alert is shown and import is not offered on an empty list", async (_name, over) => {
+      route(over);
+      const out = await render({ site: "site_1" });
+      expect(out).toContain(unavailable);
+      expect(importButton(out)).toContain('disabled=""');
+    });
+
+    it("every read answering, with a site that has no domain and no certificate, shows no alert and offers import", async () => {
+      route();
+      const out = await render({ site: "site_1" });
+      expect(out).not.toContain(unavailable);
+      expect(importButton(out)).not.toContain('disabled=""');
+    });
+
+    it("no site chosen: no alert", async () => {
+      route();
+      expect(await render({})).not.toContain(unavailable);
+    });
+  });
+
   it("loads the chosen site's domains and certificates only for a known site", async () => {
     fetchUpstream.mockImplementation(async (path: string) => {
       const ok = (data: unknown) => ({ ok: true, status: 200, data: { data } });
