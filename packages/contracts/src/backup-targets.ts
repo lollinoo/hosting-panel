@@ -121,6 +121,8 @@ export const AdminBackupTargetDtoSchema = z
       .object({
         policies: z.array(z.enum(BACKUP_POLICY_SCOPES)),
         copies: BytesSchema,
+        /** Applications that are not deleted and chose this destination (ADR-0038 K13): while it is not 0 the destination cannot be deleted. */
+        applications: BytesSchema,
       })
       .strict(),
     createdAt: IsoDateTimeSchema,

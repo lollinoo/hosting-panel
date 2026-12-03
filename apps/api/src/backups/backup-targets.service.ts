@@ -55,6 +55,8 @@ type Tx = Parameters<Parameters<DatabaseClient["db"]["transaction"]>[0]>[0];
 interface Usage {
   copies: number;
   policies: BackupPolicyScope[];
+  /** Applications that are not deleted and chose the destination (ADR-0038 K13). */
+  applications: number;
 }
 
 const invalid = (reason: string): ControlPlaneError =>
@@ -128,7 +130,7 @@ function toDto(row: BackupTargetRow, usage: Usage): AdminBackupTargetDto {
   };
 }
 
-/** Site, application and panel copies per target, and the policies that name it. A target id is never filtered by user input. */
+/** Site, application and panel copies per target, the policies that name it and the applications that chose it. A target id is never filtered by user input. */
 async function usageByTarget(db: HostingPanelDatabase | Tx, targetId?: string): Promise<Map<string, Usage>> {
   const only = (column: string) => (targetId === undefined ? sql`` : sql` WHERE ${sql.raw(column)} = ${targetId}`);
   // An application's copy that failed without a snapshot goes with the destination, so it is not counted: the page hides the
@@ -142,22 +144,28 @@ async function usageByTarget(db: HostingPanelDatabase | Tx, targetId?: string): 
     GROUP BY target_id`);
   const policies = await db.execute(sql`SELECT DISTINCT pt.target_id AS "targetId", p.scope AS scope
     FROM backup_policy_targets pt JOIN backup_policies p ON p.id = pt.policy_id${only("pt.target_id")}`);
+  // The choice of an application that is deleted does not count: the delete of a destination removes it (ADR-0038 K13).
+  const chosen = await db.execute(sql`SELECT ast.target_id AS "targetId", COUNT(*)::int AS n
+    FROM app_stack_backup_targets ast JOIN app_stacks s ON s.id = ast.stack_id
+    WHERE s.deleted_at IS NULL${targetId === undefined ? sql`` : sql` AND ast.target_id = ${targetId}`}
+    GROUP BY ast.target_id`);
   const usage = new Map<string, Usage>();
   const of = (id: string): Usage => {
     const existing = usage.get(id);
     if (existing) return existing;
-    const created: Usage = { copies: 0, policies: [] };
+    const created: Usage = { copies: 0, policies: [], applications: 0 };
     usage.set(id, created);
     return created;
   };
   for (const r of copies.rows as unknown as { targetId: string; n: number }[]) of(r.targetId).copies = Number(r.n);
+  for (const r of chosen.rows as unknown as { targetId: string; n: number }[]) of(r.targetId).applications = Number(r.n);
   for (const r of policies.rows as unknown as { targetId: string; scope: BackupPolicyScope }[]) {
     of(r.targetId).policies.push(r.scope);
   }
   return usage;
 }
 
-const EMPTY_USAGE: Usage = { copies: 0, policies: [] };
+const EMPTY_USAGE: Usage = { copies: 0, policies: [], applications: 0 };
 
 /** The executor refuses HP_BACKUP_LOCAL_ROOT (every call answers local_target_unsafe) when the newest live local target's last test/initialise says so. */
 function localRootRefused(rows: BackupTargetRow[]): boolean {

@@ -245,6 +245,91 @@ describe("the backup destinations of one application (ADR-0038 K13)", () => {
   });
 });
 
+// The targets page and its Delete exist only where backups do (the linux-systemd backend).
+describe("the destinations an application chose count as in use on the backup destinations page (ADR-0038 K13)", () => {
+  let h: AppStackHarness;
+  let counter = 0;
+
+  beforeEach(async () => {
+    counter = 0;
+    h = await startAppStackHarness({ runtimeBackend: "linux-systemd" });
+  });
+
+  afterEach(async () => {
+    await h.close();
+  });
+
+  const db = () => h.dbClient.db;
+
+  async function remote(): Promise<string> {
+    counter += 1;
+    return (
+      await insertS3Target(db(), APP_TEST_MASTER_KEY, {
+        name: `Remoto-${String(counter)}`,
+        endpoint: "https://s3.k13.example",
+        region: "eu-1",
+        bucket: "k13",
+        prefix: `usata-${String(counter)}`,
+        accessKeyId: "key",
+        secretAccessKey: "secret",
+        customerSelectable: false,
+        actorId: null,
+      })
+    ).id;
+  }
+
+  async function stack(id: string): Promise<string> {
+    const ids = await h.publish();
+    const [allocation] = await db().select().from(hostAllocations).where(eq(hostAllocations.organizationId, h.a.orgId));
+    await db().insert(appStacks).values({
+      id,
+      organizationId: h.a.orgId,
+      hostAllocationId: allocation!.id,
+      templateId: ids.templateId,
+      templateVersionId: ids.versionId,
+      name: id,
+      status: "running",
+    });
+    return id;
+  }
+
+  const rows = async (stackId: string) =>
+    (await db().select().from(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stackId))).map((row) => [row.priority, row.targetId]);
+
+  it("counts a destination an application chose as in use: the targets page has no Delete for it, and deleting it is refused", async () => {
+    const stackId = await stack("stk_chosen");
+    const [chosen, free] = [await remote(), await remote()];
+    expect((await h.call(h.adminToken, "PUT", route(stackId), { targetIds: [chosen] })).status).toBe(200);
+    const usageOf = async (id: string): Promise<Json> =>
+      (await h.call(h.adminToken, "GET", "/v1/admin/backup-targets")).body.data.targets.find((t: Json) => t.id === id).usage;
+    expect(await usageOf(chosen)).toEqual({ policies: [], copies: 0, applications: 1 });
+    expect(await usageOf(free)).toEqual({ policies: [], copies: 0, applications: 0 });
+    const refused = await h.call(h.adminToken, "DELETE", `/v1/admin/backup-targets/${chosen}`);
+    expect(refused.status, refused.raw).toBe(409);
+    expect(refused.body.error.code).toBe("BACKUP_TARGET_IN_USE");
+    // Archiving keeps the choice (and the count): the application has no backups until it is given others.
+    expect((await h.call(h.adminToken, "PATCH", `/v1/admin/backup-targets/${chosen}`, { archived: true })).status).toBe(200);
+    expect(await usageOf(chosen)).toMatchObject({ applications: 1 });
+    expect(await rows(stackId)).toEqual([[1, chosen]]);
+    // The choice is dropped: the destination is free again.
+    expect((await h.call(h.adminToken, "PUT", route(stackId), { targetIds: null })).status).toBe(200);
+    expect(await usageOf(chosen)).toMatchObject({ applications: 0 });
+    expect((await h.call(h.adminToken, "DELETE", `/v1/admin/backup-targets/${chosen}`)).status).toBe(204);
+  });
+
+  it("does not count the choice of an application that is deleted, and deleting the destination clears what a delete left behind", async () => {
+    const stackId = await stack("stk_gone");
+    const target = await remote();
+    expect((await h.call(h.adminToken, "PUT", route(stackId), { targetIds: [target] })).status).toBe(200);
+    // The state a delete settled by an earlier release left: the application is deleted, its choice is still stored.
+    await db().update(appStacks).set({ status: "deleted", deletedAt: new Date() }).where(eq(appStacks.id, stackId));
+    const usage = (await h.call(h.adminToken, "GET", "/v1/admin/backup-targets")).body.data.targets.find((t: Json) => t.id === target).usage;
+    expect(usage).toEqual({ policies: [], copies: 0, applications: 0 });
+    expect((await h.call(h.adminToken, "DELETE", `/v1/admin/backup-targets/${target}`)).status).toBe(204);
+    expect(await rows(stackId)).toEqual([]);
+  });
+});
+
 describe("the backup destinations of one application while the capability flags are off", () => {
   let h: AppStackHarness;
 

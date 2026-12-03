@@ -23,9 +23,9 @@ const LOW_SPACE_FLOOR_BYTES = 1024 ** 3;
 
 type LastTest = AdminBackupTargetDto["lastTest"];
 
-/** A row can be deleted only when nothing references it and it is not the original settings. */
+/** A row can be deleted only when no copy and no application's choice references it and it is not the original settings. */
 export function canDeleteTarget(target: AdminBackupTargetDto): boolean {
-  return !target.legacy && target.usage.copies === 0;
+  return !target.legacy && target.usage.copies === 0 && target.usage.applications === 0;
 }
 
 export function isLowSpace(test: LastTest): boolean {
@@ -177,7 +177,14 @@ export function BackupTargets({
                             onChange={(v) => void patch(x, { customerSelectable: v })} />
                         </div>
                       </TableCell>
-                      <TableCell>{format(t.copiesCount, { count: x.usage.copies })}</TableCell>
+                      <TableCell>
+                        {format(t.copiesCount, { count: x.usage.copies })}
+                        {x.usage.applications > 0 && (
+                          <p className="text-xs text-muted-foreground">
+                            {format(x.usage.applications === 1 ? t.applicationsCountOne : t.applicationsCount, { count: x.usage.applications })}
+                          </p>
+                        )}
+                      </TableCell>
                       <TableCell className="space-x-2">
                         {!archived && (
                           <Button type="button" size="sm" variant="outline" disabled={rowBusy} onClick={() => setPending({ kind: "archive", target: x })}>

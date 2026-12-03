@@ -164,7 +164,7 @@ const target = (id: string, kind: "local" | "s3", name: string, over: Partial<Ad
   s3: kind === "s3" ? { endpoint: "https://LEAK-endpoint.example.test", region: "eu-1", bucket: "LEAK-bucket", prefix: "LEAK-prefix", accessKeyId: "LEAK-key", secretAccessKeySet: true } : null,
   local: kind === "local" ? { root: "/LEAK-root", initializedAt: null } : null,
   lastTest: null,
-  usage: { policies: [], copies: 0 },
+  usage: { policies: [], copies: 0, applications: 0 },
   createdAt: "2026-11-01T10:00:00Z",
   updatedAt: "2026-11-01T10:00:00Z",
   ...over,

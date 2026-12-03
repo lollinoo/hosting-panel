@@ -2478,6 +2478,8 @@ export const it = {
         kind: { s3: "S3", local: "Locale" },
         legacy: "Impostazioni storiche",
         copiesCount: "{count} backup",
+        applicationsCount: "Scelta da {count} applicazioni",
+        applicationsCountOne: "Scelta da {count} applicazione",
         state: {
           enabled: "Attiva",
           disabled: "Disattivata",
@@ -2513,7 +2515,7 @@ export const it = {
           notAllowed: "Non si può eliminare: contiene backup oppure sono le impostazioni storiche. Archiviala.",
         },
         inUse:
-          "Questa destinazione è ancora usata da una regola o contiene backup, quindi non si può eliminare. Archiviala: i suoi backup restano ripristinabili.",
+          "Questa destinazione è ancora usata da una regola, contiene backup o è stata scelta per un'applicazione, quindi non si può eliminare. Archiviarla lascia ripristinabili i suoi backup, ma un'applicazione che l'ha scelta resta senza backup finché un amministratore non sceglie di nuovo.",
         capacity: "Spazio libero {free} su {total}",
         capacityUnknown: "Spazio non ancora misurato: usa «Prova» per leggerlo.",
         lowSpace:
@@ -3347,7 +3349,7 @@ x-hp-ingress:
     CERTIFICATE_SNI_MISMATCH: "I visitatori non riceverebbero il certificato atteso per questo nome di dominio, quindi non è stato cambiato nulla. Controlla i certificati degli altri domini e, se non è chiaro, chiedi al tuo amministratore.",
     CERTIFICATE_UPLOAD_TOO_LARGE: "Il testo è troppo grande. Incolla solo certificato, catena e chiave privata, meno di 512 KB in tutto.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "Formato non supportato. Usa testo PEM con una chiave privata RSA o EC non protetta; altri formati non sono accettati.",
-    BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup o contiene ancora dei backup, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino.",
+    BACKUP_TARGET_IN_USE: "Questa destinazione è ancora usata da una policy di backup, contiene ancora dei backup o è stata scelta per un'applicazione, quindi non si può eliminare. Archiviala invece, così gli eventuali backup restano disponibili per il ripristino. Un'applicazione che l'ha scelta resta senza backup finché un amministratore non sceglie di nuovo.",
     // Un account sospeso non può modificare nulla; ogni pagina che modifica qualcosa ricade su questa frase (#307).
     ORGANIZATION_SUSPENDED: "Il tuo account è sospeso: non è possibile modificare nulla. Contatta il tuo fornitore di hosting.",
     // La sessione non c'è più: riprovare dà la stessa risposta (#311).

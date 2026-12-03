@@ -8431,7 +8431,7 @@ paths:
           description: Destination not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The destination is still referenced or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead
+          description: The destination is still referenced (a policy, a copy, or the choice of an application that is not deleted) or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead, which keeps an application's choice and leaves that application without backups until an administrator chooses again
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/backup-targets/{targetId}/test:
@@ -13242,7 +13242,7 @@ components:
               nullable: true
         usage:
           type: object
-          required: [policies, copies]
+          required: [policies, copies, applications]
           properties:
             policies:
               type: array
@@ -13252,6 +13252,10 @@ components:
             copies:
               type: integer
               minimum: 0
+            applications:
+              type: integer
+              minimum: 0
+              description: Applications that are not deleted and chose this destination (ADR-0038 K13). While it is not 0 the destination cannot be deleted (409 `BACKUP_TARGET_IN_USE`); archiving it keeps the choice and leaves those applications without backups until an administrator chooses again.
         createdAt:
           type: string
           format: date-time

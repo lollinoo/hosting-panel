@@ -2453,6 +2453,8 @@ export const en: Messages = {
         kind: { s3: "S3", local: "Local" },
         legacy: "Original settings",
         copiesCount: "{count} backups",
+        applicationsCount: "Chosen by {count} applications",
+        applicationsCountOne: "Chosen by {count} application",
         state: {
           enabled: "Enabled",
           disabled: "Disabled",
@@ -2488,7 +2490,7 @@ export const en: Messages = {
           notAllowed: "It can't be deleted: it holds backups or it is the original settings. Archive it instead.",
         },
         inUse:
-          "This destination is still used by a policy or holds backups, so it can't be deleted. Archive it: its backups stay restorable.",
+          "This destination is still used by a policy, holds backups or was chosen for an application, so it can't be deleted. Archiving it keeps its backups restorable, but an application that chose it has no backups until an administrator chooses again.",
         capacity: "{free} free of {total}",
         capacityUnknown: "Space not measured yet: use “Test” to read it.",
         lowSpace:
@@ -3319,7 +3321,7 @@ x-hp-ingress:
     CERTIFICATE_SNI_MISMATCH: "Visitors would not get the expected certificate for this domain name, so nothing was changed. Check the certificates of the other domains and ask your administrator if it is unclear.",
     CERTIFICATE_UPLOAD_TOO_LARGE: "The text is too large. Paste only the certificate, the chain and the private key, less than 512 KB in all.",
     CERTIFICATE_FORMAT_UNSUPPORTED: "This format is not supported. Use PEM text with an unprotected RSA or EC private key; other formats are not accepted.",
-    BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy or still holds backups, so it cannot be deleted. Archive it instead, so any backups stay available to restore.",
+    BACKUP_TARGET_IN_USE: "This backup destination is still used by a backup policy, still holds backups or was chosen for an application, so it cannot be deleted. Archive it instead, so any backups stay available to restore. An application that chose it has no backups until an administrator chooses again.",
     // A suspended account changes nothing; every page that changes something falls back to this one sentence (#307).
     ORGANIZATION_SUSPENDED: "Your account is suspended, so nothing can be changed. Contact your hosting provider.",
     // The session is gone: trying again gets the same answer (#311).

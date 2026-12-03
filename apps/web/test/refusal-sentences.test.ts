@@ -408,7 +408,7 @@ describe("the backup destinations page (#311)", () => {
     s3: null,
     local: { root: "/var/lib/hosting-panel/local-repos", initializedAt: null },
     lastTest: null,
-    usage: { policies: [], copies: 0 },
+    usage: { policies: [], copies: 0, applications: 0 },
     createdAt: "2026-11-21T10:00:00.000Z",
     updatedAt: "2026-11-21T10:00:00.000Z",
   };
