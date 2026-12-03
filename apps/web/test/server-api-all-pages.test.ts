@@ -93,6 +93,16 @@ describe.each(lists)("the customer's $name list", ({ read, base, ids, failed }) 
     expect(failed(await read())).toBe(true);
   });
 
+  it("an empty page after a cursor (its row was deleted between two reads) fails the read; an empty list is still an empty list", async () => {
+    route(base, { "": page([row("a")], "a"), a: page([], null) });
+    expect(failed(await read())).toBe(true);
+    expect(paths()).toEqual([`${base}?limit=100`, `${base}?limit=100&cursor=a`]);
+
+    route(base, { "": page([], null) });
+    expect(failed(await read())).toBe(false);
+    expect(ids(await read())).toEqual([]);
+  });
+
   it("a cursor that does not move on ends the read with a failure, not an endless loop", async () => {
     route(base, { "": page([row("a")], "a"), a: page([row("b")], "a") });
     expect(failed(await read())).toBe(true);

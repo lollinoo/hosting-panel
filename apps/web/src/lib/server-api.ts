@@ -117,8 +117,8 @@ const LIST_MAX_PAGES = 100;
 
 /**
  * Every row of a cursor-paged list route: asks for the largest page and follows `page.nextCursor` until `hasMore` is
- * false. A page that fails, a cursor that does not move on, or a list longer than the bound fails the whole read:
- * a partial list is never answered as if it were all of it.
+ * false. A page that fails, an empty page after a cursor, a cursor that does not move on, or a list longer than the
+ * bound fails the whole read: a partial list is never answered as if it were all of it.
  */
 export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T[]>> {
   const rows: T[] = [];
@@ -127,7 +127,8 @@ export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T
   for (let n = 0; n < LIST_MAX_PAGES; n++) {
     const r = await serverGet<T[]>(`${path}?limit=${LIST_PAGE_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
     if (!r.ok) return r;
-    if (!Array.isArray(r.data)) break;
+    // A cursor is only handed out when a row follows it: an empty page after one means its row went away between two reads.
+    if (!Array.isArray(r.data) || (cursor !== undefined && r.data.length === 0)) break;
     rows.push(...r.data);
     if (!r.page?.hasMore) return { ok: true, data: rows };
     cursor = r.page.nextCursor ?? undefined;
