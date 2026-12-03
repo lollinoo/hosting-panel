@@ -1163,7 +1163,8 @@ at 2 MB.
 
 Version 3 of the built-in «WordPress in contenitore» template (`atv_wordpress_mariadb_3`, #176) changes only the
 template's description. It now says, before the installation, that the application sends no mail by itself and that lost-password
-mail, new-user mail and form notices need a mail plugin connected to the customer's own mail account. The application's
+mail, new-user mail and form notices need a mail plugin connected to the customer's own mail account, and that the domain
+is connected after the installation, behind a password that comes off once the setup is done (#51). The application's
 page shows the same note for every application made from this template (the note is not tied to a version). The
 managed WordPress site is not touched: it keeps its own mail path through the panel's relay (`ADR-0018`), and the
 applications do not use that relay (`ADR-0018` §4).

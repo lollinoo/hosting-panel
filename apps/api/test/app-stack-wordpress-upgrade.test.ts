@@ -206,8 +206,8 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), 
     const diff = AppStackPlanDiffDtoSchema.parse(res.body.data);
     expect(diff).toMatchObject({ fromVersionNumber: 2, toTemplateVersionId: V3, toVersionNumber: 3, newRevision: true });
     expect(diff.components).toEqual([
-      { key: "db", change: "unchanged", restart: false },
-      { key: "wordpress", change: "unchanged", restart: false },
+      { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+      { key: "wordpress", change: "unchanged", restart: false, newImageOnData: false },
     ]);
     expect(diff.volumes).toEqual([
       { key: "database", change: "unchanged" },
