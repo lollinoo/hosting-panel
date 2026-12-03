@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
 import {
-  canTransitionOperation,
-  isTerminalOperationStatus,
   SITE_FILES_RESULT_SCHEMAS,
   SiteWordpressLastImportDtoSchema,
   siteJobClientWaitMs,
@@ -24,7 +22,6 @@ import {
   settleSiteBackup,
   siteBackups,
   sites,
-  transitionOperation,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
@@ -44,6 +41,7 @@ import {
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
+import { settleWithEnd } from "./settle-with-end.js";
 import type { SiteWordpressApplier } from "./site-wordpress-applier.js";
 
 export const SITE_WORDPRESS_IMPORT_STEPS = [
@@ -491,23 +489,19 @@ export class SiteWordpressImportApplier {
     for (const key of KEYS.slice(KEYS.indexOf(at) + 1)) await this.#step(opId, key, "skipped", STOPPED);
   }
 
-  /** Saves lastImport, writes the end audit and settles the operation and its copy row, in one transaction. */
+  /**
+   * Saves lastImport, writes the end audit and settles the operation and its copy row, in one transaction. The
+   * operation row is locked first and nothing is written once it has ended: a break-glass unlock that closed it while
+   * this pass was waiting on a call keeps its own lastImport and its one end audit row (issue #201).
+   */
   async #finish(op: ImportOperation, outcome: Outcome, errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED"): Promise<void> {
-    await this.dbClient.db.transaction(async (tx) => {
-      const db = tx as unknown as HostingPanelDatabase;
-      await writeImportEnd(db, op, outcome);
-      // Same moves as succeedOperation / failOperation, inside this transaction.
-      const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
-      if (!row || isTerminalOperationStatus(row.status)) return;
-      if (outcome.outcome === "imported") {
-        if (row.status !== "reconciling" && canTransitionOperation(row.status, "reconciling")) {
-          await transitionOperation(db, op.id, "reconciling");
-        }
-        await transitionOperation(db, op.id, "succeeded", { errorCode: null, errorMessage: null });
-      } else if (canTransitionOperation(row.status, "failed")) {
-        await transitionOperation(db, op.id, "failed", { errorCode, errorMessage: sentenceOf(outcome) });
-      }
-    });
+    await settleWithEnd(
+      this.dbClient.db,
+      op,
+      "site.wordpress.import.finished",
+      outcome.outcome === "imported" ? { status: "succeeded" } : { status: "failed", errorCode, errorMessage: sentenceOf(outcome) },
+      (tx) => writeImportEnd(tx, op, outcome),
+    );
   }
 
   /**

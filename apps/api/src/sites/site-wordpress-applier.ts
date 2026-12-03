@@ -1,6 +1,4 @@
 import {
-  canTransitionOperation,
-  isTerminalOperationStatus,
   SiteWordpressLastUpdateDtoSchema,
   SiteWordpressStateDtoSchema,
   SiteWordpressUpdateRequestSchema,
@@ -29,7 +27,6 @@ import {
   siteBackups,
   sites,
   sql,
-  transitionOperation,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
@@ -44,6 +41,7 @@ import { ControlPlaneError } from "../common/control-plane.error.js";
 import type { RecoveryOutcome, RecoveryReadBound } from "../runtime/recovery-read-bound.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
+import { settleWithEnd } from "./settle-with-end.js";
 
 export const SITE_WORDPRESS_INTERRUPTED = "The check was interrupted. Press Check now.";
 
@@ -437,28 +435,26 @@ export class SiteWordpressApplier {
     await this.#step(opId, "settle", "skipped", "Skipped because nothing was updated", db);
   }
 
-  /** Saves lastUpdate, writes the end audit and settles the operation and its copy row, in one transaction. */
+  /**
+   * Saves lastUpdate, writes the end audit and settles the operation and its copy row, in one transaction. The
+   * operation row is locked first and nothing is written once it has ended: a break-glass unlock that closed it while
+   * this pass was waiting on a call keeps its own lastUpdate and its one end audit row (issue #201).
+   */
   async #finish(
     op: WordpressOperation,
     target: SiteWordpressUpdateRequest | null,
     outcome: Outcome,
     errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED" = "INTERNAL_ERROR",
   ): Promise<void> {
-    await this.dbClient.db.transaction(async (tx) => {
-      const db = tx as unknown as HostingPanelDatabase;
-      await writeWordpressUpdateEnd(db, op, target, outcome);
-      // Same moves as succeedOperation / failOperation, inside this transaction.
-      const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
-      if (!row || isTerminalOperationStatus(row.status)) return;
-      if (outcome.problem === null) {
-        if (row.status !== "reconciling" && canTransitionOperation(row.status, "reconciling")) {
-          await transitionOperation(db, op.id, "reconciling");
-        }
-        await transitionOperation(db, op.id, "succeeded", { errorCode: null, errorMessage: null });
-      } else if (canTransitionOperation(row.status, "failed")) {
-        await transitionOperation(db, op.id, "failed", { errorCode, errorMessage: sentenceOf(outcome.problem, outcome.backup) });
-      }
-    });
+    await settleWithEnd(
+      this.dbClient.db,
+      op,
+      "site.wordpress.update.finished",
+      outcome.problem === null
+        ? { status: "succeeded" }
+        : { status: "failed", errorCode, errorMessage: sentenceOf(outcome.problem, outcome.backup) },
+      (tx) => writeWordpressUpdateEnd(tx, op, target, outcome),
+    );
   }
 
   #step(
