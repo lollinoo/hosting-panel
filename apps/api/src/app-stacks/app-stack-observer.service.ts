@@ -86,6 +86,8 @@ const noActiveOperation = sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${op
 const observable = and(isNull(appStacks.deletedAt), isNotNull(appStacks.appliedRevisionId), inArray(appStacks.status, OBSERVED_STATUSES), noActiveOperation);
 /** An applied plan with a component that runs the `standard` profile: the only one whose writable layer is measured (issue #47). */
 const hasStandardComponent = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackRevisions}, jsonb_array_elements(${appStackRevisions.plan} -> 'components') AS component WHERE ${appStackRevisions.id} = ${appStacks.appliedRevisionId} AND ${appStackRevisions.stackId} = ${appStacks.id} AND component ->> 'profile' = 'standard')`;
+/** A size is still kept for a component: it is cleared, or measured again, even when no standard component is left (issue #47). */
+const hasKeptSize = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackComponents} WHERE ${appStackComponents.stackId} = ${appStacks.id} AND ${appStackComponents.writableBytes} IS NOT NULL)`;
 const hasDomainRows = sql<boolean>`EXISTS (SELECT 1 FROM ${appStackDomains} WHERE ${appStackDomains.stackId} = ${appStacks.id})`;
 
 interface StackRef {
@@ -336,6 +338,8 @@ export class AppStackObserverService {
    * The size of the writable layer of the containers of an application that has a `standard` component (issue #47), for
    * the administrators' alert. After the health pass and inside its budget: at most APP_STACK_MEASURE_BATCH applications
    * per pass, one after the other, the one measured longest ago first, and one again only after APP_STACK_MEASURE_EVERY_MS.
+   * An application that no longer has a `standard` component but still keeps a size is taken too, to clear it (nothing is
+   * asked of the Engine for it), so the alert closes.
    * It reads and stores; it never starts, stops, restarts or recreates anything, whatever the size. A read that failed keeps
    * the sizes known and only moves the time, so the application goes to the back of the queue.
    */
@@ -350,7 +354,7 @@ export class AppStackObserverService {
     const candidates: StackRef[] = await db
       .select({ stackId: appStacks.id, organizationId: appStacks.organizationId, appliedRevisionId: appStacks.appliedRevisionId })
       .from(appStacks)
-      .where(and(observable, hasStandardComponent, sql`(${measuredAt} IS NULL OR ${measuredAt} <= ${dueBefore.toISOString()}::timestamptz)`))
+      .where(and(observable, or(hasStandardComponent, hasKeptSize), sql`(${measuredAt} IS NULL OR ${measuredAt} <= ${dueBefore.toISOString()}::timestamptz)`))
       .orderBy(sql`${measuredAt} ASC NULLS FIRST`, asc(appStacks.id))
       .limit(APP_STACK_MEASURE_BATCH);
     for (const stack of candidates) {
@@ -359,11 +363,13 @@ export class AppStackObserverService {
         const plan = await this.#observedPlan(stack);
         // As old as the moment the read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
-        // A plan that cannot be read is not asked about: it is tried again after the quarter hour, like a failed read.
-        const answer =
-          plan === null
-            ? null
-            : await port.getAppStackWritableSizes({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null);
+        const standard = new Set(plan === null ? [] : plan.components.filter((c) => appStackComponentProfile(c) === "standard").map((c) => c.key));
+        // A plan that cannot be read is not asked about: it is tried again after the quarter hour, like a failed read. A plan
+        // with no standard component has nothing to ask either: the sizes it still keeps are cleared below.
+        const asked = plan !== null && standard.size > 0;
+        const answer = asked
+          ? await port.getAppStackWritableSizes({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null)
+          : null;
         await db.transaction(async (tx) => {
           // The same lock and second look as the health write: a stop, a delete or an operation that committed during the
           // read is seen, and one that comes later waits for this commit.
@@ -373,19 +379,21 @@ export class AppStackObserverService {
           const [still] = await tx.select({ id: appStacks.id }).from(appStacks).where(and(scope, observable)).limit(1);
           if (still === undefined) return;
           const ref = { organizationId: stack.organizationId, stackId: stack.stackId, observedAt: readAt };
-          if (plan === null || answer === null) {
-            const keys = plan === null ? (await listAppStackComponents(tx, ref)).map((c) => c.componentKey) : plan.components.map((c) => c.key);
-            await touchAppStackComponentWritableObservedTransactional(tx, { ...ref, componentKeys: keys });
+          const rows = (await listAppStackComponents(tx, ref)).map((c) => c.componentKey);
+          if (plan === null || (asked && answer === null)) {
+            await touchAppStackComponentWritableObservedTransactional(tx, { ...ref, componentKeys: plan === null ? rows : plan.components.map((c) => c.key) });
             return;
           }
-          const sizes = new Map(answer.components.map((c) => [c.componentKey, c.writableBytes]));
+          const sizes = new Map((answer?.components ?? []).map((c) => [c.componentKey, c.writableBytes]));
           await recordAppStackComponentWritableTransactional(tx, {
             ...ref,
-            // A strict component's root filesystem is read-only: nothing is kept for it. A standard one the answer does not
-            // name, or names with no size, is unknown now, not a size that still holds.
-            components: plan.components.map((c) => ({
-              componentKey: c.key,
-              writableBytes: appStackComponentProfile(c) === "standard" ? (sizes.get(c.key) ?? null) : null,
+            // A strict component's root filesystem is read-only: nothing is kept for it, and neither for a row the applied
+            // plan has no standard component for (a rollback to a version 1 plan, a profile changed to strict, a component
+            // of the desired plan only). A standard one the answer does not name, or names with no size, is unknown now,
+            // not a size that still holds.
+            components: [...new Set([...plan.components.map((c) => c.key), ...rows])].map((componentKey) => ({
+              componentKey,
+              writableBytes: standard.has(componentKey) ? (sizes.get(componentKey) ?? null) : null,
             })),
           });
         });

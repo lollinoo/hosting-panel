@@ -21,6 +21,7 @@ import {
   eq,
   hostAllocations,
   hosts,
+  listLargeAppStackWritableLayers,
   operations,
   organizations,
   outboxEvents,
@@ -767,6 +768,40 @@ describe("AppStackObserverService (PGlite)", () => {
       // Their quarter hour is up: they are read again, as every other stack is.
       await o.reconcileOnce(at(17));
       expect(sizeReads()).toEqual([odd1.id, odd2.id]);
+    });
+
+    it("a stack that has no standard component any more has its sizes cleared on the next pass, and the alert closes", async () => {
+      const limit = 8 * GIB;
+      const big = { app: 9 * GIB, cache: 2 * GIB };
+      // Rolled back to a version 1 plan, a profile changed to strict, and a component the applied plan no longer has.
+      const v1 = await seedStack({ status: "running", measured: { at: at(-60), bytes: big } });
+      const strict = await seedStack({ status: "running", standard: [], measured: { at: at(-60), bytes: big } });
+      const gone = await seedStack({ status: "running", only: "cache", standard: ["cache"], measured: { at: at(-60), bytes: big } });
+      sizes.set(gone.id, [{ componentKey: "cache", writableBytes: 3 * GIB }]);
+      const open = async () => new Set((await listLargeAppStackWritableLayers(db(), { aboveBytes: limit })).map((row) => row.stackId));
+      expect(await open()).toEqual(new Set([v1.id, strict.id, gone.id]));
+
+      // A batch is two applications: the third is reached by the next pass.
+      const o = observer();
+      await o.reconcileOnce(NOW);
+      await o.reconcileOnce(at(1));
+
+      // Nothing to ask the Engine about for the first two; the third is asked, and only its standard component keeps a size.
+      expect(sizeReads()).toEqual([gone.id]);
+      expect(await shown(v1.id)).toEqual([["app", null], ["cache", null]]);
+      expect(await shown(strict.id)).toEqual([["app", null], ["cache", null]]);
+      expect(await shown(gone.id)).toEqual([["app", null], ["cache", 3 * GIB]]);
+      expect(await open()).toEqual(new Set());
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("a stack with no size kept and no standard component is not looked at again", async () => {
+      const strict = await seedStack({ status: "running", standard: [], measured: { at: at(-60) } });
+      const o = observer();
+      await o.reconcileOnce(NOW);
+      await o.reconcileOnce(at(20));
+      expect(sizeReads()).toEqual([]);
+      expect((await layers(strict.id)).map((c) => c.at?.toISOString())).toEqual([at(-60).toISOString(), at(-60).toISOString()]);
     });
 
     it.each([
