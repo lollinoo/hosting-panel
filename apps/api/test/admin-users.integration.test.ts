@@ -119,6 +119,22 @@ describe("admin user management API", () => {
     expect(self.status).toBe(403);
   });
 
+  it("reset-totp ends the customer's open sessions; the caller's own session is not touched by a refused self-reset", async () => {
+    const { data } = (await (await createCustomer()).json()) as Created;
+    const token = (await login("mario@hotel.it", data.temporaryPassword)).data.accessToken;
+    const other = (await login("mario@hotel.it", data.temporaryPassword)).data.accessToken;
+    expect((await call(token, "GET", "/v1/me")).status).toBe(200);
+    expect((await call(other, "GET", "/v1/me")).status).toBe(200);
+    expect((await call(adminToken, "POST", `/v1/admin/users/${data.userId}/reset-totp`)).status).toBe(204);
+    expect((await call(token, "GET", "/v1/me")).status).toBe(401);
+    expect((await call(other, "GET", "/v1/me")).status).toBe(401);
+    // A server administrator is reset from the CLI only, so the route cannot end the caller's own session.
+    expect((await call(adminToken, "POST", `/v1/admin/users/${adminId}/reset-totp`)).status).toBe(403);
+    expect((await call(adminToken, "GET", "/v1/me")).status).toBe(200);
+    const audits = await dbClient.db.select().from(auditEvents).where(eq(auditEvents.action, "accounts.totp.cleared"));
+    expect(audits).toHaveLength(1);
+  });
+
   it("reset-password returns a new temporary password; both resets are customers only", async () => {
     const { data } = (await (await createCustomer()).json()) as Created;
     const r = await call(adminToken, "POST", `/v1/admin/users/${data.userId}/reset-password`);

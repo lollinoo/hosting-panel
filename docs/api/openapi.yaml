@@ -767,7 +767,7 @@ paths:
             type: string
       responses:
         "204":
-          description: 2FA reset
+          description: 2FA reset; the customer's open sessions end with it
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "404":
