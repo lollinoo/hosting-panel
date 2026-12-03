@@ -53,6 +53,7 @@ import {
 } from "@hosting-panel/contracts";
 import { appTemplateKeyVerdict, type AppTemplateKeyLevelName, type AppTemplateRefusalCode } from "./app-template-keys.js";
 import { orderAppTemplateServices } from "./app-template-graph.js";
+import { APP_PLATFORM_VALUE_MAX_LENGTH, isAppPlatformValueName } from "./app-template-platform.js";
 import { parseImageReference } from "./image-reference.js";
 import { envNameProblem, envValueProblem, isClosedSetting } from "./site-template-env.js";
 import { scanInterpolation, type InterpolationPiece } from "./site-template-interpolation.js";
@@ -704,6 +705,10 @@ function validateEnvValue(ctx: Context, name: string, value: unknown, entryPath:
   let worstCase = 0;
   for (const piece of scan.pieces) {
     if ("literal" in piece) worstCase += piece.literal.length;
+    // The application's own address (v2, an environment value only): a closed platform value, never a parameter.
+    else if (ctx.version === APP_TEMPLATE_SPEC_VERSION_2 && isAppPlatformValueName(piece.variable)) {
+      worstCase += APP_PLATFORM_VALUE_MAX_LENGTH[piece.variable];
+    }
     // A secret counts as nothing here: its own size is bounded where it is set.
     else if (secretReferences === 0 || !isSecret(piece.variable)) worstCase += checkVariable(ctx, piece.variable, path)?.maxLength ?? 0;
   }

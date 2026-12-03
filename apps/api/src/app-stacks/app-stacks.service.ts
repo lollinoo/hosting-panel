@@ -302,6 +302,8 @@ export class AppStacksService {
           parameters: input.parameters,
           secretVersions: new Map(generate.map(({ parameterKey }) => [parameterKey, 1])),
           ids: { ...ids, revisionId: newAppEntityId("srev") },
+          // A stack that is just created has no address yet.
+          platform: { applicationHost: null },
         },
         this.validation,
       ).revision;
@@ -798,6 +800,7 @@ export class AppStacksService {
         parameters: parameters ?? stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: this.#ids(stack, stack.templateVersionId),
+        platform: { applicationHost: null },
       },
       this.validation,
     );
@@ -852,6 +855,7 @@ export class AppStacksService {
         parameters: parameters ?? carryOverParameters(spec, entriesOf(await listAppStackParameters(db, scope))),
         secretVersions,
         ids: this.#ids(stack, version.id),
+        platform: { applicationHost: null },
       },
       this.validation,
     );

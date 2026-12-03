@@ -37,6 +37,7 @@ const input = (change: Partial<AppStackCompileInput> = {}): AppStackCompileInput
   parameters: [],
   secretVersions: new Map([["app_secret", 1]]),
   ids: IDS,
+  platform: { applicationHost: null },
   ...change,
 });
 const planOf = (change?: Partial<AppStackCompileInput>): ApprovedStackPlan => {
@@ -169,7 +170,7 @@ const sortDemo = (reversed: boolean): string => {
 describe("compileAppStackPlan on the notes-demo fixture", () => {
   it("compiles to exactly plan.json, whose planHash verifies", () => {
     const result = compileAppStackPlan(input(), options);
-    expect(result).toEqual({ ok: true, plan: PLAN });
+    expect(result).toEqual({ ok: true, plan: PLAN, platformEnvironment: [] });
     if (!result.ok) return;
     expect(JSON.stringify(result.plan)).toBe(JSON.stringify(PLAN));
     expect(result.plan.planHash).toBe("6247134963c40efc9f135593adc6f42c5aa59391ec8889dada24d538726d0f33");
@@ -548,5 +549,193 @@ describe("previewAppTemplateSource (A1)", () => {
     const result = previewAppTemplateSource(SOURCE);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errors.map((issue) => issue.code)).toContain("IMAGE_NOT_ALLOWLISTED");
+  });
+});
+
+/** A v2 source of its own: `web` holds the application's address in four values (one of them with a secret), `worker` in none. */
+const ADDRESS_SOURCE = `x-hp-stack:
+  schemaVersion: 2
+  name: Address Demo
+  category: test
+  description: A demo whose web component reads the application's own address.
+x-hp-parameters:
+  - key: hook_token
+    label: Hook token
+    type: secret
+    required: false
+    customer: true
+  - key: greeting
+    label: Greeting
+    type: string
+    default: "hello"
+    customer: true
+services:
+  web:
+    image: ghcr.io/example/web:1.0.0@${APP_DIGEST}
+    environment:
+      - name: ALLOWED_HOST
+        value: "\${HP_APP_HOST}"
+      - name: PUBLIC_URL
+        value: "\${HP_APP_URL}"
+      - name: CALLBACK
+        value: "\${HP_APP_URL}/callback?hello=\${greeting}"
+      - name: HOOK_URL
+        value: "\${HP_APP_URL}/hook?token=\${hook_token}&host=\${HP_APP_HOST}"
+      - name: PLAIN
+        value: static
+    expose:
+      - 8080
+    healthcheck:
+      kind: tcp
+      port: 8080
+      intervalSeconds: 15
+      timeoutSeconds: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+  worker:
+    image: ghcr.io/example/worker:1.0.0@${CACHE_DIGEST}
+    environment:
+      - name: GREETING
+        value: "\${greeting}"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+x-hp-ingress:
+  - service: web
+    port: 8080
+    protocol: http
+`;
+/** The same source with the four values written out: no component reads the address. */
+const NO_ADDRESS_SOURCE = ADDRESS_SOURCE.replaceAll(/"\$\{HP_APP_(HOST|URL)\}[^"]*"/g, '"fixed"');
+const HOSTS: readonly (string | null)[] = [null, "app.example.com", "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61)];
+
+describe("the application's own address in a plan (ADR-0036 §8.12)", () => {
+  const compiled = (applicationHost: string | null, change: Partial<AppStackCompileInput> = {}) => {
+    const result = compileAppStackPlan(input({ source: ADDRESS_SOURCE, secretVersions: new Map([["hook_token", 2]]), platform: { applicationHost }, ...change }));
+    if (!result.ok) throw new Error(`expected a plan, got ${JSON.stringify(result.issues)}`);
+    return result;
+  };
+  const envOf = (plan: ApprovedStackPlan, key: string) => plan.components.find((component) => component.key === key)?.environment;
+  const hookOf = (plan: ApprovedStackPlan) => {
+    const component = plan.components.find((candidate) => candidate.key === "web");
+    return component !== undefined && "secretEnvironment" in component ? component.secretEnvironment : undefined;
+  };
+
+  it("gives the empty string to both values when the application has no address", () => {
+    const { plan } = compiled(null);
+    expect(envOf(plan, "web")).toEqual([
+      { name: "ALLOWED_HOST", value: "" },
+      { name: "CALLBACK", value: "/callback?hello=hello" },
+      { name: "PLAIN", value: "static" },
+      { name: "PUBLIC_URL", value: "" },
+    ]);
+    expect(hookOf(plan)).toEqual([{ name: "HOOK_URL", pieces: [{ literal: "/hook?token=" }, { parameterKey: "hook_token", version: 2 }, { literal: "&host=" }] }]);
+  });
+
+  it("gives the host as it is, and the address as 'https://' and the host, in a plain value and beside a secret", () => {
+    const { plan } = compiled("app.example.com");
+    expect(envOf(plan, "web")).toEqual([
+      { name: "ALLOWED_HOST", value: "app.example.com" },
+      { name: "CALLBACK", value: "https://app.example.com/callback?hello=hello" },
+      { name: "PLAIN", value: "static" },
+      { name: "PUBLIC_URL", value: "https://app.example.com" },
+    ]);
+    expect(hookOf(plan)).toEqual([
+      { name: "HOOK_URL", pieces: [{ literal: "https://app.example.com/hook?token=" }, { parameterKey: "hook_token", version: 2 }, { literal: "&host=app.example.com" }] },
+    ]);
+    expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(true);
+    expect(verifyAppStackPlanHash(plan)).toBe(true);
+  });
+
+  it("lists, outside the plan, the values that hold an address: sorted, and not the plan's own content", () => {
+    const { plan, platformEnvironment } = compiled("app.example.com");
+    expect(platformEnvironment).toEqual([
+      { componentKey: "web", envName: "ALLOWED_HOST" },
+      { componentKey: "web", envName: "CALLBACK" },
+      { componentKey: "web", envName: "HOOK_URL" },
+      { componentKey: "web", envName: "PUBLIC_URL" },
+    ]);
+    expect(JSON.stringify(plan)).not.toContain("platformEnvironment");
+    expect(compiled(null).platformEnvironment).toEqual(platformEnvironment);
+  });
+
+  it("leaves out of the list a value whose optional secret nobody set: it is not in the plan either", () => {
+    const { plan, platformEnvironment } = compiled("app.example.com", { secretVersions: new Map() });
+    expect(hookOf(plan)).toEqual([]);
+    expect(platformEnvironment.map((entry) => entry.envName)).toEqual(["ALLOWED_HOST", "CALLBACK", "PUBLIC_URL"]);
+  });
+
+  it("changes the plan hash with the address, and the hash of the components that use it only", () => {
+    const before = compiled("app.example.com").plan;
+    const after = compiled("shop.example.org").plan;
+    expect(after.planHash).not.toBe(before.planHash);
+    const hashOf = (plan: ApprovedStackPlan, key: string) => computeAppStackComponentHash(plan, key);
+    expect(hashOf(after, "web")).not.toBe(hashOf(before, "web"));
+    expect(hashOf(after, "worker")).toBe(hashOf(before, "worker"));
+    expect(compiled("app.example.com").plan.planHash).toBe(before.planHash);
+    expect(compiled(null).plan.planHash).not.toBe(before.planHash);
+  });
+
+  it("gives, for any address, the plan of a template that holds none, byte for byte", () => {
+    const first = JSON.stringify(compiled(null, { source: NO_ADDRESS_SOURCE }).plan);
+    for (const applicationHost of HOSTS) expect(JSON.stringify(compiled(applicationHost, { source: NO_ADDRESS_SOURCE }).plan)).toBe(first);
+    expect(compiled("app.example.com", { source: NO_ADDRESS_SOURCE }).platformEnvironment).toEqual([]);
+  });
+
+  it("gives the notes-demo plan, byte for byte, whatever the address", () => {
+    for (const applicationHost of HOSTS) {
+      const result = compileAppStackPlan(input({ platform: { applicationHost } }), options);
+      expect(result).toEqual({ ok: true, plan: PLAN, platformEnvironment: [] });
+      if (result.ok) expect(JSON.stringify(result.plan)).toBe(JSON.stringify(PLAN));
+    }
+  });
+
+  it("reads the address only when a value uses it: a template that holds none compiles with an address that is no address", () => {
+    for (const applicationHost of ["", "x".repeat(254)]) {
+      expect(planOf({ platform: { applicationHost } })).toEqual(PLAN);
+    }
+  });
+
+  it("refuses an address that is no address, when a value uses it, as a platform bug", () => {
+    for (const applicationHost of ["", "x".repeat(254)]) {
+      const result = compileAppStackPlan(input({ source: ADDRESS_SOURCE, platform: { applicationHost } }));
+      expect(result.ok ? [] : summary(result.issues)).toEqual([{ path: "", code: "SPEC_INTERNAL", reason: "STACK_TEMPLATE_INVALID" }]);
+    }
+  });
+
+  it("accepts the longest address", () => {
+    const host = HOSTS[2] as string;
+    expect(host).toHaveLength(253);
+    const { plan } = compiled(host);
+    expect(envOf(plan, "web")).toContainEqual({ name: "PUBLIC_URL", value: `https://${host}` });
+  });
+
+  it("measures the preview with the longest address, so a preview that fits means every install fits", () => {
+    // 64 values of 15 addresses (3 915 characters at most) in two components: 500 kB with a 253-character host, 30 kB with a short one.
+    const value = `"${"${HP_APP_URL}".repeat(15)}"`;
+    const environment = Array.from({ length: 64 }, (_, i) => `      - name: V${String(i).padStart(2, "0")}\n        value: ${value}\n`).join("");
+    const service = (key: string, digest: string) =>
+      `  ${key}:\n    image: ghcr.io/example/${key}:1.0.0@${digest}\n    environment:\n${environment}` +
+      '    deploy:\n      resources:\n        limits:\n          cpus: "0.5"\n          memory: 256M\n';
+    const source =
+      "x-hp-stack:\n  schemaVersion: 2\n  name: Wide\n  category: test\n" +
+      `services:\n${service("one", APP_DIGEST)}${service("two", CACHE_DIGEST)}`;
+    const tooLarge = [{ path: "", code: "PLAN_TOO_LARGE", reason: "STACK_TEMPLATE_INVALID" }];
+    expect(compileAppStackPlan(input({ source, platform: { applicationHost: "a.test" } })).ok).toBe(true);
+    const preview = previewAppTemplateSource(source);
+    expect(preview.ok ? [] : summary(preview.errors)).toEqual(tooLarge);
+    const longest = compileAppStackPlan(input({ source, platform: { applicationHost: HOSTS[2] ?? null } }));
+    expect(longest.ok ? [] : summary(longest.issues)).toEqual(tooLarge);
+  });
+
+  it("previews a template that holds the address, with a host of any length", () => {
+    const result = previewAppTemplateSource(ADDRESS_SOURCE);
+    if (!result.ok) throw new Error(JSON.stringify(result.errors));
+    expect(result.preview.components.map((component) => component.key)).toEqual(["web", "worker"]);
   });
 });

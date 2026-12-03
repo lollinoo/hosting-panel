@@ -37,6 +37,13 @@ import {
 } from "@hosting-panel/contracts";
 import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { orderAppTemplateServices } from "./app-template-graph.js";
+import {
+  APP_PLATFORM_HOST_MAX_LENGTH,
+  appPlatformValueText,
+  isAppPlatformValueName,
+  type AppStackPlatformEnvironmentEntry,
+  type AppStackPlatformInput,
+} from "./app-template-platform.js";
 import { validateAppTemplateSource, type AppTemplateValidationOptions } from "./app-template-validation.js";
 import { expandPieces, scanInterpolation, type InterpolationPiece } from "./site-template-interpolation.js";
 
@@ -56,10 +63,20 @@ export interface AppStackCompileInput {
   /** parameterKey → current app_stack_secrets.version of this stack. */
   readonly secretVersions: ReadonlyMap<string, number>;
   readonly ids: AppStackPlanIds;
+  /**
+   * What the platform fills in (ADR-0036 §8.12): the stack's primary address. Read only when a v2 environment value
+   * names `HP_APP_HOST` or `HP_APP_URL`, so any other template compiles to the same plan whatever it holds.
+   */
+  readonly platform: AppStackPlatformInput;
 }
 
 export type AppStackCompileResult =
-  | { readonly ok: true; readonly plan: ApprovedStackPlan }
+  | {
+      readonly ok: true;
+      readonly plan: ApprovedStackPlan;
+      /** The environment values of the plan that hold the application's address; outside the plan, sorted by component and name. */
+      readonly platformEnvironment: readonly AppStackPlatformEnvironmentEntry[];
+    }
   /** Sorted, at most 50. */
   | { readonly ok: false; readonly issues: AppTemplateIssue[] };
 
@@ -133,7 +150,8 @@ function compileBody(
   values: AppTemplateParameterMap,
   versionOf: (parameterKey: string) => number | undefined,
   allowlist: readonly AppImageAllowlistEntry[],
-): { readonly ok: true; readonly body: PlanBody } | Refusal {
+  platform: AppStackPlatformInput,
+): { readonly ok: true; readonly body: PlanBody; readonly platformEnvironment: AppStackPlatformEnvironmentEntry[] } | Refusal {
   const issues: AppTemplateIssue[] = [];
   const versions = new Map<string, number>();
   for (const parameter of spec.parameters) {
@@ -149,6 +167,12 @@ function compileBody(
     if (value === undefined) throw new Error("undeclared parameter");
     return appTemplateValueText(value);
   };
+  // An environment value may also name the application's address (the validator lets only a v2 one); a command never does.
+  const envTextOf = (name: string): string => (isAppPlatformValueName(name) ? appPlatformValueText(name, platform) : textOf(name));
+  const usesPlatform = (pieces: readonly InterpolationPiece[]): boolean => pieces.some((piece) => isVariable(piece) && isAppPlatformValueName(piece.variable));
+  const parameterOf = (pieces: readonly InterpolationPiece[]): string | undefined =>
+    pieces.filter(isVariable).find((piece) => !isAppPlatformValueName(piece.variable))?.variable;
+  const platformEnvironment: AppStackPlatformEnvironmentEntry[] = [];
 
   const order = orderAppTemplateServices(spec.services);
   if (!order.ok) return internal();
@@ -186,8 +210,9 @@ function compileBody(
         continue;
       }
       const pieces = piecesOf(entry.value);
+      const holdsAddress = usesPlatform(pieces);
       if (pieces.some(isSecretPiece)) {
-        const path = parameterPath(pieces.filter(isVariable).find((piece) => !isSecretPiece(piece))?.variable);
+        const path = parameterPath(pieces.filter(isVariable).find((piece) => !isSecretPiece(piece) && !isAppPlatformValueName(piece.variable))?.variable);
         const out: SecretEnvPiece[] = [];
         let literal = "";
         let unset = false;
@@ -199,7 +224,7 @@ function compileBody(
         };
         for (const piece of pieces) {
           if (!isVariable(piece)) literal += piece.literal;
-          else if (!isSecretPiece(piece)) literal += textOf(piece.variable);
+          else if (!isSecretPiece(piece)) literal += envTextOf(piece.variable);
           else {
             const version = versions.get(piece.variable);
             if (version === undefined) unset = true;
@@ -210,12 +235,16 @@ function compileBody(
           }
         }
         flush();
-        if (!unset) secretEnvironment.push({ name: entry.name, pieces: out });
+        if (!unset) {
+          secretEnvironment.push({ name: entry.name, pieces: out });
+          if (holdsAddress) platformEnvironment.push({ componentKey: key, envName: entry.name });
+        }
         continue;
       }
-      const value = expandPieces(pieces, textOf);
-      if (appStackTextProblem(value) !== null) issues.push(issue("RENDERED_VALUE_FORBIDDEN", parameterPath(pieces.find(isVariable)?.variable)));
+      const value = expandPieces(pieces, envTextOf);
+      if (appStackTextProblem(value) !== null) issues.push(issue("RENDERED_VALUE_FORBIDDEN", parameterPath(parameterOf(pieces))));
       environment.push({ name: entry.name, value });
+      if (holdsAddress) platformEnvironment.push({ componentKey: key, envName: entry.name });
     }
 
     components.push({
@@ -240,12 +269,13 @@ function compileBody(
     .map(({ service, port }) => ({ componentKey: service, port }))
     .sort((a, b) => compare(a.componentKey, b.componentKey) || a.port - b.port);
   const tail = { volumes: spec.volumes, ingress };
+  platformEnvironment.sort((a, b) => compare(a.componentKey, b.componentKey) || compare(a.envName, b.envName));
   if (spec.schemaVersion === APP_STACK_PLAN_SCHEMA_VERSION_2) {
-    return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION_2, components, ...tail } };
+    return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION_2, components, ...tail }, platformEnvironment };
   }
   // A version 1 component has exactly its eleven keys: the two v2 keys never reach a v1 plan or its hash.
   const v1 = components.map(({ profile: _profile, secretEnvironment: _secretEnvironment, ...component }): AppStackPlanComponentV1 => component);
-  return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION, components: v1, ...tail } };
+  return { ok: true, body: { schemaVersion: APP_STACK_PLAN_SCHEMA_VERSION, components: v1, ...tail }, platformEnvironment };
 }
 
 /** Steps 8–10 after the hash: the plan in schema key order, its byte cap and the final schema guard. */
@@ -268,6 +298,8 @@ const PREVIEW_IDS: AppStackPlanIds = {
   revisionId: PREVIEW_ID,
 };
 const PREVIEW_HASH = "0".repeat(64);
+/** An address of the longest allowed length, for the same reason: a preview that fits means every address fits. */
+const PREVIEW_PLATFORM: AppStackPlatformInput = { applicationHost: "x".repeat(APP_PLATFORM_HOST_MAX_LENGTH) };
 
 const isVersion = (version: number): boolean =>
   Number.isSafeInteger(version) && version >= 1 && version <= APP_TEMPLATE_LIMITS.secretVersionMax;
@@ -289,12 +321,14 @@ export function compileAppStackPlan(input: AppStackCompileInput, options: AppTem
       resolution.values,
       (key) => input.secretVersions.get(key),
       options.allowlist ?? APP_IMAGE_ALLOWLIST,
+      input.platform,
     );
     if (!compiled.ok) return compiled;
 
     const { schemaVersion, components, volumes, ingress } = compiled.body;
     const planHash = computeAppStackPlanHash({ schemaVersion, templateVersionId, components, volumes, ingress });
-    return finishPlan(input.ids, planHash, compiled.body);
+    const planned = finishPlan(input.ids, planHash, compiled.body);
+    return planned.ok ? { ok: true, plan: planned.plan, platformEnvironment: compiled.platformEnvironment } : planned;
   } catch {
     return internal();
   }
@@ -310,7 +344,7 @@ export function previewAppTemplateSource(source: string, options: AppTemplateVal
     if (!validation.ok) return validation;
     const resolution = resolveAppTemplateParameters(validation.spec, []);
     const compiled = resolution.ok
-      ? compileBody(validation.spec, resolution.values, () => 1, options.allowlist ?? APP_IMAGE_ALLOWLIST)
+      ? compileBody(validation.spec, resolution.values, () => 1, options.allowlist ?? APP_IMAGE_ALLOWLIST, PREVIEW_PLATFORM)
       : resolution;
     const planned = compiled.ok ? finishPlan(PREVIEW_IDS, PREVIEW_HASH, compiled.body) : compiled;
     if (!planned.ok) return { ok: false, errors: planned.issues };

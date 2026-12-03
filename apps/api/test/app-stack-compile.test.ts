@@ -41,6 +41,7 @@ const compileInput = (parameters: { key: string; value: string | number | boolea
   parameters,
   secretVersions,
   ids: IDS,
+  platform: { applicationHost: null },
 });
 const thrown = (work: () => unknown): ControlPlaneError => {
   try {
@@ -178,6 +179,7 @@ describe("onlyPrivateValuesDiffer (issue #299)", () => {
         parameters: [{ key: "worker_count", value: input.workers ?? 2 }],
         secretVersions: new Map(input.secrets),
         ids: { ...IDS, templateVersionId: input.templateVersionId ?? IDS.templateVersionId, revisionId: `srev_${(input.workers ?? 2).toString().padStart(24, "0")}` },
+        platform: { applicationHost: null },
       },
       options,
     ).plan;

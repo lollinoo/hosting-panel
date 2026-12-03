@@ -86,7 +86,7 @@ describe("application template catalogue", () => {
 
   it("A1: validates, stores an immutable disabled version 1 and previews it as the compiled plan", async () => {
     const compiled = compileAppStackPlan(
-      { source: NOTES_DEMO_SOURCE, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids: IDS },
+      { source: NOTES_DEMO_SOURCE, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids: IDS, platform: { applicationHost: null } },
       { allowlist: APP_TEST_ALLOWLIST },
     );
     if (!compiled.ok) throw new Error("fixture does not compile");

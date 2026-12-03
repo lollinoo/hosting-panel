@@ -51,6 +51,7 @@ const compiled = compileAppStackPlan(
     parameters: [],
     secretVersions: new Map([["app_secret", 2]]),
     ids: { stackId: STACK, organizationId: ORG, hostAllocationId: "alloc_1", templateVersionId: "atv_1", revisionId: REVISION },
+    platform: { applicationHost: null },
   },
   options,
 );

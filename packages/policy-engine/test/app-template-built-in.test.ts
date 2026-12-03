@@ -46,6 +46,7 @@ const compile = (t: AppBuiltInTemplate, parameters: readonly AppTemplateParamete
       templateVersionId: t.versionId,
       revisionId: "srev_0123456789abcdef0123456789abcdef",
     },
+    platform: { applicationHost: null },
   });
 const planOf = (t: AppBuiltInTemplate, parameters?: readonly AppTemplateParameterEntry[]): ApprovedStackPlan => {
   const result = compile(t, parameters);
@@ -277,6 +278,7 @@ describe("the built-in application templates", () => {
           templateVersionId: version.versionId,
           revisionId: "srev_0123456789abcdef0123456789abcdef",
         },
+        platform: { applicationHost: null },
       });
     const plan = (version: { source: string; versionId: string } = t): ApprovedStackPlan => {
       const result = wordpress(WORDPRESS_SECRETS, version);
