@@ -29,7 +29,10 @@ tags:
   - name: Auth
     description: Authentication, Dev OIDC token issuance, and token revocation
   - name: Account
-    description: Self-service password, two-factor authentication and language
+    description: >-
+      Self-service password, two-factor authentication and language. A 401 from the password and two-factor routes
+      (`/v1/me/password`, `/v1/me/totp/enable`, `/v1/me/totp/disable`) carries `INVALID_CREDENTIALS` or `TOTP_INVALID`
+      for a wrong answer and `UNAUTHENTICATED` only for an ended session: read `code` before treating it as one.
   - name: Admin Users
     description: Account administration by the server administrator
   - name: Identity
@@ -295,6 +298,8 @@ paths:
                   maxLength: 254
                 password:
                   type: string
+                  minLength: 1
+                  maxLength: 1024
                 totpCode:
                   type: string
                   pattern: "^\\d{6}$"
@@ -328,6 +333,11 @@ paths:
                           status:
                             type: string
                             const: totp_required
+        "400":
+          description: >-
+            `VALIDATION_ERROR`: a malformed address, an empty password or one over 1024 characters, or a `totpCode`
+            that is not six digits
+          $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
@@ -433,8 +443,14 @@ paths:
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong current password; `UNAUTHENTICATED` only when the session has ended.
+            A wrong password does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password locks the account for 15 minutes, as at sign-in. The count has no time
+            window: a right password clears it, and so does the lock. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -485,9 +501,18 @@ paths:
       responses:
         "204":
           description: 2FA enabled
+        "400":
+          description: "`VALIDATION_ERROR`: a body with no `code`, or the second factor is already on"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the session has ended. A wrong code does not
+            end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong code locks the account for 15 minutes, as at sign-in. The count has no time window:
+            a right sign-in clears it, and it starts fresh once a lock has passed. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/me/totp/disable:
@@ -510,11 +535,21 @@ paths:
       responses:
         "204":
           description: 2FA disabled
+        "400":
+          description: "`VALIDATION_ERROR`: a body with no `password` or no `code`"
+          $ref: "#/components/responses/ErrorResponse"
         "401":
+          description: >-
+            `INVALID_CREDENTIALS` for a wrong password, `TOTP_INVALID` for a wrong code; `UNAUTHENTICATED` only when the
+            session has ended. A wrong answer does not end the session: read `code` before signing the person out.
           $ref: "#/components/responses/ErrorResponse"
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "423":
+          description: >-
+            `ACCOUNT_LOCKED`: the 5th wrong password, or the 5th wrong code, locks the account for 15 minutes, as at sign-in. The
+            two counts have no time window: a right password clears the first, a right sign-in the second, and a lock that has
+            passed starts the code count fresh. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -1230,7 +1265,7 @@ paths:
     get:
       tags: [Service Templates]
       operationId: listServiceTemplates
-      summary: List catalog service templates (template.read)
+      summary: List catalog service templates (server administrators only, template.read)
       parameters:
         - $ref: "#/components/parameters/CursorQuery"
         - $ref: "#/components/parameters/LimitQuery"
@@ -1255,6 +1290,11 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller is not a server administrator. The list is for server administrators only:
+            `template.read` is checked for the whole platform, and the customer roles hold it only inside an organization.
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Service Templates]
@@ -1390,6 +1430,12 @@ paths:
                     $ref: "#/components/schemas/OrganizationDetailDto"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Anti-BOLA not found if caller lacks access (AC-F1-02)
           $ref: "#/components/responses/ErrorResponse"
@@ -1416,6 +1462,12 @@ paths:
                   data:
                     $ref: "#/components/schemas/OrganizationCapabilitiesDto"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1566,6 +1618,13 @@ paths:
                     $ref: "#/components/schemas/CursorPage"
         "401":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator on
+            a support visit, open or ran out. A visit's permissions do not include `allocation.read`: an open visit is
+            refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran out with
+            `SUPPORT_ACCESS_GRANT_EXPIRED`.
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
 
@@ -1591,6 +1650,12 @@ paths:
                   data:
                     $ref: "#/components/schemas/ResourceQuotaDto"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `quota.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1676,6 +1741,12 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: an administrator on a support visit, open or ran out. A visit's permissions do not
+            include `organization.read`: an open visit is refused with the audit reason `SUPPORT_ACCESS_PERMISSION_DENIED`, one that ran
+            out with `SUPPORT_ACCESS_GRANT_EXPIRED`.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -1775,7 +1846,7 @@ paths:
     get:
       tags: [Sites]
       operationId: listSites
-      summary: List sites filtered by caller authorization (site.read)
+      summary: List sites (site.read on the whole organization first, then filtered by caller authorization)
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -1801,6 +1872,12 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller has no `site.read` on the whole organization, as a collaborator. It is checked
+            before the sites are filtered, so a grant on a single site does not help: the caller is refused, not given a
+            shorter list. An administrator whose support visit ran out is refused too.
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -2152,6 +2229,9 @@ paths:
                   page:
                     $ref: "#/components/schemas/CursorPage"
         "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
@@ -12014,12 +12094,18 @@ components:
           enum: [25, 465, 587, 2525]
         username:
           type: string
+          minLength: 1
           maxLength: 256
+          pattern: '^[^\s:\x00-\x1f\x7f]+$'
+          description: 1 to 256 characters with no space, no `:` and no control character (a tab or a line break included)
         password:
           type: string
           minLength: 1
           maxLength: 256
-          description: Write-only; omit to keep the stored password
+          pattern: '^[^\s\0](?:[^\r\n\0]*[^\s\0])?$'
+          description: >-
+            Write-only; omit to keep the stored password. 1 to 256 characters with no line break and no NUL, and no
+            space at either end
         senderDomain:
           type: string
 
@@ -12181,27 +12267,44 @@ components:
       properties:
         endpoint:
           type: string
-          pattern: "^https?:\\/\\/[A-Za-z0-9.-]+(:\\d{1,5})?$"
+          maxLength: 255
+          pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+          description: >-
+            `http://` or `https://`, then a host name of dot-separated labels (letters, digits, `-`) or an IPv6 address in
+            square brackets, and an optional port; at most 255 characters. The pattern does not say what the API also
+            refuses with 400 `VALIDATION_ERROR`: a port outside 1 to 65535, an IPv6 address that is not valid, and a
+            loopback host (`localhost`, a name ending in `.localhost`, `0.0.0.0`, an address of `127.0.0.0/8` in any form
+            the URL parser reads, such as `127.1`, `2130706433` or `0x7f.0.0.1`, `[::]`, `[::1]` and their IPv4-mapped forms).
         region:
           type: string
           pattern: "^[a-z0-9-]{1,64}$"
         bucket:
           type: string
-          pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+          pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
         prefix:
           type: string
           default: ""
-          pattern: "^$|^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(\\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"
+          maxLength: 255
+          pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+          description: >-
+            Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+            at most 255 characters
         accessKeyId:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         secretAccessKey:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
-          description: Write-only S3 secret access key (required on initial setup; omit to keep stored secret)
+          description: >-
+            Write-only S3 secret access key (required on initial setup; omit to keep stored secret). Printable ASCII,
+            1 to 256 characters, with no space and no backtick
         scheduleHourUtc:
           type: integer
           minimum: 0
@@ -12377,25 +12480,42 @@ components:
               default: false
             endpoint:
               type: string
-              pattern: "^https?:\\/\\/[A-Za-z0-9.-]+(:\\d{1,5})?$"
+              maxLength: 255
+              pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+              description: >-
+                `http://` or `https://`, then a host name of dot-separated labels (letters, digits, `-`) or an IPv6 address in
+                square brackets, and an optional port; at most 255 characters. The pattern does not say what the API also
+                refuses with 400 `VALIDATION_ERROR`: a port outside 1 to 65535, an IPv6 address that is not valid, and a
+                loopback host (`localhost`, a name ending in `.localhost`, `0.0.0.0`, an address of `127.0.0.0/8` in any form
+                the URL parser reads, such as `127.1`, `2130706433` or `0x7f.0.0.1`, `[::]`, `[::1]` and their IPv4-mapped forms).
             region:
               type: string
               pattern: "^[a-z0-9-]{1,64}$"
             bucket:
               type: string
-              pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+              pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+              description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
             prefix:
               type: string
               default: ""
+              maxLength: 255
+              pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+              description: >-
+                Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+                at most 255 characters
             accessKeyId:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
             secretAccessKey:
               type: string
               minLength: 1
               maxLength: 256
+              pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
               writeOnly: true
+              description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         - type: object
           additionalProperties: false
           required: [kind, name]
@@ -12442,19 +12562,36 @@ components:
           const: true
         endpoint:
           type: string
+          maxLength: 255
+          pattern: '^https?:\/\/(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$'
+          description: The same rule as on create, loopback hosts and ports outside 1 to 65535 included
         region:
           type: string
+          pattern: "^[a-z0-9-]{1,64}$"
         bucket:
           type: string
+          pattern: '^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: 3 to 63 characters, lowercase letters, digits, `.` and `-`; starts and ends with a letter or digit; no `..`
         prefix:
           type: string
+          maxLength: 255
+          pattern: '^(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7})?$'
+          description: >-
+            Empty, or 1 to 8 segments joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and not starting with `.`;
+            at most 255 characters
         accessKeyId:
           type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
         secretAccessKey:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: '^(?!.*`)[\x21-\x7e]{1,256}$'
           writeOnly: true
+          description: Printable ASCII, 1 to 256 characters, with no space and no backtick
 
     AdminBackupTarget:
       type: object
