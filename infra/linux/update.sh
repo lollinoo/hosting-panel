@@ -285,7 +285,7 @@ main() {
       info "Node.js v${node_ver} is already installed"
     else
       node_prev="$(node_link_target)" ||
-        die 1 "$(node_link) is a file, not a link to a Node.js folder; refusing to replace it. Remove it and run hp-update again (services still run ${prev})."
+        die 1 "$(node_link) is a file, not a link to a Node.js folder; refusing to replace it. It usually comes from a system package: remove that package (a file removed alone comes back with the next package upgrade), then run hp-update again (services still run ${prev})."
       info "Installing Node.js v${node_ver}"
       nrc=0
       node_fetch "${node_ver}" || nrc=$?
