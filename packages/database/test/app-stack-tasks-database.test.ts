@@ -418,7 +418,8 @@ describe("@hosting-panel/database — tasks of applications", () => {
 
     it("writes a schedule, and a change starts clean", async () => {
       const first = await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "daily", hourUtc: 3 }, changedBy: USER, now: T0 });
-      expect(first).toMatchObject({
+      expect(first.changed).toBe(true);
+      expect(first.row).toMatchObject({
         stackId: "stk_tk_sched",
         organizationId: orgA,
         taskKey: "cleanup",
@@ -430,7 +431,7 @@ describe("@hosting-panel/database — tasks of applications", () => {
         skippedSlotAt: null,
         skipReason: null,
       });
-      expect(first?.changedAt).toEqual(T0);
+      expect(first.row?.changedAt).toEqual(T0);
 
       const slot = at("2026-11-23T03:00:00Z");
       expect(await noteAppStackTaskSlotRefused(db(), { ...scope, changedAt: T0, slot, reason: "busy" })).toBe(true);
@@ -444,18 +445,58 @@ describe("@hosting-panel/database — tasks of applications", () => {
         changedBy: null,
         now: T1,
       });
-      expect(weekly).toMatchObject({ frequency: "weekly", hourUtc: 22, weekday: 5, changedBy: null, servedSlotAt: null, skippedSlotAt: null, skipReason: null });
-      expect(weekly?.changedAt).toEqual(T1);
+      expect(weekly.changed).toBe(true);
+      expect(weekly.row).toMatchObject({ frequency: "weekly", hourUtc: 22, weekday: 5, changedBy: null, servedSlotAt: null, skippedSlotAt: null, skipReason: null });
+      expect(weekly.row?.changedAt).toEqual(T1);
 
       const hourly = await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "hourly" }, changedBy: USER });
-      expect(hourly).toMatchObject({ frequency: "hourly", hourUtc: null, weekday: null, changedBy: USER });
+      expect(hourly.row).toMatchObject({ frequency: "hourly", hourUtc: null, weekday: null, changedBy: USER });
       expect(await listAppStackTaskSchedules(db(), scope)).toHaveLength(1);
     });
 
+    it("keeps a time that waits when the same schedule is saved again, and starts clean only for a real change", async () => {
+      const own = { ...scope, taskKey: "report" };
+      const set = (schedule: Parameters<typeof setAppStackTaskScheduleTransactional>[1]["schedule"], now: Date) =>
+        setAppStackTaskScheduleTransactional(db(), { ...own, schedule, changedBy: USER, now });
+      const slot = at("2026-11-23T03:00:00Z");
+      await set({ frequency: "daily", hourUtc: 3 }, T0);
+      expect(await noteAppStackTaskSlotRefused(db(), { ...own, changedAt: T0, slot, reason: "busy" })).toBe(true);
+      const waiting = await scheduleOf(own.stackId, "report");
+      expect(waiting).toMatchObject({ changedAt: T0, servedSlotAt: null, skippedSlotAt: slot, skipReason: "busy" });
+
+      // The same schedule saved ten minutes after the time: the row is not touched, and the answer says so.
+      const again = await set({ frequency: "daily", hourUtc: 3 }, at("2026-11-23T03:10:00.000Z"));
+      expect(await scheduleOf(own.stackId, "report")).toEqual(waiting);
+      expect(again).toEqual({ row: waiting, changed: false });
+
+      // The hour, the frequency or the weekday changed: it starts clean, each time.
+      const changes = [
+        [{ frequency: "daily", hourUtc: 4 }, { frequency: "daily", hourUtc: 4, weekday: null }],
+        [{ frequency: "weekly", weekday: 2, hourUtc: 4 }, { frequency: "weekly", hourUtc: 4, weekday: 2 }],
+        [{ frequency: "weekly", weekday: 3, hourUtc: 4 }, { frequency: "weekly", hourUtc: 4, weekday: 3 }],
+        [{ frequency: "weekly", weekday: 3, hourUtc: 5 }, { frequency: "weekly", hourUtc: 5, weekday: 3 }],
+        [{ frequency: "hourly" }, { frequency: "hourly", hourUtc: null, weekday: null }],
+      ] as const;
+      for (const [index, [schedule, stored]] of changes.entries()) {
+        const row = (await scheduleOf(own.stackId, "report"))!;
+        expect(await noteAppStackTaskSlotRefused(db(), { ...own, changedAt: row.changedAt, slot, reason: "busy" })).toBe(true);
+        const now = at(`2026-11-23T04:0${index}:00.000Z`);
+        const changed = await set(schedule, now);
+        expect(changed.changed).toBe(true);
+        expect(changed.row).toMatchObject({ ...stored, changedAt: now, servedSlotAt: null, skippedSlotAt: null, skipReason: null });
+        expect(await scheduleOf(own.stackId, "report")).toEqual(changed.row);
+      }
+
+      // Never over a schedule removes it and is a change; never over never is not.
+      expect(await set({ frequency: "never" }, T0)).toEqual({ row: null, changed: true });
+      expect(await scheduleOf(own.stackId, "report")).toBeNull();
+      expect(await set({ frequency: "never" }, T0)).toEqual({ row: null, changed: false });
+    });
+
     it("removes the row for never, also when there is none", async () => {
-      expect(await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "never" }, changedBy: USER })).toBeNull();
+      expect(await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "never" }, changedBy: USER })).toEqual({ row: null, changed: true });
       expect(await listAppStackTaskSchedules(db(), scope)).toEqual([]);
-      expect(await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "never" }, changedBy: USER })).toBeNull();
+      expect(await setAppStackTaskScheduleTransactional(db(), { ...scope, schedule: { frequency: "never" }, changedBy: USER })).toEqual({ row: null, changed: false });
     });
 
     it("lists the schedules of one application of one customer, by task", async () => {

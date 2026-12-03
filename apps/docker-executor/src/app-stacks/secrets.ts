@@ -275,15 +275,246 @@ function appStackLogValueForms(value: string): string[] {
   return [value, encoded, encoded.replace(/%20/g, "+")];
 }
 
+/** A trie over texts: an edge is child.get(node * 65536 + charCode); node 0 is the root. */
+interface Trie {
+  readonly child: Map<number, number>;
+  /** The text that ends at the node, -1 for none. */
+  readonly text: number[];
+}
+
+function buildTrie(texts: readonly string[], reversed: boolean): Trie {
+  const trie: Trie = { child: new Map(), text: [-1] };
+  texts.forEach((text, id) => {
+    if (text === "") return;
+    let node = 0;
+    for (let i = 0; i < text.length; i++) {
+      const key = node * 65536 + text.charCodeAt(reversed ? text.length - 1 - i : i);
+      let child = trie.child.get(key);
+      if (child === undefined) {
+        child = trie.text.length;
+        trie.text.push(-1);
+        trie.child.set(key, child);
+      }
+      node = child;
+    }
+    trie.text[node] = id;
+  });
+  return trie;
+}
+
+/** The lines of the multi-line values, one entry for each text: where a line may come in a value (from its start or,
+ *  reversed, from its end), which line may follow it and, for each such pair, the longest line break between them. */
+interface ValueLines {
+  readonly forward: Trie;
+  readonly backward: Trie;
+  readonly next: Map<number, Map<number, number>>;
+  readonly previous: Map<number, Map<number, number>>;
+  /** The empty line, -1 when no value has one. */
+  readonly empty: number;
+  readonly longest: number;
+}
+
+function buildValueLines(values: readonly string[]): ValueLines | null {
+  const ids = new Map<string, number>();
+  const texts: string[] = [];
+  const next = new Map<number, Map<number, number>>();
+  const previous = new Map<number, Map<number, number>>();
+  const idOf = (text: string): number => {
+    let id = ids.get(text);
+    if (id === undefined) {
+      id = texts.length;
+      ids.set(text, id);
+      texts.push(text);
+    }
+    return id;
+  };
+  const join = (edges: Map<number, Map<number, number>>, from: number, to: number, lineBreak: number): void => {
+    let towards = edges.get(from);
+    if (towards === undefined) edges.set(from, (towards = new Map()));
+    towards.set(to, Math.max(towards.get(to) ?? 0, lineBreak));
+  };
+  // A log line is cleaned, so only the cleaned form of a value can be printed; the line breaks stay in it and count.
+  for (const value of new Set(values.map(appStackDisplayValue))) {
+    const parts = value.split(/(\r?\n)/);
+    for (let i = 0; i + 2 < parts.length; i += 2) {
+      const from = idOf(parts[i] ?? "");
+      const to = idOf(parts[i + 2] ?? "");
+      join(next, from, to, (parts[i + 1] ?? "").length);
+      join(previous, to, from, (parts[i + 1] ?? "").length);
+    }
+  }
+  if (texts.length === 0) return null;
+  return {
+    forward: buildTrie(texts, false),
+    backward: buildTrie(texts, true),
+    next,
+    previous,
+    empty: ids.get("") ?? -1,
+    longest: texts.reduce((max, text) => Math.max(max, text.length), 0),
+  };
+}
+
+const LINE_END = 0;
+const LINE_START = 1;
+const WHOLE_LINE = 2;
+
+/** The spans, by index of line, that a multi-line value puts in a read as one line of it after the other: in the
+ *  consecutive lines of one stream, a line of the value that ends a log line, one that is a log line, or one that starts
+ *  a log line, each followed by the log line that has the value's next line there. Such a run of lines is a span when its
+ *  text, the line breaks of the value included, is `min` characters or more, however short each of its lines is; the
+ *  lines of different values that are the same text count as one, so a text that is a line of a value may also be
+ *  masked after another value's line. One pass over the lines in each direction. */
+function valueLineRuns(lines: readonly ServiceLogLine[], sources: readonly string[], value: ValueLines, min: number): Map<number, [number, number][]> {
+  const spans = new Map<number, [number, number][]>();
+  const streams = new Map<string, number[]>();
+  lines.forEach((line, index) => {
+    const stream = streams.get(line.stream);
+    if (stream === undefined) streams.set(line.stream, [index]);
+    else stream.push(index);
+  });
+  for (const stream of streams.values()) {
+    // A node is a log line's end, its start or all of it, that is a line of a value; rows[t] is the first node of the
+    // t-th line of the stream.
+    const kind: number[] = [];
+    const text: number[] = [];
+    const from: number[] = [];
+    const to: number[] = [];
+    const rows: number[] = [];
+    const add = (nodeKind: number, id: number, start: number, end: number): void => {
+      kind.push(nodeKind);
+      text.push(id);
+      from.push(start);
+      to.push(end);
+    };
+    for (const index of stream) {
+      rows.push(kind.length);
+      const source = sources[index] ?? "";
+      if (source === "") {
+        if (value.empty >= 0) add(WHOLE_LINE, value.empty, 0, 0);
+        continue;
+      }
+      // The empty line of a value is the nothing at the start of a log line, after the break that ended the line before,
+      // and the nothing at its end, before its own break. It has no size, so it is never masked: it joins the run to the
+      // line that comes before it or after it.
+      if (value.empty >= 0) {
+        add(LINE_START, value.empty, 0, 0);
+        add(LINE_END, value.empty, source.length, source.length);
+      }
+      let node = 0;
+      for (let i = 0; i < Math.min(source.length, value.longest); i++) {
+        const child = value.forward.child.get(node * 65536 + source.charCodeAt(i));
+        if (child === undefined) break;
+        node = child;
+        const id = value.forward.text[node] ?? -1;
+        if (id >= 0) add(i + 1 === source.length ? WHOLE_LINE : LINE_START, id, 0, i + 1);
+      }
+      node = 0;
+      for (let i = source.length - 1; i > 0 && source.length - i <= value.longest; i--) {
+        const child = value.backward.child.get(node * 65536 + source.charCodeAt(i));
+        if (child === undefined) break;
+        node = child;
+        const id = value.backward.text[node] ?? -1;
+        if (id >= 0) add(LINE_END, id, i, source.length);
+      }
+    }
+    rows.push(kind.length);
+    // A link joins what ends a log line to what starts the next one when the value has the second line after the first.
+    const linkFrom: number[] = [];
+    const linkTo: number[] = [];
+    const linkBreak: number[] = [];
+    for (let t = 0; t + 1 < stream.length; t++) {
+      const [first = 0, middle = 0, last = 0] = [rows[t], rows[t + 1], rows[t + 2]];
+      const leaving: number[] = [];
+      const arriving: number[] = [];
+      let leavingCost = 0;
+      let arrivingCost = 0;
+      for (let n = first; n < middle; n++) {
+        if (kind[n] === LINE_START) continue;
+        leaving.push(n);
+        leavingCost += value.next.get(text[n] ?? 0)?.size ?? 0;
+      }
+      for (let n = middle; n < last; n++) {
+        if (kind[n] === LINE_END) continue;
+        arriving.push(n);
+        arrivingCost += value.previous.get(text[n] ?? 0)?.size ?? 0;
+      }
+      if (leavingCost === 0 || arrivingCost === 0) continue;
+      const byText = (nodes: readonly number[]) => new Map(nodes.map((n) => [text[n] ?? 0, n] as const));
+      const link = (a: number | undefined, b: number | undefined, lineBreak: number | undefined): void => {
+        if (a === undefined || b === undefined || lineBreak === undefined) return;
+        linkFrom.push(a);
+        linkTo.push(b);
+        linkBreak.push(lineBreak);
+      };
+      // The pairs are found the cheapest of three ways: from the leaving nodes, over the lines that may follow the text of
+      // each (`fromLeaving`); from the arriving nodes, over the lines that may precede the text of each (`fromArriving`);
+      // or by asking, for each leaving node and each arriving node, whether the value puts the second line after the
+      // first (`direct`). So a pair of log lines costs at most (its leaving nodes) x (its arriving nodes), however many
+      // lines may follow or precede a text. A log line has at most one leaving node for each length of a text that ends
+      // it and one arriving node for each length of a text that starts it, so at most min(its length, the longest line
+      // of a value) of each, and the empty text one more; and the texts that start one log line have different lengths,
+      // so the values of S characters in all give at most sqrt(2S) + 1 of them. The cost of a read is then at most
+      // sqrt(2S) + 1 times the nodes of its lines (a factor of the values, not of the read). The links of one pair may
+      // come in any order: they join two different log
+      // lines, and the passes below need only the links of a pair to come before those of the next one.
+      const fromLeaving = leavingCost + arriving.length;
+      const fromArriving = arrivingCost + leaving.length;
+      const direct = leaving.length * arriving.length;
+      if (fromLeaving <= fromArriving && fromLeaving <= direct) {
+        const found = byText(arriving);
+        for (const n of leaving) for (const [id, lineBreak] of value.next.get(text[n] ?? 0) ?? []) link(n, found.get(id), lineBreak);
+      } else if (fromArriving <= direct) {
+        const found = byText(leaving);
+        for (const n of arriving) for (const [id, lineBreak] of value.previous.get(text[n] ?? 0) ?? []) link(found.get(id), n, lineBreak);
+      } else {
+        for (const a of leaving) {
+          const following = value.next.get(text[a] ?? 0);
+          if (following !== undefined) for (const b of arriving) link(a, b, following.get(text[b] ?? 0));
+        }
+      }
+    }
+    // The longest run that ends at a node and the longest that starts at it, found over the links in their order.
+    const size = from.map((start, n) => (to[n] ?? 0) - start);
+    const before = [...size];
+    const after = [...size];
+    for (let l = 0; l < linkFrom.length; l++) {
+      const [a = 0, b = 0] = [linkFrom[l], linkTo[l]];
+      before[b] = Math.max(before[b] ?? 0, (before[a] ?? 0) + (linkBreak[l] ?? 0) + (size[b] ?? 0));
+    }
+    for (let l = linkFrom.length - 1; l >= 0; l--) {
+      const [a = 0, b = 0] = [linkFrom[l], linkTo[l]];
+      after[a] = Math.max(after[a] ?? 0, (after[b] ?? 0) + (linkBreak[l] ?? 0) + (size[a] ?? 0));
+    }
+    for (let t = 0; t < stream.length; t++) {
+      for (let n = rows[t] ?? 0; n < (rows[t + 1] ?? 0); n++) {
+        const run = (before[n] ?? 0) + (after[n] ?? 0) - (size[n] ?? 0);
+        // A node no link reaches is no run: a line of 6 characters or more is masked by its own match.
+        if (size[n] === 0 || run < min || run === size[n]) continue;
+        const index = stream[t] ?? 0;
+        const found = spans.get(index);
+        if (found === undefined) spans.set(index, [[from[n] ?? 0, to[n] ?? 0]]);
+        else found.push([from[n] ?? 0, to[n] ?? 0]);
+      }
+    }
+  }
+  return spans;
+}
+
 /** Each line is cleaned first (`appStackDisplayText`: no control character, no direction character), so a hidden
  *  character put inside a value does not keep it from matching and is not taken out after the mask; a value is matched
  *  as written and as a cleaned line shows it. Every match of each value (and of each line of a multi-line value, and of
  *  its percent-encoded forms) of length >= 6 becomes "[REDACTED]", and so does a line end of >= 6 characters that
  *  starts a value or a line start that ends one (a value whose other part is in a frame the read did not return);
  *  overlapping matches are merged first, so a longer form and the value inside it become one mask and no part of either
- *  stays visible. Pure; one pass over each line in each direction, whatever the values. */
+ *  stays visible. A line of a multi-line value shorter than that is masked only where the value puts it, in a run of
+ *  its lines in consecutive lines of one stream that holds >= 6 characters (`valueLineRuns`); a short line shown alone
+ *  stays visible. Pure; one pass over each line in each direction, and one over the lines of each stream, whatever the
+ *  values. */
 export function maskAppStackLogLines(lines: readonly ServiceLogLine[], values: readonly string[]): ServiceLogLine[] {
   const min = APP_STACK_LOG_MASK_MIN_LENGTH;
+  const sources = lines.map((line) => appStackDisplayText(line.text));
+  const valueLines = buildValueLines(values);
+  const runs = valueLines === null ? new Map<number, [number, number][]>() : valueLineRuns(lines, sources, valueLines, min);
   const needles = [
     ...new Set(
       values
@@ -295,9 +526,9 @@ export function maskAppStackLogLines(lines: readonly ServiceLogLine[], values: r
   const forward = buildAutomaton(needles);
   const backward = buildAutomaton(needles.map((needle) => needle.split("").reverse().join("")));
   const longest = needles.reduce((max, needle) => Math.max(max, needle.length), 0);
-  return lines.map((line) => {
-    const source = appStackDisplayText(line.text);
-    const matches: [number, number][] = [];
+  return lines.map((line, index) => {
+    const source = sources[index] ?? "";
+    const matches: [number, number][] = [...(runs.get(index) ?? [])];
     let node = 0;
     for (let i = 0; i < source.length; i++) {
       node = step(forward, node, source.charCodeAt(i));

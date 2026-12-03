@@ -286,6 +286,7 @@ const BACKUP: AppStackBackupsDto["backups"][number] = {
   restore: { status: "succeeded", problem: null, at: NOW },
   restorable: true,
   incompleteData: false,
+  lacksCurrentData: false,
 };
 // One row per thing the list can say: running, restored, a failed copy with a failed restore, a failed backup.
 const BACKUPS: AppStackBackupsDto = {

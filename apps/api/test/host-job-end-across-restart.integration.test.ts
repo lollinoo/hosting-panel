@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { auditEvents, createDatabaseClient, eq, operations, type DatabaseClient } from "@hosting-panel/database";
+import { auditEvents, createDatabaseClient, eq, operations, operationSteps, type DatabaseClient } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { InMemoryHostSimulatorAdapter } from "@hosting-panel/host-agent";
-import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
+import type { HostAgentPort, HostJob } from "@hosting-panel/host-agent-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
 import { createServerAdmin, setupInstallation } from "../src/cli/accounts.js";
-import { enqueueHostJob, settleHostJob } from "../src/host/host-jobs.js";
+import { enqueueHostJob, executeHostJob, settleHostJob } from "../src/host/host-jobs.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
 
 const KEY = Buffer.alloc(32, 14);
@@ -16,6 +16,8 @@ const PW = "sentinel-password-0014";
 const SETUP = { installationName: "Restart QA", hostHostname: "panel.example.test", hostIpv4: "192.0.2.1" };
 const FIXED_FAILED = "The job ended with an error. Read its log on the Logs page, then try again.";
 const FIXED_NOT_STARTED = "The job did not start. Check Health, then try again.";
+const FIXED_INTERRUPTED =
+  "The job stopped before it ended, for example because the server restarted. Read its log on the Logs page and check Health before you try again.";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -44,6 +46,17 @@ function freezable(agent: InMemoryHostSimulatorAdapter) {
       wake();
     },
   };
+}
+
+/** An agent port as it reads after the server restarted: systemd keeps no start time of a job across a boot (never_run). */
+function rebooted(agent: InMemoryHostSimulatorAdapter): HostAgentPort {
+  return new Proxy(agent, {
+    get(t, p) {
+      if (p === "readHostJob") return async (job: HostJob) => ({ job, state: "never_run", exitStatus: null, startedAt: null, endedAt: null });
+      const v = Reflect.get(t, p, t) as unknown;
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    },
+  }) as HostAgentPort;
 }
 
 describe("a host job's end is recorded once, also across an API restart", () => {
@@ -192,6 +205,29 @@ describe("a host job's end is recorded once, also across an API restart", () => 
     await app.outboxWorker.recoverUnknownOperations();
     expect(await opOf(fresh)).toMatchObject({ status: "unknown" });
     expect(await endRows(fresh)).toEqual([]);
+  }, 30_000);
+
+  it("#286: a job the agent had accepted and a server that restarted before it ended: failed as interrupted, once, never not_started", async () => {
+    await openDb();
+    const opId = await orphan("os_upgrade", new Date(Date.now() - 5_000));
+    agent.holdHostJob("os_upgrade");
+    // The real follow: it asks the agent, writes what it knows on the run step, then its process stops.
+    const stop = new AbortController();
+    const follow = executeHostJob(dbClient.db, agent, await opOf(opId), Date.now, stop.signal);
+    await vi.waitFor(async () => expect((await dbClient.db.select().from(operationSteps).where(eq(operationSteps.operationId, opId)))[0]).toMatchObject({ status: "running" }), { timeout: 5_000 });
+    stop.abort();
+    await follow;
+    // The server restarts: the lease lapses long ago, and after the boot the unit reads as never run.
+    const longAgo = new Date(Date.now() - 300_000);
+    await dbClient.db.update(operations).set({ leaseExpiresAt: new Date(Date.now() - 1_000), startedAt: longAgo, submittedAt: longAgo }).where(eq(operations.id, opId));
+    const app = await startApp(rebooted(agent), true);
+    expect(await opOf(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: FIXED_INTERRUPTED });
+    await app.outboxWorker.recoverUnknownOperations();
+    const ends = await endRows(opId);
+    expect(ends.map((r) => [r.action, r.details])).toEqual([
+      ["admin.os_packages.upgrade.end", { operationId: opId, outcome: "failed", result: "failed", exitStatus: null }],
+    ]);
+    expect((await recoveredRows(opId)).map((r) => [r.action, (r.details as Json).reason])).toEqual([["operation.recovered.failed", FIXED_INTERRUPTED]]);
   }, 30_000);
 
   it("an agent away during recovery leaves the job pending; it settles once the agent answers", async () => {

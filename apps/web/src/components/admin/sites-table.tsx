@@ -14,6 +14,7 @@ import { UpgradeSiteTemplateDialog, upgradeTarget } from "@/components/admin/upg
 import { StatusPill } from "@/components/customer/status-pill";
 import { errorMessage, format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { refusalCode } from "@/lib/csrf-stale";
 import { keyedSend } from "@/lib/keyed-send";
 import { deleteErrorMessage } from "@/lib/site-delete";
 
@@ -58,9 +59,9 @@ export function SitesTable({
     setNotice(null);
     const res = await fetch(`/api/admin/sites/${site.id}/support-access`, { method: "POST", headers: { "X-CSRF-Token": csrfToken } }).catch(() => null);
     if (res?.ok) return window.location.assign(`/sites/${site.id}`);
-    const body = (await res?.json().catch(() => null)) as { error?: { code?: string } } | null;
+    const body = (await res?.json().catch(() => null)) as { error?: { code?: string; details?: { reason?: string }[] } } | null;
     setBusy(null);
-    setNotice({ error: true, text: errorMessage(m, body?.error?.code ?? "") });
+    setNotice({ error: true, text: errorMessage(m, refusalCode(body?.error?.code, body?.error?.details?.[0]?.reason)) });
   }
 
   const confirmDelete: ConfirmDelete = async (confirmName) => {

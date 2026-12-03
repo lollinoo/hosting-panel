@@ -1,6 +1,8 @@
 import { getSessionFromRequest, clearSessionCookie } from "@/lib/server-session";
 import { bffJsonResponse } from "@/lib/bff-response";
-import { fetchUpstream } from "@/lib/upstream";
+import { bffUpstreamResponse } from "@/lib/bff-proxy";
+import { classifyUpstream } from "@/lib/server-api";
+import { fetchUpstream, invalidUpstreamBody } from "@/lib/upstream";
 import type { MeDto } from "@hosting-panel/contracts";
 
 export async function GET(req: Request) {
@@ -13,11 +15,16 @@ export async function GET(req: Request) {
     accessToken: session.accessToken,
   });
 
-  if (!upstreamRes.ok || !upstreamRes.data?.data) {
+  // Only a 401 says the session is dead. Any other failure (the API restarting, slow, throttled) proves nothing:
+  // the cookie stays and the caller gets the error, so an upload that retries is not signed out in every tab.
+  const outcome = classifyUpstream(upstreamRes);
+  if (outcome === "expired") {
     const res = bffJsonResponse({ authenticated: false });
     clearSessionCookie(res);
     return res;
   }
+  if (outcome !== "ok") return bffUpstreamResponse(upstreamRes);
+  if (!upstreamRes.data?.data) return bffUpstreamResponse({ ok: false, status: 502, error: invalidUpstreamBody(502) });
 
   const me = upstreamRes.data.data;
 

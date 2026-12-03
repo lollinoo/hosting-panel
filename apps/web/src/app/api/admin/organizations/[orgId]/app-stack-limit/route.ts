@@ -10,6 +10,6 @@ export async function PATCH(req: Request, context: Ctx) {
   const segmentError = validatePathSegments({ orgId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/admin/organizations/${orgId}/app-stack-limit`, "PATCH", undefined, {
-    body: (b) => UpdateOrganizationAppStackLimitInputSchema.safeParse(b).success,
+    body: (b) => UpdateOrganizationAppStackLimitInputSchema.safeParse(b),
   });
 }

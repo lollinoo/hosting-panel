@@ -1,6 +1,7 @@
+import { DeleteSiteInputSchema } from "@hosting-panel/contracts";
 import { getSessionFromRequest } from "@/lib/server-session";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
-import { bffJsonResponse, bffErrorResponse } from "@/lib/bff-response";
+import { bffJsonResponse, bffErrorResponse, bffInvalidBodyResponse } from "@/lib/bff-response";
 import { fetchUpstream } from "@/lib/upstream";
 import { readBoundedJsonBody } from "@/lib/bff-proxy";
 
@@ -23,6 +24,8 @@ export async function DELETE(req: Request, context: { params: Promise<{ orgId: s
   const read = await readBoundedJsonBody(req, { requireJsonBody: true });
   if (!read.ok) return read.response;
   const body = read.body;
+  const checked = DeleteSiteInputSchema.safeParse(body);
+  if (!checked.success) return bffInvalidBodyResponse(checked.error);
 
   const upstreamRes = await fetchUpstream(`v1/organizations/${orgId}/managed-sites/${siteId}`, {
     method: "DELETE",

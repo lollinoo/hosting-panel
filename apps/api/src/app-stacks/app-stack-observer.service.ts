@@ -7,6 +7,7 @@ import {
   APP_STACK_RESOURCE_TYPE,
   APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
+  StoredStackPlanSchema,
   redactSensitiveString,
   type AppStackStatus,
   type ApprovedStackPlan,
@@ -288,7 +289,9 @@ export class AppStackObserverService {
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
-        const plan = await this.#appliedPlan(stack);
+        // The stored plan: this read sends the executor the ids of the stack, never a plan (getAppStackStatus below), and
+        // only the keys of its components are used, so a plan the whole rule refuses still has its health read (issue #247).
+        const plan = await this.#observedPlan(stack);
         if (plan === null) return;
         // The reading is as old as the moment its read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
@@ -316,11 +319,22 @@ export class AppStackObserverService {
     }
   }
 
+  /** The whole rule: what is published through the proxy reaches the executor, so a plan it refuses is not used. */
   async #appliedPlan(stack: StackRef): Promise<ApprovedStackPlan | null> {
+    const parsed = ApprovedStackPlanSchema.safeParse(await this.#storedPlan(stack));
+    return parsed.success ? parsed.data : null;
+  }
+
+  /** The stored reading, for the health pass only (issue #247): it never sends a plan anywhere. */
+  async #observedPlan(stack: StackRef): Promise<ApprovedStackPlan | null> {
+    const parsed = StoredStackPlanSchema.safeParse(await this.#storedPlan(stack));
+    return parsed.success ? parsed.data : null;
+  }
+
+  async #storedPlan(stack: StackRef): Promise<unknown> {
     if (stack.appliedRevisionId === null) return null;
     const revision = await getAppStackRevision(this.dbClient.db, { ...stack, revisionId: stack.appliedRevisionId });
-    const parsed = ApprovedStackPlanSchema.safeParse(revision?.plan);
-    return parsed.success ? parsed.data : null;
+    return revision?.plan;
   }
 
   async #checkDns(stack: ManagedStack, now: Date, force: (domainId: string) => boolean): Promise<void> {
@@ -529,10 +543,12 @@ export class AppStackObserverService {
         ),
       );
     const { entries } = appStackRoutePlan({ ...routes, include: new Set(healthy.map((c) => c.componentKey)) });
-    // Routes published before the fingerprint existed (issue #113) match the addresses but do not record them: they are
-    // refreshed once more, only to store it. The refresh that stores it ends the case, so this cannot repeat.
-    const fingerprintUnknown = stack.appliedRoutesHash !== null && stack.appliedAddressesHash === null;
-    if (!removing && !fingerprintUnknown && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
+    // Routes that match the addresses but whose fingerprint is not the saved addresses' (published before the fingerprint
+    // existed, issue #113, or a change the file does not show that a refresh missed or that failed, issue #275) are
+    // refreshed once more, only to record it: the executor is called only when the routes differ. The refresh that
+    // records it ends the case, so this cannot repeat.
+    const pending = appStackRoutesPending({ ...stack, domains: routes.domains });
+    if (!removing && !pending && (entries.length > 0 ? appStackRoutesHash(entries) : null) === stack.appliedRoutesHash) return false;
     // A flapping target is refreshed at most every five minutes; a change of the addresses (one removed) or of their
     // options never waits (a new path to a target the published routes leave out would otherwise read as a health change).
     if (

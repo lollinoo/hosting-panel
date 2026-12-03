@@ -26,11 +26,11 @@ const SEED = `
     VALUES ('h','pi','h','h.example','192.0.2.1',1000,'1','1');
   INSERT INTO organizations (id, platform_installation_id, name, slug) VALUES ('o','pi','o','o');
   INSERT INTO host_allocations (id, host_id, organization_id) VALUES ('a','h','o');
-  INSERT INTO app_templates (id, slug, name, category) VALUES ('atpl_t','tpl','Tpl','database');
+  INSERT INTO app_templates (id, slug, name, category) VALUES ('atpl_web','web','Web','web'),('atpl_db','db','Database','database');
   INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
-    VALUES ('atv_t_1','atpl_t',1,'x',1,'{}','${"a".repeat(64)}');
-  INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status)
-    VALUES ('stk_app','o','a','atpl_t','atv_t_1','Application','draft'),('stk_db','o','a','atpl_t','atv_t_1','Database','draft');`;
+    VALUES ('atv_web_1','atpl_web',1,'x',1,'{}','${"a".repeat(64)}'),('atv_db_1','atpl_db',1,'x',1,'{}','${"a".repeat(64)}');
+  INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status, deleted_at)
+    VALUES ('stk_app','o','a','atpl_web','atv_web_1','Application','draft',NULL),('stk_db','o','a','atpl_db','atv_db_1','Database','deleted',now());`;
 
 let pg: PGlite;
 const gate = async () => (await pg.query(PREDICATE_SQL)).rows.map((r) => Object.values(r as object));
@@ -54,7 +54,14 @@ describe("hp-update downgrade gate app-stack-links", () => {
     expect(files).toContain("0028_app_stack_links.sql");
   });
 
-  it("does not hold while applications and databases exist without a link", async () => {
+  it("does not hold while applications exist without a link and the only database is deleted", async () => {
+    expect(await gate()).toEqual([]);
+  });
+
+  it("holds while a database application is not deleted, linked or not, and no longer once it is deleted (#277)", async () => {
+    await pg.exec("UPDATE app_stacks SET status = 'draft', deleted_at = NULL WHERE id = 'stk_db'");
+    expect(await gate()).toEqual([["app-stack-links"]]);
+    await pg.exec("UPDATE app_stacks SET status = 'deleted', deleted_at = now() WHERE id = 'stk_db'");
     expect(await gate()).toEqual([]);
   });
 

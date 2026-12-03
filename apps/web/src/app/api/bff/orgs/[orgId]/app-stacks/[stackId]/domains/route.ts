@@ -7,6 +7,6 @@ export async function POST(req: Request, context: { params: Promise<{ orgId: str
   const segmentError = validatePathSegments({ orgId, stackId });
   if (segmentError) return segmentError;
   return forwardToUpstream(req, `v1/organizations/${orgId}/app-stacks/${stackId}/domains`, "POST", undefined, {
-    body: (b) => AddAppStackDomainInputSchema.safeParse(b).success,
+    body: (b) => AddAppStackDomainInputSchema.safeParse(b),
   });
 }

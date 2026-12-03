@@ -61,6 +61,8 @@ import {
   buildRestoreGateContainerPayload,
   buildRestoreGateScript,
   buildRestoreFilesContainerPayload,
+  buildRestoreCleanupContainerPayload,
+  buildRestoreDropContainerPayload,
   buildRestoreFinishContainerPayload,
   buildRestorePrepareContainerPayload,
   buildRestoreSwitchContainerPayload,
@@ -74,10 +76,14 @@ import {
   classifyRestoreSwitchExitCode,
   classifyRestoreUndoExitCode,
   readRestoreNote,
+  isGateOffNote,
+  isUndoIncompleteNote,
   writeRestoreNote,
+  SITE_DELETE_SCHEMA_DROP_BUDGET_MS,
   type BackupContainerSpec,
   type RestoreNote,
 } from "../src/restore-jobs.js";
+import { SITE_PURGE_TIMEOUT_MS } from "../src/client.js";
 import { WORDPRESS_EXECUTOR_SITE_TYPE as WP } from "../src/site-types/index.js";
 import { RESTORE_MAINTENANCE_FILE_CONTENT } from "../src/site-types/wordpress-restore.js";
 
@@ -179,6 +185,9 @@ describe("restore-jobs constants and scripts", () => {
     expect(BACKUP_RESTORE_SETTLE_START_MS).toBe(150_000);
     expect(BACKUP_ARCHIVE_TIMEOUT_MS).toBe(7_200_000);
     expect(BACKUP_ARCHIVE_TTL_MS).toBe(3_600_000);
+    // The purge call is given up on after SITE_PURGE_TIMEOUT_MS and still has work to do after the drops: they may take
+    // at most half of it, whatever value the budget has.
+    expect(SITE_DELETE_SCHEMA_DROP_BUDGET_MS * 2).toBeLessThanOrEqual(SITE_PURGE_TIMEOUT_MS);
 
     const exitCodes = [
       RESTORE_EXIT_DB_UNREACHABLE,
@@ -506,6 +515,79 @@ describe("restore-jobs container payload builders", () => {
     expect(undoDbSpec.payload.HostConfig.Binds).toEqual([`${STAGING_VOL}:/var/tmp`, ...DB_SECRET_BINDS]);
     expect(undoDbSpec.payload.Env).toContain("HP_STEP=undo");
     assertHardenedContainer(undoDbSpec);
+  });
+
+  it("builds the clean-up of a restore whose gate is off as the finish without the gate step, on the site volume only (#260)", () => {
+    const input = {
+      siteType: WP,
+      jobId: JOB_ID,
+      siteId: SITE_ID,
+      serviceInstanceId: SERVICE_ID,
+      sharedDbNetworkName: SHARED_DB_NET,
+      secretBinds: DB_SECRET_BINDS,
+      secretFileEnv: DB_SECRET_ENV,
+    };
+    const spec = buildRestoreCleanupContainerPayload(input);
+    expect(spec.containerName).toBe(`hp_bk_${JOB_ID}_rs_finish`);
+    expect(spec.payload.HostConfig.Binds).toEqual([`${SITE_VOL}:/var/www/html`, ...DB_SECRET_BINDS]);
+    expect(spec.payload.Env).toContain("HP_STEP=cleanup");
+    expect(spec.payload.Env).not.toContain("HP_STEP=finish");
+    expect(spec.payload.Cmd).toEqual(["sh", "-c", RESTORE_DB_SCRIPT]);
+    assertHardenedContainer(spec);
+
+    const arm = (step: string): string => new RegExp(`\\n${step}\\)\\n[\\s\\S]*?;;`).exec(RESTORE_DB_SCRIPT)![0];
+    const finish = arm("finish").split("\n").slice(2);
+    expect(arm("finish")).toContain("gate_off");
+    expect(arm("cleanup")).not.toContain("gate_off");
+    expect(arm("cleanup").split("\n").slice(2)).toEqual(finish.slice(1));
+    expect(buildRestoreFinishContainerPayload(input).payload.Env).toContain("HP_STEP=finish");
+  });
+
+  it("builds the drop of a deleted site's restore schemas with no volume, no gate and no file step (#261)", () => {
+    const spec = buildRestoreDropContainerPayload({
+      siteType: WP,
+      jobId: JOB_ID,
+      siteId: SITE_ID,
+      sharedDbNetworkName: SHARED_DB_NET,
+      secretBinds: DB_SECRET_BINDS,
+      secretFileEnv: DB_SECRET_ENV,
+    });
+    expect(spec.containerName).toBe(`hp_bk_${JOB_ID}_rs_drop`);
+    // Docker creates a named volume a container names: with the site gone, the drop must name none.
+    expect(spec.payload.HostConfig.Binds).toEqual([...DB_SECRET_BINDS]);
+    expect(spec.payload.Env).toContain("HP_STEP=drop");
+    expect(spec.payload.Env.some((e) => e.startsWith("HP_PREFIX="))).toBe(false);
+    expect(spec.payload.Cmd).toEqual(["sh", "-c", RESTORE_DB_SCRIPT]);
+    assertHardenedContainer(spec);
+
+    const arm = new RegExp("\\ndrop\\)\\n[\\s\\S]*?;;").exec(RESTORE_DB_SCRIPT)![0];
+    expect(arm).toContain("drop_temp_schemas");
+    expect(arm).not.toContain("gate_off");
+    expect(arm).not.toContain("rm -rf");
+  });
+
+  it("reads a restore note that says its site was deleted, and nothing else new (#261)", async () => {
+    const { RestoreNoteSchema } = await import("../src/restore-jobs.js");
+    const note = { v: 1, jobId: JOB_ID, siteId: SITE_ID, serviceInstanceId: SERVICE_ID, stage: "switched", state: "succeeded" };
+    expect(RestoreNoteSchema.parse({ ...note, siteDeleted: true })).toMatchObject({ siteDeleted: true });
+    expect(RestoreNoteSchema.parse(note).siteDeleted).toBeUndefined();
+    expect(RestoreNoteSchema.safeParse({ ...note, siteDeleted: false }).success).toBe(false);
+    expect(RestoreNoteSchema.safeParse({ ...note, other: 1 }).success).toBe(false);
+  });
+
+  it("calls a switched note with state succeeded a note whose gate is off (#260)", () => {
+    expect(isGateOffNote({ stage: "switched", state: "succeeded" })).toBe(true);
+    expect(isGateOffNote({ stage: "switched" })).toBe(false);
+    expect(isGateOffNote({ stage: "switch", state: "succeeded" })).toBe(false);
+    expect(isGateOffNote({ stage: "ended", state: "succeeded" })).toBe(false);
+  });
+
+  it("calls an ended failed restore with failure undo_incomplete a leftover (#264)", () => {
+    const ended = { stage: "ended", state: "failed", failure: "undo_incomplete" } as const;
+    expect(isUndoIncompleteNote(ended)).toBe(true);
+    expect(isUndoIncompleteNote({ ...ended, failure: "interrupted" })).toBe(false);
+    expect(isUndoIncompleteNote({ stage: "ended", state: "succeeded" })).toBe(false);
+    expect(isUndoIncompleteNote({ ...ended, stage: "switched" })).toBe(false);
   });
 
   it("builds hardened _rs_files and _rs_undo_files payloads with network none, no staging, no secrets", () => {

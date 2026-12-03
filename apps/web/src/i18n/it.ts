@@ -237,6 +237,8 @@ export const it = {
         last_domain: "Un sito ha bisogno di almeno un indirizzo web. Aggiungi prima il nuovo indirizzo, poi rimuovi questo.",
         primary_domain: "Questo è l'indirizzo principale. Scegli prima un altro indirizzo come principale, poi rimuovi questo.",
         needs_https: "Aspetta che l'HTTPS sia attivo su questo indirizzo, poi rendilo l'indirizzo principale.",
+        domain_not_active: "Il sito non è ancora configurato, quindi i suoi indirizzi non possono usare un certificato importato. Aspetta che il sito sia pronto, poi riprova.",
+        too_many_sans: "Questo certificato sarebbe usato da troppi indirizzi. Passa prima alcuni di essi a un altro certificato, poi riprova.",
       },
       state: {
         settingUp: "In preparazione",
@@ -288,6 +290,8 @@ export const it = {
         confirmBodyAcme: "{host} tornerà al certificato automatico di Let's Encrypt. Il certificato importato resta nel tuo elenco. Finché il nuovo non è pronto, l'indirizzo mantiene il certificato che ha adesso.",
         confirm: "Cambia certificato",
         confirming: "Cambio in corso…",
+        addCovered: "Un certificato che hai importato copre già questo indirizzo. Aggiungi l'indirizzo con quel certificato:",
+        addWith: "Aggiungi con questo certificato: {name} — scade il {date}",
         cancel: "Annulla",
         applying: "Applicazione del certificato in corso. L'indirizzo mantiene il precedente finché il server non ha controllato il nuovo; questa pagina si aggiorna da sola.",
         failed: "Non è stato possibile mettere in uso il certificato. Viene ancora servito il certificato precedente.",
@@ -324,11 +328,11 @@ export const it = {
           parse_failed: "Non è stato possibile leggere il certificato. Controlla di aver incollato il certificato intero.",
           key_parse_failed: "Non è stato possibile leggere la chiave privata. Controlla di aver incollato la chiave intera.",
           key_algorithm: "Questo tipo di chiave privata non è supportato. Usa una chiave RSA di almeno 2048 bit oppure una chiave EC.",
-          key_mismatch: "La chiave privata non appartiene a questo certificato.",
+          key_mismatch: "La chiave privata non appartiene a questo certificato. Usa la chiave creata insieme al certificato.",
           leaf_is_ca: "Questa è un'autorità di certificazione, non un certificato per un sito. Incolla prima il certificato del sito.",
           eku_not_server_auth: "Questo certificato non è pensato per i siti web.",
-          not_yet_valid: "Questo certificato non è ancora valido.",
-          expired: "Questo certificato è scaduto.",
+          not_yet_valid: "Questo certificato non è ancora valido. Controlla la data di inizio e caricalo di nuovo quando sarà valido.",
+          expired: "Questo certificato è scaduto. Chiedi al tuo fornitore un certificato nuovo e caricalo.",
           expires_within_24h: "Questo certificato scade tra meno di 24 ore. Procurane prima uno nuovo.",
           no_dns_san: "Questo certificato non elenca nessun nome di dominio.",
           too_many_sans: "Questo certificato elenca troppi nomi di dominio.",
@@ -341,10 +345,10 @@ export const it = {
           bad_signature: "Un certificato della catena non corrisponde a quello che lo precede. Controlla l'ordine della catena.",
           verify_timeout: "Il controllo della catena ha richiesto troppo tempo. Riprova.",
           chain_invalid: "La catena non è valida. Controlla i certificati e il loro ordine.",
-          not_covered: "Questo certificato non copre l'indirizzo.",
+          not_covered: "Questo certificato non copre l'indirizzo. Scegli un certificato emesso per questo nome oppure ottienine uno nuovo che lo includa.",
           domain_not_active: "L'indirizzo non è ancora pronto. Attendi che sia configurato, poi riprova.",
           duplicate_certificate: "Hai già importato questo certificato.",
-          manual_overlap: "Un altro certificato importato copre lo stesso indirizzo.",
+          manual_overlap: "Un altro certificato importato copre lo stesso indirizzo. Elimina la sovrapposizione o scegli un solo certificato per entrambi, poi riprova.",
           captures_host: "Questo certificato prenderebbe il posto anche di un indirizzo che non lo usa.",
           acme_certificate_conflict: "Sul server c'è ancora un certificato automatico per questo indirizzo. Chiedi al tuo amministratore del server di ripulirlo.",
           not_served: "Il server non è riuscito a confermare che i visitatori ricevano questo certificato.",
@@ -412,6 +416,7 @@ export const it = {
       phpApply: "Cambia versione",
       phpHint: "Il sito si riavvia per qualche secondo.",
       phpStopped: "Avvia prima il sito, poi cambia la versione di PHP.",
+      phpNotOffered: "Questa versione di PHP non è disponibile per questo sito.",
       dangerTitle: "Zona pericolosa",
       dangerHint: "L'eliminazione di un'applicazione non si può annullare.",
       delete: "Elimina l'applicazione",
@@ -495,6 +500,7 @@ export const it = {
         leaveWarning: "Ci sono caricamenti in corso. Se lasci questa pagina verranno interrotti.",
         sessionEnded:
           "La sessione è scaduta. Accedi di nuovo in un'altra scheda, poi scegli Riprova: il caricamento riparte da dove si era fermato.",
+        unanswered: "Il pannello non ha risposto. Riprova tra poco: il caricamento riparte da dove si era fermato.",
         replaceTitle: "Sostituire i file esistenti?",
         replaceBody:
           "Questi file esistono già in questa cartella: {names}. Se li sostituisci, le versioni attuali andranno perse.",
@@ -1459,6 +1465,8 @@ export const it = {
       reachable: "Raggiungibile",
       unreachable: "Non raggiungibile",
       noTelemetry: "Telemetria in tempo reale non disponibile con runtimeBackend={backend}.",
+      telemetryUnavailable:
+        "L'agente dell'host non ha risposto. La telemetria in tempo reale torna quando risponde di nuovo; il suo stato è qui sotto.",
       noHeartbeat: "Nessun heartbeat registrato",
       heartbeat: "v{version} • visto alle {time}",
       waiting: "in attesa",
@@ -3445,6 +3453,8 @@ x-hp-ingress:
     },
     backups: {
       intro: "Un backup è una copia dei dati dell'applicazione a cui puoi tornare. Non viene fatto da solo: lo crei tu da qui.",
+      linkedDatabases:
+        "I dati dei database usati da questa applicazione non sono in questi backup: si salvano e si ripristinano dalla pagina di ciascun database.",
       stopNote: "Durante la copia l'applicazione viene fermata e i suoi indirizzi web non rispondono; alla fine riparte da sola.",
       // Un database non ha indirizzi web: quello che perde da fermo sono le applicazioni collegate (issue #192).
       stopNoteDatabase:
@@ -3479,6 +3489,10 @@ x-hp-ingress:
         "I dati dell'applicazione tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. L'applicazione viene fermata, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e la facciamo ripartire; se è già ferma, resta ferma. La versione del software non cambia.",
       restoreBodyDatabase:
         "I dati del database tornano com'erano il {date}: quello che è cambiato dopo viene sostituito. Il database viene fermato, facciamo un backup dei dati di adesso, rimettiamo quelli di questo backup e lo facciamo ripartire; se è già fermo, resta fermo. Finché non riparte, le applicazioni collegate non riescono a raggiungerlo. La versione del software non cambia.",
+      restoreLacksData:
+        "Questo backup è stato fatto prima che esistessero alcuni dati dell'applicazione: quei dati non sono nel backup e restano come sono ora.",
+      restoreLacksDataDatabase:
+        "Questo backup è stato fatto prima che esistessero alcuni dati del database: quei dati non sono nel backup e restano come sono ora.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",
@@ -3575,6 +3589,8 @@ x-hp-ingress:
       destroyData: "Elimina anche i dati dell'applicazione",
       keepNote: "Se non selezioni questa casella i dati restano conservati.",
       destroyWarning: "I dati saranno eliminati definitivamente e non si potranno recuperare.",
+      destroyBackupsNote:
+        "Le copie dei dati di questa applicazione nei suoi backup restano nello spazio dei backup fino alla loro scadenza, poi sono tolte; dal pannello non si possono ripristinare.",
       confirm: "Elimina l'applicazione",
       confirmWithData: "Elimina applicazione e dati",
       deleting: "Eliminazione…",
@@ -3609,11 +3625,15 @@ x-hp-ingress:
         hourly: "Parte da sola ogni ora.",
         daily: "Parte da sola ogni giorno alle {utc} UTC ({local} nel tuo fuso orario).",
         weekly: "Parte da sola ogni {day} alle {utc} UTC ({localDay} alle {local} nel tuo fuso orario).",
+        // Prima che la pagina sia nel browser il fuso di chi legge non è noto: solo l'ora UTC (#108).
+        dailyUtc: "Parte da sola ogni giorno alle {utc} UTC.",
+        weeklyUtc: "Parte da sola ogni {day} alle {utc} UTC.",
         change: "Cambia quando parte",
         frequency: "Quando parte da sola",
         option: { never: "Mai", hourly: "Ogni ora", daily: "Ogni giorno", weekly: "Ogni settimana" },
         hour: "Ora",
         hourOption: "{utc} UTC ({local} nel tuo fuso orario)",
+        hourOptionUtc: "{utc} UTC",
         weekday: "Giorno (UTC)",
         save: "Salva",
       },

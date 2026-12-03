@@ -42,6 +42,7 @@ import {
   type HostingPanelDatabase,
   type operations,
 } from "@hosting-panel/database";
+import { BACKUP_RESTORE_FETCH_TIMEOUT_MS, PULL_TIMEOUT_MS } from "@hosting-panel/docker-executor";
 import { isStackExecutor, type DockerExecutorPort, type StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { extractKnownErrorCode, normalizeBackupProblem } from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
@@ -74,7 +75,20 @@ type OperationRow = typeof operations.$inferSelect;
 export const APP_STACK_BACKUP_POLL_MS = 5_000;
 /** Status reads that keep failing for this long leave the outcome to recovery. */
 export const APP_STACK_BACKUP_POLL_GIVE_UP_MS = 120_000;
-export const APP_STACK_BACKUP_POLL_DEADLINE_MS = 6 * 3_600_000;
+const HOUR_MS = 3_600_000;
+export const APP_STACK_BACKUP_POLL_DEADLINE_MS = 6 * HOUR_MS;
+/**
+ * How long a restore is followed (issue #253). The executor writes each volume back in a container of its own, each
+ * under BACKUP_RESTORE_FETCH_TIMEOUT_MS, and every source it opens pulls the tool image first. The second source is
+ * read only when the first one did not open, which may take the first volume's container its whole limit: one more
+ * fetch. The sum plus one hour is rounded up to a whole hour, and never under the wait of the other jobs.
+ */
+export function appStackRestorePollDeadlineMs(volumeCount: number, hasFallback: boolean): number {
+  const fetches = volumeCount + (hasFallback ? 1 : 0);
+  const pulls = hasFallback ? 2 : 1;
+  const limits = fetches * BACKUP_RESTORE_FETCH_TIMEOUT_MS + pulls * PULL_TIMEOUT_MS + HOUR_MS;
+  return Math.max(APP_STACK_BACKUP_POLL_DEADLINE_MS, Math.ceil(limits / HOUR_MS) * HOUR_MS);
+}
 const FORGET_BATCH = 100;
 /** Job ids of one clean-up: `<op>-forget`, then `<op>-forget-t2` … `-t9`; the rest waits for the next night. */
 const FORGET_JOBS_PER_PASS = 9;
@@ -579,7 +593,7 @@ export class AppStackBackupRuntime {
       throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
     }
     st.applying = true;
-    const ended = await this.#poll(ctx, jobId, started);
+    const ended = await this.#poll(ctx, jobId, started, appStackRestorePollDeadlineMs(volumeKeys.length, fallback !== undefined));
     // The job itself says no volume was touched: the data are as the safety backup holds them.
     if (ended.state === "failed" && ended.wroteNothing === true) st.applying = false;
     if (ended.state !== "succeeded") {
@@ -693,15 +707,21 @@ export class AppStackBackupRuntime {
   /**
    * Follows a job to its end under a renewed lease; the first read does not wait. The executor accepted the job: any
    * failure before its end is read is ambiguous, because settling now would release the application while it may run.
+   * A job still running after `deadlineMs` is left to recovery the same way.
    */
-  async #poll(ctx: Ctx, jobId: string, initial: BackupJobStatus): Promise<BackupJobStatus> {
+  async #poll(
+    ctx: Ctx,
+    jobId: string,
+    initial: BackupJobStatus,
+    deadlineMs = APP_STACK_BACKUP_POLL_DEADLINE_MS,
+  ): Promise<BackupJobStatus> {
     const { executor, clock } = this.#deps;
     const began = clock.now();
     let status = initial;
     let failingSince: number | null = null;
     let first = true;
     while (status.state === "running") {
-      if (clock.now() - began >= APP_STACK_BACKUP_POLL_DEADLINE_MS) throw ambiguous();
+      if (clock.now() - began >= deadlineMs) throw ambiguous();
       try {
         await this.#renew(ctx);
         if (!first) await clock.sleep(APP_STACK_BACKUP_POLL_MS);

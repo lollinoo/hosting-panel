@@ -5,5 +5,5 @@ import { forwardToUpstream } from "@/lib/bff-proxy";
 export const POST = (req: Request) =>
   forwardToUpstream(req, "v1/admin/app-templates/validate", "POST", undefined, {
     timeoutMs: 20_000,
-    body: (b) => ValidateAppTemplateInputSchema.safeParse(b).success,
+    body: (b) => ValidateAppTemplateInputSchema.safeParse(b),
   });

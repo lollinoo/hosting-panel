@@ -463,14 +463,21 @@ export interface SetAppStackTaskScheduleInput extends TaskScope {
   readonly now?: Date;
 }
 
+/** What setting a schedule did: the row now stored (none for "never") and whether anything changed. */
+export interface SetAppStackTaskScheduleResult {
+  readonly row: AppStackTaskScheduleRow | null;
+  readonly changed: boolean;
+}
+
 /**
  * Sets when a task runs by itself; "never" removes the row. A changed schedule starts clean: no time before the change
- * is owed, and the note of a skipped time goes.
+ * is owed, and the note of a skipped time goes. The same schedule saved again is not a change: the row is returned as it
+ * is (its change time, the time served and the note stay) with `changed` false, and so is "never" over no row.
  */
 export async function setAppStackTaskScheduleTransactional(
   db: HostingPanelDatabase,
   input: SetAppStackTaskScheduleInput,
-): Promise<AppStackTaskScheduleRow | null> {
+): Promise<SetAppStackTaskScheduleResult> {
   return db.transaction(async (tx) => {
     const [stack] = await tx
       .select({ id: appStacks.id, organizationId: appStacks.organizationId })
@@ -479,16 +486,26 @@ export async function setAppStackTaskScheduleTransactional(
       .for("update");
     if (!stack) throw new AppStackRepositoryError("NOT_FOUND", "Application not found.");
     const schedule = input.schedule;
+    const [stored] = await tx
+      .select()
+      .from(appStackTaskSchedules)
+      .where(and(eq(appStackTaskSchedules.stackId, stack.id), eq(appStackTaskSchedules.taskKey, input.taskKey)));
     if (schedule.frequency === "never") {
+      if (!stored) return { row: null, changed: false };
       await tx
         .delete(appStackTaskSchedules)
         .where(and(eq(appStackTaskSchedules.stackId, stack.id), eq(appStackTaskSchedules.taskKey, input.taskKey)));
-      return null;
+      return { row: null, changed: true };
+    }
+    const hourUtc = schedule.frequency === "hourly" ? null : schedule.hourUtc;
+    const weekday = schedule.frequency === "weekly" ? schedule.weekday : null;
+    if (stored && stored.frequency === schedule.frequency && stored.hourUtc === hourUtc && stored.weekday === weekday) {
+      return { row: stored, changed: false };
     }
     const values = {
       frequency: schedule.frequency,
-      hourUtc: schedule.frequency === "hourly" ? null : schedule.hourUtc,
-      weekday: schedule.frequency === "weekly" ? schedule.weekday : null,
+      hourUtc,
+      weekday,
       changedAt: input.now ?? new Date(),
       changedBy: input.changedBy,
       servedSlotAt: null,
@@ -500,7 +517,7 @@ export async function setAppStackTaskScheduleTransactional(
       .values({ stackId: stack.id, organizationId: stack.organizationId, taskKey: input.taskKey, ...values })
       .onConflictDoUpdate({ target: [appStackTaskSchedules.stackId, appStackTaskSchedules.taskKey], set: values })
       .returning();
-    return row!;
+    return { row: row!, changed: true };
   });
 }
 

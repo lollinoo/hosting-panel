@@ -4,6 +4,7 @@ import type { HostDaemonStatus } from "@hosting-panel/contracts";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
+import { telemetryNoteKey } from "@/lib/host-telemetry";
 import {
   fetchServerMe,
   fetchServerHost,
@@ -304,7 +305,7 @@ export default async function AdminHostDetailPage({
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed p-3 text-muted-foreground">
-                  {format(t.noTelemetry, { backend: runtimeBackend })}
+                  {format(t[telemetryNoteKey(runtimeBackend)], { backend: runtimeBackend })}
                 </div>
               )}
 

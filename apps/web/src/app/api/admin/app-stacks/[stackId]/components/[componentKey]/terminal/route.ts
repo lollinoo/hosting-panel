@@ -9,7 +9,7 @@ export async function POST(req: Request, context: { params: Promise<{ stackId: s
     validatePathSegments({ stackId, componentKey }) ??
     (await forwardToUpstream(req, `v1/admin/app-stacks/${stackId}/components/${componentKey}/terminal`, "POST", undefined, {
       timeoutMs: 40000,
-      body: (b) => OpenTerminalInputSchema.safeParse(b).success,
+      body: (b) => OpenTerminalInputSchema.safeParse(b),
     }))
   );
 }

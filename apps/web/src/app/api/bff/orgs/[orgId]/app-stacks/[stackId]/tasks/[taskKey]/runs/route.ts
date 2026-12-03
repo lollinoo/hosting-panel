@@ -20,6 +20,6 @@ export async function POST(req: Request, context: Ctx) {
   const { orgId, stackId, taskKey } = await context.params;
   return forwardIdempotent(req, { orgId, stackId, taskKey }, upstream(orgId, stackId, taskKey), "POST", {
     timeoutMs: 8_000,
-    body: (b) => RunAppStackTaskInputSchema.safeParse(b).success,
+    body: (b) => RunAppStackTaskInputSchema.safeParse(b),
   });
 }

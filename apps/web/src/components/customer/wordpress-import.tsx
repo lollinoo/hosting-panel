@@ -22,7 +22,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { format, type Messages } from "@/i18n";
+import { errorMessage, format, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatDate, formatSize, isValidRelativePath } from "@/lib/file-browser";
 import type { KeptKeys } from "@/lib/keyed-send";
@@ -66,6 +67,9 @@ export function importErrorText(m: Messages, status: number, body: unknown, opts
   const reasons = details.flatMap((d) => (isRecord(d) && typeof d.reason === "string" ? [d.reason] : []));
   const has = (r: string) => reasons.includes(r);
 
+  // First of all: a page kept open across a new sign-in only needs a reload, whatever else the refusal says.
+  const firstReason = isRecord(details[0]) && typeof details[0].reason === "string" ? details[0].reason : undefined;
+  if (refusalCode(code ?? undefined, firstReason) === CSRF_STALE_CODE) return errorMessage(m, CSRF_STALE_CODE);
   if (has("earlier_import_unfinished")) return t.reasons.earlier_import_unfinished;
   if (has("import_running")) return t.errors.importRunning;
   if (has("files_incomplete")) return t.confirm.filesIncomplete;

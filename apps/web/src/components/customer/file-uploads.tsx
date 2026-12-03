@@ -157,6 +157,33 @@ export function uploadFailureText(m: Messages, failure: UploadFailure, errorText
   return errorText?.(m, failure) ?? fileErrorText(m, failure.code, "upload", details);
 }
 
+/**
+ * What a paused upload learns from the session read before it resumes. Only an answer that says "not signed in" is the
+ * end of the session; a failed read (the panel restarting, slow, an unreadable answer) says nothing about it.
+ */
+export type UploadSessionRead =
+  | { kind: "alive"; csrfToken: string }
+  | { kind: "ended"; error: string }
+  | { kind: "unanswered"; error: string };
+
+export async function readUploadSession(
+  fetchSession: () => Promise<Response>,
+  m: Messages,
+): Promise<UploadSessionRead> {
+  const unanswered: UploadSessionRead = { kind: "unanswered", error: m.site.files.upload.unanswered };
+  let res: Response;
+  try {
+    res = await fetchSession();
+  } catch {
+    return unanswered;
+  }
+  if (!res.ok) return unanswered;
+  const json = (await res.json().catch(() => null)) as { authenticated?: boolean; csrfToken?: string } | null;
+  if (json === null || typeof json !== "object") return unanswered;
+  if (!json.authenticated || !json.csrfToken) return { kind: "ended", error: m.site.files.upload.sessionEnded };
+  return { kind: "alive", csrfToken: json.csrfToken };
+}
+
 interface UseUploadQueueOptions {
   apiBase: string;
   csrfToken: string;
@@ -388,24 +415,13 @@ export function useUploadQueue({ apiBase, csrfToken, onCsrfToken, onFileDone, ch
 
       if (target.needsSessionRefresh) {
         try {
-          const res = await fetch("/api/session", { cache: "no-store" });
-          if (!res.ok) {
+          const read = await readUploadSession(() => fetch("/api/session", { cache: "no-store" }), messagesRef.current);
+          if (read.kind !== "alive") {
             pausedRef.current = true;
+            updateOne(id, (cur) => ({ ...cur, error: read.error }));
             return;
           }
-          const json = (await res.json().catch(() => null)) as {
-            authenticated?: boolean;
-            csrfToken?: string;
-          } | null;
-          if (!json?.authenticated || !json.csrfToken) {
-            pausedRef.current = true;
-            updateOne(id, (cur) => ({
-              ...cur,
-              error: messagesRef.current.site.files.upload.sessionEnded,
-            }));
-            return;
-          }
-          if (target.lastFailedStatus === 403 && json.csrfToken === csrfRef.current) {
+          if (target.lastFailedStatus === 403 && read.csrfToken === csrfRef.current) {
             pausedRef.current = false;
             updateOne(id, (cur) => ({
               ...cur,
@@ -415,8 +431,8 @@ export function useUploadQueue({ apiBase, csrfToken, onCsrfToken, onFileDone, ch
             void pump();
             return;
           }
-          csrfRef.current = json.csrfToken;
-          onCsrfToken(json.csrfToken);
+          csrfRef.current = read.csrfToken;
+          onCsrfToken(read.csrfToken);
         } catch {
           pausedRef.current = true;
           return;

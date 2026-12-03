@@ -67,6 +67,8 @@ const refused = { ok: false, status: 403, error: refusal };
 async function cookieOf(s: SessionData): Promise<string> {
   return `${SESSION_COOKIE_NAME}=${await encryptSession(s)}`;
 }
+const siteBody = { name: "Site", slug: "site", hostAllocationId: "alloc1" };
+
 async function request(method: string, path: string, s: SessionData | null, body?: unknown, extra: Record<string, string> = {}) {
   return new Request(`http://localhost:3000${path}`, {
     method,
@@ -102,7 +104,8 @@ describe("BFF routes hand PASSWORD_CHANGE_REQUIRED to the browser untouched", ()
     [
       "customer mutation (hand-written route)",
       async () =>
-        createSite(await request("POST", "/api/bff/orgs/org1/sites", session(true), {}, { "Idempotency-Key": "k1" }), {
+        // A body the API accepts: the route checks it before it calls the API (#259).
+        createSite(await request("POST", "/api/bff/orgs/org1/sites", session(true), siteBody, { "Idempotency-Key": "k1" }), {
           params: Promise.resolve({ orgId: "org1" }),
         }),
     ],

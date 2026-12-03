@@ -6938,8 +6938,12 @@ paths:
         reaches it, and the applications connected to it. For any other application: the databases it is connected
         to, and the customer's databases it can still be connected to that the caller may read and update (those the
         caller may read, when the caller may not update the application itself, as for a suspended customer: a connect
-        is then refused with its own reason). At most 50 are offered, from the first 500 of the customer's databases
-        by name. Nothing here is reserved: the address works only from a connected application, and no password is
+        is then refused with its own reason). At most 50 are offered. The search reads the customer's databases by name,
+        500 at a time, until 50 are found, a page is short or 5,000 were read in all. The ones already linked or being
+        deleted are not read, and one the caller may not use counts toward the 5,000 read but takes no check and no place in the list. At most 500 databases are checked for an
+        address per list, and one that cannot take a link counts as one of them. When a bound stops the search the list
+        holds what was found so far, which can be short or empty; whether a database was listed does not change
+        what a connect answers. Nothing here is reserved: the address works only from a connected application, and no password is
         ever part of a link. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -8297,9 +8301,13 @@ paths:
         `HOST_JOB_FAILED` ("The job ended with an error. Read its log on the Logs page, then try
         again."). One that was older than a minute when the worker reached it, or whose run did not
         start within two minutes, is `failed` with `OPERATION_INTERRUPTED` ("The job did not start.
-        Check Health, then try again."); one the host agent refused because a job was already
-        running, or did not answer when asked to start it, is `failed` with the same sentence and
-        `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`. The finer result (`updated`, `already_current`,
+        Check Health, then try again."); when the host agent had answered the request and the job
+        is gone after a server restart, it is `failed` with `OPERATION_INTERRUPTED` too, with the
+        sentence "The job stopped before it ended, for example because the server restarted. Read
+        its log on the Logs page and check Health before you try again."; one the host agent
+        refused because a job was already running, or did not answer when asked to start it, is
+        `failed` with the first sentence and `RESOURCE_LOCKED` or `HOST_AGENT_UNAVAILABLE`.
+        The finer result (`updated`, `already_current`,
         `rolled_back`, `rollback_unhealthy`, `not_started`, ...) is in the job's end row in the audit
         log, and the last panel update's result is in `GET /v1/admin/updates`.
       parameters:
@@ -11339,6 +11347,19 @@ components:
             operation:
               type: string
 
+    SitePhpVersions:
+      type: array
+      description: >-
+        The PHP versions a change of this one site accepts: the options of the `php_version` parameter of the
+        template version the site runs, or every supported version for a site without a template version. Only
+        the answer for one site carries it (`GET .../managed-sites/{siteId}` and `GET .../sites/{siteId}`); the lists
+        leave it out, because it costs one read of the template version per site. A client that does not find it offers
+        the supported versions. A change to a version outside it is refused with `VALIDATION_ERROR` on field
+        `phpVersion`, reason `not_in_options`.
+      items:
+        type: string
+        enum: ["8.3", "8.4", "8.5"]
+
     ManagedSiteDto:
       allOf:
         - $ref: "#/components/schemas/SiteSummaryDto"
@@ -11348,6 +11369,8 @@ components:
             primaryDomain:
               type: string
               nullable: true
+            phpVersions:
+              $ref: "#/components/schemas/SitePhpVersions"
 
     AdminSiteDto:
       allOf:
@@ -15280,7 +15303,7 @@ components:
 
     AppStackBackupDto:
       type: object
-      required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData]
+      required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData, lacksCurrentData]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -15354,6 +15377,11 @@ components:
           description: >-
             A backup, `manual` or `pre_restore`, taken while the application's data were half written (see
             `goBackTo`): writing it back leaves them so
+        lacksCurrentData:
+          type: boolean
+          description: >-
+            The application has data today that this backup does not hold, such as a volume an upgrade added after it:
+            a restore leaves that data as it is. No volume name or path is given
 
     AppStackBackupsDto:
       type: object
@@ -16342,6 +16370,8 @@ components:
         - type: object
           required: [services, domains, driftSummary]
           properties:
+            phpVersions:
+              $ref: "#/components/schemas/SitePhpVersions"
             services:
               type: array
               items:

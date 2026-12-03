@@ -76,8 +76,10 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0028_app_stack_links.sql' <<<"${applied}"; then
-    # a database attached to another application: an older release would remove that application's network under it
-    out="$(_hp_features_psql "${pw}" "select 'app-stack-links' where exists (select 1 from public.app_stack_links)")" || return 1
+    # a database attached to another application: an older release would remove that application's network under it.
+    # Also a database application that is not deleted, linked or not: an older release has no image row for it and
+    # refuses its plan at the next start or restart (ADR-0039 D12)
+    out="$(_hp_features_psql "${pw}" "select 'app-stack-links' where exists (select 1 from public.app_stack_links) or exists (select 1 from public.app_stacks s join public.app_template_versions v on v.id = s.template_version_id join public.app_templates t on t.id = v.template_id where s.deleted_at is null and t.category = 'database')")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0029_notifications.sql' <<<"${applied}"; then

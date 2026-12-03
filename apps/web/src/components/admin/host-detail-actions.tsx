@@ -6,7 +6,8 @@ import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import { format } from "@/i18n";
+import { errorMessage, format, type Messages } from "@/i18n";
+import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
 import { useMessages } from "@/i18n/provider";
 import {
   ShieldAlert,
@@ -34,6 +35,14 @@ const SECURITY_POLICIES = [
   { policyRef: "verify_baseline_firewall", text: "verifyFirewall" },
   { policyRef: "apply_dedicated_nftables_22_80_443", text: "applyFirewall" },
 ] as const;
+
+type RefusedAnswer = { code?: string; message?: string; details?: { reason?: string }[] } | undefined;
+
+/** The answer's own message, which names the policy that refused; a stale token only needs a page reload, whatever the guard's sentence says. */
+function refusalMessage(m: Messages, error: RefusedAnswer, fallback: string): string {
+  if (refusalCode(error?.code, error?.details?.[0]?.reason) === CSRF_STALE_CODE) return errorMessage(m, CSRF_STALE_CODE);
+  return error?.message || fallback;
+}
 
 function makeHostIdempotencyKey(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -93,9 +102,7 @@ export function HostDetailActions({
         setModeResult({
           success: false,
           code: data.error?.code || "ERROR",
-          message:
-            data.error?.message ||
-            t.modeRejected,
+          message: refusalMessage(m, data.error, t.modeRejected),
         });
       } else {
         setModeResult({
@@ -135,7 +142,7 @@ export function HostDetailActions({
 
       const payload = (await res.json()) as {
         data?: { operationId?: string; status?: OperationStatus };
-        error?: { code?: string; message?: string };
+        error?: RefusedAnswer;
       };
 
       if (res.status === 202 && payload.data?.operationId) {
@@ -154,9 +161,7 @@ export function HostDetailActions({
                 ? "info"
                 : "destructive",
           code,
-          message:
-            payload.error?.message ||
-            t.maintRejected,
+          message: refusalMessage(m, payload.error, t.maintRejected),
         });
       }
     } catch {
@@ -191,7 +196,7 @@ export function HostDetailActions({
 
       const payload = (await res.json()) as {
         data?: { operationId?: string; status?: OperationStatus };
-        error?: { code?: string; message?: string };
+        error?: RefusedAnswer;
       };
 
       if (res.status === 202 && payload.data?.operationId) {
@@ -205,9 +210,7 @@ export function HostDetailActions({
         setActionFeedback({
           variant: code === "NOT_SUPPORTED" ? "info" : "destructive",
           code,
-          message:
-            payload.error?.message ||
-            t.secRejected,
+          message: refusalMessage(m, payload.error, t.secRejected),
         });
       }
     } catch {

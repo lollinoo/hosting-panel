@@ -6,6 +6,6 @@ export async function POST(req: Request, context: SiteCtx): Promise<Response> {
   return forwardSiteCall(req, context, "wordpress/updates", "POST", {
     timeoutMs: 20_000,
     idempotency: true,
-    body: (b) => SiteWordpressUpdateRequestSchema.safeParse(b).success,
+    body: (b) => SiteWordpressUpdateRequestSchema.safeParse(b),
   });
 }

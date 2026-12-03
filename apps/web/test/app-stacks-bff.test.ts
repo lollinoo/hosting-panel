@@ -11,6 +11,8 @@ vi.mock("@/lib/server-session", () => ({
 }));
 
 import { MAX_BFF_BODY_BYTES } from "@/lib/bff-proxy";
+import { en } from "@/i18n/en";
+import { wizardErrorView } from "@/components/app-stacks/app-wizard";
 import * as stacksRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/route";
 import * as stackRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/route";
 import * as actionRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/[action]/route";
@@ -634,4 +636,64 @@ describe("application stack BFF routes: a body that never ends is refused at 1 M
       expect(fetchUpstream).not.toHaveBeenCalled();
     });
   }
+});
+
+// #278: a body the web tier refuses (the helper's `body` veto) is answered with the same details the API would give, one per
+// issue of the schema, so the wizard and the other forms can point at the field.
+describe("application stack BFF routes: a refused body names the fields", () => {
+  type Detail = { field?: string; message: string; reason?: string };
+  const refuse = async (c: Case, body: unknown) => {
+    const res = await call(c, { body });
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error: { code: string; message: string; details: Detail[] } };
+    expect(json.error.code).toBe("VALIDATION_ERROR");
+    expect(json.error.message).toBe("Dati della richiesta non validi");
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    return json.error;
+  };
+  const createCase = cases.find((c) => c.name === "create")!;
+
+  it("a create with one wrong field names that field, with a message and the reason of the schema", async () => {
+    const error = await refuse(createCase, { ...create, name: "" });
+    expect(error.details).toHaveLength(1);
+    expect(error.details[0]!.field).toBe("name");
+    expect(error.details[0]!.message.length).toBeGreaterThan(0);
+    expect(error.details[0]!.reason).toBe("too_small");
+  });
+
+  it("a wrong value inside a list is named by its path", async () => {
+    const error = await refuse(createCase, { ...create, domains: [{ ...domain, port: 70_000 }] });
+    expect(error.details.map((d) => d.field)).toEqual(["domains.0.port"]);
+  });
+
+  it("several wrong fields are one detail each, in the order of the schema", async () => {
+    const error = await refuse(createCase, { ...create, name: "", templateVersionId: "../x" });
+    expect(error.details.map((d) => d.field)).toEqual(["templateVersionId", "name"]);
+  });
+
+  it("a body that is not an object has a detail with no field", async () => {
+    const error = await refuse(createCase, []);
+    expect(error.details).toHaveLength(1);
+    expect("field" in error.details[0]!).toBe(false);
+    expect(error.details[0]!.reason).toBe("invalid_type");
+  });
+
+  it("the routes that pick the schema by the action name answer the same way", async () => {
+    const stop = cases.find((c) => c.name === "stop")!;
+    const error = await refuse(stop, { x: 1 });
+    expect(error.details).toHaveLength(1);
+    expect(error.details[0]!.reason).toBe("unrecognized_keys");
+  });
+
+  it("the wizard puts a refusal of the BFF on its field and its step, as it does one of the API", async () => {
+    const name = await refuse(createCase, { ...create, name: "" });
+    const byName = wizardErrorView(en, name.code, name.details);
+    expect(Object.keys(byName.fieldErrors)).toEqual(["name"]);
+    expect(byName.step).toBe("configure");
+
+    const host = await refuse(createCase, { ...create, domains: [{ ...domain, hostname: "not a host name" }] });
+    const byHost = wizardErrorView(en, host.code, host.details);
+    expect(Object.keys(byHost.fieldErrors)).toEqual(["domain:0"]);
+    expect(byHost.step).toBe("domains");
+  });
 });

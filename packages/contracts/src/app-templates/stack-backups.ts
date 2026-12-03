@@ -124,6 +124,8 @@ export const AppStackBackupDtoSchema = z.object({
   restorable: z.boolean(),
   /** A backup, made by hand or a safety one, taken while the data were half written (see goBackTo). */
   incompleteData: z.boolean(),
+  /** The application has data today that this backup does not hold (a volume added after it): a restore leaves that data as it is. */
+  lacksCurrentData: z.boolean(),
 });
 export type AppStackBackupDto = z.infer<typeof AppStackBackupDtoSchema>;
 

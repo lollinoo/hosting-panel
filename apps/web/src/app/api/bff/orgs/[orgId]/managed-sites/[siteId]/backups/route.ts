@@ -3,8 +3,8 @@ import {
   MAX_BFF_BODY_BYTES,
   type SiteCtx,
   forwardSiteCall,
-  isPlainObject,
 } from "@/lib/bff-files";
+import { emptyBody } from "@/lib/bff-body";
 import { validateCsrfAndOrigin, validatePathSegments } from "@/lib/bff-guard";
 import { bffUpstreamResponse, readBoundedText } from "@/lib/bff-proxy";
 import { bffErrorResponse } from "@/lib/bff-response";
@@ -56,7 +56,7 @@ export async function POST(req: Request, context: SiteCtx): Promise<Response> {
     } catch {
       return bffErrorResponse("VALIDATION_ERROR", "Malformed JSON body.", 400);
     }
-    if (!isPlainObject(parsed) || Object.keys(parsed).length > 0) {
+    if (!emptyBody(parsed)) {
       return bffErrorResponse("VALIDATION_ERROR", "Request body must be an empty JSON object.", 400);
     }
   }

@@ -204,7 +204,9 @@ refused with the positioned error. Rules:
 | `volumes: name:/path[:ro]` | a named volume; top-level volume options are dropped |
 | `volumes: ./host:/path`, `/host:/path`, `docker.sock` | `refused` |
 | `ports` | dropped (`dropped`); the container side feeds `expose` |
-| `depends_on` (list or map form) | `depends_on` list |
+| `depends_on` (list or map form) | `depends_on` list; the other conditions are dropped (`dropped`) |
+| `depends_on` with `condition: service_completed_successfully` | `refused` (`DEPENDS_ON_ONE_TIME_JOB`): the other service is a job that runs once, and in a template it is a component started again each time it exits |
+| `profiles` (not empty), `scale: 0`, `deploy.replicas: 0` | `refused` (`SERVICE_NOT_STARTED`): Compose starts the service only when asked, a template starts every service, and a dropped key would run it in every installation. An empty `profiles`, a `scale` or `replicas` other than 0 are dropped |
 | `healthcheck` | `curl`/`wget` on `localhost` → `http`; anything else → `tcp` on the ingress port, a known default port (MariaDB/MySQL 3306, PostgreSQL 5432, Redis/Valkey 6379, MongoDB 27017) or the first exposed port; none available → dropped with a note |
 | `command` (list form) | kept; string form is split on spaces only when it has no quote or shell character, else `refused` |
 | `deploy.resources.limits`, `mem_limit`, `cpus` | limits; missing → 0.5 CPU and 512M (`info`) |
@@ -230,6 +232,10 @@ As built (the tests in `packages/policy-engine/test` pin each point):
 - **Health checks.** An http check keeps the path of the address the command asks; an address with a query string,
   a fragment or a path a template does not accept gives a tcp check. Timings outside the bounds are moved to the
   bound with a note.
+- **Services that would not start.** `profiles` with at least one name, `scale` and `deploy.replicas` of 0 (a number, or
+  the same written as text) and a dependency with `service_completed_successfully` refuse the file, each at its key, so
+  the administrator deletes the service or the key knowingly. Importing them would run in every installation a
+  service that Compose starts on request only, or a job that runs once.
 - **Bounds.** More than 64 different secrets written in the clear give no draft; a report has at most 200 notes; a
   key the importer does not know refuses the file.
 - **Route.** Server administrator first, then the capability, then the body (at most 64 KiB of UTF-8). The digests
