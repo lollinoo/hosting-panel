@@ -38,6 +38,7 @@ import {
 } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retention.js";
+import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN } from "../src/tokens.js";
@@ -803,6 +804,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
           h.app.nestApp.get(DATABASE_CLIENT_TOKEN),
           h.app.nestApp.get(CONTROL_PLANE_CONFIG_TOKEN),
           h.app.nestApp.get(OutboxWorkerService),
+          h.app.nestApp.get(AppStackNightlyBackupsService),
         );
         await restarted.tick(night(10));
         await restarted.tick(night(10));

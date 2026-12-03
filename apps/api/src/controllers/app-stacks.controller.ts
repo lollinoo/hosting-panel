@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Post, Query, Req, Res } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, Post, Put, Query, Req, Res } from "@nestjs/common";
 import {
   APP_STACK_KIND_PERMISSIONS,
   APP_STACK_LOG_TAIL_DEFAULT,
@@ -15,8 +15,10 @@ import {
   RestoreAppStackBackupInputSchema,
   RollbackAppStackInputSchema,
   SetAppStackSecretInputSchema,
+  UpdateAppStackBackupScheduleInputSchema,
   UpgradeAppStackInputSchema,
   type AppStackAcceptedEnvelope,
+  type AppStackBackupScheduleDto,
   type AppStackBackupsDto,
   type AppStackComponentHealthDto,
   type AppStackComponentLogsDto,
@@ -33,6 +35,7 @@ import {
 import type { AppStackRow, AppStackWriteResult } from "@hosting-panel/database";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
+import { AppStackBackupScheduleService } from "../app-stacks/app-stack-backup-schedule.service.js";
 import { AppStackBackupsService, type AppStackBackupRequester } from "../app-stacks/app-stack-backups.service.js";
 import { appStackAcceptedEnvelope } from "../app-stacks/app-stack-dto.js";
 import { AppStacksService, type AppStackRequestContext } from "../app-stacks/app-stacks.service.js";
@@ -77,6 +80,7 @@ export class AppStacksController {
   public constructor(
     @Inject(AppStacksService) private readonly stacks: AppStacksService,
     @Inject(AppStackBackupsService) private readonly backups: AppStackBackupsService,
+    @Inject(AppStackBackupScheduleService) private readonly backupSchedule: AppStackBackupScheduleService,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Inject(APP_FEATURE_GATE_TOKEN) private readonly gate: AppFeatureGate,
@@ -273,6 +277,34 @@ export class AppStacksController {
     return { data: await this.backups.list(stack) };
   }
 
+  /** Whether the application is saved every night, the last night that skipped it and why, and whether this caller may change it. */
+  @Get(":stackId/backup-schedule")
+  public async getBackupSchedule(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Param("stackId") stackId: string,
+  ): Promise<{ data: AppStackBackupScheduleDto }> {
+    const auth = await this.#guard(req, orgId, "app.read", stackId);
+    const stack = await this.stacks.require(orgId, stackId);
+    return { data: await this.backupSchedule.read(stack, this.#mayControl(auth, orgId, stack)) };
+  }
+
+  /** Off until someone who may control the application turns it on; the change is audited. */
+  @Put(":stackId/backup-schedule")
+  @HttpCode(HttpStatus.OK)
+  public async setBackupSchedule(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Param("stackId") stackId: string,
+    @Body() raw: unknown,
+  ): Promise<{ data: AppStackBackupScheduleDto }> {
+    const auth = await this.#guard(req, orgId, APP_STACK_KIND_PERMISSIONS["stack.backup"], stackId);
+    const stack = await this.stacks.require(orgId, stackId);
+    const input = UpdateAppStackBackupScheduleInputSchema.parse(raw ?? {});
+    const ctx = this.#context(auth, req, orgId, "");
+    return { data: await this.backupSchedule.set(ctx, stack, input.enabled, this.#mayControl(auth, orgId, stack)) };
+  }
+
   /** The application is stopped for the copy and started again afterwards; one that was stopped stays stopped. */
   @Post(":stackId/backups")
   @HttpCode(HttpStatus.ACCEPTED)
@@ -335,6 +367,11 @@ export class AppStacksController {
     const stack = await this.stacks.require(orgId, stackId);
     const limited = !(auth.principal.globalRoles ?? []).includes("infrastructure_admin");
     return this.#accepted(orgId, await run(ctx, stack, { limited }));
+  }
+
+  /** The permission the backup routes ask, decided as their guard decides (a suspended organization has none). */
+  #mayControl(auth: AuthenticatedRequestContext, orgId: string, stack: AppStackRow): boolean {
+    return this.authz.allowsOrgPermission(auth, orgId, APP_STACK_KIND_PERMISSIONS["stack.backup"], { id: stack.id, organizationId: orgId });
   }
 
   async #read(req: FastifyRequest, orgId: string, stackId: string, permission: PermissionKey): Promise<AppStackRow> {
