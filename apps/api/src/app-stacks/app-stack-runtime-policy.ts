@@ -30,6 +30,12 @@ export const APP_STACK_HEALTH_POLL_MS = 5_000;
 /** Observer: at most this many stacks get a health read per pass, and a pass stops starting reads after this long. */
 export const APP_STACK_OBSERVE_BATCH = 20;
 export const APP_STACK_OBSERVE_PASS_BUDGET_MS = 45_000;
+/**
+ * How long a request that changes what the observer applies (a link or a web address) waits for the observer's pass before
+ * it answers with what is stored. It must stay below the web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can
+ * wait behind others and then for the server for much longer, and the pass goes on after the answer.
+ */
+export const APP_STACK_ANSWER_WAIT_MS = 5_000;
 /** Observer: no system route refresh while the stack's last operation failed less than this long ago. */
 export const APP_STACK_ROUTE_REFRESH_BACKOFF_MS = 10 * 60_000;
 /** Observer: at most one route refresh per stack this often while only the health of its targets changes. */

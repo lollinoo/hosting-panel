@@ -72,6 +72,7 @@ const backup = (over: Partial<AppStackBackupDto> = {}): AppStackBackupDto => ({
   restore: null,
   restorable: true,
   incompleteData: false,
+  lacksCurrentData: false,
   ...over,
 });
 const GOOD = backup();
@@ -559,6 +560,49 @@ describe("backups of an application: restoring one", () => {
     expect(markup).toMatch(new RegExp(`<button[^>]*type="submit"[^>]*disabled[^>]*>${t.restoreConfirm}</button>`));
     expect(markup).not.toContain(t.createTitle);
     expect(markup).not.toMatch(/\{\w+\}/);
+  });
+
+  it.each(locales)("%s: the dialog of a backup that lacks data the application has now says that data stays as it is; the others say nothing of it (#268)", (_n, m) => {
+    const t = m.apps.backups;
+    const lacking = backup({ id: "sbak_dddddddddddddddddddddddd", volumeKeys: ["data"], lacksCurrentData: true });
+    const backups = list(GOOD, lacking);
+    const sentence = t.restoreLacksData;
+    expect(run({ backups }, m, { 1: lacking.id }).markup).toContain(sentence);
+    // the same sentence, once, after the one that says what is replaced and before the name is asked
+    const dialog = run({ backups }, m, { 1: lacking.id }).markup;
+    expect(dialog.split(sentence)).toHaveLength(2);
+    expect(dialog.indexOf(sentence)).toBeGreaterThan(dialog.indexOf(format(t.restoreBody, { date: dateOf(m, lacking.startedAt) })));
+    expect(dialog.indexOf(sentence)).toBeLessThan(dialog.indexOf("app-restore-name"));
+    expect(dialog).not.toContain(t.restoreLacksDataDatabase);
+    // a backup that holds every volume has the dialog it always had, and the page lists nothing about it
+    expect(run({ backups }, m, { 1: GOOD.id }).markup).not.toContain(sentence);
+    expect(run({ backups }, m).markup).not.toContain(sentence);
+    expect(run({ backups: list(GOOD) }, m, { 1: GOOD.id }).markup).toContain(format(t.restoreBody, { date: dateOf(m, GOOD.startedAt) }));
+    // no name of a volume and no path
+    expect(sentence).not.toMatch(/volume|\/|docker/i);
+    expect(sentence).not.toMatch(/\{\w+\}/);
+  });
+
+  it.each(locales)("%s: a database says it in its own words, and an application never shows them (#268)", (_n, m) => {
+    const t = m.apps.backups;
+    const lacking = backup({ id: "sbak_dddddddddddddddddddddddd", lacksCurrentData: true });
+    const backups = list(GOOD, lacking);
+    const asDatabase = run({ database: true, backups }, m, { 1: lacking.id }).markup;
+    expect(asDatabase).toContain(t.restoreLacksDataDatabase);
+    expect(asDatabase).not.toContain(t.restoreLacksData);
+    expect(run({ database: true, backups }, m, { 1: GOOD.id }).markup).not.toContain(t.restoreLacksDataDatabase);
+    expect(t.restoreLacksDataDatabase).not.toBe(t.restoreLacksData);
+    expect(t.restoreLacksDataDatabase).not.toMatch(m === en ? /web addresses/i : /indirizzi web/i);
+    expect(t.restoreLacksDataDatabase).toMatch(/database/i);
+  });
+
+  it("the sentence is the one the issue asked for, in both languages", () => {
+    expect(en.apps.backups.restoreLacksData).toBe(
+      "This backup was made before some of the application's data existed: that data is not in the backup and stays as it is now.",
+    );
+    expect(itMsgs.apps.backups.restoreLacksData).toBe(
+      "Questo backup è stato fatto prima che esistessero alcuni dati dell'applicazione: quei dati non sono nel backup e restano come sono ora.",
+    );
   });
 
   it("the Italian label names the application", () => {

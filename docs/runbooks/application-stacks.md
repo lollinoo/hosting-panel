@@ -774,7 +774,9 @@ approval.
    it took, in the same run of the executor, a good safety copy of the same restore holding every volume it writes
    (one destination is enough); after
    an executor restart in between, the restore fails with nothing written. Only a volume that is both in the backup and in the application today
-   is written; a backup none of whose volumes exist any more cannot be restored. When the backup has a good copy on two
+   is written; a backup none of whose volumes exist any more cannot be restored. A volume the application has today and the
+   backup lacks (added after it) is left as it is: the list flags such a backup (`lacksCurrentData`, never a volume name)
+   and the restore dialog says that this data is not in the backup and stays as it is now. When the backup has a good copy on two
    destinations, the same restore job carries the second one too and reads it only if the first could not be opened (its
    destination did not answer the executor's own check, or restic refused its key or found no repository on the first
    volume, before anything was written); a failure after that, or a destination that stops answering in the middle of
