@@ -80,9 +80,9 @@ R="${HP_ROOT:-}"
 ETC="${R}/etc/hosting-panel"
 STATE="${R}/var/lib/hosting-panel"
 RELEASE="${R}/opt/hosting-panel/current"
-DUMP_DIR="${STATE}/panel-dump"
-DUMP="${DUMP_DIR}/restore.pgdump"
-KEY="${DUMP_DIR}/restore.key"
+# The fetch writes into a folder made for this run (step 2), never into panel-dump: that folder is the hand-over place of
+# the panel's own API (hp-ipc), so a file found there is not necessarily what the fetch wrote.
+FETCH_DIR="" DUMP="" KEY=""
 MARKER="${STATE}/panel-restore.pending"
 PG_BIN="${HP_PG_BIN:-/usr/lib/postgresql/18/bin}"
 SYSTEMCTL="${HP_SYSTEMCTL:-systemctl}"
@@ -124,7 +124,8 @@ check_local_repo() {
     [[ -d "${d}/${x}" && ! -L "${d}/${x}" ]] || die 2 "${refusal}"
   done
 }
-trap 'rm -f -- "${DUMP}" "${KEY}"' EXIT
+# The folder holds the copy and the panel key: it goes with the run, whichever way the run ends.
+trap '[[ -z "${FETCH_DIR}" ]] || rm -rf -- "${FETCH_DIR}"' EXIT
 
 # 1. Checks that change nothing.
 [[ -s "${ETC}/backup.key" && "$(<"${ETC}/backup.key")" =~ ^[0-9a-f]{64}$ ]] ||
@@ -164,14 +165,40 @@ if ((!has_local)); then
   [[ -n "${ak}" && -n "${sk}" ]] || die 2 "No S3 keys: set HP_S3_ACCESS_KEY_ID and HP_S3_SECRET_ACCESS_KEY, or type them when asked."
 fi
 
-# 2. Fetch the newest copy: the executor's command writes restore.pgdump and restore.key.
+# 2. Fetch the newest copy: the executor's command writes restore.pgdump and restore.key into a folder of this run.
+# Only root and hp-executor can write the folder (2770, setgid: the files get its group), so a file in it is the fetch's.
+# A folder that an earlier run left behind (killed before its trap ran) holds a copy and the panel key: remove it first.
+find "${STATE}" -mindepth 1 -maxdepth 1 -type d -name 'panel-fetch.*' -exec rm -rf -- {} + 2>/dev/null || true
+FETCH_DIR="$(mktemp -d -- "${STATE}/panel-fetch.XXXXXX")" ||
+  die 1 "The folder for the copy could not be made in ${STATE}. Check df -h ${STATE}, then run this again. ${SAFE}"
+install -d -m 2770 -o hp-executor -g hp-executor -- "${FETCH_DIR}" ||
+  die 1 "The folder for the copy could not be made in ${STATE}. Check that install.sh of this release ran completely (the hp-executor user), then run this again. ${SAFE}"
+DUMP="${FETCH_DIR}/restore.pgdump"
+KEY="${FETCH_DIR}/restore.key"
+# Who wrote the files, and what they may allow: a bucket copy is written by hp-executor with umask 077; the copy of a local
+# repository by the container that runs as the repository's owner, with umask 007 (so the group, hp-executor, may write).
+if ((has_local)); then
+  fetch_uid="$(stat -c '%u' -- "${local_repo}")" || die 1 "The --local-repo folder cannot be read. ${SAFE}"
+  fetch_mode_mask=$((8#007))
+else
+  fetch_uid="$(id -u hp-executor)" || die 1 "The hp-executor user is missing: run install.sh of this release first. ${SAFE}"
+  fetch_mode_mask=$((8#027))
+fi
+# A fetched file is a plain file with one name, owned by the fetch user, that others cannot touch (and, for a bucket copy, the group cannot write).
+fetched_file_ok() {
+  local f="$1" st owner links mode
+  [[ -f "${f}" && ! -L "${f}" && -s "${f}" ]] || return 1
+  st="$(stat -c '%u %h %a' -- "${f}")" || return 1
+  read -r owner links mode <<<"${st}"
+  [[ "${owner}" == "${fetch_uid}" && "${links}" == 1 ]] && ((!(8#${mode} & fetch_mode_mask)))
+}
 # The keys go on its stdin from a builtin, so they are in no argument list and no environment.
 # A local repository takes no key: the fetch gets an empty stdin.
 if ((has_local)); then
   src="the local repository"
   info "Fetching the newest copy of the panel from ${local_repo}..."
   rc=0
-  fetched="$(HP_PANEL_DUMP_DIR="${DUMP_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" --local-repo "${local_repo}" </dev/null)" ||
+  fetched="$(HP_PANEL_DUMP_DIR="${FETCH_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" --local-repo "${local_repo}" </dev/null)" ||
     rc=$?
 else
   src="the bucket"
@@ -180,7 +207,7 @@ else
   ((has_prefix == 0)) || fetch_args+=(--prefix "${prefix}")
   rc=0
   fetched="$(printf '%s\n%s\n' "${ak}" "${sk}" |
-    HP_PANEL_DUMP_DIR="${DUMP_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" "${fetch_args[@]}")" ||
+    HP_PANEL_DUMP_DIR="${FETCH_DIR}" as hp-executor /usr/bin/node "${RELEASE}/apps/docker-executor/dist/cli/panel-fetch.js" "${fetch_args[@]}")" ||
     rc=$?
 fi
 if ((has_local)); then
@@ -189,7 +216,7 @@ if ((has_local)); then
     2) die 1 "The --local-repo folder was refused. It must be an absolute path without symlinks or .., such as /mnt/old/local-repos/<id>/panel. ${SAFE}" ;;
     4) die 1 "No copy of the panel in that repository. Check that --local-repo is the panel folder of the target (not the local-repos folder), then run this again. ${SAFE}" ;;
     5) die 1 "The copy cannot be opened with ${ETC}/backup.key. Put the old server's backup.key there, then run this again. ${SAFE}" ;;
-    6) die 1 "Not enough free space in ${DUMP_DIR} for the copy. Free disk space (df -h ${STATE}), then run this again. ${SAFE}" ;;
+    6) die 1 "Not enough free space in ${STATE} for the copy. Free disk space (df -h ${STATE}), then run this again. ${SAFE}" ;;
     7) die 1 "That folder cannot be found. Mount the old disk first, then run this again. ${SAFE}" ;;
     8) die 1 "That folder is not safe to read: a symlink, owned by root, writable by everybody, or a parent folder the hp-executor user cannot enter (chmod o+x on it). Fix the folder, then run this again. ${SAFE}" ;;
     *) die 1 "Fetching the copy failed (see the line above). Check journalctl -u hp-docker-executor and that install.sh of this release ran completely, then run this again. ${SAFE}" ;;
@@ -201,12 +228,14 @@ case "${rc}" in
   3) die 1 "The bucket cannot be reached or refused the keys. Check --endpoint, --region, --bucket and the S3 keys, then run this again. ${SAFE}" ;;
   4) die 1 "No copy of the panel at that place in the bucket. Check --bucket and --prefix (the backup path of the old server), then run this again. ${SAFE}" ;;
   5) die 1 "The copy cannot be opened with ${ETC}/backup.key. Put the old server's backup.key there, then run this again. ${SAFE}" ;;
-  6) die 1 "Not enough free space in ${DUMP_DIR} for the copy. Free disk space (df -h ${STATE}), then run this again. ${SAFE}" ;;
+  6) die 1 "Not enough free space in ${STATE} for the copy. Free disk space (df -h ${STATE}), then run this again. ${SAFE}" ;;
   *) die 1 "Fetching the copy failed (see the line above). Check journalctl -u hp-docker-executor and that install.sh of this release ran completely, then run this again. ${SAFE}" ;;
 esac
 copy_time=""
 [[ "${fetched}" =~ \"time\":\"([0-9T:.Z+-]+)\" ]] && copy_time="${BASH_REMATCH[1]}"
-[[ -n "${copy_time}" && -s "${DUMP}" && -s "${KEY}" && "$(<"${KEY}")" =~ ^[0-9a-f]{64}$ ]] ||
+# Nothing is stopped or installed before this: a link, a file of another owner or one that others can write is not the fetch's.
+[[ -n "${copy_time}" && -d "${FETCH_DIR}" && ! -L "${FETCH_DIR}" ]] && fetched_file_ok "${DUMP}" && fetched_file_ok "${KEY}" &&
+  [[ "$(<"${KEY}")" =~ ^[0-9a-f]{64}$ ]] ||
   die 1 "The fetched copy is incomplete. Run this again; if it repeats, check journalctl -u hp-docker-executor. ${SAFE}"
 
 # 3. Refuse a copy made by a newer panel: every migration it applied must ship with this release.
