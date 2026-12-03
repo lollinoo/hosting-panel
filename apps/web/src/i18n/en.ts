@@ -2041,6 +2041,11 @@ export const en: Messages = {
       loadError: "The applications could not be loaded. Reload the page in a minute.",
       stacksLoadError: "The multi-service applications could not be loaded. Reload the page in a minute.",
       stacksTruncated: "Only the first 200 multi-service applications are shown.",
+      olderFilterOn: "Show all",
+      olderFilterOff: "Only applications with older settings",
+      olderFilterNote: "Only the applications that still run with settings from an earlier release of the panel are shown. Sites are not listed here.",
+      olderEmpty: "No application runs with settings from an earlier release of the panel.",
+      olderBadge: "Older settings",
       actionsFor: "Actions for {name}",
       domains: "Domains",
       domainsTitle: "Domains of {site}",
@@ -2800,6 +2805,7 @@ export const en: Messages = {
       terminalAria: "Open a terminal in {component}",
       logsTitle: "Logs",
       logsHint: "The last lines a component printed, with the application's private values hidden. Each read is recorded in the activity log.",
+      olderSettings: "This application still runs with container settings from an earlier release of the panel. They are replaced by its next install, upgrade or return to a previous version.",
       terminal: {
         title: "Terminal: {component} of {name}, customer {customer}",
         back: "Back to {name}",
@@ -3431,6 +3437,7 @@ x-hp-ingress:
       staleBadge: "State not up to date",
       wordpressMail:
         "This application sends no mail by itself. For lost-password mail, new-user mail and form notices, you need a mail plugin connected to your own mail account.",
+      olderSettings: "This application still runs with settings from an earlier version of the panel. Reinstall it to apply the current ones.",
       platformWork: {
         backups_cleanup:
           "The panel is removing this application's expired backups: until it is done, no action on it can be started. It usually takes a few minutes.",

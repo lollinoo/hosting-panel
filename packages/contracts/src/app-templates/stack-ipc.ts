@@ -287,6 +287,12 @@ export const AppStackComponentObservationSchema = z
     restartCount: z.number().int().min(0),
     exitCode: z.number().int().nullable(),
     oomKilled: z.boolean(),
+    /**
+     * False only when the container was built by an earlier release of the container builder (no version label, or a
+     * lower number): it keeps those settings until the next create (#172). A container of a newer builder reads true.
+     * Never the label's value. Absent from an older answer, which says nothing about it.
+     */
+    bodyCurrent: z.boolean().optional(),
   })
   .strict();
 export type AppStackComponentObservation = z.infer<typeof AppStackComponentObservationSchema>;

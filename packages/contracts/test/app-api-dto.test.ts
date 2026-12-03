@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   AddAppTemplateVersionInputSchema,
   AdminAppStacksDtoSchema,
+  AdminAppStacksQuerySchema,
   AdminAppTemplateDetailDtoSchema,
   AdminAppTemplateListQuerySchema,
   AdminAppTemplateSummaryDtoSchema,
@@ -118,6 +119,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
           versionNumber: 1,
           status: "running",
           primaryHostname: null,
+          olderSettings: true,
         },
       ],
       truncated: false,
@@ -148,7 +150,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, isDatabase: false, can: { update: true, control: false },
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, olderSettings: false, isDatabase: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -204,7 +206,7 @@ defaultVersionNumber installations componentCount hasIngress hasVolumes updatedA
 versionId created templateId source stacks organizationId organizationName status truncated cpuMilli memoryBytes volumeCount templates
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
-templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown isDatabase revisionNumber health healthObservedAt dependsOn label
+templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown olderSettings isDatabase revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
 change restart newImageOnData downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
@@ -254,6 +256,19 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     for (const can of [{ update: true }, { control: true }, { update: "yes", control: true }, { update: true, control: 1 }, null, true]) {
       expect(AppStackDetailDtoSchema.safeParse({ ...detail, can }).success, JSON.stringify(can)).toBe(false);
     }
+  });
+
+  it("a detail and a row of the administrator's list say whether a container has older settings, a boolean: one that does not say, or says it otherwise, does not parse (#172)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse({ ...detail, olderSettings: true })).toMatchObject({ olderSettings: true });
+    const { olderSettings: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    expect(AppStackDetailDtoSchema.safeParse({ ...detail, olderSettings: "yes" }).success).toBe(false);
+    const list = SAMPLES.find(([name]) => name === "admin stacks")![2] as { stacks: Record<string, unknown>[] };
+    expect(AdminAppStacksDtoSchema.parse(list).stacks[0]).toMatchObject({ olderSettings: true });
+    const { olderSettings: _none, ...row } = list.stacks[0]!;
+    expect(AdminAppStacksDtoSchema.safeParse({ ...list, stacks: [row] }).success).toBe(false);
+    expect(AdminAppStacksDtoSchema.safeParse({ ...list, stacks: [{ ...row, olderSettings: 1 }] }).success).toBe(false);
   });
 
   it("the §5.3 key list has no forbidden key", () => {
@@ -443,6 +458,16 @@ describe("app API input schemas", () => {
     }
     expect(AppStackLogsQuerySchema.parse({ tail: "500" })).toEqual({ tail: 500 });
     expect(AppStackLogsQuerySchema.parse({})).toEqual({});
+  });
+
+  it("the administrator's list asks for the older settings with true or false and takes no other word (#172)", () => {
+    expect(AdminAppStacksQuerySchema.parse({})).toEqual({});
+    for (const olderSettings of ["true", "false"]) expect(AdminAppStacksQuerySchema.parse({ olderSettings })).toEqual({ olderSettings });
+    for (const olderSettings of ["1", "", "TRUE", "yes", "null"]) {
+      expect(AdminAppStacksQuerySchema.safeParse({ olderSettings }).success, olderSettings).toBe(false);
+    }
+    // Other keys are not refused: the list has always ignored them.
+    expect(AdminAppStacksQuerySchema.parse({ limit: "1", older: "true" })).toEqual({});
   });
 
   it("a secret value is at most 16 384 characters and never echoed by the refusal", () => {

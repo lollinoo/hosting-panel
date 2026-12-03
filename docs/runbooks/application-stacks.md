@@ -562,14 +562,21 @@ names only the key of a task, and the command is read from the template version 
    again, with the short interruption a replacement has. The application's volumes and the data in them stay; what a
    container kept outside them is lost: the files it wrote in its own file system, and a folder its image declares
    that the template does not mount (issue #98). A later deploy with nothing changed replaces nothing.
-3. The panel does not show which applications still run older containers. List the containers and their version
-   (an empty version is a container built before the label existed):
+3. The panel says which applications still run older containers (issue #172). Each reading of the containers records,
+   per component, whether the label is the current version; an application with at least one component read as older
+   shows a line on its own page that asks to reinstall it (hidden while a change runs), and the same neutral line on
+   its page in the administrator's area. In the administrator's **Applicazioni** list, the button **Solo applicazioni con
+   impostazioni precedenti** lists only those, across every customer (`GET /v1/admin/app-stacks?olderSettings=true`),
+   and each such row carries the badge **Impostazioni precedenti**. A container that was never read, or whose reading said
+   nothing, is not listed. The line goes away by itself after the next **Reinstalla**, upgrade or return to a
+   previous version, once the panel has read the new containers (the reading that ends the operation). To bring an
+   application to the new settings at a time that suits its customer, the customer (or a hosting administrator of the
+   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console.
+4. To see the version of each container directly on the server (an empty version is a container built before the
+   label existed), which is also the way to check what the panel says:
    ```bash
    sudo docker ps -a --filter label=io.hostingpanel.role=app_component --format '{{.Names}}\t{{.Label "io.hostingpanel.app_body_version"}}'
    ```
-   To bring an application to the new settings at a time that suits its customer, the customer (or a hosting
-   administrator of the organisation) presses **Reinstalla** on its page. The server administrator cannot do it from
-   the console.
 
 ## 9. Read the acceptance scripts' output
 

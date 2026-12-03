@@ -202,6 +202,9 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   // holds the application
   allowedActions: z.array(z.enum(APP_STACK_ALLOWED_ACTION_KINDS)),
   outcomeUnknown: z.boolean(), // the stored status is `unknown`: the outcome of an operation is not known (not a stale reading)
+  // a container of the shown plan still has the settings of an earlier release of the panel (its last reading said so); only
+  // a Reinstall replaces it. False when no reading said so, and for a draft (#172)
+  olderSettings: z.boolean(),
   isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
   // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
   // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks

@@ -60,6 +60,7 @@ const stack = (id: string, over: Partial<Stack> = {}): Stack => ({
   versionNumber: 3,
   status: "running",
   primaryHostname: `${id}.apps.example.test`,
+  olderSettings: false,
   ...over,
 });
 
@@ -123,6 +124,25 @@ describe("SitesTable with application stacks", () => {
     expect(count(out, en.admin.sites.support.open)).toBe(2);
   });
 
+  it.each(locales)("a stack row says its settings are from an earlier release, and only then (#172, %s)", (_l, m) => {
+    const out = table(m, [], [stack("s1"), stack("s2", { olderSettings: true })]);
+    expect(cells(rowOf(out, "notes-s1"))[6]).toBe(m.admin.appTemplates.stackStatus.running);
+    expect(cells(rowOf(out, "notes-s2"))[6]).toBe(`${m.admin.appTemplates.stackStatus.running}${m.admin.sites.olderBadge}`);
+    expect(count(out, m.admin.sites.olderBadge)).toBe(1);
+    // A neutral word for the operator: no Docker name, label or id.
+    expect(out).not.toMatch(/io\.hostingpanel|body_?version|bodyCurrent/i);
+  });
+
+  it.each(locales)("an empty list of the older applications says so, not that there are none (#172, %s)", (_l, m) => {
+    const t = m.admin.sites;
+    const out = html(m, createElement(SitesTable, { sites: [], stacks: [], customers: [], csrfToken: "csrf", olderOnly: true }));
+    expect(out).toContain(t.olderEmpty);
+    expect(out).not.toContain(t.empty);
+    expect(out).not.toContain("<table");
+    expect(table(m, [], [])).toContain(t.empty);
+    expect(table(m, [], [])).not.toContain(t.olderEmpty);
+  });
+
   it.each(locales)("is empty only when both lists are (%s)", (_l, m) => {
     const t = m.admin.sites;
     const empty = table(m, [], []);
@@ -180,6 +200,68 @@ describe("/admin/sites page", () => {
     expect(out.indexOf(">wp-a<")).toBeLessThan(out.indexOf(">notes-s1<"));
     expect(out).not.toContain(en.admin.sites.stacksTruncated);
     expect(out).not.toContain('role="alert"');
+  });
+
+  describe("the filter on the applications with settings of an earlier release (#172)", () => {
+    const renderWith = async (olderSettings: string | undefined, locale: "en" | "it" = "en") => {
+      getRequestLocale.mockResolvedValue(locale);
+      const searchParams = Promise.resolve(olderSettings === undefined ? {} : { olderSettings });
+      return html(locale === "en" ? en : itMsgs, (await AdminSitesPage({ searchParams })) as ReactElement);
+    };
+    const hrefOfFilter = (out: string, label: string) => out.match(new RegExp(`<a [^>]*href="([^"]*)"[^>]*>${label}</a>`))?.[1];
+
+    it.each(locales)("offers it, reads the whole list and shows the sites without the parameter (%s)", async (locale, m) => {
+      const out = await renderWith(undefined, locale);
+      expect(paths()).toEqual(["v1/admin/app-stacks", "v1/admin/sites", "v1/me"]);
+      expect(hrefOfFilter(out, m.admin.sites.olderFilterOff)).toBe("/admin/sites?olderSettings=true");
+      expect(out).toContain(">wp-a<");
+      expect(out).not.toContain(m.admin.sites.olderFilterNote);
+    });
+
+    it.each(locales)("with olderSettings=true asks the API for it, hides the sites and offers the way back (%s)", async (locale, m) => {
+      answers["v1/admin/app-stacks?olderSettings=true"] = ok({ stacks: [stack("s9", { olderSettings: true })], truncated: false });
+      const out = await renderWith("true", locale);
+      expect(paths()).toEqual(["v1/admin/app-stacks?olderSettings=true", "v1/admin/sites", "v1/me"]);
+      expect(out).toContain(">notes-s9<");
+      expect(out).not.toContain(">wp-a<");
+      expect(out).not.toContain(">notes-s1<");
+      expect(out).toContain(m.admin.sites.olderFilterNote);
+      expect(hrefOfFilter(out, m.admin.sites.olderFilterOn)).toBe("/admin/sites");
+      expect(out).toContain(m.admin.sites.olderBadge);
+    });
+
+    it("with no older application says so, keeps the way back, and does not say there are no applications", async () => {
+      answers["v1/admin/app-stacks?olderSettings=true"] = ok({ stacks: [], truncated: false });
+      const out = await renderWith("true");
+      expect(out).toContain(en.admin.sites.olderEmpty);
+      expect(out).not.toContain(`>${en.admin.sites.empty}<`);
+      expect(hrefOfFilter(out, en.admin.sites.olderFilterOn)).toBe("/admin/sites");
+    });
+
+    it("when the applications cannot be read, says so and does not say that none runs older settings", async () => {
+      answers["v1/admin/app-stacks?olderSettings=true"] = fail(500);
+      const out = await renderWith("true");
+      expect(out).toContain(en.admin.sites.stacksLoadError);
+      expect(out).not.toContain(en.admin.sites.olderEmpty);
+      expect(out).not.toContain(">wp-a<");
+      expect(hrefOfFilter(out, en.admin.sites.olderFilterOn)).toBe("/admin/sites");
+    });
+
+    it.each(["false", "1", "TRUE", ""])("any other value (%j) is the whole list", async (value) => {
+      const out = await renderWith(value);
+      expect(paths()).toEqual(["v1/admin/app-stacks", "v1/admin/sites", "v1/me"]);
+      expect(out).toContain(">wp-a<");
+      expect(out).toContain(">notes-s1<");
+    });
+
+    it("with applications off, the parameter changes nothing and no control is offered", async () => {
+      answers["v1/me"] = me(false);
+      const out = await renderWith("true");
+      expect(paths()).toEqual(["v1/admin/sites", "v1/me"]);
+      expect(out).toContain(">wp-a<");
+      expect(out).not.toContain(en.admin.sites.olderFilterOff);
+      expect(out).not.toContain(en.admin.sites.olderFilterNote);
+    });
   });
 
   it("treats a 422 from the stacks read as the flag off", async () => {

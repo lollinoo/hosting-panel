@@ -579,6 +579,7 @@ erDiagram
         text stack_id PK "con component_key"
         text organization_id FK "con stack_id"
         text health "unknown, starting, healthy, unhealthy, stopped, missing"
+        boolean body_current "nullo = non noto; falso = container di un rilascio precedente (0036)"
         text applied_revision_id FK "composita con stack_id"
     }
 
@@ -906,3 +907,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
   - Colonna nulla `organizations.deleted_at`: `NULL` per ogni cliente, istante per un cliente rimosso da un amministratore. La riga resta come lapide perché `audit_events.organization_id` e `actor_id` sono `ON DELETE SET NULL` e cancellare le righe svuoterebbe l'audit; gli utenti restano per lo stesso motivo.
   - Nessun backfill e nessun cancello del downgrade: la release precedente, dopo un rollback automatico, non conosce la colonna e mostra di nuovo un cliente rimosso, con le iscrizioni già tolte.
   - `site_backups` e `app_stack_backups` non cambiano: non hanno chiavi esterne verso `sites`, `app_stacks` né `organizations`, quindi i backup di ciò che il cliente aveva eliminato restano per la loro conservazione.
+- **Versione 0036 (`0036_app_stack_component_body_current.sql`, `ADR-0035` §2.10, issue #172, additiva)**:
+  - Colonna nulla `app_stack_components.body_current BOOLEAN`: l'ultima lettura dei container dice se il corpo di quel componente è stato costruito dalla versione attuale del costruttore (`true`), da una precedente o senza l'etichetta (`false`), oppure non lo dice (`NULL`: non letto, container assente o esecutore che non porta il dato). Lo scrive solo la scrittura della salute, insieme a `health`; il dettaglio dello stack e l'elenco dell'amministratore ne ricavano `olderSettings`. La colonna non esce in nessuna risposta, audit o log: esce solo il booleano.
+  - Nessun backfill: le righe esistenti restano `NULL` (non noto, quindi non «più vecchie») finché la prima lettura dopo l'aggiornamento non le scrive. La release precedente, dopo un rollback automatico, ignora la colonna.

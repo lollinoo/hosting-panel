@@ -385,8 +385,9 @@ export async function fetchServerAdminAppTemplateUsage(templateId: string): Prom
   return serverGet<AdminAppTemplateUsageDto>(`v1/admin/app-templates/${enc(templateId)}/usage`);
 }
 
-export async function fetchServerAdminAppStacks(): Promise<ServerResult<AdminAppStacksDto>> {
-  return serverGet<AdminAppStacksDto>("v1/admin/app-stacks");
+/** The administrator's list of applications; `olderSettings` keeps those that run with settings of an earlier release of the panel. */
+export async function fetchServerAdminAppStacks(options: { olderSettings?: boolean } = {}): Promise<ServerResult<AdminAppStacksDto>> {
+  return serverGet<AdminAppStacksDto>(options.olderSettings === true ? "v1/admin/app-stacks?olderSettings=true" : "v1/admin/app-stacks");
 }
 
 /** One customer's application for the server administrator (ADR-0041): who it belongs to and its components. */

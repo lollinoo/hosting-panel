@@ -125,6 +125,7 @@ describe("@hosting-panel/database — 0008 site_sftp_users migration & constrain
       "0033_app_stack_domain_removal.sql",
       "0034_app_stack_secrets_generated.sql",
       "0035_organization_deleted_at.sql",
+      "0036_app_stack_component_body_current.sql",
     ]);
 
     const after0008 = await db().execute(

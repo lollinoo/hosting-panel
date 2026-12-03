@@ -2066,6 +2066,11 @@ export const it = {
       loadError: "Non è stato possibile caricare le applicazioni. Ricarica la pagina tra un minuto.",
       stacksLoadError: "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.",
       stacksTruncated: "Sono mostrate solo le prime 200 applicazioni multi-servizio.",
+      olderFilterOn: "Mostra tutto",
+      olderFilterOff: "Solo applicazioni con impostazioni precedenti",
+      olderFilterNote: "Sono mostrate solo le applicazioni che funzionano ancora con le impostazioni di un rilascio precedente del pannello. I siti non sono elencati qui.",
+      olderEmpty: "Nessuna applicazione funziona con le impostazioni di un rilascio precedente del pannello.",
+      olderBadge: "Impostazioni precedenti",
       actionsFor: "Azioni per {name}",
       domains: "Domini",
       domainsTitle: "Domini di {site}",
@@ -2827,6 +2832,7 @@ export const it = {
       terminalAria: "Apri un terminale in {component}",
       logsTitle: "Registri",
       logsHint: "Le ultime righe stampate da un componente, con i valori riservati dell'applicazione nascosti. Ogni lettura è registrata nel registro attività.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni dei container di un rilascio precedente del pannello. Vengono sostituite alla sua prossima installazione, al prossimo aggiornamento o al ritorno a una versione precedente.",
       terminal: {
         title: "Terminale: {component} di {name}, cliente {customer}",
         back: "Torna a {name}",
@@ -3459,6 +3465,7 @@ x-hp-ingress:
       staleBadge: "Stato non aggiornato",
       wordpressMail:
         "Questa applicazione non invia email da sola. Per la password dimenticata, i nuovi utenti e gli avvisi dei moduli serve un plugin di posta collegato al tuo account email.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni di una versione precedente del pannello. Reinstallala per applicare quelle attuali.",
       platformWork: {
         backups_cleanup:
           "Il pannello sta togliendo i backup scaduti di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",

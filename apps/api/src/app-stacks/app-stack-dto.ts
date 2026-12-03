@@ -130,6 +130,9 @@ export function appStackDetailDto(input: {
     allowedActions: input.allowedActions,
     // Only an operation whose outcome is in doubt stores `unknown`; a stale reading leaves the stored status as it was.
     outcomeUnknown: stack.status === "unknown",
+    // True only for a container that a reading found built by an earlier release of the panel (#172): one never read is
+    // unknown, which is not older, and an application with no revision has no container.
+    olderSettings: desired !== null && components.some((c) => rows.get(c.key)?.bodyCurrent === false),
     isDatabase: input.isDatabase,
     can: input.can,
     revisionNumber: desired?.revision.revisionNumber ?? null,

@@ -28,11 +28,14 @@ export function SitesTable({
   stacks = [],
   customers,
   csrfToken,
+  olderOnly = false,
 }: {
   sites: AdminSiteDto[];
   stacks?: AdminAppStacksDto["stacks"];
   customers: Customers;
   csrfToken: string;
+  /** The list was asked for the applications with settings of an earlier release only (#172): an empty list says that, not "no applications". */
+  olderOnly?: boolean;
 }) {
   const m = useMessages();
   const t = m.admin.sites;
@@ -73,7 +76,7 @@ export function SitesTable({
     return null;
   };
 
-  if (sites.length === 0 && stacks.length === 0) return <p className="text-sm text-muted-foreground">{t.empty}</p>;
+  if (sites.length === 0 && stacks.length === 0) return <p className="text-sm text-muted-foreground">{olderOnly ? t.olderEmpty : t.empty}</p>;
 
   return (
     <div className="space-y-3">
@@ -152,7 +155,10 @@ export function SitesTable({
               <TableCell>{"-"}</TableCell>
               <TableCell>{format(t.templateVersion, { name: s.templateName, version: s.versionNumber })}</TableCell>
               <TableCell>
-                <Badge variant="outline">{m.admin.appTemplates.stackStatus[s.status]}</Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline">{m.admin.appTemplates.stackStatus[s.status]}</Badge>
+                  {s.olderSettings && <Badge variant="secondary">{t.olderBadge}</Badge>}
+                </div>
               </TableCell>
               <TableCell>
                 <Button asChild size="sm" variant="outline">

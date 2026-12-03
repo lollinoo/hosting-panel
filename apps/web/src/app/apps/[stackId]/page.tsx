@@ -120,6 +120,13 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
             <AlertDescription>{d.platformWork[s.platformWork]}</AlertDescription>
           </Alert>
         )}
+        {/* Containers built by an earlier release of the panel: they keep those settings until the next deploy (issue #172).
+            Said only while nothing changes: a running change replaces them, and its end reads the containers again. */}
+        {s.olderSettings && !changing && (
+          <Alert role="status">
+            <AlertDescription>{d.olderSettings}</AlertDescription>
+          </Alert>
+        )}
         <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
       </section>
       {openOperation !== null && <AppStackProgress orgId={orgId} operationId={openOperation} />}
