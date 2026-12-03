@@ -277,7 +277,7 @@ function judge(method, rawUrl, bodyText) {
     const ref = tag === "" ? from : tag.startsWith("sha256:") ? `${from}@${tag}` : null;
     return ref !== null && ref.includes("@sha256:") && IMAGES.has(ref) ? fwd() : deny("image pull");
   }
-  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, url: p === "/networks" ? edgeRoleFilterForDocker(rawUrl) : undefined });
+  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, addresses: p === "/networks" && !u.searchParams.has("filters"), url: p === "/networks" ? edgeRoleFilterForDocker(rawUrl) : undefined });
   if (method === "POST" && p === "/networks/create") {
     const role = body.Labels?.[ROLE_LABEL];
     const ok =
@@ -336,8 +336,15 @@ function edgeRoleForAdapter(network) {
   return { ...network, Labels: { ...network.Labels, [ROLE_LABEL]: EDGE_ROLE } };
 }
 /** A list answer with this run's objects only. */
-function ownOnly(listPath, text) {
+/**
+ * The executor picks the address block of a new network from the plain list of every network (#99, ADR-0044). The
+ * gate keeps this run's networks whole and shows each other network by its address blocks only: no name, no label,
+ * no id. So a host that already holds blocks (the installed panel's) never looks free, and nothing else leaks.
+ */
+const addressesOnly = (network) => ({ IPAM: { Config: network?.IPAM?.Config ?? [] } });
+function ownOnly(listPath, text, addresses = false) {
   const data = JSON.parse(text);
+  if (listPath === "/networks" && addresses) return data.map((x) => (ours(String(x.Name)) ? edgeRoleForAdapter(x) : addressesOnly(x)));
   if (listPath === "/volumes") return { ...data, Volumes: (data.Volumes ?? []).filter((v) => ours(String(v.Name))) };
   if (listPath === "/networks") return data.filter((x) => ours(String(x.Name))).map(edgeRoleForAdapter);
   return data.filter((x) => ours(String(x.Names?.[0])));
@@ -372,7 +379,7 @@ function startGate(socketPath) {
         ures.on("end", () => {
           let body = Buffer.concat(parts);
           if (verdict.register && ures.statusCode === 201) ownIds.add(JSON.parse(body.toString("utf8")).Id);
-          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"))));
+          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"), verdict.addresses === true)));
           if (verdict.network && ures.statusCode === 200) body = Buffer.from(JSON.stringify(edgeRoleForAdapter(JSON.parse(body.toString("utf8")))));
           // The proxy's ports are loopback in Docker: show the executor the HostIp its payload asked for.
           if (verdict.inspect) body = Buffer.from(body.toString("utf8").replaceAll('"HostIp":"127.0.0.1"', '"HostIp":"0.0.0.0"'));

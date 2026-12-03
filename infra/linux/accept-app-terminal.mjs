@@ -352,7 +352,7 @@ function judge(method, rawUrl, bodyText) {
   let m;
   if (method === "GET" && (p === "/_ping" || p === "/version" || p === "/info")) return fwd();
   if (method === "GET" && (m = p.match(/^\/images\/(.+)\/json$/))) return IMAGES.has(m[1]) ? fwd() : deny("image");
-  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p });
+  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, addresses: p === "/networks" && !u.searchParams.has("filters") });
   if (method === "POST" && p === "/networks/create") {
     const ok =
       [undefined, "bridge"].includes(body.Driver) &&
@@ -392,8 +392,15 @@ function judge(method, rawUrl, bodyText) {
 }
 
 /** A list answer with this run's objects only. */
-function ownOnly(listPath, text) {
+/**
+ * The executor picks the address block of a new network from the plain list of every network (#99, ADR-0044). The
+ * gate keeps this run's networks whole and shows each other network by its address blocks only: no name, no label,
+ * no id. So a host that already holds blocks (the installed panel's) never looks free, and nothing else leaks.
+ */
+const addressesOnly = (network) => ({ IPAM: { Config: network?.IPAM?.Config ?? [] } });
+function ownOnly(listPath, text, addresses = false) {
   const data = JSON.parse(text);
+  if (listPath === "/networks" && addresses) return data.map((x) => (ours(String(x.Name)) ? x : addressesOnly(x)));
   if (listPath === "/volumes") return { ...data, Volumes: (data.Volumes ?? []).filter((v) => ours(String(v.Name))) };
   return data.filter((x) => ours(String(listPath === "/networks" ? x.Name : x.Names?.[0])));
 }
@@ -566,7 +573,7 @@ function startGate(socketPath) {
           let body = Buffer.concat(parts);
           if (verdict.register && ures.statusCode === 201) ownIds.add(JSON.parse(body.toString("utf8")).Id);
           if (verdict.registerExec && ures.statusCode === 201) ownExecs.add(JSON.parse(body.toString("utf8")).Id);
-          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"))));
+          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"), verdict.addresses === true)));
           const rh = { ...ures.headers, "content-length": String(body.length) };
           delete rh["transfer-encoding"];
           res.writeHead(ures.statusCode ?? 502, rh);
