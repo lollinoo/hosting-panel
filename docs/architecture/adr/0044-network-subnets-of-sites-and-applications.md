@@ -68,7 +68,7 @@ Il testo con cui un Docker reale rifiuta un blocco che si sovrappone, e quello d
 
 ### N7 — Le prove su Docker reale
 
-I giudici delle prove di accettazione (`infra/linux/accept-app-*.mjs`) che rifiutavano ogni indirizzo (`IPAM`) accettano ora, **sulle sole quattro reti**, un solo blocco `/27` o `/28` allineato dentro `172.16.0.0/16` e nient'altro (né un gateway, né un altro intervallo); ogni altra rete resta senza indirizzo. Le prove che hanno reti di prova proprie (`10.240–254`, `/24`) non cambiano.
+I giudici delle prove di accettazione (`infra/linux/accept-app-*.mjs`) che rifiutavano ogni indirizzo (`IPAM`) accettano ora, **sulle sole quattro reti**, un solo blocco `/27` o `/28` allineato dentro `172.16.0.0/16` e nient'altro (né un gateway, né un altro intervallo); ogni altra rete resta senza indirizzo. Le prove che hanno reti di prova proprie (`10.240–254`, `/24`) non cambiano. I giudici presuppongono che nessuna rotta dell'host copra l'intervallo: su un server con una tale rotta l'esecutore ripiega su una rete senza `IPAM` (N4), che il loro proxy rifiuta, e tre giudici si aspettano un blocco su ogni rete delle quattro.
 
 ### N8 — Il consiglio, non il comportamento: `default-address-pools`
 
