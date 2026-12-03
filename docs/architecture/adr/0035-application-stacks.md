@@ -340,7 +340,7 @@ un'applicazione. Le decisioni L22–L28 sono state prese con lui; L31 è una sce
   apre l'editor sulla versione predefinita; salvare crea una versione nuova, le versioni restano immutabili.
 - **L31 Indirizzo di un sito WordPress.** Una riga WordPress dell'elenco mostra il suo indirizzo web grazie a una seconda route
   nuova di sola lettura, `GET /v1/organizations/:orgId/managed-sites` (permesso `site.read`, gli stessi siti che il cliente può
-  già leggere, al più 200, con il dominio principale).
+  già leggere, a pagine di al più 100 con `limit` e `cursor`, con il dominio principale).
 
 Codice: `apps/web/src/components/admin/template-catalog.tsx`, `apps/web/src/components/admin/app-template-detail.tsx`,
 `apps/api/src/controllers/admin-app-stacks.controller.ts`, `apps/api/src/controllers/managed-sites.controller.ts`.

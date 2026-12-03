@@ -20,7 +20,7 @@ export default async function AdminTemplatesPage() {
   const apps = appsOn ? await fetchServerAdminAppTemplates() : null;
   const appRows = apps?.ok ? apps.data : [];
   const appsOff = apps !== null && !apps.ok && apps.code === "NOT_SUPPORTED";
-  const appsFailed = apps !== null && !apps.ok && !appsOff;
+  const appsFailed = me === null || (apps !== null && !apps.ok && !appsOff);
   const appsOffer = appsOn && !appsOff;
   const t = m.admin.templates;
   const a = m.admin.appTemplates;

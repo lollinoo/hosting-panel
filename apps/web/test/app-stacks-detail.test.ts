@@ -606,9 +606,19 @@ describe("sections", () => {
   });
 
   it("resources: the total and one line per component", () => {
-    const h = html(AppStackResources({ cpuMilli: 750, memoryBytes: String(384 * MIB), components: DETAIL.components, m: en }));
+    const h = html(AppStackResources({ cpuMilli: 750, memoryBytes: String(384 * MIB), components: DETAIL.components, m: en, locale: "en" }));
     expect(h).toContain(format(en.apps.resources.total, { cpu: "0.75 vCPU", memory: "384 MiB" }));
     expect(h).toContain(format(en.apps.components.resources, { cpu: "0.25 vCPU", memory: "128 MiB" }));
+  });
+
+  it("resources: the Italian console writes the decimal comma, in the total and on each component line (#340)", () => {
+    const h = html(
+      AppStackResources({ cpuMilli: 750, memoryBytes: String(1536 * MIB), components: DETAIL.components, m: itMsgs, locale: "it" }),
+    );
+    expect(h).toContain(format(itMsgs.apps.resources.total, { cpu: "0,75 vCPU", memory: "1,5 GiB" }));
+    expect(h).toContain(format(itMsgs.apps.components.resources, { cpu: "0,25 vCPU", memory: "128 MiB" }));
+    expect(h).not.toContain("0.75");
+    expect(h).not.toContain("0.25");
   });
 
   it("history: kind, status, release and the reason in words; null → section error; empty → the empty line", () => {

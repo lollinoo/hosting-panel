@@ -213,6 +213,46 @@ describe("an operation is read by a caller who may read the resource it is about
     for (const opId of without(...hidden)) expect((await detail(h.a.token, opId)).status, opId).toBe(200);
   });
 
+  it("a filter by resource or kind narrows what the caller reads and never reveals a row the rule hides: rows, total and cursor (issue #337)", async () => {
+    const sites = `resourceId=${ids.siteA}&resourceId=${ids.siteB}&resourceId=${ids.svcA}&resourceId=${ids.svcB}`;
+    // Site B and its service are named by the filter and still left out.
+    expect(await listIds(siteReader.token, `?${sites}`)).toEqual(["op_site_a_new", "op_svc_a", "op_site_a_old"]);
+    const named = await get(siteReader.token, `?${sites}`);
+    expect(named.body.meta.total).toBe(3);
+    for (const hidden of ["site_read_b", "svc_read_b", "site_read_gone", "stk_read_a"]) {
+      const res = await get(siteReader.token, `?resourceId=${hidden}`);
+      expect(res.body.data, hidden).toEqual([]);
+      expect(res.body.meta.total, hidden).toBe(0);
+    }
+    // The cursor row is read with the same condition: a hidden row, or a readable one the filter leaves out, is an unknown cursor.
+    for (const cursor of ["op_site_b", "op_svc_b", "op_host"]) {
+      const res = await get(siteReader.token, `?${sites}&cursor=${cursor}`);
+      expect(res.status, cursor).toBe(200);
+      expect(res.body.data, cursor).toEqual([]);
+      expect(res.body.page, cursor).toEqual({ nextCursor: null, hasMore: false });
+    }
+    const first = await get(siteReader.token, `?${sites}&limit=2`);
+    expect(first.body.data.map((op: Json) => op.id)).toEqual(["op_site_a_new", "op_svc_a"]);
+    expect(first.body.page).toEqual({ nextCursor: "op_svc_a", hasMore: true });
+    const second = await get(siteReader.token, `?${sites}&limit=2&cursor=op_svc_a`);
+    expect(second.body.data.map((op: Json) => op.id)).toEqual(["op_site_a_old"]);
+    expect(second.body.page).toEqual({ nextCursor: null, hasMore: false });
+
+    // The kind narrows the same way; one that matches nothing reads nothing.
+    expect(await listIds(siteReader.token, "?kind=service.deploy")).toEqual(["op_site_a_new", "op_svc_a", "op_host", "op_quota", "op_site_a_old"]);
+    const none = await get(siteReader.token, "?kind=site.deploy&kind=site.provision");
+    expect(none.body.data).toEqual([]);
+    expect(none.body.meta.total).toBe(0);
+    // The owner, whom a denial on site A hides it from, does not read it by naming it either.
+    await grant(h.a.userId, ids.siteA, "site.read", "deny");
+    expect(await listIds(h.a.token, `?resourceId=${ids.siteA}`)).toEqual([]);
+    expect((await get(h.a.token, `?resourceId=${ids.siteA}`)).body.meta.total).toBe(0);
+    expect(await listIds(h.a.token, `?resourceId=${ids.siteB}&resourceId=${ids.siteA}`)).toEqual(["op_site_b"]);
+    // A gone site's operations stay the owner's.
+    await h.dbClient.db.delete(resourceGrants).where(eq(resourceGrants.principalUserId, h.a.userId));
+    expect(await listIds(h.a.token, "?resourceId=site_read_gone")).toEqual(["op_site_gone"]);
+  });
+
   it("another customer's owner reads none of these operations, and the questions asked write no audit row", async () => {
     const before = await auditRows();
     expect((await get(h.b.token, "")).status).toBe(404);

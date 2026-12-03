@@ -59,10 +59,10 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: async () => (h.session ? { ...h.session, user: { isServerAdmin: true } } : null),
 }));
 const fetchServerAdminDnsProvider = vi.fn();
-const fetchServerAdminSiteDomains = vi.fn();
+const fetchServerAdminSiteDomainsResult = vi.fn();
 vi.mock("@/lib/server-api", () => ({
   fetchServerAdminDnsProvider: () => fetchServerAdminDnsProvider(),
-  fetchServerAdminSiteDomains: () => fetchServerAdminSiteDomains(),
+  fetchServerAdminSiteDomainsResult: () => fetchServerAdminSiteDomainsResult(),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));
 vi.mock("next/navigation", () => ({
@@ -529,10 +529,10 @@ describe("admin challenge control", () => {
 describe("admin pages", () => {
   beforeEach(() => {
     fetchServerAdminDnsProvider.mockReset();
-    fetchServerAdminSiteDomains.mockReset();
+    fetchServerAdminSiteDomainsResult.mockReset();
   });
   const domainsPage = async (dns: DnsProviderSettingsDto | null) => {
-    fetchServerAdminSiteDomains.mockResolvedValue(domains(dom("hotel.it")));
+    fetchServerAdminSiteDomainsResult.mockResolvedValue({ ok: true, data: domains(dom("hotel.it")) });
     fetchServerAdminDnsProvider.mockResolvedValue(dns);
     const tree = await AdminSiteDomainsPage({ params: Promise.resolve({ siteId: "s1" }) });
     return find(tree, (n) => n.type === DomainsPanel)[0]!;

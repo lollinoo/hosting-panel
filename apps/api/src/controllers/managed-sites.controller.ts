@@ -5,13 +5,14 @@ import {
   CreateManagedSiteInputSchema,
   DeleteSiteInputSchema,
   SiteActionInputSchema,
+  type CursorPage,
   type ManagedSiteDto,
   type PermissionKey,
   type SiteLogLineDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService } from "../auth/authz-context.service.js";
-import { requireIdempotencyKey } from "../common/control-plane.error.js";
+import { paginateItems, parsePaginationQuery, requireIdempotencyKey } from "../common/control-plane.error.js";
 import { peekBody } from "../common/deferred-body-error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { ManagedSitesService, type ManagedSiteAccepted } from "../sites/managed-sites.service.js";
@@ -59,15 +60,21 @@ export class ManagedSitesController {
   }
 
   @Get()
-  public async list(@Req() req: FastifyRequest, @Param("orgId") orgId: string): Promise<{ data: ManagedSiteDto[] }> {
+  public async list(
+    @Req() req: FastifyRequest,
+    @Param("orgId") orgId: string,
+    @Query() rawQuery?: Record<string, unknown>,
+  ): Promise<{ data: ManagedSiteDto[]; page: CursorPage }> {
     const auth = await this.authzService.authenticateRequest(req);
     await this.authzService.requireOrgPermission(auth, req, {
       organizationId: orgId,
       permission: "site.read",
       targetType: "site",
     });
+    const pagination = parsePaginationQuery(rawQuery);
+    // The caller's rights apply to every site of the organisation before the page is cut (issue #338).
     const rows = await this.sitesService.list(orgId);
-    return { data: filterAuthorizedResources(auth.principal, orgId, "site.read", rows) };
+    return paginateItems(filterAuthorizedResources(auth.principal, orgId, "site.read", rows), pagination);
   }
 
   @Get(":siteId")

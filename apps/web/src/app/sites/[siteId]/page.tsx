@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { SiteProgress } from "@/components/customer/site-progress";
 import { StatusPill, toSiteStatusView } from "@/components/customer/status-pill";
 import { SiteActions } from "@/components/customer/site-actions";
+import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { showSetupProgress } from "@/lib/site-setup";
 import { findWebSiteType } from "@/site-types";
@@ -24,6 +25,9 @@ const ACTIVITY: Partial<Record<OperationKind, keyof Messages["site"]["activity"]
   "site.wordpress.import": "wordpressImport",
 };
 
+const ACTIVITY_KINDS = Object.keys(ACTIVITY) as OperationKind[];
+const RECENT_ACTIVITY = 5;
+
 const outcome = (s: OperationStatus) =>
   s === "succeeded" ? "done" : s === "failed" || s === "cancelled" ? "failed" : "running";
 
@@ -31,18 +35,26 @@ export default async function SiteOverviewPage({ params }: { params: Promise<{ s
   const { siteId } = await params;
   const { orgId, session, capabilities } = await getCustomerContext();
   const result = await getSite(orgId, siteId);
-  if (!result.ok || !orgId) return null; // the layout shows the 404 or the load error
-  const site = result.data;
-
   const locale = await getRequestLocale();
   const m = getMessages(locale);
+  if (!result.ok) return result.outcome === "error" ? <LoadError m={m} /> : null; // a 404 is the layout's page
+  if (!orgId) return null;
+  const site = result.data;
+
   const ids = new Set([site.id, ...site.services.map((s) => s.id), ...site.domains.map((d) => d.id)]);
-  const operations = await fetchServerOrgOperations(orgId);
+  // The organization's newest operations are mostly nightly backups of every site, so the page does not read them and keep
+  // what is its own (issue #337): the API reads the site's ids and the kinds shown, and the setup is read on its own, so a
+  // failed setup keeps its progress card and its retry button however many backups ran after it. The filtering below stays,
+  // so an answer that did not apply the filters still shows only what belongs here.
+  const [operations, setup] = await Promise.all([
+    fetchServerOrgOperations(orgId, { resourceIds: [...ids], kinds: ACTIVITY_KINDS, limit: RECENT_ACTIVITY }),
+    fetchServerOrgOperations(orgId, { resourceIds: [site.id], kinds: ["site.provision"], limit: 1 }),
+  ]);
   const recent = (operations ?? [])
     .filter((op: OperationDto) => ids.has(op.resourceId) && ACTIVITY[op.kind])
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-    .slice(0, 5);
-  const provision = (operations ?? [])
+    .slice(0, RECENT_ACTIVITY);
+  const provision = (setup ?? [])
     .filter((op: OperationDto) => op.kind === "site.provision" && op.resourceId === site.id)
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
   const type = findWebSiteType(site.siteType);

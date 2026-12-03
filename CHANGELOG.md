@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### The site overview reads its own operations, every list shows every row and more fixes (2026-12-03)
+*hosting-panel v0.17.16*
+
+**Bug Fixes & Stability**
+- **web**: The site overview reads its own operations, every list shows every row and more fixes
+
+---
+
 ### A production api needs its secrets key, no signed request is accepted twice and more fixes (2026-12-03)
 *hosting-panel v0.17.15*
 

@@ -359,6 +359,14 @@ describe("the page of a new template from an image", () => {
     expect(off).toContain(en.admin.appTemplates.notAvailable);
     expect(off).not.toContain(t.write);
   });
+
+  it.each([500, 502, 504])("says the read failed, not that the feature is off, when the capability read answers %s (issue #345)", async (status) => {
+    fetchUpstream.mockResolvedValueOnce({ ok: false, status, data: null, error: null });
+    const out = await page();
+    expect(out).toContain(en.shell.loadErrorTitle);
+    expect(out).not.toContain(en.admin.appTemplates.notAvailable);
+    expect(out).not.toContain(t.write);
+  });
 });
 
 describe("the files of the form", () => {

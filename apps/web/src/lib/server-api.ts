@@ -15,6 +15,7 @@ import type {
   SiteDetailDto,
   SiteDomainsDto,
   OperationDto,
+  OperationKind,
   MeDto,
   AdminUserDto,
   AdminSitesListDto,
@@ -111,6 +112,33 @@ export async function serverGet<T>(
   };
 }
 
+/** The largest page the list routes answer, and the most pages one read follows (10 000 rows). */
+const LIST_PAGE_LIMIT = 100;
+const LIST_MAX_PAGES = 100;
+
+/**
+ * Every row of a cursor-paged list route: asks for the largest page and follows `page.nextCursor` until `hasMore` is
+ * false. A page that fails, an empty page after a cursor, a cursor that does not move on, or a list longer than the
+ * bound fails the whole read: a partial list is never answered as if it were all of it.
+ */
+export async function serverGetAllPages<T>(path: string): Promise<ServerResult<T[]>> {
+  const rows: T[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let n = 0; n < LIST_MAX_PAGES; n++) {
+    const r = await serverGet<T[]>(`${path}?limit=${LIST_PAGE_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+    if (!r.ok) return r;
+    // A cursor is only handed out when a row follows it: an empty page after one means its row went away between two reads.
+    if (!Array.isArray(r.data) || (cursor !== undefined && r.data.length === 0)) break;
+    rows.push(...r.data);
+    if (!r.page?.hasMore) return { ok: true, data: rows };
+    cursor = r.page.nextCursor ?? undefined;
+    if (cursor === undefined || cursors.has(cursor)) break;
+    cursors.add(cursor);
+  }
+  return { ok: false, outcome: "error" };
+}
+
 const orNull = <T>(r: ServerResult<T>): T | null => (r.ok ? r.data : null);
 const orEmpty = <T>(r: ServerResult<T[]>): T[] => (r.ok ? r.data : []);
 
@@ -119,16 +147,19 @@ export async function fetchServerMe(): Promise<MeDto | null> {
   return orNull(await serverGet<MeDto>("v1/me"));
 }
 
-export async function fetchServerHosts(): Promise<HostDto[]> {
-  return orEmpty(await serverGet<HostDto[]>("v1/hosts"));
+/** null = the read failed: an empty list is a list that was read and has no server. */
+export async function fetchServerHosts(): Promise<HostDto[] | null> {
+  return orNull(await serverGet<HostDto[]>("v1/hosts"));
 }
 
-export async function fetchServerHost(hostId: string): Promise<HostDto | null> {
-  return orNull(await serverGet<HostDto>(`v1/hosts/${hostId}`));
+/** The result, not null: the host page tells a missing host (404) from a read that failed. */
+export async function fetchServerHost(hostId: string): Promise<ServerResult<HostDto>> {
+  return serverGet<HostDto>(`v1/hosts/${hostId}`);
 }
 
-export async function fetchServerHostAllocations(hostId: string): Promise<HostAllocationDto[]> {
-  return orEmpty(await serverGet<HostAllocationDto[]>(`v1/hosts/${hostId}/allocations`));
+/** null = the read failed: an empty list is a list that was read and has no allocation. */
+export async function fetchServerHostAllocations(hostId: string): Promise<HostAllocationDto[] | null> {
+  return orNull(await serverGet<HostAllocationDto[]>(`v1/hosts/${hostId}/allocations`));
 }
 
 export async function fetchServerAllocations(): Promise<HostAllocationDto[]> {
@@ -166,9 +197,9 @@ export async function fetchServerOrg(orgId: string): Promise<OrganizationDetailD
   return orNull(await serverGet<OrganizationDetailDto>(`v1/organizations/${orgId}`));
 }
 
-/** null = the list could not be loaded (not "no sites"). */
+/** Every site the caller may read. null = the list could not be loaded (not "no sites"). */
 export async function fetchServerOrgSites(orgId: string): Promise<SiteSummaryDto[] | null> {
-  return orNull(await serverGet<SiteSummaryDto[]>(`v1/organizations/${orgId}/sites`));
+  return orNull(await serverGetAllPages<SiteSummaryDto>(`v1/organizations/${orgId}/sites`));
 }
 
 export async function fetchServerOrgSite(orgId: string, siteId: string): Promise<ServerResult<SiteDetailDto>> {
@@ -179,9 +210,21 @@ export async function fetchServerOrgMembers(orgId: string): Promise<MemberDto[]>
   return orEmpty(await serverGet<MemberDto[]>(`v1/organizations/${orgId}/members`));
 }
 
+/** What to read of the operations: only these resources and kinds (none given = all), the newest `limit` of them. */
+export interface OperationsFilter {
+  resourceIds?: readonly string[];
+  kinds?: readonly OperationKind[];
+  limit?: number;
+}
+
 /** null = the operations could not be loaded (not "nothing happened"). */
-export async function fetchServerOrgOperations(orgId: string): Promise<OperationDto[] | null> {
-  return orNull(await serverGet<OperationDto[]>(`v1/organizations/${orgId}/operations`));
+export async function fetchServerOrgOperations(orgId: string, filter: OperationsFilter = {}): Promise<OperationDto[] | null> {
+  const query = new URLSearchParams();
+  for (const id of filter.resourceIds ?? []) query.append("resourceId", id);
+  for (const kind of filter.kinds ?? []) query.append("kind", kind);
+  if (filter.limit !== undefined) query.set("limit", String(filter.limit));
+  const suffix = query.size > 0 ? `?${query}` : "";
+  return orNull(await serverGet<OperationDto[]>(`v1/organizations/${orgId}/operations${suffix}`));
 }
 
 export async function fetchServerOrgSecrets(
@@ -196,16 +239,22 @@ export async function fetchServerHostTelemetry(hostId: string): Promise<HostTele
   return orNull(await serverGet<HostTelemetryOverviewDto>(`v1/hosts/${hostId}/telemetry`));
 }
 
-export async function fetchServerAdminUsers(): Promise<AdminUserDto[]> {
-  return orEmpty(await serverGet<AdminUserDto[]>("v1/admin/users"));
+/** null = the read failed: an empty list is a list that was read and has no user. */
+export async function fetchServerAdminUsers(): Promise<AdminUserDto[] | null> {
+  return orNull(await serverGet<AdminUserDto[]>("v1/admin/users"));
 }
 
 export async function fetchServerAdminSites(): Promise<AdminSitesListDto | null> {
   return orNull(await serverGet<AdminSitesListDto>("v1/admin/sites"));
 }
 
+/** The result, not null: the site's domains page tells a missing site (404) from a read that failed. */
+export async function fetchServerAdminSiteDomainsResult(siteId: string): Promise<ServerResult<SiteDomainsDto>> {
+  return serverGet<SiteDomainsDto>(`v1/admin/sites/${siteId}/domains`);
+}
+
 export async function fetchServerAdminSiteDomains(siteId: string): Promise<SiteDomainsDto | null> {
-  return orNull(await serverGet<SiteDomainsDto>(`v1/admin/sites/${siteId}/domains`));
+  return orNull(await fetchServerAdminSiteDomainsResult(siteId));
 }
 
 export async function fetchServerSiteDomains(orgId: string, siteId: string): Promise<SiteDomainsDto | null> {
@@ -356,7 +405,7 @@ export async function fetchServerOrgAppTemplate(orgId: string, templateId: strin
 }
 
 export async function fetchServerOrgAppStacks(orgId: string): Promise<ServerResult<AppStackSummaryDto[]>> {
-  return serverGet<AppStackSummaryDto[]>(`v1/organizations/${enc(orgId)}/app-stacks`);
+  return serverGetAllPages<AppStackSummaryDto>(`v1/organizations/${enc(orgId)}/app-stacks`);
 }
 
 export async function fetchServerOrgAppStack(orgId: string, stackId: string): Promise<ServerResult<AppStackDetailDto>> {

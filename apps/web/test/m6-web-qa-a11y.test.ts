@@ -708,7 +708,7 @@ const SCENARIOS: Scenario[] = [
   { name: "sections · components", render: (m) => html(createElement(AppStackComponents, { components: DETAIL.components, m, locale: localeOf(m) }), m) },
   { name: "sections · settings", render: (m) => html(createElement(AppStackSettings, { parameters: DETAIL.parameters, m }), m) },
   { name: "sections · data", render: (m) => html(createElement(AppStackData, { volumes: DETAIL.volumes, m }), m) },
-  { name: "sections · resources", render: (m) => html(createElement(AppStackResources, { cpuMilli: 750, memoryBytes: DETAIL.memoryBytes, components: DETAIL.components, m }), m) },
+  { name: "sections · resources", render: (m) => html(createElement(AppStackResources, { cpuMilli: 750, memoryBytes: DETAIL.memoryBytes, components: DETAIL.components, m, locale: localeOf(m) }), m) },
   { name: "sections · history", render: (m) => html(createElement(AppStackHistory, { deployments: DEPLOYMENTS, m, locale: localeOf(m) }), m) },
   // ---- admin
   { name: "admin · template list", render: (m) => html(createElement(TemplateCatalog, { sites: [], apps: TEMPLATES, m }), m) },

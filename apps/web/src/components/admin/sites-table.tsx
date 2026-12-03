@@ -130,7 +130,8 @@ export function SitesTable({
                       {t.upgrade}
                     </Button>
                   )}
-                  {s.status === "degraded" && (
+                  {/* The API says whether a retry would be accepted; without it a degraded site is offered it, as before. */}
+                  {(s.retryable ?? s.status === "degraded") && (
                     <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => retry(s)}>
                       {busy === s.id ? t.working : t.retry}
                     </Button>

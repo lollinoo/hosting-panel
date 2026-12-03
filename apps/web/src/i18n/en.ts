@@ -5,6 +5,7 @@ export const en: Messages = {
   common: {
     save: "Save",
     cancel: "Cancel",
+    close: "Close",
     logout: "Log out",
     dateLocale: "en-GB",
     language: "Language",
@@ -468,6 +469,7 @@ export const en: Messages = {
       truncated:
         "This folder has too many items to show here, so only the first ones are listed. Move some items into subfolders to see them all.",
       selected: "{count} selected",
+      selectedOne: "{count} selected",
       nameRule: "A name can't be empty, contain / or be just dots.",
       dropHint: "Drop files here to upload them to this folder",
       folderUploadHint:
@@ -567,6 +569,7 @@ export const en: Messages = {
         working:
           "Compressing... Large folders can take a few minutes. You can keep working on this page.",
         done: "{name} is ready, with {count} items.",
+        doneOne: "{name} is ready, with {count} item.",
       },
       extract: {
         title: "Unzip {name}",
@@ -575,6 +578,7 @@ export const en: Messages = {
         submit: "Unzip",
         working: "Unzipping... Large zip files can take a few minutes. You can keep working on this page.",
         done: "Unzipped {count} items.",
+        doneOne: "Unzipped {count} item.",
       },
       editor: {
         title: "Edit {name}",
@@ -1141,6 +1145,7 @@ export const en: Messages = {
         titleAll: "Update everything?",
         bodyOne: "{name} goes from version {from} to {to}.",
         bodyAll: "{count} updates will be installed: WordPress itself first, then plugins, then themes.",
+        bodyAllOne: "{count} update will be installed: WordPress itself first, then plugins, then themes.",
         downtime: "The site may be unavailable for a few moments while the update runs.",
         backupTaken: "A copy of the site is taken first. If something goes wrong, you can restore it from the Backups tab.",
         backupNone:

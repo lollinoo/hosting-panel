@@ -229,8 +229,8 @@ const FLAG_OFF = [
   ["flag 1", { applicationStacksAvailable: 1 }],
   ["no capabilities at all", {}],
 ] as const;
-const SITES = `v1/organizations/${ORG_A}/sites`;
-const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites`;
+const SITES = `v1/organizations/${ORG_A}/sites?limit=100`;
+const ADDRESSES = `v1/organizations/${ORG_A}/managed-sites?limit=100`;
 const underA = (p: string) => p === `v1/organizations/${ORG_A}` || p.startsWith(`v1/organizations/${ORG_A}/`);
 const adminVisits = ["admin", "customer"] as const;
 
@@ -284,9 +284,9 @@ describe("/apps: the one list is never gated; stacks are read only with the flag
   });
 
   it("flag on → reads only under the first membership's organisation, never the second", async () => {
-    upstream(meOf(), { [SITES]: ok([]), [`v1/organizations/${ORG_A}/app-stacks`]: ok([]) });
+    upstream(meOf(), { [SITES]: ok([]), [`v1/organizations/${ORG_A}/app-stacks?limit=100`]: ok([]) });
     await AppsPage();
-    expect(nonMe().sort()).toEqual([`v1/organizations/${ORG_A}/app-stacks`, ADDRESSES, SITES]);
+    expect(nonMe().sort()).toEqual([`v1/organizations/${ORG_A}/app-stacks?limit=100`, ADDRESSES, SITES]);
     expect(paths().join("\n")).not.toContain(ORG_B);
   });
 });

@@ -867,7 +867,6 @@ describe("application template editor pages", () => {
   it.each([
     ["flag off", envelope({ platformCapabilities: { applicationTemplatesAvailable: false } })],
     ["flag absent", envelope({ platformCapabilities: {} })],
-    ["/v1/me failure", failed(500)],
   ])("%s: both pages show the notice instead of the editor, after the capability read alone", async (_name, me) => {
     for (const page of [() => NewAppTemplatePage(), () => editPage()]) {
       fetchUpstream.mockClear();
@@ -879,6 +878,24 @@ describe("application template editor pages", () => {
       expect(out).not.toContain('id="app-template-source"');
       expect(out).not.toContain("<button");
     }
+  });
+
+  it.each([
+    ["a 500", failed(500)],
+    ["a 502", failed(502)],
+    ["a 504", failed(504)],
+  ])("/v1/me failing with %s: both pages say the read failed, not that the feature is off, and show no editor (issue #345)", async (_name, me) => {
+    for (const page of [() => NewAppTemplatePage(), () => editPage()]) {
+      fetchUpstream.mockClear();
+      route({ "v1/me": me });
+      const out = await render(page());
+      expect(paths()).toEqual(["v1/me"]);
+      expect(out).toContain(en.shell.loadErrorTitle);
+      expect(out).not.toContain(t.notAvailable);
+      expect(out).not.toContain('id="app-template-source"');
+      expect(out).not.toContain("<button");
+    }
+    expect(notFound).not.toHaveBeenCalled();
   });
 
   it("both pages speak Italian", async () => {

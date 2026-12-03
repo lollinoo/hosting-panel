@@ -4,7 +4,7 @@ import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import {
   fetchServerAdminDnsProvider,
-  fetchServerAdminSiteDomains,
+  fetchServerAdminSiteDomainsResult,
   fetchServerAdminSiteTlsCertificates,
   fetchServerAdminSites,
   fetchServerAdminTlsAlerts,
@@ -34,8 +34,12 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
   // Only a site the API listed is used: the id from the URL never reaches an upstream path unchecked.
   const siteId = site !== null && sites.some((s) => s.id === site) ? site : null;
   const [siteDomains, siteCertificates] = siteId
-    ? await Promise.all([fetchServerAdminSiteDomains(siteId), fetchServerAdminSiteTlsCertificates(siteId)])
+    ? await Promise.all([fetchServerAdminSiteDomainsResult(siteId), fetchServerAdminSiteTlsCertificates(siteId)])
     : [null, null];
+  // A failed read of the chosen site's domains or certificates is not an empty list: the import would compare the
+  // certificate with no address. The load alert takes the import's place until both are read.
+  // A failed read of the site list is the same: the picker is empty and a URL's site cannot be checked.
+  const siteReadFailed = sitesList === null || (siteId !== null && !(siteDomains?.ok === true && siteCertificates !== null));
   return (
     <>
       <TlsAlerts alerts={alerts} />
@@ -44,10 +48,11 @@ async function InventorySection({ searchParams, csrfToken, m }: { searchParams: 
           items={items}
           sites={sites}
           siteId={siteId}
-          domains={siteDomains?.domains ?? []}
+          domains={siteDomains?.ok ? siteDomains.data.domains : []}
           certificates={siteCertificates ?? []}
+          siteReadFailed={siteReadFailed}
           query={{ filter, q }}
-          manualAvailable={me?.platformCapabilities.manualTlsCertificatesAvailable === true}
+          manualAvailable={me === null ? null : me.platformCapabilities.manualTlsCertificatesAvailable === true}
           csrfToken={csrfToken}
           now={new Date().toISOString()}
         />

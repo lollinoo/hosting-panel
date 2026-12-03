@@ -27,6 +27,7 @@ import { errorMessage, format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import {
   describeFileOpOutcome,
+  fileOpDoneText,
   isEditable,
   isValidName,
   isValidRelativePath,
@@ -35,6 +36,7 @@ import {
   MAX_UPLOAD_BYTES,
   mutationErrorFromResponse,
   precheckDownload,
+  selectedCountText,
   sortEntries,
   triggerBrowserDownload,
 } from "@/lib/file-browser";
@@ -395,14 +397,8 @@ export function FilesPanel({
               const stepKey = activeOp.kind === "archive" ? "archive_files" : "extract_files";
               const step = op.steps.find((s) => s.key === stepKey);
               const match = step?.message?.match(/\d+/);
-              const count = match ? match[0] : "0";
               setNotice(
-                activeOp.kind === "archive"
-                  ? format(messagesRef.current.site.files.compress.done, {
-                      name: activeOp.name,
-                      count,
-                    })
-                  : format(messagesRef.current.site.files.extract.done, { count }),
+                fileOpDoneText(messagesRef.current, activeOp.kind, activeOp.name, match ? Number(match[0]) : 0),
               );
               setActionError(null);
               setSelected(new Set());
@@ -778,7 +774,7 @@ export function FilesPanel({
 
         {selected.size > 0 ? (
           <div className="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-            <span>{format(m.site.files.selected, { count: String(selected.size) })}</span>
+            <span>{selectedCountText(m, selected.size)}</span>
             <Button
               type="button"
               variant="ghost"

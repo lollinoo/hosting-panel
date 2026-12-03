@@ -3,6 +3,7 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminUsers } from "@/lib/server-api";
+import { LoadError } from "@/components/shared/load-error";
 import { Card, CardContent } from "@/components/ui/card";
 import { UsersTable } from "@/components/admin/users-table";
 import { CreateCustomerDialog } from "@/components/admin/create-customer-dialog";
@@ -15,6 +16,8 @@ export default async function AdminUsersPage() {
   if (!session) redirect("/login");
   const [m, users] = await Promise.all([getRequestLocale().then(getMessages), fetchServerAdminUsers()]);
   const t = m.admin.users;
+  // A failed read is not "no user": "Create customer" is offered only for a list that was read and has no customer.
+  if (users === null) return <LoadError m={m} />;
   const hasCustomer = users.some((u) => u.role === "customer");
 
   return (

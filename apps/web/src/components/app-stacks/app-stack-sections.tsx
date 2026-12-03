@@ -29,7 +29,7 @@ export function AppStackComponents({ components, m, locale }: { components: Comp
             </p>
             <p className="text-muted-foreground">{c.dependsOn.length ? format(t.dependsOn, { list: c.dependsOn.join(", ") }) : t.noDependencies}</p>
             {c.ingress && <p className="text-muted-foreground">{t.web}</p>}
-            <p className="text-muted-foreground">{format(t.resources, { cpu: formatCpu(c.cpuMilli), memory: formatMemory(c.memoryBytes) })}</p>
+            <p className="text-muted-foreground">{format(t.resources, { cpu: formatCpu(c.cpuMilli, locale), memory: formatMemory(c.memoryBytes, locale) })}</p>
           </li>
         ))}
       </ul>
@@ -77,21 +77,23 @@ export function AppStackResources({
   memoryBytes,
   components,
   m,
+  locale,
 }: {
   cpuMilli: number;
   memoryBytes: string;
   components: Components;
   m: Messages;
+  locale: Locale;
 }) {
   return (
     <div className="space-y-2 text-sm">
-      <p className="font-medium">{format(m.apps.resources.total, { cpu: formatCpu(cpuMilli), memory: formatMemory(memoryBytes) })}</p>
+      <p className="font-medium">{format(m.apps.resources.total, { cpu: formatCpu(cpuMilli, locale), memory: formatMemory(memoryBytes, locale) })}</p>
       <ul className="space-y-1">
         {components.map((c) => (
           <li key={c.key} className="flex flex-wrap gap-2">
             <span className="font-mono">{c.key}</span>
             <span className="text-muted-foreground">
-              {format(m.apps.components.resources, { cpu: formatCpu(c.cpuMilli), memory: formatMemory(c.memoryBytes) })}
+              {format(m.apps.components.resources, { cpu: formatCpu(c.cpuMilli, locale), memory: formatMemory(c.memoryBytes, locale) })}
             </span>
           </li>
         ))}

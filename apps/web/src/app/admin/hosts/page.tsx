@@ -2,6 +2,7 @@ import Link from "next/link";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerHosts } from "@/lib/server-api";
+import { LoadError } from "@/components/shared/load-error";
 import {
   Card,
   CardHeader,
@@ -26,6 +27,8 @@ export const dynamic = "force-dynamic";
 export default async function AdminHostsPage() {
   const [m, hosts] = await Promise.all([getRequestLocale().then(getMessages), fetchServerHosts()]);
   const t = m.admin.hosts;
+  // A failed read is not "no server": no count, no empty row, until the list is read.
+  if (hosts === null) return <LoadError m={m} />;
 
   return (
     <div className="space-y-6">

@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
 const dnsProvider = vi.fn();
 vi.mock("@/lib/server-api", async () => ({
   ...(await vi.importActual<object>("@/lib/server-api")),
-  fetchServerAdminSiteDomains: async () => initial,
+  fetchServerAdminSiteDomainsResult: async () => ({ ok: true, data: initial }),
   fetchServerAdminDnsProvider: () => dnsProvider(),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: async () => "en" }));

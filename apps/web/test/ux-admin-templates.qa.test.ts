@@ -200,14 +200,15 @@ describe("/admin/templates: which values of the flag read the application templa
     expect(out).not.toContain('role="alert"');
   });
 
-  it("v1/me answering 500: WordPress rows only, no application read, no alert", async () => {
-    route({ "v1/me": failure(500) });
+  it.each([500, 502, 504])("v1/me answering %i: WordPress rows only, no application read, the application load alert", async (status) => {
+    route({ "v1/me": failure(status) });
     const tree = await AdminTemplatesPage();
     expect(paths().sort()).toEqual(["v1/admin/site-templates", "v1/me"]);
     expect(els(tree).some((e) => e.props["aria-label"] === en.admin.appTemplates.tabs.label)).toBe(false);
     const out = html(en, tree);
     expect(out).toContain('href="/admin/templates/stpl_wordpress"');
-    expect(out).not.toContain('role="alert"');
+    expect(out.match(/role="alert"/g)).toHaveLength(1);
+    expect(out).toContain(en.admin.appTemplates.loadError);
     expect(out).not.toContain("/admin/templates/apps/");
   });
 
