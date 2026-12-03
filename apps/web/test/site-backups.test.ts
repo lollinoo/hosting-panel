@@ -1914,7 +1914,7 @@ describe("SiteBackups restore and download (C1)", () => {
     ).toEqual({ kind: "error", message: en.site.backups.errors.notReady });
   });
 
-  it("covers all download archive states, plain link, expired client clock, onlyOne hint, and Prepare POST", async () => {
+  it("covers all download archive states, plain link, a client clock set ahead, onlyOne hint, and Prepare POST", async () => {
     const fetchSpy = vi.fn(async () =>
       new Response(JSON.stringify({ data: { siteId: SITE_ID, backupId: "bak_null", operationId: "op_dl" } }), {
         status: 202,
@@ -1985,26 +1985,27 @@ describe("SiteBackups restore and download (C1)", () => {
     expect(idMatch?.[1]).toBeTruthy();
     expect(readyHtml).toContain(`aria-describedby="${idMatch?.[1]}"`);
 
-    // Ready but expired on client clock -> gone + Prepare (no <a download>)
-    const expiredHtml = renderWithLocale(
+    // A ready archive is judged by the server (it drops an expired one from the list); the browser's clock does not
+    // decide it, so a clock set far ahead still shows the link and no "gone" sentence (issue #316).
+    const readyUntilSoon = new Date(Date.now() + DAY_MS).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(Date.parse(readyUntilSoon) + 2 * 3_600_000));
+    const skewedHtml = renderWithLocale(
       "en",
       createElement(SiteBackups, {
         basePath,
         initial: makeBackupsDto({
-          backups: [
-            makeBackupRow({
-              id: "bak_expired",
-              archive: { status: "ready", readyUntil: "2020-01-01T00:00:00.000Z", problem: null },
-            }),
-          ],
+          backups: [makeBackupRow({ id: "bak_skewed", archive: { status: "ready", readyUntil: readyUntilSoon, problem: null } })],
         }),
         csrfToken: "csrf",
         siteName: "Demo",
       }),
     );
-    expect(expiredHtml).toContain(en.site.backups.download.gone);
-    expect(expiredHtml).toContain(`>${en.site.backups.download.prepare}<`);
-    expect(expiredHtml).not.toContain(`href="${basePath}/bak_expired/download"`);
+    vi.useRealTimers();
+    expect(skewedHtml).toContain(`href="${basePath}/bak_skewed/download"`);
+    expect(skewedHtml).toContain(format(en.site.backups.download.readyUntil, { time: formatDate(readyUntilSoon, "en") }));
+    expect(skewedHtml).not.toContain(en.site.backups.download.gone);
+    expect(skewedHtml).not.toContain(`>${en.site.backups.download.prepare}<`);
 
     // Failed archive -> download.failed + copyProblem + Prepare
     const failedHtml = renderWithLocale(
