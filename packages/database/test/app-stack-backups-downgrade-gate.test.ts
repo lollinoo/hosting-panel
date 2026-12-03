@@ -19,6 +19,7 @@ function only(pattern: RegExp): string {
 const MIGRATIONS_SQL = only(/"(select filename from public\.schema_migrations where filename in \([^)]*\))"/g);
 const PREDICATE_SQL = only(/"(select 'app-stack-backups' where exists \([^"]*\))"/g);
 const STACKS_SQL = only(/"(select 'app-stacks' where exists \([^"]*\))"/g);
+const SCHEDULE_SQL = only(/"(select 'app-backup-schedule' where exists \([^"]*\))"/g);
 
 const SEED = `
   INSERT INTO platform_installations (id, name) VALUES ('pi','pi');
@@ -95,5 +96,65 @@ describe("hp-update downgrade gate app-stack-backups", () => {
   it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {
     expect(PREDICATE_SQL).toContain("public.");
     expect(PREDICATE_SQL).not.toContain("schema_migrations");
+  });
+});
+
+// ADR-0038 K12: the feature of the nightly backup (migration 0036).
+describe("hp-update downgrade gate app-backup-schedule", () => {
+  const schedule = () => ask(SCHEDULE_SQL);
+  const stack = (id: string) =>
+    pg.exec(
+      `INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status)
+         VALUES ('${id}','o','a','atpl_t','atv_t_1','${id}','stopped')`,
+    );
+  const switchOn = (id: string, enabled: boolean) =>
+    pg.exec(`INSERT INTO app_stack_backup_schedules (stack_id, organization_id, enabled) VALUES ('${id}','o',${enabled})`);
+  const nightly = (id: string, stackId: string) =>
+    pg.exec(
+      `INSERT INTO app_stack_backups (id, stack_id, organization_id, kind, status, operation_id, volume_keys)
+         VALUES ('${id}','${stackId}','o','scheduled','succeeded','op_${id}','["data"]')`,
+    );
+
+  it("the migrations query names 0036_app_stack_backup_schedule.sql as recorded", async () => {
+    const files = (await pg.query<{ filename: string }>(MIGRATIONS_SQL)).rows.map((r) => r.filename);
+    expect(files).toContain("0036_app_stack_backup_schedule.sql");
+  });
+
+  it("does not hold while no switch is on, whether the row says off or there is no row", async () => {
+    await stack("stk_night");
+    expect(await schedule()).toEqual([]);
+    await switchOn("stk_night", false);
+    expect(await schedule()).toEqual([]);
+  });
+
+  it("holds while the switch of an application that exists is on, and no longer once it is off", async () => {
+    await pg.exec("UPDATE app_stack_backup_schedules SET enabled = true WHERE stack_id = 'stk_night'");
+    expect(await schedule()).toEqual([["app-backup-schedule"]]);
+    await pg.exec("UPDATE app_stack_backup_schedules SET enabled = false WHERE stack_id = 'stk_night'");
+    expect(await schedule()).toEqual([]);
+  });
+
+  it("does not hold for a switch left on in a deleted application, which no night saves", async () => {
+    await pg.exec("UPDATE app_stack_backup_schedules SET enabled = true WHERE stack_id = 'stk_night'");
+    await pg.exec("UPDATE app_stacks SET status = 'deleted', deleted_at = now() WHERE id = 'stk_night'");
+    expect(await schedule()).toEqual([]);
+  });
+
+  it("holds while a backup of the nightly kind exists, also of an application that is gone, and not for a manual one", async () => {
+    await backup("sbak_hand", "succeeded", "stk_night");
+    expect(await schedule()).toEqual([]);
+    await nightly("sbak_night", "stk_night");
+    expect(await schedule()).toEqual([["app-backup-schedule"]]);
+    await pg.exec("DELETE FROM app_stack_backups WHERE id = 'sbak_night'");
+    // the backups have no foreign key to the application: one of an application with no row counts
+    await nightly("sbak_orphan_night", "stk_never");
+    expect(await schedule()).toEqual([["app-backup-schedule"]]);
+    await pg.exec("DELETE FROM app_stack_backups");
+    expect(await schedule()).toEqual([]);
+  });
+
+  it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {
+    expect(SCHEDULE_SQL).toContain("public.");
+    expect(SCHEDULE_SQL).not.toContain("schema_migrations");
   });
 });

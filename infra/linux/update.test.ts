@@ -270,12 +270,12 @@ describe("update.sh downgrade gate (features in use)", () => {
   });
 
   it("refuses a downgrade while an application template declares tasks (exit 8), unless forced (ADR-0042)", () => {
-    const features = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks";
+    const features = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule";
     const f = gated("echo app-tasks", features);
     const r = update(["--archive", old(), "--allow-downgrade"], f.env);
     expect(r.code, r.err).toBe(8);
     for (const t of ["app-tasks", "--allow-feature-loss", "declares tasks"]) expect(r.err).toContain(t);
-    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications"]) {
+    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-backup-schedule"]) {
       expect(r.err).not.toContain(t);
     }
     expect(cur(f.root)).toBe("releases/0.2.0");
