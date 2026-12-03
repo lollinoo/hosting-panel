@@ -3,7 +3,8 @@ import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AdminSiteDto, AdminSiteTemplateDetailDto, AdminSiteTemplateSummaryDto, CustomerSiteTypeDto } from "@hosting-panel/contracts";
-import { errorMessage, type Messages } from "@/i18n";
+import { SITE_ADMIN_USER_MAX, SITE_ADMIN_USER_MIN, SITE_TITLE_MAX } from "@hosting-panel/contracts";
+import { errorMessage, format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -686,6 +687,48 @@ describe("the administrator's create dialog does not point at fields it never hi
     const { tree, sets } = callHooks(CreateSiteForCustomerDialog, { customers: [], csrfToken: "c" }, m, { 0: true });
     await (els(tree).find((e) => e.type === SiteForm)!.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
     expect(sets.filter(([k]) => k === 3).at(-1)).toEqual([3, m.site.create.domainHeld]);
+  });
+});
+
+describe("the administrator's create dialog shows the field a refusal names (#336)", () => {
+  beforeEach(() => keyedSend.mockReset());
+  const submitWith = async (m: typeof en, answer: Record<string, unknown>) => {
+    keyedSend.mockResolvedValue({ ok: false, ...answer });
+    const { tree, sets } = callHooks(CreateSiteForCustomerDialog, { customers: [], csrfToken: "c" }, m, { 0: true });
+    await (els(tree).find((e) => e.type === SiteForm)!.props.onSubmit as (b: SiteFormBody) => Promise<void>)(formBody);
+    return { tree, sets, last: (index: number) => sets.filter(([k]) => k === index).at(-1)?.[1] };
+  };
+  const rule = (m: typeof en) => format(m.site.create.adminUserHint, { min: SITE_ADMIN_USER_MIN, max: SITE_ADMIN_USER_MAX });
+
+  it.each(locales)("a refused user name or title is written under its own control, with no general alert (%s)", async (_l, m) => {
+    const { last } = await submitWith(m, { code: "VALIDATION_ERROR", field: "adminUser", fields: ["adminUser", "title"] });
+    expect(last(4)).toEqual({ adminUser: rule(m), title: format(m.site.create.titleInvalid, { max: SITE_TITLE_MAX }) });
+    expect(last(3)).toBeNull();
+  });
+
+  it.each(locales)("a field with no control keeps the dialog's own sentence beside the field errors (%s)", async (_l, m) => {
+    const { last } = await submitWith(m, { code: "VALIDATION_ERROR", field: "adminUser", fields: ["adminUser", "ownerOrganizationId"] });
+    expect(last(4)).toEqual({ adminUser: rule(m), ownerOrganizationId: m.site.create.fieldInvalid });
+    expect(last(3)).toBe(m.admin.sites.createInvalid);
+  });
+
+  it.each(locales)("a refusal naming no field keeps the dialog's own sentence and no field error (%s)", async (_l, m) => {
+    for (const answer of [{ code: "VALIDATION_ERROR" }, { code: "VALIDATION_ERROR", fields: [] }]) {
+      const { last } = await submitWith(m, answer);
+      expect(last(3)).toBe(m.admin.sites.createInvalid);
+      expect(last(4)).toEqual({});
+    }
+  });
+
+  it("another refusal keeps its sentence, and a new try starts without the old field errors", async () => {
+    const { last, sets } = await submitWith(en, { code: "DOMAIN_CONFLICT", fields: ["adminUser"] });
+    expect(last(3)).toBe(en.site.create.domainConflict);
+    expect(sets.filter(([k]) => k === 4).map(([, v]) => v)).toEqual([{}]);
+  });
+
+  it("the form gets the field errors", () => {
+    const { tree } = callHooks(CreateSiteForCustomerDialog, { customers: [], csrfToken: "c" }, en, { 0: true, 4: { adminUser: "x" } });
+    expect(els(tree).find((e) => e.type === SiteForm)!.props.fieldErrors).toEqual({ adminUser: "x" });
   });
 });
 

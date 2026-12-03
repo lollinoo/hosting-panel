@@ -70,8 +70,16 @@ export const SiteDomainSchema = z.string().transform((v, ctx) => {
   return n;
 });
 
+/** What the new site form states for its fields: the schema below and the form read these, so they cannot drift. */
+export const SITE_NAME_MAX = 80;
+export const SITE_TITLE_MAX = 120;
+export const SITE_ADMIN_USER_MIN = 3;
+export const SITE_ADMIN_USER_MAX = 60;
+/** The administrator user name rule as pattern text. An HTML `pattern` is matched against the whole value, and in a browser's newest mode a `-` in a class must be escaped. */
+export const SITE_ADMIN_USER_PATTERN = `[A-Za-z0-9._@\\-]{${SITE_ADMIN_USER_MIN},${SITE_ADMIN_USER_MAX}}`;
+
 export const CreateManagedSiteInputSchema = z.object({
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(SITE_NAME_MAX),
   domain: SiteDomainSchema,
   includeWww: z.boolean().default(false),
   // absent: the template's php_version default decides
@@ -79,8 +87,8 @@ export const CreateManagedSiteInputSchema = z.object({
   // absent: the built-in template of the legacy site type
   templateId: EntityIdSchema.optional(),
   parameters: SiteTemplateParameterEntriesSchema.optional(),
-  title: z.string().min(1).max(120),
-  adminUser: z.string().regex(/^[A-Za-z0-9._@-]{3,60}$/),
+  title: z.string().min(1).max(SITE_TITLE_MAX),
+  adminUser: z.string().regex(new RegExp(`^${SITE_ADMIN_USER_PATTERN}$`)),
   adminEmail: z.string().email(),
   adminPassword: z
     .string()

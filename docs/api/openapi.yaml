@@ -13576,6 +13576,9 @@ components:
           maxLength: 120
         adminUser:
           type: string
+          minLength: 3
+          maxLength: 60
+          pattern: "^[A-Za-z0-9._@-]{3,60}$"
         adminEmail:
           type: string
           format: email

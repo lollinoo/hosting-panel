@@ -2,9 +2,9 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
+import { DOMAIN_HELD_REASON, SITE_LIMIT_REACHED_REASON, SITE_NAME_MAX, SITE_TITLE_MAX, type CustomerSiteTypeDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { SITE_FORM_FIELDS, SiteForm, type SiteFormBody } from "@/components/customer/site-form";
+import { SITE_FORM_FIELDS, SiteForm, adminUserRule, type SiteFormBody } from "@/components/customer/site-form";
 import { SiteTypeChooser } from "@/components/customer/site-type-chooser";
 import { errorMessage, format, type Messages } from "@/i18n";
 import { CSRF_STALE_CODE, refusalCode } from "@/lib/csrf-stale";
@@ -15,6 +15,15 @@ export type SiteLimit = { used: number; max: number };
 
 /** At the limit, or past it after the limit was lowered. */
 export const isLimitFull = (limit: SiteLimit | null): boolean => limit !== null && limit.used >= limit.max;
+
+/** What a refused field says: the rule the server holds it to when the form states one, else the general sentence. */
+function fieldSentence(m: Messages, key: string): string {
+  const t = m.site.create;
+  if (key === "adminUser") return adminUserRule(t.adminUserHint);
+  if (key === "name") return format(t.nameInvalid, { max: SITE_NAME_MAX });
+  if (key === "title") return format(t.titleInvalid, { max: SITE_TITLE_MAX });
+  return t.fieldInvalid;
+}
 
 /**
  * What a refused creation shows: the field errors, the one sentence, and whether to reload the page's data.
@@ -59,7 +68,9 @@ export function createErrorView(
     const fieldErrors: Record<string, string> = {};
     // An option is reported as parameters.<key> and sits under its own control; any other field by its last part.
     for (const d of details) {
-      if (d.field) fieldErrors[d.field.startsWith("parameters.") ? `param:${d.field.slice("parameters.".length)}` : d.field.split(".").pop()!] = m.site.create.fieldInvalid;
+      if (!d.field) continue;
+      const key = d.field.startsWith("parameters.") ? `param:${d.field.slice("parameters.".length)}` : d.field.split(".").pop()!;
+      fieldErrors[key] = fieldSentence(m, key);
     }
     // A field with no control (an option reported by its array index, or by a key the form does not show) must not fail silently.
     const shown = new Set([...SITE_FORM_FIELDS, ...optionKeys.map((key) => `param:${key}`)]);

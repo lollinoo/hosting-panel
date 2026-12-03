@@ -113,6 +113,9 @@ export const it = {
       domainConflict: "Questo indirizzo web è già in uso. Controlla di non aver sbagliato a scrivere o scegli un altro indirizzo.",
       domainHeld: "Questo indirizzo web è ancora in fase di rimozione da un sito. Riprova tra qualche minuto, oppure scegli un altro indirizzo.",
       fieldInvalid: "Controlla questo campo e riprova.",
+      adminUserHint: "Da {min} a {max} caratteri: lettere senza accenti, cifre e . _ @ - ; niente spazi.",
+      nameInvalid: "Il nome non può essere vuoto né più lungo di {max} caratteri.",
+      titleInvalid: "Il titolo non può essere vuoto né più lungo di {max} caratteri.",
       alsoWww: "Usa anche www.{domain}",
       usage: "{used} di {max} applicazioni WordPress",
       limitReached:

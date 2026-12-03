@@ -4,7 +4,12 @@ import { useState } from "react";
 import {
   DEFAULT_PHP_VERSION,
   PHP_VERSION_PARAMETER_KEY,
+  SITE_ADMIN_USER_MAX,
+  SITE_ADMIN_USER_MIN,
+  SITE_ADMIN_USER_PATTERN,
+  SITE_NAME_MAX,
   SITE_TEMPLATE_STRING_PARAMETER_MAX,
+  SITE_TITLE_MAX,
   SUPPORTED_PHP_VERSIONS,
   suggestWwwPair,
   type CreateManagedSiteInput,
@@ -14,6 +19,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 
 /** phpVersion is absent when the site type offers no PHP choice: the API then uses the type's own. */
@@ -56,6 +62,9 @@ export function buildParameterValues(defs: readonly SiteTypeParameter[], inputs:
   return entries;
 }
 
+/** The administrator user name rule in words: the limits are the schema's own. */
+export const adminUserRule = (sentence: string): string => format(sentence, { min: SITE_ADMIN_USER_MIN, max: SITE_ADMIN_USER_MAX });
+
 const selectClass = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 
 /** Shared by the customer page and the administrator dialog; the caller owns submission and errors. */
@@ -91,13 +100,20 @@ export function SiteForm({
   const options = (siteType?.parameters ?? []).filter((p) => p.key !== PHP_VERSION_PARAMETER_KEY);
   const setInput = (key: string, value: string | boolean) => setInputs({ ...inputs, [key]: value });
 
-  const field = (key: keyof typeof v, label: string, extra: { type?: string; hint?: string; autoComplete?: string } = {}) => (
+  const field = (
+    key: keyof typeof v,
+    label: string,
+    extra: { type?: string; hint?: string; autoComplete?: string; minLength?: number; maxLength?: number; pattern?: string } = {},
+  ) => (
     <div className="space-y-2">
       <Label htmlFor={`site-${key}`}>{label}</Label>
       <Input
         id={`site-${key}`}
         type={extra.type ?? "text"}
         autoComplete={extra.autoComplete ?? "off"}
+        minLength={extra.minLength}
+        maxLength={extra.maxLength}
+        pattern={extra.pattern}
         value={v[key]}
         onChange={(e) => setV({ ...v, [key]: e.target.value })}
         required
@@ -123,14 +139,20 @@ export function SiteForm({
       }}
       className="space-y-4"
     >
-      {field("name", t.name)}
+      {field("name", t.name, { maxLength: SITE_NAME_MAX })}
       {field("domain", t.domain, { hint: t.domainHint })}
       <label className="flex items-center gap-2 text-sm">
         <input id="site-includeWww" type="checkbox" checked={includeWww} onChange={(e) => setWwwChoice(e.target.checked)} />
         {t.alsoWww.replace("{domain}", domainName.replace(/^www\./, "") || "…")}
       </label>
-      {field("title", t.siteTitle)}
-      {field("adminUser", t.adminUser, { autoComplete: "off" })}
+      {field("title", t.siteTitle, { maxLength: SITE_TITLE_MAX })}
+      {field("adminUser", t.adminUser, {
+        autoComplete: "off",
+        hint: adminUserRule(t.adminUserHint),
+        minLength: SITE_ADMIN_USER_MIN,
+        maxLength: SITE_ADMIN_USER_MAX,
+        pattern: SITE_ADMIN_USER_PATTERN,
+      })}
       {field("adminEmail", t.adminEmail, { type: "email" })}
       <div className="space-y-2">
         <Label htmlFor="site-adminPassword">{t.adminPassword}</Label>
