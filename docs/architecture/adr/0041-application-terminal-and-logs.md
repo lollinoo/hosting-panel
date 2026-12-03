@@ -134,6 +134,7 @@ Ciascuno è un lavoro successivo, con la sua issue: un terminale per il cliente;
 - **La misura.** Nella stessa transazione che chiude l'operazione (`settle`) la misura salvata dello strato di quel componente è cancellata (`writable_bytes` a `null`, `writable_observed_at` all'ora della chiusura), così l'avviso `app_writable_layer_large` finisce subito; l'osservatore la rifà con i suoi tempi (al più ogni 15 minuti per applicazione).
 - **Recupero.** Il recupero di un'operazione `unknown` **legge soltanto**, come per ogni altro tipo: un ricrea visto sano prima del passo `start` è dato per fallito (`OPERATION_INTERRUPTED`), perché non si può dire se il container sano è il nuovo. Non cancella la misura: la rifà l'osservatore.
 - **Nessuna notifica nella v1.** Lo stato, la scheda di avanzamento e la cronologia bastano. Il riconciliatore e l'osservatore **non ricreano mai niente** (`HARNESS.md`): solo il pulsante premuto dall'amministratore accoda l'operazione.
+- **Ritorno alla release precedente.** La v0.19.0 non conosce il tipo `stack.recreate_component`: nella cronologia del cliente una riga di quel tipo resta senza etichetta, e una ricreazione rimasta aperta non è tra i tipi che lo sblocco d'urgenza sa chiudere. Si torna indietro solo quando nessuna ricreazione è aperta.
 
 ### Alternative scartate
 
