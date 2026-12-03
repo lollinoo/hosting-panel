@@ -656,6 +656,50 @@ describe("sections", () => {
     expect(h).not.toContain(m.apps.codes.OPERATION_AMBIGUOUS);
     expect(h).not.toContain(m.apps.history.problemGeneric);
   });
+
+  const UNFINISHED = {
+    en: {
+      STACK_NAMESPACE_CONFLICT: "Something else on this server is using a name this application needs",
+      STACK_IMAGE_DIGEST_MISMATCH: "The software downloaded for this application is not the one that was approved",
+      STACK_PLAN_HASH_MISMATCH: "The settings of this application did not reach the server intact",
+      STACK_SAFETY_REFUSED: "This server refused the change for its own safety checks",
+    },
+    it: {
+      STACK_NAMESPACE_CONFLICT: "Qualcos'altro su questo server sta usando un nome di cui l'applicazione ha bisogno",
+      STACK_IMAGE_DIGEST_MISMATCH: "Il software scaricato per questa applicazione non è quello che era stato approvato",
+      STACK_PLAN_HASH_MISMATCH: "Le impostazioni di questa applicazione non sono arrivate integre al server",
+      STACK_SAFETY_REFUSED: "Questo server ha rifiutato la modifica per i propri controlli di sicurezza",
+    },
+  } as const;
+  const UNFINISHED_TAIL = {
+    en: ", so the delete did not finish. The application may already be stopped or unreachable. Contact the server administrator: once it is fixed, asking for the delete again finishes it.",
+    it: ", quindi l'eliminazione non è stata completata. L'applicazione potrebbe essere già ferma o irraggiungibile. Contatta l'amministratore del server: una volta risolto, chiedere di nuovo l'eliminazione la completa.",
+  } as const;
+
+  it.each([
+    ["en", en],
+    ["it", itMsgs],
+  ] as const)(
+    "history: a failed delete refused by the server reads as unfinished, never as 'this action was not done'; any other action keeps its sentence (#325, %s)",
+    (locale, m) => {
+      const base = DEPLOYMENTS[1]!;
+      const reasons = m.apps.reasons as Record<string, string>;
+      for (const [problem, cause] of Object.entries(UNFINISHED[locale])) {
+        const del = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_6", kind: "stack.delete", revisionNumber: null, status: "failed", problem }], m, locale }), m);
+        expect(del, problem).toContain(`class="text-destructive">${cause}${UNFINISHED_TAIL[locale]}<`);
+        expect(del, problem).not.toContain(reasons[problem]!);
+        // A refused upgrade did nothing: it keeps the sentence that says so.
+        const upgrade = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_7", kind: "stack.upgrade", status: "failed", problem }], m, locale }), m);
+        expect(upgrade, problem).toContain(reasons[problem]!);
+        expect(upgrade, problem).not.toContain(UNFINISHED_TAIL[locale]);
+      }
+      // A busy refusal already carries the delete line of its own, and a reason of another kind is not reworded.
+      const busy = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_8", kind: "stack.delete", revisionNumber: null, status: "failed", problem: "STACK_BUSY" }], m, locale }), m);
+      expect(busy).toContain(reasons.STACK_BUSY!);
+      const health = html(AppStackHistory({ deployments: [{ ...base, id: "sdep_9", kind: "stack.delete", revisionNumber: null, status: "failed", problem: "STACK_HEALTH_TIMEOUT" }], m, locale }), m);
+      expect(health).toContain(reasons.STACK_HEALTH_TIMEOUT!);
+    },
+  );
 });
 
 describe("times on the server (#108)", () => {
