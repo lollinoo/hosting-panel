@@ -170,6 +170,15 @@ export async function resolveSecretsMasterKey(
     return parseSecretsMasterKey(raw);
   }
 
+  // The fallback key is the same in every copy of the source: whatever is sealed under it is open to anyone.
+  if (process.env["NODE_ENV"] === "production") {
+    throw new Error(
+      "Refusing to start with NODE_ENV=production and no secrets master key: " +
+        "set HP_SECRETS_MASTER_KEY_FILE (the path of a file that holds the key) or HP_SECRETS_MASTER_KEY. " +
+        "The built-in development key is only for runs without NODE_ENV=production.",
+    );
+  }
+
   return Buffer.from(DEV_FALLBACK_MASTER_KEY);
 }
 

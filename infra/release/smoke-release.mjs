@@ -93,7 +93,9 @@ try {
   const api = start("api", ["dist/main.js"], path.join(root, "apps/api"), {
     API_PORT: String(apiPort),
     API_HOST: "127.0.0.1",
-    HP_RUNTIME_BACKEND: "disabled"
+    HP_RUNTIME_BACKEND: "disabled",
+    // A production API refuses to start without a secrets key; this one is made for the run and goes with it.
+    HP_SECRETS_MASTER_KEY: randomBytes(32).toString("hex")
   });
   const apiOk = await waitFor200(`http://127.0.0.1:${apiPort}/health/live`, api, 30_000);
   console.log(`smoke: api /health/live ${apiOk ? "OK" : "FAILED"}`);
