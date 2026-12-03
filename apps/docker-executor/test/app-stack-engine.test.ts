@@ -18,6 +18,7 @@ import {
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
 import type { AppStackRouteEntry } from "../src/traefik-config.js";
 import { createAppStackFakeEngine, type FakeHostConfig } from "./support/app-stack-fake-engine.js";
+import { POOL_OVERLAP_MESSAGE } from "./support/ipam.js";
 import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
 
 const ID = "stk_0123456789abcdef";
@@ -381,9 +382,24 @@ describe("prepareAppStack (5.9)", () => {
       ],
       volumes: [{ volumeKey: "data", created: true }],
     });
+    // Each bridge names its subnet, from the platform range (ADR-0044): a /27 inside, a /28 for the edge.
     expect(h.fake.bodies.get("POST /networks/create")).toEqual([
-      { Name: NET, Driver: "bridge", Internal: true, CheckDuplicate: true, Labels: appStackNetworkLabels(plan, "app_internal") },
-      { Name: EDGE, Driver: "bridge", Internal: false, CheckDuplicate: true, Labels: appStackNetworkLabels(plan, "app_edge") },
+      {
+        Name: NET,
+        Driver: "bridge",
+        Internal: true,
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, "app_internal"),
+        IPAM: { Config: [{ Subnet: "172.16.0.0/27" }] },
+      },
+      {
+        Name: EDGE,
+        Driver: "bridge",
+        Internal: false,
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, "app_edge"),
+        IPAM: { Config: [{ Subnet: "172.16.0.32/28" }] },
+      },
     ]);
     expect(h.fake.bodies.get("POST /volumes/create")).toEqual([
       { Name: VOL, Driver: "local", Labels: appStackVolumeLabels(plan, "data") },
@@ -397,6 +413,54 @@ describe("prepareAppStack (5.9)", () => {
       volumes: [{ volumeKey: "data", created: false }],
     });
     expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("gives the next application the next blocks and keeps the subnets of networks that exist", async () => {
+    const h = await setup();
+    await h.fake.request("POST", "/networks/create", { Name: "hp_other_net", Driver: "bridge", IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } });
+    await h.engine.prepareAppStack({ plan });
+    const other = appStackTestPlan({ stackId: "stk_fedcba9876543210" });
+    await h.engine.prepareAppStack({ plan: other });
+    const subnet = (name: string) => h.fake.networks.get(name)?.IPAM?.Config?.[0]?.Subnet;
+    expect([subnet(NET), subnet(EDGE), subnet("hp_appnet_stk_fedcba9876543210"), subnet("hp_appedge_stk_fedcba9876543210")]).toEqual([
+      "172.16.0.32/27",
+      "172.16.0.16/28",
+      "172.16.0.64/27",
+      "172.16.0.96/28",
+    ]);
+    // A re-run finds both networks and creates nothing, even one that was made before subnets were named.
+    const own = h.fake.networks.get(NET);
+    if (own) own.IPAM = { Config: [{ Subnet: "172.18.0.0/16" }] };
+    h.fake.log.length = 0;
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toMatchObject({ networks: [{ created: false }, { created: false }] });
+    expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("tries the next block when the engine answers that the pool overlaps", async () => {
+    const h = await setup();
+    h.fake.failNext(/^POST \/networks\/create/, 403, JSON.stringify({ message: POOL_OVERLAP_MESSAGE }));
+    await h.engine.prepareAppStack({ plan });
+    expect(h.fake.bodies.get("POST /networks/create")?.map((b) => (b as { IPAM: { Config: Array<{ Subnet: string }> } }).IPAM.Config[0]?.Subnet)).toEqual([
+      "172.16.0.0/27",
+      "172.16.0.32/27",
+      "172.16.0.0/28",
+    ]);
+  });
+
+  it("refuses with its own reason, not as an engine failure, when the platform range has no free block", async () => {
+    const h = await setup();
+    await h.fake.request("POST", "/networks/create", { Name: "hp_wide_net", Driver: "bridge", IPAM: { Config: [{ Subnet: "172.16.0.0/16" }] } });
+    h.fake.log.length = 0;
+    const err = await h.engine.prepareAppStack({ plan }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+    expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("an engine failure of the create is still an engine failure, whatever the range holds", async () => {
+    const h = await setup();
+    h.fake.failNext(/^POST \/networks\/create/, 500);
+    await expect(h.engine.prepareAppStack({ plan })).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(h.fake.bodies.get("POST /networks/create")).toHaveLength(1);
   });
 
   it("creates no edge network without ingress", async () => {

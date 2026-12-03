@@ -119,6 +119,7 @@ import {
   type PhpMyAdminDeps,
 } from "./phpmyadmin-platform.js";
 import type { DockerExecTarget } from "./docker-exec.js";
+import { SMALL_NETWORK_PREFIX, createNetworkInRange } from "./network-subnets.js";
 import { PANEL_RESTART_STOP_SECONDS, restartContainerByName } from "./panel-restart.js";
 import { reapAppStackTerminalShells, reapTerminalShells, startAppStackTerminal, startDockerTerminal } from "./terminal-docker.js";
 import { type TerminalLimits, TerminalSessions } from "./terminal-sessions.js";
@@ -2362,6 +2363,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     const siteNetworkName = getSiteInternalNetworkName(spec.siteId);
     await this.ensureNetwork(siteNetworkName, {
       internal: !hasHostPort,
+      rangePrefix: SMALL_NETWORK_PREFIX,
       labels: {
         [MANAGED_DOCKER_LABELS.managed]: "true",
         [MANAGED_DOCKER_LABELS.siteId]: spec.siteId,
@@ -2466,6 +2468,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       const edgeNetworkName = getSiteEdgeNetworkName(spec.siteId);
       await this.ensureNetwork(edgeNetworkName, {
         internal: false,
+        rangePrefix: SMALL_NETWORK_PREFIX,
         labels: {
           [MANAGED_DOCKER_LABELS.managed]: "true",
           [MANAGED_DOCKER_LABELS.siteId]: spec.siteId,
@@ -3922,6 +3925,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       readonly internal: boolean;
       readonly labels: Readonly<Record<string, string>>;
       readonly subnet?: string;
+      /** A site's network: the subnet is a block of this size from the platform range (ADR-0044). */
+      readonly rangePrefix?: number;
     },
   ): Promise<void> {
     const inspectRes = await this.dockerClient.request(
@@ -3932,14 +3937,22 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       return;
     }
 
-    const createRes = await this.dockerClient.request("POST", "/networks/create", {
+    const createBody = {
       Name: networkName,
       Driver: "bridge",
       Internal: options.internal,
       CheckDuplicate: true,
       Labels: options.labels,
       ...(options.subnet ? { IPAM: { Config: [{ Subnet: options.subnet }] } } : {}),
-    });
+    };
+    const createRes =
+      options.rangePrefix === undefined
+        ? await this.dockerClient.request("POST", "/networks/create", createBody)
+        : await createNetworkInRange(
+            (method, endpointPath, body) => this.dockerClient.request(method, endpointPath, body),
+            createBody,
+            options.rangePrefix,
+          );
 
     if (createRes.statusCode !== 201 && createRes.statusCode !== 409) {
       throw new ExecutorCodedError(
