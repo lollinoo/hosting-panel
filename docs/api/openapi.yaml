@@ -450,7 +450,8 @@ paths:
         "423":
           description: >-
             `ACCOUNT_LOCKED`: the 5th wrong password locks the account for 15 minutes, as at sign-in. The count has no time
-            window: a right password clears it, and so does the lock. The session has not ended.
+            window: a right password clears it, and so does the lock. A new password that is too short is refused (400)
+            before the current one is checked, so it counts no try. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
         "429":
           description: Two password checks run and 16 wait on the server; this one is refused at once and counts no failed try (`RATE_LIMITED`, not retryable). Try again in a minute.
@@ -513,7 +514,9 @@ paths:
         "423":
           description: >-
             `ACCOUNT_LOCKED`: the 5th wrong code locks the account for 15 minutes, as at sign-in. The count has no time window:
-            a right sign-in clears it, and it starts fresh once a lock has passed. The session has not ended.
+            a right sign-in clears it, and it starts fresh once a lock has passed. A right code is never a wrong try: it
+            clears the count and the lock its own try set (not a lock from wrong passwords), also when another tab
+            switched two-step verification on first. The session has not ended.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/me/totp/disable:

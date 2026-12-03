@@ -5,6 +5,7 @@ import {
   isNull,
   lt,
   or,
+  sql,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -14,6 +15,9 @@ type TotpUser = Pick<
   typeof users.$inferSelect,
   "id" | "totpCiphertextBase64" | "totpIvBase64" | "totpAuthTagBase64" | "totpLastStep"
 >;
+
+/** Columns to write with the step: each takes a value or an SQL expression, as `.set()` does. */
+type UserChanges = { [K in keyof typeof users.$inferInsert]?: (typeof users.$inferInsert)[K] | ReturnType<typeof sql> };
 
 /** Decrypts the user's stored TOTP secret and checks the code. A corrupt secret is a failed code, never a throw. */
 export function checkUserTotp(
@@ -43,7 +47,7 @@ export async function saveTotpStep(
   db: DatabaseClient["db"],
   userId: string,
   step: number,
-  extra: Partial<typeof users.$inferInsert> = {},
+  extra: UserChanges = {},
   guard?: ReturnType<typeof and>,
 ): Promise<boolean> {
   const saved = await db

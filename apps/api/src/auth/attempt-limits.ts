@@ -10,6 +10,17 @@ export const passwordResetLockFields = {
 };
 
 /**
+ * What a right code writes: no wrong code counted. `reserved` is the count its own reserve wrote (`reserveTotpAttempt`)
+ * and `lockBefore` the account's lock as read before that reserve. A count of 5 means this request's own reserve set the
+ * lock (a lock from wrong passwords is lifted to 15 minutes with it): the account gets back the lock it had, if that is
+ * still in the future. Any other count leaves the lock alone, so a lock a parallel request set stays.
+ */
+export function rightCodeFields(reserved: number, lockBefore: Date | null): { totpFailedCount: number; lockedUntil?: Date | null } {
+  if (reserved < MAX_FAILURES) return { totpFailedCount: 0 };
+  return { totpFailedCount: 0, lockedUntil: lockBefore !== null && lockBefore.getTime() > Date.now() ? lockBefore : null };
+}
+
+/**
  * One atomic statement, only while unlocked: count the attempt; the 5th locks for 15 minutes
  * and resets the counter. Returns false (no row) when the account is locked.
  */
@@ -38,10 +49,10 @@ export async function reservePasswordAttempt(db: DatabaseClient["db"], userId: s
 
 /**
  * Separate TOTP counter, counted even under a password-caused lock. After a TOTP lock has
- * passed it starts fresh; the 5th guess locks for 15 minutes. Returns false (no row) while a
- * TOTP-caused lock is active, so at most 5 codes are ever verified per lock window.
+ * passed it starts fresh; the 5th guess locks for 15 minutes. Returns the count it wrote (1 to 5), or null (no row)
+ * while a TOTP-caused lock is active, so at most 5 codes are ever verified per lock window.
  */
-export async function reserveTotpAttempt(db: DatabaseClient["db"], userId: string): Promise<boolean> {
+export async function reserveTotpAttempt(db: DatabaseClient["db"], userId: string): Promise<number | null> {
   const nowIso = new Date().toISOString();
   const lockIso = new Date(Date.now() + LOCK_MS).toISOString();
   const expired = sql`(${users.lockedUntil} IS NULL OR ${users.lockedUntil} <= ${nowIso}::timestamptz)`;
@@ -53,6 +64,6 @@ export async function reserveTotpAttempt(db: DatabaseClient["db"], userId: strin
       lockedUntil: sql`CASE WHEN ${next} >= ${MAX_FAILURES} THEN GREATEST(${users.lockedUntil}, ${lockIso}::timestamptz) ELSE ${users.lockedUntil} END`,
     })
     .where(and(eq(users.id, userId), sql`(${expired} OR ${users.totpFailedCount} < ${MAX_FAILURES})`))
-    .returning({ id: users.id });
-  return rows.length > 0;
+    .returning({ count: users.totpFailedCount });
+  return rows[0]?.count ?? null;
 }
