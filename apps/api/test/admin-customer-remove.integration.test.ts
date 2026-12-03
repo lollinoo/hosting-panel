@@ -5,6 +5,7 @@ import {
   encryptedSecrets,
   eq,
   hostingAdminScopes,
+  listAppStackBackupRetentionScopes,
   membershipRoles,
   memberships,
   notificationChannels,
@@ -397,6 +398,27 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect((log.body.data as Json[]).filter((r) => r.organizationId === orgId)).toHaveLength(
       auditAfter.filter((r) => r.organizationId === orgId).length,
     );
+  });
+
+  it("leaves the backups of the sites and applications it had deleted where they are, for their own retention", async () => {
+    await application(true);
+    const run = (text: string) => dbClient.db.execute(sql.raw(text));
+    await run(`INSERT INTO site_backups (id, site_id, kind, status) VALUES ('sbk_gone', 'site_gone', 'nightly', 'succeeded')`);
+    await run(
+      `INSERT INTO app_stack_backups (id, stack_id, organization_id, kind, status, operation_id, volume_keys)
+        SELECT 'asb_gone', id, organization_id, 'manual', 'succeeded', 'op_asb_gone', '[]'::jsonb FROM app_stacks WHERE organization_id = '${orgId}'`,
+    );
+    const [stack] = (await run(`SELECT id FROM app_stacks WHERE organization_id = '${orgId}'`)).rows as { id: string }[];
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+
+    // The rows that name the snapshots in the backup repository stay, with no link to the customer or to the application.
+    const total = async (table: string) =>
+      ((await run(`SELECT count(*)::int AS n FROM ${table}`)).rows[0] as { n: number }).n;
+    expect(await total("site_backups")).toBe(1);
+    expect(await total("app_stack_backups")).toBe(1);
+    // The nightly clean-up still finds the application's backups and treats them as those of a deleted application.
+    const scopes = await listAppStackBackupRetentionScopes(dbClient.db);
+    expect(scopes).toEqual([{ stackId: stack!.id, organizationId: orgId, live: false }]);
   });
 
   it("ends every session of every member, disables a member who belongs to no other customer, and keeps the others", async () => {
