@@ -4,6 +4,7 @@ export const it = {
   common: {
     save: "Salva",
     cancel: "Annulla",
+    close: "Chiudi",
     logout: "Esci",
     dateLocale: "it-IT",
     language: "Lingua",
@@ -469,8 +470,8 @@ export const it = {
       truncated:
         "Questa cartella contiene troppi elementi: ne mostriamo solo i primi. Sposta alcuni elementi in sottocartelle per vederli tutti.",
       selected: "{count} selezionati",
-      nameRule: "Il nome non può essere vuoto, contenere / o essere composto solo da punti.",
       selectedOne: "{count} selezionato",
+      nameRule: "Il nome non può essere vuoto, contenere / o essere composto solo da punti.",
       dropHint: "Rilascia qui i file per caricarli in questa cartella",
       folderUploadHint:
         "Le cartelle non si possono caricare direttamente. Comprimi la cartella in uno zip sul tuo computer, carica lo zip e poi scegli Estrai.",
@@ -569,8 +570,8 @@ export const it = {
         working:
           "Compressione in corso... Le cartelle grandi possono richiedere qualche minuto. Puoi continuare a usare questa pagina.",
         done: "{name} è pronto, con {count} elementi.",
-      },
         doneOne: "{name} è pronto, con {count} elemento.",
+      },
       extract: {
         title: "Estrai {name}",
         label: "Estrai nella cartella",
@@ -579,8 +580,8 @@ export const it = {
         working:
           "Estrazione in corso... Gli zip grandi possono richiedere qualche minuto. Puoi continuare a usare questa pagina.",
         done: "Estratti {count} elementi.",
-      },
         doneOne: "Estratto {count} elemento.",
+      },
       editor: {
         title: "Modifica {name}",
         label: "Contenuto di {name}",
@@ -1159,8 +1160,8 @@ export const it = {
         titleAll: "Aggiornare tutto?",
         bodyOne: "{name} passa dalla versione {from} alla {to}.",
         bodyAll: "Verranno installati {count} aggiornamenti: prima WordPress, poi i plugin, poi i temi.",
-        downtime: "Durante l'aggiornamento il sito potrebbe non essere raggiungibile per qualche istante.",
         bodyAllOne: "Verrà installato {count} aggiornamento: prima WordPress, poi i plugin, poi i temi.",
+        downtime: "Durante l'aggiornamento il sito potrebbe non essere raggiungibile per qualche istante.",
         backupTaken: "Prima viene fatta una copia del sito. Se qualcosa va storto, puoi ripristinarla dalla scheda Backup.",
         backupNone:
           "I backup non sono configurati su questo server, quindi prima non verrà fatta nessuna copia del sito. Se qualcosa va storto, non ci sarà una copia da ripristinare.",
