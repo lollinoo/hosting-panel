@@ -1230,7 +1230,7 @@ paths:
     get:
       tags: [Service Templates]
       operationId: listServiceTemplates
-      summary: List catalog service templates (template.read)
+      summary: List catalog service templates (server administrators only, template.read)
       parameters:
         - $ref: "#/components/parameters/CursorQuery"
         - $ref: "#/components/parameters/LimitQuery"
@@ -1283,6 +1283,11 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller is not a server administrator. The list is for server administrators only:
+            `template.read` is checked for the whole platform, and the customer roles hold it only inside an organization.
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/audit:
@@ -1418,6 +1423,9 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "404":
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/secrets:
@@ -1445,6 +1453,9 @@ paths:
               $ref: "#/components/headers/XRequestId"
           content:
             application/json:
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
               schema:
                 type: object
                 required: [data, meta, page]
@@ -1594,6 +1605,11 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: a member whose role lacks `allocation.read` (a collaborator), or an administrator
+            whose support visit ran out
+          $ref: "#/components/responses/ErrorResponse"
 
   /v1/organizations/{orgId}/quotas/reservations:
     post:
@@ -1620,6 +1636,9 @@ paths:
               $ref: "#/components/schemas/CreateQuotaReservationInput"
       responses:
         "201":
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
           description: Quota successfully reserved
           headers:
             X-Request-ID:
@@ -1705,6 +1724,9 @@ paths:
           description: Member invited
           headers:
             X-Request-ID:
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
               $ref: "#/components/headers/XRequestId"
           content:
             application/json:
@@ -1775,7 +1797,7 @@ paths:
     get:
       tags: [Sites]
       operationId: listSites
-      summary: List sites filtered by caller authorization (site.read)
+      summary: List sites (site.read on the whole organization first, then filtered by caller authorization)
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - $ref: "#/components/parameters/CursorQuery"
@@ -1830,6 +1852,12 @@ paths:
             schema:
               $ref: "#/components/schemas/CreateSiteInput"
       responses:
+        "403":
+          description: >-
+            `PERMISSION_DENIED`: the caller has no `site.read` on the whole organization, as a collaborator. It is checked
+            before the sites are filtered, so a grant on a single site does not help: the caller is refused, not given a
+            shorter list. An administrator whose support visit ran out is refused too.
+          $ref: "#/components/responses/ErrorResponse"
         "201":
           description: Site created
           headers:
@@ -2180,6 +2208,9 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          description: "`PERMISSION_DENIED`: an administrator whose support visit ran out"
+          $ref: "#/components/responses/ErrorResponse"
                 required: [data]
                 properties:
                   data:
