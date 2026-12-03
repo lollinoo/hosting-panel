@@ -134,7 +134,7 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
       .filter((line) => line.trimStart().startsWith("|"))
       .map((line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim()))
       .filter((cells) => /^[AB]\d{1,2}$/.test(cells[0] ?? ""));
-    const verdict = /^(PASS|FAIL|SKIPPED \(.+\)|PENDING \(owner: .+\)|BLOCKED \(BLOCKED\.md #\d+\))$/;
+    const verdict = /^(PASS|FAIL|SKIPPED \(.+\)|PENDING \(owner: .+\)|BLOCKED \(owner decision #101\))$/;
     for (const id of ids) {
       const mine = rows.filter((cells) => cells[0] === id);
       expect(mine.length, `acceptance report rows for ${id}`).toBe(1);

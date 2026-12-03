@@ -22,7 +22,7 @@ Traefik legge già `dynamic/` con il file provider e `watch: true` (`apps/docker
 
 **2.1 Fonte per dominio.** Il dominio ha `cert_mode` (`acme` predefinito, `manual`) e un riferimento alla versione assegnata. Il certificato è una risorsa dell'organizzazione con versioni immutabili (tabelle `tls_certificates` e `tls_certificate_versions`, migrazione `packages/database/migrations/0021_manual_tls_certificates.sql`). La stessa versione può servire più siti della stessa organizzazione, mai di un'altra. L'assegnazione è sempre a domini espliciti: le rotte restano un router per host (ADR 0017 §2.3), nessun router wildcard. La tenancy è imposta da chiavi esterne composte (dominio e versione nella stessa organizzazione), non da un trigger; un solo trigger rende immutabile il materiale di una versione. `cert_challenge` (ADR 0030 §5) resta com'è per i domini `acme`. Il flag di capability `manualTlsCertificatesAvailable` (`packages/contracts/src/resources.ts`) è `false` finché la funzione non è completa e diventa `true` su `linux-systemd` solo in M2.
 
-**2.2 Solo PEM.** Questa release accetta PEM (foglia, catena, chiave privata). Il PKCS#12/PFX non è supportato: Node non ha un parser e una dipendenza o uno strumento esterno non sono approvati (BLOCKED.md #3 del run). Chiediamo l'approvazione del proprietario per un parser pinnato; fino ad allora l'interfaccia non mostra PFX e `TLS-14` resta bloccato. Il rifiuto ha codici stabili: un `format` diverso da `pem` è un `VALIDATION_ERROR` dello schema strict; un contenuto non PEM, anche un PKCS#12 incollato, è `CERTIFICATE_FORMAT_UNSUPPORTED` con motivo `not_pem`.
+**2.2 Solo PEM.** Questa release accetta PEM (foglia, catena, chiave privata). Il PKCS#12/PFX non è supportato: Node non ha un parser e una dipendenza o uno strumento esterno non sono approvati (è una decisione del proprietario, elencata nell'issue #101). Chiediamo l'approvazione del proprietario per un parser pinnato; fino ad allora l'interfaccia non mostra PFX e `TLS-14` resta bloccato. Il rifiuto ha codici stabili: un `format` diverso da `pem` è un `VALIDATION_ERROR` dello schema strict; un contenuto non PEM, anche un PKCS#12 incollato, è `CERTIFICATE_FORMAT_UNSUPPORTED` con motivo `not_pem`.
 
 **2.3 Validazione con `node:crypto` e `node:tls`.** Nessuna dipendenza nuova. Il validatore (`apps/api/src/certificates/tls-certificate-validator.ts`) esegue, nell'ordine e fermandosi al primo errore:
 
@@ -116,7 +116,7 @@ Una versione diventa `active` solo dopo una sonda `tls.connect` reale sul proxy 
 | §2.4 punto 3 KU/`pathLen` | Verdetto di OpenSSL | Nessun parser X.509 in più |
 | §2.4 punto 4 «trust anchor conosciuta» | Solo i radici Mozilla di `tls.rootCertificates`, senza store di sistema né opzioni | Deterministico, fissato dalla build di Node; CA private fuori ambito (§0.3) |
 | §3.1 AAD `tls:<org>:<cert>:<ver>` | Codifica `buildSecretAesGcmAad`: `<org>:*:tls:<cert>:<ver>` | Stessa informazione, formato esistente |
-| §2.3 PFX in seconda wave | Non in questa release | BLOCKED.md #3 |
+| §2.3 PFX in seconda wave | Non in questa release | decisione del proprietario (issue #101) |
 | Spostamento di sito con dominio manuale (non previsto) | Rifiutato con `CERTIFICATE_IN_USE` | Il cambio di modalità è esplicito |
 | §4.2 radio a tre voci | Il select del metodo (ADR 0030) resta; si aggiunge una scelta di fonte «Let's Encrypt / Importato» solo con `manualTlsCertificatesAvailable` | Non rompere la scelta DNS-01 dell'ADR 0030 |
 | §4.1 `assignedDomainIds[]` | `coveredDomains[]` con `assigned`; attivazione senza `domainIds` = domini di questo sito; aggiunta dominio con `tlsVersionId` | Rendere il vincolo di R2 utilizzabile dall'interfaccia |
@@ -157,6 +157,6 @@ Le righe TLS di SPEC §14, più due nuove.
 
 Il flag `manualTlsCertificatesAvailable` è `true` su `linux-systemd` (README, tabella delle capacità).
 
-**Aperti.** `PENDING (owner)`: riavvio reale dell'host (`TLS-10`, qui provati i riavvii del proxy e dell'executor sul Docker locale) e importazione di un certificato commerciale vero (un CA locale con Traefik reale lo sostituisce). `BLOCKED`: PFX/PKCS#12 (`TLS-14`), perché Node non ha un parser e una dipendenza non è approvata (BLOCKED.md #3); la richiesta di approvazione è in 2.2.
+**Aperti.** `PENDING (owner)`: riavvio reale dell'host (`TLS-10`, qui provati i riavvii del proxy e dell'executor sul Docker locale) e importazione di un certificato commerciale vero (un CA locale con Traefik reale lo sostituisce). `BLOCKED`: PFX/PKCS#12 (`TLS-14`), perché Node non ha un parser e una dipendenza non è approvata (decisione del proprietario, issue #101); la richiesta di approvazione è in 2.2.
 
 **Divergenze registrate** (oltre a §5): le directory in `dynamic/manual-certs` e il manifest sono scritti dall'executor oltre che dal bootstrap; l'IPC ha le azioni `putVersion`, `publish`, `probe`, `inventory`, `gc` con compare-and-swap sulla generazione; la rotta `source: "manual"` non porta l'id della versione.

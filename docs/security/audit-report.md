@@ -35,6 +35,11 @@ what the code does.
   - **written as a limit:** not changed; a document says what a person cannot rely on and what to
     do instead.
   - **open:** not changed. Only medium and low findings are open, each with its reason.
+- **A file that was never committed.** Earlier texts of this report, of ADRs 0021, 0025, 0031, 0032
+  and 0035, of the acceptance reports HCP-SPEC-004 and HCP-SPEC-005, of the runbook on TLS and backup
+  targets and of a few code comments pointed to a file `BLOCKED.md` for what waits for the owner.
+  That file was never committed. What needs a real server, a browser or an owner decision is in the
+  owner checklist, issue #101, and the pointers now name it or say the text they stood for.
 
 ### Counts
 
@@ -119,8 +124,7 @@ How the rows are counted:
   - `sudo hp-accounts unlock --email <address>` unlocks the old account. A visitor who still knows
     its address can lock it again.
 - **State:** written as a limit (ADR 0025 limit 19, README "Recupero accessi"). No code changed.
-- **The owner may overrule this rating.** The run's `BLOCKED.md` row 14 (a) holds the question for
-  the owner.
+- **The owner may overrule this rating.** It is the owner's call.
 
 ## Medium findings
 
@@ -336,7 +340,7 @@ lead's ruling at the start of the documents phase), each in ADR 0025:
 |---|---|---|
 | ADR 0025 limit 22 | Signs of whether an address has an account (the 423 sign is repaired: L1); on a locked account with the second factor a sign-in with a code still runs a check, and a full gate answers `429` only to real accounts. | **written as a limit.** |
 | ADR 0025 limit 23 | During a flood a mistyped address gets "wrong e-mail or password" at once. | **written as a limit.** |
-| ADR 0025 limit 24 | A flood made of many real addresses is bounded by each account's counters and one password check at a time per account (sign-in, password change, second-factor removal); about 18 accounts with known passwords fill the gate; no limit per visitor (`BLOCKED.md` row 16). | **written as a limit.** |
+| ADR 0025 limit 24 | A flood made of many real addresses is bounded by each account's counters and one password check at a time per account (sign-in, password change, second-factor removal); about 18 accounts with known passwords fill the gate; no limit per visitor, which is the repair and is not built. | **written as a limit.** |
 | ADR 0025 limit 25 | Parallel confirmations of one live reset token each run a hash. | **written as a limit.** |
 | ADR 0025 limit 26 | The token of an account disabled or made an administrator stays live until it expires. | **written as a limit.** |
 | ADR 0025 limit 27 | The share of 4 counts every check in the gate. | **written as a limit.** |

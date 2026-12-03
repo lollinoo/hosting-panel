@@ -11,10 +11,10 @@ Design records: `docs/architecture/adr/0031-manual-tls-certificates.md` (TLS) an
 ## Scope and limits (read first)
 
 - **Certificates are PEM only.** PKCS#12/PFX import is **not available**: Node has no PKCS#12 parser and a parser
-  dependency needs the project owner's approval (BLOCKED #3). The interface never offers PFX; pasting a PKCS#12 is refused
+  dependency needs the project owner's approval (an owner decision, issue #101). The interface never offers PFX; pasting a PKCS#12 is refused
   with `CERTIFICATE_FORMAT_UNSUPPORTED` (reason `not_pem`).
 - **Encrypted `.zip.age` export is not available** (`encryptedBackupExportAvailable: false`): no `age` tool is approved
-  and pinned (BLOCKED #4). The API refuses `format: "zip.age"` with `422 NOT_SUPPORTED`; the interface does not offer it.
+  and pinned (an owner decision, issue #101). The API refuses `format: "zip.age"` with `422 NOT_SUPPORTED`; the interface does not offer it.
   Only the plain ZIP download exists (procedure 8).
 - A certificate is never renewed or revoked by the panel: no ACME for imported certificates, no OCSP/CRL. The panel warns
   at 30, 14, 7 and 0 days (see procedure 2).
@@ -252,7 +252,7 @@ protected only by the successful copy until a new backup succeeds on both.
    customer to store it safely and not share it (the page says so).
 3. `.zip.age` (encrypted with an `age` public key) is **not** available: `encryptedBackupExportAvailable: false`, the API
    answers `422 NOT_SUPPORTED` to `format: "zip.age"`, and the interface does not offer it. It needs an approved, digest-pinned
-   `age` tool (BLOCKED #4, ADR 0032 §2.11). When it ships, the customer must know that losing the age private key makes the
+   `age` tool (an owner decision, issue #101; ADR 0032 §2.11). When it ships, the customer must know that losing the age private key makes the
    exported file unusable: the panel never stores it and there is no passphrase.
 4. Verify a plain download offline: `unzip -t site.zip`.
 

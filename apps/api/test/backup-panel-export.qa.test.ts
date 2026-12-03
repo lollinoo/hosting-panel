@@ -1,6 +1,6 @@
 /**
  * QA (independent) for M4: the panel backup to two targets from one dump, and the `.zip.age` refusal while
- * encryptedBackupExportAvailable is false (BLOCKED.md #4). HCP-SPEC-004 §6.4, §8.2-8.3.
+ * encryptedBackupExportAvailable is false (owner decision #101). HCP-SPEC-004 §6.4, §8.2-8.3.
  */
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";

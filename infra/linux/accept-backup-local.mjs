@@ -16,7 +16,7 @@
  *   local-modes-and-users (BKP-04/05), local-hostile (BKP-05), local-readonly-and-no-space (BKP-05/06, root only),
  *   local-restore (BKP-10), local-export-zip (BKP-12), panel-local-and-dr (BKP-16 executor part),
  *   legacy-s3-coexists (BKP-01/03/11 executor part), two-copies-both-succeed (BKP-07), two-copies-second-fails-partial
- *   (BKP-08), forget-per-target (BKP-09 executor part), zip-age-blocked (BKP-13, BLOCKED.md #4: only the refusal while
+ *   (BKP-08), forget-per-target (BKP-09 executor part), zip-age-blocked (BKP-13, owner decision #101: only the refusal while
  *   the capability is false), no-secrets, cleanup.
  * HP_ACCEPT_ROOT_CASES=1 as root enables the read-only and small-filesystem cases (mount needs root); otherwise they are
  * reported as SKIP with the reason.
@@ -1809,12 +1809,12 @@ async function main() {
 
     // ------------------------------------------------------------------------ 14. zip-age-blocked (BKP-13)
     await runStep("zip-age-blocked", async () => {
-      // BLOCKED.md #4: the age tool is not approved. The executor has no age code path; the API refuses the format
+      // Owner decision #101: the age tool is not approved. The executor has no age code path; the API refuses the format
       // while this capability is false (site-restore.service.ts prepareDownload), before anything is read or queued.
       for (const backend of RUNTIME_BACKENDS) {
         assert(isEncryptedBackupExportAvailable(backend) === false, `encryptedBackupExportAvailable is false on ${backend}`, "true");
       }
-      info("zip-age-blocked: .zip.age stays BLOCKED (BLOCKED.md #4); only the refusal is verified here");
+      info("zip-age-blocked: .zip.age stays BLOCKED (owner decision #101); only the refusal is verified here");
     });
 
     // ----------------------------------------------------------------------------------------------- 15. no-secrets
