@@ -317,6 +317,37 @@ describe("application template catalogue", () => {
     for (const slug of ["Notes", "n", "1notes", "notes_x"]) expect((await patch(templateId, { slug })).status, slug).toBe(400);
   });
 
+  it("renames an archived template (its slug only), audits it, and keeps it archived and disabled", async () => {
+    const templateId = (await create(NOTES_DEMO_SOURCE, "valkey-old")).body.data.id as string;
+    await create(renamed("Notes Two"), "notes-two");
+    expect((await h.call(h.adminToken, "POST", `${BASE}/${templateId}/archive`, {})).status).toBe(200);
+
+    // Any other field keeps the refusal, with the slug beside it or not; nothing is half done.
+    for (const body of [{ name: "Late" }, { slug: "valkey-new", name: "Late" }, { slug: "valkey-new", enabled: true }]) {
+      const refused = await patch(templateId, body);
+      expect([refused.status, refused.body.error.code, refused.body.error.details[0].reason]).toEqual([409, "RESOURCE_LOCKED", "template_archived"]);
+    }
+    expect(await auditRows(h, "admin.app_template.update")).toHaveLength(0);
+    // The slug rules are those of a live template.
+    const slugTaken = { field: "slug", message: "An application template with this slug already exists.", reason: "slug_taken" };
+    for (const slug of ["notes-two", "valkey"]) {
+      const refused = await patch(templateId, { slug });
+      expect([refused.status, refused.body.error.code, refused.body.error.details], slug).toEqual([409, "ALREADY_EXISTS", [slugTaken]]);
+    }
+    expect((await h.dbClient.db.select().from(appTemplates).where(eq(appTemplates.id, templateId)))[0]!.slug).toBe("valkey-old");
+
+    const res = await patch(templateId, { slug: "valkey-new" });
+    expect(res.status, res.raw).toBe(200);
+    expect(res.body.data).toMatchObject({ id: templateId, slug: "valkey-new", name: "Notes Demo", state: "archived", enabled: false });
+    expect(res.body.data.archivedAt).not.toBeNull();
+    const [audit, ...rest] = await auditRows(h, "admin.app_template.update");
+    expect(rest).toEqual([]);
+    expect(audit!.targetId).toBe(templateId);
+    expect(audit!.details).toMatchObject({ outcome: "succeeded", changes: [{ field: "slug", from: "valkey-old", to: "valkey-new" }] });
+    expect((await create(NOTES_DEMO_SOURCE, "valkey-old")).status).toBe(201);
+    expect((await patch(templateId, { name: "Still late" })).status).toBe(409);
+  });
+
   it("refuses a rename to a slug another template holds or a built-in uses, and any rename of a built-in template", async () => {
     const templateId = (await create(NOTES_DEMO_SOURCE, "notes-one")).body.data.id as string;
     await create(renamed("Notes Two"), "notes-two");

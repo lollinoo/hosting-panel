@@ -1,5 +1,6 @@
 import {
   appTemplates,
+  archiveAppTemplate,
   appTemplateVersions,
   asc,
   createDatabaseClient,
@@ -92,7 +93,9 @@ describe("an API start while another template holds the slug of a built-in (issu
     }
   });
 
-  it("adds the built-in at the first start after the other template is renamed, without a warning", async () => {
+  it("adds the built-in at the first start after the other template, archived since, is renamed, without a warning", async () => {
+    // The administrator archived it before: it keeps its slug and the built-in stays out, until its slug alone is changed.
+    await archiveAppTemplate(db(), ADMIN_TEMPLATE_ID);
     await updateAppTemplate(db(), { templateId: ADMIN_TEMPLATE_ID, slug: "valkey-mio" });
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const app = await boot();
@@ -102,7 +105,8 @@ describe("an API start while another template holds the slug of a built-in (issu
       const [added] = await db().select().from(appTemplates).where(eq(appTemplates.id, "atpl_valkey"));
       expect(added).toMatchObject({ slug: "valkey", builtIn: true, defaultVersionId: "atv_valkey_2" });
       const [mine] = await db().select().from(appTemplates).where(eq(appTemplates.id, ADMIN_TEMPLATE_ID));
-      expect(mine).toMatchObject({ slug: "valkey-mio", name: "Il mio Valkey" });
+      expect(mine).toMatchObject({ slug: "valkey-mio", name: "Il mio Valkey", enabled: false });
+      expect(mine!.archivedAt).toBeInstanceOf(Date);
     } finally {
       await app.close();
     }
