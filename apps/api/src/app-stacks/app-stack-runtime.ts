@@ -436,7 +436,10 @@ export class AppStackRuntime {
           await clock.sleep(APP_STACK_HEALTH_POLL_MS);
         }
       };
-      const budgetSpent = await this.#step(
+      // The components that are restarted rather than started: all of them for a restart, the dependents of what changed for a deploy.
+      const again = deploy ? (st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])) : restart ? plan.components.map((c) => c.key) : [];
+      // The components the start step did not reach inside the budget: the ones whose dependencies never got ready.
+      const skipped = await this.#step(
         ctx,
         "start",
         async () => {
@@ -448,18 +451,32 @@ export class AppStackRuntime {
             const refs = appStackComponentSecretRefs(component);
             return files.filter((f) => refs.some((r) => r.parameterKey === f.parameterKey && r.version === f.version));
           };
-          const again = deploy ? (st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])) : restart ? plan.components.map((c) => c.key) : [];
-          for (const component of plan.components) {
-            const depsReady = (o: ObservedAppStack) => component.dependsOn.every((d) => appStackComponentReady(appStackObservedComponent(o, d)));
-            if (component.dependsOn.length > 0 && !(await readyWithin(depsReady))) return true;
-            const request = { plan, componentKey: component.key, secretFileContents: mine(component) };
-            await this.#renew(ctx);
-            await (again.includes(component.key) ? port.restartAppStackComponent(request) : port.startAppStackComponent(request));
+          // A component waits for its own dependencies only (ADR-0035 DV16): one whose dependencies are not ready is passed
+          // over, and so is whatever depends on it, while the others start, in plan order. The passes share the one budget;
+          // a pass that starts nothing waits for the next reading, and the ones left when the budget is spent stay stopped.
+          const waiting = [...plan.components];
+          for (;;) {
+            // The reading is taken again after every start: a restarted dependency is not ready until it is read ready.
+            let observed: ObservedAppStack | null | undefined;
+            for (const component of [...waiting]) {
+              if (component.dependsOn.length > 0) {
+                observed ??= await this.#poll(ctx, plan, "waiting");
+                const seen = observed;
+                if (!seen || !component.dependsOn.every((d) => appStackComponentReady(appStackObservedComponent(seen, d)))) continue;
+              }
+              const request = { plan, componentKey: component.key, secretFileContents: mine(component) };
+              await this.#renew(ctx);
+              await (again.includes(component.key) ? port.restartAppStackComponent(request) : port.startAppStackComponent(request));
+              waiting.splice(waiting.indexOf(component), 1);
+              observed = undefined;
+            }
+            if (waiting.length === 0 || clock.now() >= deadline) return waiting.map((c) => c.key);
+            await clock.sleep(APP_STACK_HEALTH_POLL_MS);
           }
-          return false;
         },
-        (spent) => (spent ? APP_STACK_START_INCOMPLETE_TEXT : APP_STACK_STEP_DONE_TEXT.start),
+        (left) => (left.length > 0 ? APP_STACK_START_INCOMPLETE_TEXT : APP_STACK_STEP_DONE_TEXT.start),
       );
+      const budgetSpent = skipped.length > 0;
       const final = await this.#step(ctx, "health", async () => {
         if (!budgetSpent) await readyWithin((o) => plan.components.every((c) => appStackComponentReady(appStackObservedComponent(o, c.key))));
         const observed = await this.#poll(ctx, plan, "final");
@@ -481,7 +498,10 @@ export class AppStackRuntime {
 
       ctx.current = "settle";
       const health = appStackHealthRows(plan, final, "final");
-      const status = appStackAggregate({ plan, health: healthMap(health), domainCount: domains.length, routesPublished: true });
+      const aggregate = appStackAggregate({ plan, health: healthMap(health), domainCount: domains.length, routesPublished: true });
+      // A component that had to be restarted and was passed over may still run its old process and read healthy: the
+      // operation did not do what was asked, so the application is not shown as running (issue #300).
+      const status = aggregate === "running" && skipped.some((key) => again.includes(key)) ? "degraded" : aggregate;
       await settleAppStackOperation(db, ctx.op, ctx.deploymentId, {
         outcome: "succeeded",
         problem: status === "degraded" ? "STACK_HEALTH_TIMEOUT" : null,
