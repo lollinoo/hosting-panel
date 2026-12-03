@@ -454,7 +454,8 @@ function valueLineRuns(lines: readonly ServiceLogLine[], sources: readonly strin
       // it and one arriving node for each length of a text that starts it, so at most min(its length, the longest line
       // of a value) of each, and the empty text one more; and the texts that start one log line have different lengths,
       // so the values of S characters in all give at most sqrt(2S) + 1 of them. The cost of a read is then at most
-      // sqrt(2S) + 1 times the nodes of its lines (a factor of the values, not of the read). The links of one pair may come in any order: they join two different log
+      // sqrt(2S) + 1 times the nodes of its lines (a factor of the values, not of the read). The links of one pair may
+      // come in any order: they join two different log
       // lines, and the passes below need only the links of a pair to come before those of the next one.
       const fromLeaving = leavingCost + arriving.length;
       const fromArriving = arrivingCost + leaving.length;
