@@ -45,6 +45,7 @@ import { appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
 import { LOG_READ_MAX_BYTES } from "../docker-logs.js";
 import { ExecutorCodedError, type AppStackRouteEntry } from "../traefik-config.js";
 import {
+  appStackBodyIsCurrent,
   appStackContainerIsCurrent,
   assertAppStackPayloadHardening,
   buildAppStackContainerCreatePayload,
@@ -1057,6 +1058,7 @@ export class AppStackEngine implements StackExecutorPort {
       restartCount: inspect.RestartCount ?? 0,
       exitCode: s.Running === true ? null : (s.ExitCode ?? null),
       oomKilled: s.OOMKilled === true,
+      bodyCurrent: appStackBodyIsCurrent(labels),
     };
   }
 }

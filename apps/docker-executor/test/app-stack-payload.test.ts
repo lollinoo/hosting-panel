@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { APP_IMAGE_ALLOWLIST, type ApprovedStackPlan } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import { describe, expect, it } from "vitest";
@@ -8,6 +9,7 @@ import {
   APP_STACK_SCRATCH_TMPFS_OPTIONS,
   APP_STACK_STOP_TIMEOUT_SECONDS,
   APP_STACK_TMPFS,
+  appStackBodyIsCurrent,
   appStackTmpfs,
   assertAppStackPayloadHardening,
   assertAppStackSecretContents,
@@ -374,5 +376,75 @@ describe("health label", () => {
   it("round-trips the fixture checks", () => {
     expect(decodeAppStackHealthLabel(encodeAppStackHealthLabel(web.healthcheck))).toEqual({ kind: "http", port: 8080, timeoutSeconds: 3, path: "/healthz" });
     expect(decodeAppStackHealthLabel(encodeAppStackHealthLabel(worker.healthcheck))).toEqual({ kind: "none" });
+  });
+});
+
+describe("the body version says when the container body changed (#172)", () => {
+  const VERSION_LABEL = "io.hostingpanel.app_body_version";
+
+  /**
+   * One digest of the bodies this builder writes for the fixed plan of this file, by version of the builder. A body
+   * that changes without a new number leaves every existing container with the old body and no page that says so: a
+   * mismatch here means raise APP_STACK_CONTAINER_BODY_VERSION and add the new digest under the new number, in the same
+   * change. The older entries stay as history and are never edited.
+   */
+  const BODY_DIGEST_BY_VERSION: Readonly<Record<number, string>> = {
+    1: "5584f3bad2c4105942f6f873e6eac22e6b7478e43836126b459d90498ac656c6",
+  };
+
+  /** Keys in code unit order, so that the text does not depend on a locale. */
+  const canonical = (value: unknown): string => {
+    if (value === null || typeof value !== "object") return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    const keys = Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  };
+
+  /** The version label is the number itself; the component hash follows the plan, which has its own rule: neither says what the builder wrote. */
+  function bodyDigest(): string {
+    const bodies = ["web", "worker"].map((key) => {
+      const body = buildAppStackContainerCreatePayload(plan, key, ctx);
+      const Labels = Object.fromEntries(
+        Object.entries(body.Labels).filter(([label]) => label !== VERSION_LABEL && label !== "io.hostingpanel.app_component_hash"),
+      );
+      return { ...body, Labels };
+    });
+    return createHash("sha256").update(canonical(bodies)).digest("hex");
+  }
+
+  it("the bodies of the fixed plan are the ones the current version stands for", () => {
+    expect(
+      bodyDigest(),
+      "The container body changed. Raise APP_STACK_CONTAINER_BODY_VERSION and add the digest of the new body under the new number in " +
+        "BODY_DIGEST_BY_VERSION, in the same change: a container made before it keeps the old body, and the page says so only for a lower number.",
+    ).toBe(BODY_DIGEST_BY_VERSION[APP_STACK_CONTAINER_BODY_VERSION]);
+  });
+
+  it("every version up to the current one has its own digest, and none is above it", () => {
+    const versions = Object.keys(BODY_DIGEST_BY_VERSION).map(Number).sort((a, b) => a - b);
+    expect(versions).toEqual(Array.from({ length: APP_STACK_CONTAINER_BODY_VERSION }, (_, i) => i + 1));
+    // A number raised for a body that did not change would tell every customer that their application runs older settings.
+    const digests = Object.values(BODY_DIGEST_BY_VERSION);
+    expect(new Set(digests).size).toBe(digests.length);
+  });
+
+  it("the digest does not depend on the plan hash or the version label", () => {
+    const body = buildAppStackContainerCreatePayload(plan, "web", ctx);
+    expect(body.Labels[VERSION_LABEL]).toBe(String(APP_STACK_CONTAINER_BODY_VERSION));
+    expect(bodyDigest()).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it.each([
+    ["the current version", { [VERSION_LABEL]: String(APP_STACK_CONTAINER_BODY_VERSION) }, true],
+    ["a newer version, which is never called older", { [VERSION_LABEL]: String(APP_STACK_CONTAINER_BODY_VERSION + 1) }, true],
+    ["a much newer version", { [VERSION_LABEL]: "9999" }, true],
+    ["a lower version", { [VERSION_LABEL]: String(APP_STACK_CONTAINER_BODY_VERSION - 1) }, false],
+    ["version zero", { [VERSION_LABEL]: "0" }, false],
+    ["no version label (a release before the label)", {}, false],
+    ["a label that is not a whole number, which proves nothing about an earlier release", { [VERSION_LABEL]: "one" }, true],
+    ["an empty label", { [VERSION_LABEL]: "" }, true],
+    ["a fraction", { [VERSION_LABEL]: `${APP_STACK_CONTAINER_BODY_VERSION}.5` }, true],
+  ])("reads %s", (_name, labels, current) => {
+    expect(appStackBodyIsCurrent(labels)).toBe(current);
   });
 });

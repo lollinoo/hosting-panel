@@ -1404,6 +1404,38 @@ describe("getAppStackStatus (5.16)", () => {
     ]);
   });
 
+  it("says whether each container was built by an earlier release of the builder, and never shows the label (#172)", async () => {
+    const h = await setup();
+    await deployed(h);
+    const web = h.fake.containers.get(WEB)!;
+    const worker = h.fake.containers.get(WORKER)!;
+    const read = async () => {
+      const result = await h.engine.getAppStackStatus(REF);
+      expect(AppStackStatusIpcResultSchema.parse(result)).toEqual(result);
+      expect(JSON.stringify(result)).not.toContain(APP_STACK_LABELS.bodyVersion);
+      return result.components.map((c) => [c.componentKey, c.bodyCurrent]);
+    };
+    const current = String(APP_STACK_CONTAINER_BODY_VERSION);
+    expect(web.Labels[APP_STACK_LABELS.bodyVersion]).toBe(current);
+    expect(await read()).toEqual([["web", true], ["worker", true]]);
+
+    // A container of a release before the label, and one of a lower number: older.
+    delete web.Labels[APP_STACK_LABELS.bodyVersion];
+    worker.Labels[APP_STACK_LABELS.bodyVersion] = String(APP_STACK_CONTAINER_BODY_VERSION - 1);
+    expect(await read()).toEqual([["web", false], ["worker", false]]);
+
+    // A higher number is never said to be older, and neither is a value that is no number.
+    web.Labels[APP_STACK_LABELS.bodyVersion] = String(APP_STACK_CONTAINER_BODY_VERSION + 1);
+    worker.Labels[APP_STACK_LABELS.bodyVersion] = "not-a-number";
+    expect(await read()).toEqual([["web", true], ["worker", true]]);
+
+    // It does not depend on what the container does: an exited one is read the same.
+    delete web.Labels[APP_STACK_LABELS.bodyVersion];
+    web.State = { ...web.State, Status: "exited", Running: false, ExitCode: 0 };
+    expect(await read()).toEqual([["web", false], ["worker", true]]);
+    expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
+  });
+
   it("a created component is stopped and never started", async () => {
     const h = await setup();
     await prepared(h);
