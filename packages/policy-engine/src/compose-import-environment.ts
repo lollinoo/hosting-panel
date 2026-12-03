@@ -244,7 +244,7 @@ export function convertComposeEnvironment(
         report.dropped(
           "ENV_SETTING_DROPPED",
           entry.path,
-          `The name of ${name} ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.`,
+          `The name of ${name} ends in a secret word and its value is a switch, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.`,
         );
         continue;
       }

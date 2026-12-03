@@ -82,7 +82,7 @@ export const ImportComposeParameterSchema = z
       .min(1)
       .max(APP_TEMPLATE_LIMITS.parameterLabel)
       // A control character or a lone surrogate (\p{Cs}), as the importer refuses them, so no label passes here and fails there.
-      .refine((s) => !/\p{Cc}|\p{Cs}/u.test(s), { message: "A label is plain text." })
+      .refine(noControl, { message: "A label is plain text." })
       .optional(),
     filledBy: z.enum(COMPOSE_IMPORT_FILLED_BY).optional(),
   })

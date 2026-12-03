@@ -173,7 +173,7 @@ describe("a setting under a name that looks like a secret's", () => {
       `${KEPT} services.web.environment.PASSWORD_AUTH_ENABLED`,
     ]);
     expect(messagesOf(result, "ENV_SETTING_DROPPED")[1]).toBe(
-      "The name of DB_PASSWORD ends in a secret word and its value is a switch or a whole number, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.",
+      "The name of DB_PASSWORD ends in a secret word and its value is a switch, which can be the secret itself: the variable is dropped. If it is a setting, declare it 'plain: true' by hand in the template.",
     );
     expect(result.ok && result.source.match(/^ {8}plain: true$/gm)).toHaveLength(1);
   });
