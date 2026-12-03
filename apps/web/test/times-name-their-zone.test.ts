@@ -198,7 +198,7 @@ describe("the site overview names the zone of its times (issue #318)", () => {
 describe("the host page names the zone of its times (issue #318)", () => {
   beforeEach(() => {
     mockLocale.current = "en";
-    mockApi.fetchServerHost.mockResolvedValue(HOST);
+    mockApi.fetchServerHost.mockResolvedValue({ ok: true, data: HOST });
     mockApi.fetchServerMe.mockResolvedValue({ platformCapabilities: { runtimeBackend: "linux-systemd" } });
     mockApi.fetchServerHostAllocations.mockResolvedValue([ALLOCATION]);
     mockApi.fetchServerHostTelemetry.mockResolvedValue({

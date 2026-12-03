@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { LoadError } from "@/components/shared/load-error";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { DomainsPanel } from "@/components/customer/domains-panel";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
-import { fetchServerAdminDnsProvider, fetchServerAdminSiteDomains, fetchServerAdminSiteTlsCertificates, fetchServerMe } from "@/lib/server-api";
+import { fetchServerAdminDnsProvider, fetchServerAdminSiteDomainsResult, fetchServerAdminSiteTlsCertificates, fetchServerMe } from "@/lib/server-api";
 import { getServerSession } from "@/lib/server-session";
 
 export const dynamic = "force-dynamic";
@@ -18,13 +18,18 @@ export default async function AdminSiteDomainsPage({ params }: { params: Promise
   const session = await getServerSession();
   if (!session) redirect("/login");
   const m = getMessages(await getRequestLocale());
-  const [initial, dns, certificates, me] = await Promise.all([
-    fetchServerAdminSiteDomains(siteId),
+  const [domainsRead, dns, certificates, me] = await Promise.all([
+    fetchServerAdminSiteDomainsResult(siteId),
     fetchServerAdminDnsProvider(),
     optional(() => fetchServerAdminSiteTlsCertificates(siteId)),
     optional(() => fetchServerMe()),
   ]);
-  if (!initial) return <LoadError m={m} />;
+  // Only a 404 is a missing site: a timeout or a 5xx is a failed read and says so.
+  if (!domainsRead.ok) {
+    if (domainsRead.outcome === "notFound") notFound();
+    return <LoadError m={m} />;
+  }
+  const initial = domainsRead.data;
   return (
     <div className="space-y-6">
       <div>

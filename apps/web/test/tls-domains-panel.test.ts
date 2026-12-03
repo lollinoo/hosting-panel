@@ -20,7 +20,7 @@ vi.mock("@/lib/server-api", async () => ({
   ...(await vi.importActual<object>("@/lib/server-api")),
   fetchServerSiteDomains: (...a: unknown[]) => fetchDomains(...a),
   fetchServerSiteTlsCertificates: (...a: unknown[]) => fetchCerts(...a),
-  fetchServerAdminSiteDomains: (...a: unknown[]) => fetchAdminDomains(...a),
+  fetchServerAdminSiteDomainsResult: (...a: unknown[]) => fetchAdminDomains(...a),
   fetchServerAdminSiteTlsCertificates: (...a: unknown[]) => fetchAdminCerts(...a),
   fetchServerAdminDnsProvider: async () => ({ provider: null }),
   fetchServerMe: () => fetchMe(),
@@ -293,7 +293,7 @@ describe("domains pages pass tls", () => {
     fetchAdminCerts.mockReset();
     fetchMe.mockReset();
     fetchDomains.mockReset().mockResolvedValue(data(dom()));
-    fetchAdminDomains.mockReset().mockResolvedValue(data(dom()));
+    fetchAdminDomains.mockReset().mockResolvedValue({ ok: true, data: data(dom()) });
     getContext.mockReset().mockResolvedValue({ orgId: "o1", session: { csrfToken: "csrf" }, capabilities: { manualTlsCertificatesAvailable: true } });
   });
   const props = (el: unknown) => (el as { props: { tls?: { certificates: unknown; manualAvailable: boolean }; basePath: string } }).props;
