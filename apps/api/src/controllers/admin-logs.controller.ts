@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query, Req } from "@nestjs/common";
-import { appStackDisplayText, HOST_JOURNAL_SOURCES, LogSourceSchema, type HostJournalSource, type SiteLogLineDto } from "@hosting-panel/contracts";
+import { appStackDisplayText, appStackDisplayValue, HOST_JOURNAL_SOURCES, LogSourceSchema, type HostJournalSource, type SiteLogLineDto } from "@hosting-panel/contracts";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import type { FastifyRequest } from "fastify";
@@ -89,7 +89,9 @@ export class AdminLogsController {
     if (!this.hostAgent.isRuntimeAvailable) throw new ControlPlaneError("NOT_SUPPORTED", "The host agent is disabled on this server.");
     try {
       const lines = await this.hostAgent.readHostJournal(unit, tail);
-      return lines.map((l) => ({ at: l.at, stream: "stdout", text: l.message.slice(0, LOG_TEXT_MAX) }));
+      // The agent keeps the line breaks of one message, so each line is cleaned and the breaks stay; the cut comes first,
+      // so a pair of surrogates it splits is taken out too.
+      return lines.map((l) => ({ at: l.at, stream: "stdout", text: appStackDisplayValue(l.message.slice(0, LOG_TEXT_MAX)) }));
     } catch {
       throw new ControlPlaneError("HOST_AGENT_UNAVAILABLE", UNAVAILABLE_MESSAGE);
     }
