@@ -65,7 +65,7 @@ describe("application backups every night (#59): kinds and skips", () => {
     for (const reason of Object.values(answers)) {
       if (reason !== null) expect(APP_STACK_BACKUP_SKIP_REASONS).toContain(reason);
     }
-    expect(APP_STACK_BACKUP_SKIP_REASONS).toEqual(["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready", "queue_failed"]);
+    expect(APP_STACK_BACKUP_SKIP_REASONS).toEqual(["operation_in_progress", "degraded", "failed", "unknown", "no_data", "no_space", "not_ready", "queue_failed", "no_destination"]);
   });
 
   it("the key of the night has a prefix of its own, which a customer's key never takes (ADR-0038 K12)", () => {

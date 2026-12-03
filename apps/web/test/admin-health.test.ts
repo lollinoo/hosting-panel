@@ -232,7 +232,7 @@ describe("alert sentences and links (a, b, c)", () => {
   });
 
   it("an application's nightly backup alert names the application and its customer and says which of the two things happened", () => {
-    const at = (reason: "failed" | "no_space", organizationName: string | null) =>
+    const at = (reason: "failed" | "no_space" | "no_destination", organizationName: string | null) =>
       AdminAlertDtoSchema.parse({ ...raw.app_backup_failed as object, details: { stackId: "stk_1", stackName: "team-notes", organizationName, at: T, reason } });
     for (const m of [en, itMsgs]) {
       const t = m.admin.health;
@@ -243,6 +243,13 @@ describe("alert sentences and links (a, b, c)", () => {
       expect(failed).toContain(format(t.appBackupWhy.failed, { date: formatZonedDate(T, m.common.dateLocale) }));
       expect(room).toContain(format(t.appBackupWhy.no_space, { date: formatZonedDate(T, m.common.dateLocale) }));
       expect(failed).not.toBe(room);
+      // No destination the administrator chose can be used: its own words, and the same link to the application's page.
+      const none = alertText(m, at("no_destination", "Acme"));
+      expect(none).toContain("team-notes (Acme)");
+      expect(none).toContain(format(t.appBackupWhy.no_destination, { date: formatZonedDate(T, m.common.dateLocale) }));
+      expect(none).not.toBe(room);
+      expect(none).not.toBe(failed);
+      expect(alertLink(at("no_destination", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
       // An application with no customer yet reads as unassigned, never as "null".
       expect(alertText(m, at("failed", null))).toContain(`team-notes (${t.unassigned})`);
       // The page of the application itself has its backups: not the Backups page, which lists the sites'.

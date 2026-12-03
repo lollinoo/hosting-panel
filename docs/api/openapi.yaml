@@ -16333,7 +16333,7 @@ components:
               description: The run day of the night, in UTC
             reason:
               type: string
-              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed]
+              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed, no_destination]
               description: >-
                 `operation_in_progress`: another operation of the customer's held the application (or its status was
                 one of an operation under way); `degraded`, `failed` and `unknown`: the application was in that
@@ -16341,7 +16341,9 @@ components:
                 destination answered that it has no room, so the application was not stopped; `not_ready`: it is not
                 a running or stopped application (a draft, or one being deleted); `queue_failed`: the backup could
                 not be queued for a reason none of these name, so the night went on to the next application (the
-                server logs the application and the error code; it raises no alert)
+                server logs the application and the error code; it raises no alert); `no_destination`: the server
+                administrator chose destinations for this application and none of them can be used (switched off or
+                archived), so it was not saved, not even to the default destinations, and not stopped
         canChange:
           type: boolean
           description: The caller holds `app.control` on this application
@@ -17666,7 +17668,7 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space|no_destination}`;
             app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
@@ -17857,7 +17859,8 @@ components:
               required: [stackId, stackName, organizationName, at, reason]
               description: >-
                 The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
-                skipped because a backup destination had no room (`no_space`). A failed backup clears only when a later
+                skipped because a backup destination had no room (`no_space`) or because none of the destinations chosen
+                for the application can be used (`no_destination`). A failed backup clears only when a later
                 backup of the application succeeds; a skipped night clears when a later night queues the application or
                 skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
                 the switch was last turned on does not count. An outcome that is not known stays the
@@ -17867,7 +17870,7 @@ components:
                 stackName: { type: string }
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
-                reason: { type: string, enum: [failed, no_space] }
+                reason: { type: string, enum: [failed, no_space, no_destination] }
             - title: app_writable_layer_large
               type: object
               description: >-

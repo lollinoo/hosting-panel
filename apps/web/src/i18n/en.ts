@@ -1547,6 +1547,7 @@ export const en: Messages = {
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",
         no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
+        no_destination: "on the night of {date} the application was not saved because none of the backup destinations chosen for it can be used (switched off or archived), and it was not stopped. Choose other destinations on its page, or switch the chosen ones on.",
       },
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
@@ -3595,6 +3596,7 @@ x-hp-ingress:
           no_space: "the server did not have enough free space (the application was not stopped): contact your hosting provider",
           not_ready: "the application was being created or deleted",
           queue_failed: "the backup could not be queued: contact your hosting provider",
+          no_destination: "no backup destination was available (the application was not stopped): contact your hosting provider",
         },
       },
       status: { running: "In progress", succeeded: "Completed", partial: "Partial", failed: "Failed" },

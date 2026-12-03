@@ -1572,6 +1572,7 @@ export const it = {
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",
         no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
+        no_destination: "la notte del {date} l'applicazione non è stata salvata perché nessuna delle destinazioni di backup scelte per lei si può usare (spenta o archiviata), e non è stata fermata. Scegli altre destinazioni nella sua pagina, o riaccendi quelle scelte.",
       },
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
@@ -3622,6 +3623,7 @@ x-hp-ingress:
           no_space: "il server non aveva abbastanza spazio libero (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
           not_ready: "l'applicazione era in creazione o in eliminazione",
           queue_failed: "non è stato possibile mettere in coda il backup: contatta il tuo fornitore di hosting",
+          no_destination: "nessuna destinazione di backup era disponibile (l'applicazione non è stata fermata): contatta il tuo fornitore di hosting",
         },
       },
       status: { running: "In corso", succeeded: "Completato", partial: "Parziale", failed: "Non riuscito" },

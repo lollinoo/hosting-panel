@@ -151,13 +151,13 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
   alert("restore_stuck", { operationId: z.string(), siteId: z.string().nullable(), siteName: z.string().nullable(), startedAt: IsoDateTimeSchema }),
   alert("operation_unknown", op),
   alert("operation_stuck", op),
-  // The newest nightly backup of an application whose switch is on failed (`failed`), or its night was skipped for lack of room (`no_space`).
+  // The newest nightly backup of an application whose switch is on failed (`failed`), or its night was skipped for lack of room (`no_space`) or because none of the destinations chosen for it can be used (`no_destination`).
   alert("app_backup_failed", {
     stackId: z.string(),
     stackName: z.string(),
     organizationName: z.string().nullable(),
     at: IsoDateTimeSchema,
-    reason: z.enum(["failed", "no_space"]),
+    reason: z.enum(["failed", "no_space", "no_destination"]),
   }),
   alert("app_writable_layer_large", {
     stackId: z.string(),

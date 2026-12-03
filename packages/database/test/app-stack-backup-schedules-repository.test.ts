@@ -454,7 +454,7 @@ describe("@hosting-panel/database — application backups every night", () => {
       expect(await alertFor(stack.id)).toBeUndefined();
     });
 
-    it("raises for a night skipped for lack of space, and for no other skip", async () => {
+    it("raises for a night skipped for lack of space or of a destination, and for no other skip", async () => {
       const stack = await installed();
       await enable(stack);
       for (const skip of ["operation_in_progress", "degraded", "failed", "unknown", "no_data", "not_ready"] as const) {
@@ -464,6 +464,16 @@ describe("@hosting-panel/database — application backups every night", () => {
       await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: NEXT_DAY, skip: "no_space" });
       expect(await alertFor(stack.id)).toMatchObject({ reason: "no_space" });
       await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-05", skip: null });
+      expect(await alertFor(stack.id)).toBeUndefined();
+      // No destination of its own can be used (ADR-0038 K13): the administrator is told, until a night saves it.
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-06", skip: "no_destination" });
+      expect(await alertFor(stack.id)).toMatchObject({ stackId: stack.id, reason: "no_destination" });
+      expect((await alertFor(stack.id))?.at).toBeInstanceOf(Date);
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-07", skip: "not_ready" });
+      expect(await alertFor(stack.id)).toBeUndefined();
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-08", skip: "no_destination" });
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "no_destination" });
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-09", skip: null });
       expect(await alertFor(stack.id)).toBeUndefined();
     });
 
