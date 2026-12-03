@@ -256,6 +256,16 @@ export function appStackContainerIsCurrent(
   );
 }
 
+/** What a read of a container says about its body (#172): false only when it was built by an earlier release of the builder,
+ *  which is a missing version label (it predates the label) or a whole number below the current one. A higher number, and a
+ *  value that is no whole number, are not said to be older: the page never calls a newer or an unreadable body old. Unlike
+ *  `appStackContainerIsCurrent` it does not look at the plan hash, and it never returns the label. */
+export function appStackBodyIsCurrent(labels: Readonly<Record<string, string>>): boolean {
+  const version = labels[APP_STACK_LABELS.bodyVersion];
+  if (version === undefined) return false;
+  return !/^[0-9]+$/.test(version) || Number(version) >= APP_STACK_CONTAINER_BODY_VERSION;
+}
+
 /** Run on every body before POST /containers/create: refuses a body that lost any hardening property.
  *  With the plan, the User, the edge network, the run profile and the environment names must also be the plan
  *  component's; without it only the "strict" body passes. The temporary areas of a "strict" body must be exactly the

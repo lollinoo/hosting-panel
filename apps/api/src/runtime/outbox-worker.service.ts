@@ -38,7 +38,6 @@ import {
   repairOrphanedAppStackStatusesTransactional,
   serviceInstances,
   settleOperation,
-  sites,
   sql,
   stackRevisions,
   transitionOperation,
@@ -75,7 +74,7 @@ import { SITE_FILES_INTERRUPTED, SiteFilesApplier } from "../sites/site-files-ap
 import { SITE_BACKUPS_INTERRUPTED, SiteBackupsApplier } from "../backups/site-backups-applier.js";
 import { SITE_WORDPRESS_INTERRUPTED, SiteWordpressApplier } from "../sites/site-wordpress-applier.js";
 import { SiteWordpressImportApplier } from "../sites/site-wordpress-import-applier.js";
-import { SiteProvisioner, isAmbiguousFailure } from "./site-provisioner.js";
+import { SiteProvisioner, isAmbiguousFailure, markSiteDegraded } from "./site-provisioner.js";
 import { AppStackRuntime } from "../app-stacks/app-stack-runtime.js";
 import { APP_STACK_UNCERTAIN_TEXT } from "../app-stacks/app-stack-runtime-policy.js";
 import { AppStackTaskRuntime } from "../app-stacks/app-stack-task-runtime.js";
@@ -1248,10 +1247,7 @@ export class OutboxWorkerService {
         } else if (SITE_OPERATION_KINDS.has(op.kind)) {
           // Site steps are not safely replayable mid-way: fail and let the customer retry.
           await this.#convergeUnknownToFailed(op, "This operation was interrupted before it finished.");
-          await db
-            .update(sites)
-            .set({ status: "degraded", updatedAt: now })
-            .where(eq(sites.id, op.resourceId));
+          await markSiteDegraded(db, op.resourceId, now);
           convergedFailed += 1;
         } else if (
           op.kind === "service.deploy" ||

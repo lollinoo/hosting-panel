@@ -887,13 +887,26 @@ export async function recordAppStackComponentHealthTransactional(
   db: DatabaseExecutor,
   input: StackScope & {
     readonly observedAt: Date;
-    readonly components: readonly { readonly componentKey: string; readonly health: AppStackComponentHealth }[];
+    /**
+     * `bodyCurrent` is what the reading said about the settings of the container (#172): false = built by an earlier
+     * release of the builder, null = there is no container to say it of. Left out, the stored value stays as it was.
+     */
+    readonly components: readonly {
+      readonly componentKey: string;
+      readonly health: AppStackComponentHealth;
+      readonly bodyCurrent?: boolean | null;
+    }[];
   },
 ): Promise<void> {
   for (const component of input.components) {
     await db
       .update(appStackComponents)
-      .set({ health: component.health, healthObservedAt: input.observedAt, updatedAt: new Date() })
+      .set({
+        health: component.health,
+        healthObservedAt: input.observedAt,
+        updatedAt: new Date(),
+        ...(component.bodyCurrent !== undefined ? { bodyCurrent: component.bodyCurrent } : {}),
+      })
       .where(
         and(
           eq(appStackComponents.stackId, input.stackId),

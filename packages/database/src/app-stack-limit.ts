@@ -46,7 +46,7 @@ export async function lockAppStackLimitUsage(tx: DatabaseExecutor, organizationI
   const [org] = await tx
     .select({ maxAppStacks: organizations.maxAppStacks })
     .from(organizations)
-    .where(eq(organizations.id, organizationId))
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)))
     .for("no key update");
   if (!org) {
     throw Object.assign(new Error(`Organization '${organizationId}' not found`), { code: "NOT_FOUND" satisfies ErrorCode });
@@ -79,7 +79,7 @@ export async function updateOrganizationAppStackLimitTransactional(
     const [current] = await tx
       .select({ maxAppStacks: organizations.maxAppStacks })
       .from(organizations)
-      .where(eq(organizations.id, input.organizationId))
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deletedAt)))
       .for("no key update");
     if (!current) return null;
     await tx
@@ -174,7 +174,7 @@ export async function updateOrganizationResourceLimitsTransactional(
     const [org] = await tx
       .select({ id: organizations.id })
       .from(organizations)
-      .where(eq(organizations.id, input.organizationId))
+      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deletedAt)))
       .for("no key update");
     if (!org) return null;
     const allocation = await findAppStackAllocation(tx, input.organizationId);

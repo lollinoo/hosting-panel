@@ -85,7 +85,7 @@ hosting-panel/
 │   ├── policy-engine/            # Ammissione Dedicated/Shared, gate dedicated->shared, validatore sicurezza stack, quote
 │   ├── executor-contracts/       # Contratti tipizzati ApprovedServiceSpec, resolvedSecrets IPC e DockerExecutorPort
 │   ├── host-agent-contracts/     # Contratti tipizzati HostAgentPort, enum manutenzione e profili sicurezza nftables
-│   └── database/                 # Schema Drizzle, migrazioni 0001..0034 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
+│   └── database/                 # Schema Drizzle, migrazioni 0001..0036 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
 ├── docs/
 │   ├── architecture/             # Specifica HCP-SPEC-003 Fase 2, audit Fase 1, diagrammi ER e confini di fiducia
 │   │   ├── adr/                  # Registro delle 43 Architectural Decision Records (ADR 0001..0043; ADR-011 OPEN)
@@ -150,7 +150,7 @@ Il bootstrap genera anche la chiave di firma JWT (`/etc/hosting-panel/jwt-signin
 Requisiti: **minimo 2 GB di RAM** (l'installer avvisa sotto circa 1,8 GB e prosegue). Sistemi supportati: Ubuntu 24.04/26.04 e Debian 12/13 (Node 26, PostgreSQL 18 da PGDG, Traefik 3.7, Docker CE). Scaricare e verificare la release, poi lanciare l'installer:
 
 ```bash
-V=0.17.16
+V=0.18.0
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz.sha256
 sha256sum -c hosting-panel-$V-linux-x64.tar.gz.sha256
@@ -361,7 +361,7 @@ Cosa sapere prima:
 
 ```bash
 sudo hp-update                    # ultima release
-sudo hp-update --version 0.17.16    # oppure --archive <file>
+sudo hp-update --version 0.18.0    # oppure --archive <file>
 ```
 
 `hp-update` (wrapper dello `update.sh` della release corrente) accetta `--version` | `--archive`, `--allow-downgrade`, `--allow-feature-loss`, `--dry-run`, `--allow-other-linux`. Riavvia **solo** `hp-host-agent`, `hp-docker-executor`, `hp-api` e `hp-web`; non tocca mai direttamente container Docker, proxy o firewall (**il proxy non viene ricreato** per i certificati caricati a mano e le destinazioni di backup, che non richiedono nessuna interruzione; lo ricrea solo un aggiornamento che cambia la sua configurazione di avvio, come quello col limite di 300 s per leggere una richiesta, una volta e di nuovo se l'aggiornamento torna indietro, con qualche secondo senza risposta). Dopo l'aggiornamento esegue il health check e, se fallisce, esegue il rollback automatico; conserva le ultime 3 release. Codici di uscita: `0` aggiornato o già aggiornato, `1` errore generico (un passo è fallito o un altro aggiornamento è in corso), `2` downgrade rifiutato, argomenti errati o archivio il cui `VERSION` non corrisponde al nome del file, `4` checksum (della release o del suo Node.js), `6` rollback eseguito, `7` rollback fallito, `8` downgrade rifiutato perché la release di destinazione perderebbe una funzione già in uso.
@@ -434,6 +434,8 @@ Dal pannello (**Amministrazione › Utenti**):
 - **Altri amministratori.** Un amministratore crea un altro amministratore con nome ed email. Il pannello mostra **una sola volta** la password temporanea e la chiave del secondo fattore (TOTP): chi crea l'account le vede e le consegna. Al primo accesso il nuovo amministratore deve cambiare la password. Un amministratore può disattivare e riattivare gli altri, non se stesso; il pannello rifiuta di disattivare l'ultimo amministratore attivo. La password e il TOTP di un amministratore si reimpostano ancora **solo** con i comandi qui sopra, sul server.
 - **Password dimenticata (cliente).** Dalla pagina di accesso, «Password dimenticata?» chiede l'email e invia un link per scegliere una nuova password. Il link vale **30 minuti** e **una volta**; dopo il cambio ogni sessione aperta si chiude, mentre il secondo fattore resta com'era. La pagina risponde allo stesso modo per ogni indirizzo, quindi non dice se un account esiste. Al massimo 3 richieste all'ora per account e 20 all'ora in tutto. Serve l'**email in uscita configurata** (vedi sopra); senza, nessuna mail parte e il cliente deve chiedere all'amministratore. Un amministratore non riceve mai questa mail.
 - **Accesso di assistenza.** Dalla pagina **Applicazioni**, «Apri la vista di assistenza» apre i siti del cliente nella sua stessa vista, per **60 minuti**, con un segno in cima alle pagine del cliente, che dice di chi sono le applicazioni e fino a che ora (non compare in phpMyAdmin, su una pagina di errore imprevisto, su un indirizzo che non corrisponde a nessuna pagina, né quando il pannello non riesce a leggere l'account durante la visita: lì compare solo l'errore di caricamento, senza dati del cliente); «Esci» chiude la visita. L'amministratore può fare tutto ciò che il cliente fa sui propri siti, ma non tocca i membri né le impostazioni del cliente. Apertura e uscita sono registrate nell'audit (`admin.support_access.open`, `admin.support_access.close`); ogni azione fatta durante la visita è registrata come al solito, con l'amministratore come autore.
+
+- **Rimuovere un cliente.** In **Amministrazione › Applicazioni**, nella scheda «Clienti», «Rimuovi il cliente» chiede di scrivere il nome del cliente. Il pannello rifiuta finché il cliente ha ancora siti, applicazioni, certificati o un'operazione in corso o in attesa: la finestra dice che cosa togliere prima. Poi, in un solo passo, chiude ogni sessione dei suoi utenti, toglie accessi, quote e valori riservati e libera il posto del server; le persone che non appartengono a un altro cliente sono disattivate. Subito dopo si può creare un nuovo cliente (**Amministrazione › Utenti**). L'operazione non si può annullare e non manda nulla all'executor. Restano il registro delle attività, le persone disattivate (**la loro email resta occupata: un nuovo cliente non può usarla**) e i backup dei siti e delle applicazioni già eliminati, nel repository di backup, fino alla scadenza della loro conservazione: sotto la destinazione, `sites/<siteId>` e `stacks/<stackId>`, con gli id che si leggono nel registro attività del cliente.
 
 Dettagli e limiti: [ADR 0025](docs/architecture/adr/0025-people-and-access.md).
 

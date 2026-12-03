@@ -48,6 +48,7 @@ import {
   insertSiteDatabase,
   insertSiteDomains,
   isNotNull,
+  isNull,
   latestSiteOperation,
   listPublishedHostnames,
   listResourceLimitsByOrganization,
@@ -939,7 +940,14 @@ export class ManagedSitesService {
         and(eq(membershipRoles.membershipId, memberships.id), eq(membershipRoles.roleId, "role_customer_owner")),
       )
       .innerJoin(users, eq(users.id, memberships.userId))
-      .where(and(eq(hostAllocations.status, "active"), not(eq(organizations.id, PLATFORM_OPS_ORG_ID))))
+      .where(
+        and(
+          eq(hostAllocations.status, "active"),
+          not(eq(organizations.id, PLATFORM_OPS_ORG_ID)),
+          // A removed customer keeps its row, marked: it is not a customer of the server any more.
+          isNull(organizations.deletedAt),
+        ),
+      )
       .orderBy(asc(organizations.name), asc(organizations.id));
     const customerIds = customers.map((c) => c.organizationId);
     const counts = await countSitesByOrganization(db, customerIds);
@@ -953,7 +961,7 @@ export class ManagedSitesService {
         name: site.name,
         slug: site.slug,
         status: shown.get(site.id) ?? site.status,
-        retryable: retry.get(site.id)?.type != null,
+        retryable: retry.get(site.id)?.retryable ?? false,
         phpVersion: site.phpVersion,
         siteType: siteTypeKeyOf(site.siteType),
         primaryDomain: primaryDomain ?? null,

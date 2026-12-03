@@ -5,6 +5,7 @@ import {
   type OperationKind,
 } from "@hosting-panel/contracts";
 import {
+  BREAK_GLASS_UNLOCK_TEXT,
   and,
   auditEvents,
   createDatabaseClient,
@@ -735,7 +736,7 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
   });
 
   // ---- point 10: an operation that stays unknown keeps the lock until the break-glass unlock ----
-  it("an import left unknown refuses the site's other heavy actions until the break-glass unlock frees it", async () => {
+  it("an import left unknown refuses the site's other heavy actions until the break-glass unlock closes it with the recovery's own writes (issue #201)", async () => {
     await configureBackups();
     const opId = await crash(a, arms["switch"]!);
     sim.failNextJob("db.import", 1);
@@ -747,8 +748,20 @@ describe("qa-api: the import routes across tenants and roles, and an operation l
     ]) {
       expect([res.status, res.body.error?.code]).toEqual([409, "RESOURCE_LOCKED"]);
     }
+    expect(await lastImport(a)).toBeNull();
+
     await runBreakGlassUnlock({ dbClient, operationId: opId, reason: "qa test unlock" });
-    expect((await refresh(a)).status).toBe(202);
+
+    expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS", errorMessage: BREAK_GLASS_UNLOCK_TEXT });
+    // As the give-up of the recovery: the open steps closed, lastImport says it is not confirmed, one end audit row.
+    expect(Object.values(await stepsOf(opId))).not.toContain("unknown");
+    expect(Object.values(await stepsOf(opId))).not.toContain("pending");
+    expect(await lastImport(a)).toMatchObject({ operationId: opId, outcome: "unconfirmed", reason: "other" });
+    expect(await ended(opId)).toHaveLength(1);
+    expect((await refresh(a)).body.error?.code).not.toBe("RESOURCE_LOCKED");
+    // A later pass has nothing left to settle and sends nothing.
+    expect((await pass()).calls).toEqual([]);
+    expect(await ended(opId)).toHaveLength(1);
   });
 
   // ---- point 1 ----

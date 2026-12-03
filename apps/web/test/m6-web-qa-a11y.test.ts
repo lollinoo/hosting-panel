@@ -222,6 +222,7 @@ const DETAIL: AppStackDetailDto = {
   platformWork: null,
   allowedActions: ["stack.deploy", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete", "stack.backup", "stack.restore"],
   outcomeUnknown: false,
+  olderSettings: false,
   isDatabase: false,
   can: { update: true, control: true },
   revisionNumber: 3,
@@ -376,8 +377,8 @@ const DIFF: AppStackPlanDiffDto = {
   toVersionNumber: 3,
   newRevision: true,
   components: [
-    { key: "web", change: "updated", restart: true },
-    { key: "cache", change: "added", restart: false },
+    { key: "web", change: "updated", restart: true, newImageOnData: false },
+    { key: "cache", change: "added", restart: false, newImageOnData: false },
   ],
   volumes: [{ key: "notes", change: "removed" }],
   parameters: [{ key: "SITE_TITLE", label: "Site title", change: "unchanged" }],

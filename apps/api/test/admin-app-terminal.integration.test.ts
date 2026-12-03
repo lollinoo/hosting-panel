@@ -235,7 +235,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(res.status, res.raw).toBe(200);
     const dto = AdminAppStackDtoSchema.parse(res.body.data);
     expect(Object.keys(res.body.data as Json).sort()).toEqual(
-      ["components", "id", "name", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
+      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
     );
     expect(dto).toMatchObject({
       id: cacheId,
@@ -245,6 +245,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
       templateId: HTTP_CACHE.templateId,
       status: "running",
       primaryHostname: null,
+      olderSettings: false,
     });
     // The same components, in the same order, with the same health the customer's own page shows.
     const own = await h.call(h.a.token, "GET", stacksPath(`/${cacheId}`));

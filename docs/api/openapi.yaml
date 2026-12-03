@@ -656,6 +656,75 @@ paths:
           description: Two password checks run and 16 wait on the server; this one is refused at once (`RATE_LIMITED`, not retryable). Try again in a minute.
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/customer-account/{organizationId}:
+    delete:
+      tags: [Admin Users]
+      operationId: removeCustomerAccount
+      summary: Remove a customer, so the server can take a new one (audited as admin.customer.delete)
+      description: >-
+        Server administrators only, with the same guard and `Idempotency-Key` rule as `DELETE /v1/admin/sites/{siteId}`.
+        One transaction removes the customer's memberships and their roles, support grants, resource grants, quotas and
+        reservations, notification channels, encrypted secrets, the rows of its stack tombstones (applications already
+        deleted) and its host allocation, which frees the one-customer slot of the server. A deleted application that
+        still has a `retained` volume keeps its row, volumes, secrets and history, and its host allocation is kept as
+        `released`: the data is still on the server and its record stays. Ends every session of every
+        member; disables every member who has no live membership of another customer (a server administrator who
+        also held a membership is not disabled and keeps the sessions); marks the organization removed and writes the
+        audit row. Nothing is sent to the executor. The organization row, the users and every audit row stay: the
+        activity log still reads them, and a removed person's email stays taken. The customer is hidden from every list
+        and every read of it answers `NOT_FOUND`. The backups of the customer's deleted sites and applications stay in
+        the backup repository under their own retention.
+      parameters:
+        - in: path
+          name: organizationId
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteCustomerInput"
+      responses:
+        "200":
+          description: The customer was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [organizationId]
+                    properties:
+                      organizationId:
+                        type: string
+        "400":
+          description: >-
+            `VALIDATION_ERROR`: the `Idempotency-Key` header is missing (`details[0].reason: MISSING_IDEMPOTENCY_KEY`), or
+            `confirmName` is not exactly the name of the customer (`details[0].field: confirmName`). Nothing is removed.
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: The caller is not a server administrator (`PERMISSION_DENIED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            No such customer, the platform's own organization, or a customer that was already removed (`NOT_FOUND`):
+            a second call answers this.
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            The customer still has something that runs (`RESOURCE_LOCKED`). `details[].reason` lists every one that holds,
+            in this order: `has_sites` (delete its sites first), `has_applications` (delete its applications first),
+            `has_certificates` (delete its certificates first), `operation_open` (an operation of the customer is
+            queued, processing, accepted, reconciling or unknown: wait until it ends). Nothing is removed.
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/administrators:
     post:
       tags: [Admin Users]
@@ -5722,8 +5791,17 @@ paths:
       description: >-
         Deleted applications are left out; at most 200, by customer name then application name (`truncated` says
         more exist). The `status` of a row is the one the customer's page shows (issue #130). Never carries a secret, a
-        setting value or a plan. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
-        `applicationStacksAvailable` is false.
+        setting value or a plan. Every row says with `olderSettings` whether the application still runs with container
+        settings from an earlier release of the panel (issue #172). `olderSettings=true` lists only those, chosen before
+        the cap of 200, so one that would fall past the cap of the whole list is still found. Returns 422
+        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - in: query
+          name: olderSettings
+          description: "`true` keeps only the applications that run with settings from an earlier release; `false` is the whole list. Any other value is refused with 400. Other keys are ignored."
+          schema:
+            type: string
+            enum: ["true", "false"]
       responses:
         "200":
           description: The applications
@@ -5735,6 +5813,8 @@ paths:
                 properties:
                   data:
                     $ref: "#/components/schemas/AdminAppStacksDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
@@ -5989,7 +6069,10 @@ paths:
         a secret is set with `POST .../secrets`, never here. A required secret missing from a deploying request is
         refused (`VALIDATION_ERROR`, `details[0].field: parameters.<key>`, `details[0].reason: STACK_SECRET_MISSING`).
         Each web address in `domains` must be an entry point of the template (`details[0].reason: unknown_ingress`)
-        and is audited as `app.stack.domain.assign`. A failure writes nothing. Returns 422 NOT_SUPPORTED (reason
+        and is audited as `app.stack.domain.assign`. An application that opens its first-time setup in the browser (the
+        built-in WordPress, ADR-0036 §8.11) takes no address here: a non-empty `domains` is refused
+        (`VALIDATION_ERROR`, `details[0].field: domains`, `details[0].reason: address_after_install`) and its first
+        address is added after the install, behind a password, with `POST .../domains`. A failure writes nothing. Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false, or when the
         organization has no dedicated server.
       parameters:
@@ -6900,7 +6983,15 @@ paths:
         until its route is withdrawn. On a running application the route refresh is queued in the same request
         (ADR-0037); while a run of a task of the application executes (ADR-0042, at most its time limit) the address is
         saved all the same and nothing is queued: the application's `routesPending` stays true until the panel's first
-        pass after the run publishes it. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        pass after the run publishes it. `protection` puts the new address behind a user name and a password from its
+        first route file; only a verifier of the password is stored, never the password, and it is audited as the user
+        name and `passwordSet: true`. An application that opens its first-time setup in the browser (the built-in
+        WordPress, ADR-0036 §8.11) refuses an address without `protection` while it has no address that is live (not
+        being removed), not a redirect and not behind a password (`VALIDATION_ERROR`, `details[0].field: protection`,
+        `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
+        for each new address, so a customer who removes every address is asked again. Once an address is open to
+        everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
+        affected. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -10781,6 +10872,20 @@ components:
         createdAt:
           type: string
           format: date-time
+        organizationId:
+          type: string
+          nullable: true
+          description: >-
+            Only in the answer of the list. The customer the person belongs to now; null for a server administrator and
+            for a person whose customer was removed.
+
+    DeleteCustomerInput:
+      type: object
+      required: [confirmName]
+      properties:
+        confirmName:
+          type: string
+          description: The exact name of the customer.
 
     ReadMeta:
       type: object
@@ -14837,7 +14942,7 @@ components:
           description: By customer name, then application name
           items:
             type: object
-            required: [id, name, organizationName, templateId, templateName, versionNumber, status, primaryHostname]
+            required: [id, name, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings]
             properties:
               id:
                 $ref: "#/components/schemas/AppEntityId"
@@ -14858,13 +14963,19 @@ components:
                 type: string
                 nullable: true
                 description: The first active web address by hostname, else the first one
+              olderSettings:
+                type: boolean
+                description: >-
+                  At least one container of the application was last read as built by an earlier release of the
+                  panel (issue #172). A reading that says nothing is not "older". It is replaced by the next deploy,
+                  upgrade or return to a previous version, and carries no name, label or id of the engine
         truncated:
           type: boolean
           description: More than 200 applications exist
 
     AdminAppStackDto:
       type: object
-      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, components]
+      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -14887,6 +14998,9 @@ components:
           type: string
           nullable: true
           description: The first active web address by hostname, else the first one
+        olderSettings:
+          type: boolean
+          description: The same as on the application's own page (see `AppStackDetailDto`)
         components:
           type: array
           description: In the order of the customer's own page
@@ -15184,7 +15298,38 @@ components:
             environment (`ADR-0041`); other `HP_` or `PHP_` text is accepted. Refused with `VALIDATION_ERROR`.
 
     AddAppStackDomainInput:
-      $ref: "#/components/schemas/AppStackDomainEntry"
+      type: object
+      additionalProperties: false
+      required: [hostname, componentKey, port]
+      description: An address of the create body, plus the protection it can be added with
+      properties:
+        hostname:
+          type: string
+          description: Lower-cased; an international name is stored as punycode
+        componentKey:
+          $ref: "#/components/schemas/AppStackKey"
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        compression:
+          type: boolean
+          description: "true creates the address with compression on (ADR-0037); left out, it is off"
+        protection:
+          type: object
+          additionalProperties: false
+          required: [username, password]
+          description: Puts the address behind a user name and a password from its first route file (#51); not accepted in the create body
+          properties:
+            username:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+            password:
+              type: string
+              writeOnly: true
+              minLength: 12
+              maxLength: 128
+              description: Printable ASCII characters, as the routing form of an address asks
 
     AppStackDomainPathRoute:
       type: object
@@ -15336,7 +15481,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -15383,6 +15528,14 @@ components:
                 The outcome of the application's last operation is not known: its stored status is `unknown` (an
                 operation in doubt until recovery settles it, or a stop interrupted by an API restart). `false` when
                 `status` reads `unknown` only because the components could not be read lately
+            olderSettings:
+              type: boolean
+              description: >-
+                The application was deployed and at least one component of the plan shown was last read as running
+                with container settings from an earlier release of the panel (issue #172). A component whose settings
+                were not read, a draft and an application never deployed give `false`. The page says so and asks to
+                reinstall, and stops saying it once the application is redeployed (a reinstall, upgrade or return to a
+                previous version replaces the container). It carries no name, label or id of the engine
             isDatabase:
               type: boolean
               description: >-
@@ -15897,7 +16050,7 @@ components:
           type: array
           items:
             type: object
-            required: [key, change, restart]
+            required: [key, change, restart, newImageOnData]
             properties:
               key:
                 $ref: "#/components/schemas/AppStackKey"
@@ -15905,6 +16058,15 @@ components:
                 $ref: "#/components/schemas/AppStackDiffChange"
               restart:
                 type: boolean
+              newImageOnData:
+                type: boolean
+                description: >-
+                  The component is in both versions, runs another image in the one moved to (a new digest of the
+                  same name counts) and mounts a volume in either of them: it keeps data and gets another program
+                  version. A warning, never a refusal: the answer carries no image name, tag or digest. `false` for
+                  a component added or removed, and for every component of a first deploy. The rollback review marks
+                  the same component, the earlier image on newer data being the risky direction. Always comes with
+                  `dataRisk: true`
         volumes:
           type: array
           description: "`removed` means no longer mounted; the data is kept"

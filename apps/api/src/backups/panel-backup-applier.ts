@@ -56,6 +56,12 @@ export const PANEL_BACKUP_STEPS = [
 ] as const satisfies readonly { key: string; label: string }[];
 
 const DUMP_FILE = /^(op_[0-9a-f]{32})\.dump$/;
+
+/** The dump file of a panel copy: one per operation, in the hand-over directory. */
+export function panelDumpFile(dir: string, operationId: string): string {
+  return join(dir, `${operationId}.dump`);
+}
+
 const FAILED_MSG = "Panel copy did not finish.";
 const INTERRUPTED_MSG = "This panel copy was interrupted before it finished.";
 
@@ -63,6 +69,21 @@ class PanelSettled extends Error {
   public constructor(public readonly causeError: ControlPlaneError) {
     super(causeError.message);
   }
+}
+
+/**
+ * The resource side of closing a panel backup whose copy job nobody could read (issues #183 and #201), inside the
+ * caller's transaction: the copies still running and the night's line become failed with interrupted. The dump file is
+ * not touched here (a file is no part of a transaction): the worker removes it after its commit, and the unlock by hand
+ * does after its own (`runBreakGlassUnlock`); the sweep at the next start is the backstop for both.
+ */
+export async function writePanelBackupUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  for (const copy of await listPanelBackupCopies(tx, operationId)) {
+    if (copy.status === "running") {
+      await settlePanelBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
+    }
+  }
+  await recordPanelBackupOutcome(tx, { at: new Date(), status: "failed", problem: "interrupted" });
 }
 
 /** Runs and recovers the nightly copy of the panel database (panel.backups.create). */
@@ -220,12 +241,7 @@ export class PanelBackupApplier {
    */
   async #unconfirmed(opId: string, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, opId, giveUp, async (tx) => {
-      for (const copy of await listPanelBackupCopies(tx, opId)) {
-        if (copy.status === "running") {
-          await settlePanelBackupCopy(tx, copy.id, { status: "failed", problem: "interrupted" });
-        }
-      }
-      await recordPanelBackupOutcome(tx, { at: new Date(), status: "failed", problem: "interrupted" });
+      await writePanelBackupUnconfirmed(tx, opId);
       const [dumpStep] = await tx
         .select({ status: operationSteps.status })
         .from(operationSteps)
@@ -273,7 +289,7 @@ export class PanelBackupApplier {
 
   #file(operationId: string): string | null {
     const dir = this.config.panelDump?.dir;
-    return dir ? join(dir, `${operationId}.dump`) : null;
+    return dir ? panelDumpFile(dir, operationId) : null;
   }
 
   async #withLeaseRenewal(operationId: string, fn: () => Promise<void>): Promise<void> {

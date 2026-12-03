@@ -1,8 +1,10 @@
 /**
  * Version 2 of the built-in «WordPress in contenitore» (ADR-0036) reaching an installation that already runs version 1:
  * the next start of the API adds it as the default, the customer is offered it, the review names the one component that
- * changes and asks for nothing, and the upgrade keeps the generated passwords. On the simulator; that the real image
- * follows its address and takes larger uploads is proven on a real Engine (infra/linux/accept-app-stack-wordpress.mjs).
+ * changes and asks for nothing, and the upgrade keeps the generated passwords. Then version 3 (#176), which only tells in
+ * its description that the application sends no mail: the customer is offered it, the review changes nothing and the
+ * upgrade replaces no container. On the simulator; that the real image follows its address and takes larger uploads is
+ * proven on a real Engine (infra/linux/accept-app-stack-wordpress.mjs).
  */
 import { randomUUID } from "node:crypto";
 import { APP_BUILT_IN_TEMPLATES, AppStackDetailDtoSchema, AppStackPlanDiffDtoSchema } from "@hosting-panel/contracts";
@@ -34,6 +36,7 @@ interface Payload {
 const WORDPRESS = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === "wordpress-mariadb")!;
 const V1 = "atv_wordpress_mariadb_1";
 const V2 = "atv_wordpress_mariadb_2";
+const V3 = "atv_wordpress_mariadb_3";
 const UPLOADS_ARGV = ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"];
 
 /** The seed as the release before version 2 shipped it: version 1 the newest and the default. */
@@ -45,13 +48,21 @@ function seededBeforeVersion2(): readonly BuiltInAppTemplateItem[] {
   });
 }
 
-describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036)", () => {
+/** The seed as the release that shipped version 2 had it: version 2 the newest and the default, version 1 before it. */
+function seededAtVersion2(): readonly BuiltInAppTemplateItem[] {
+  return builtInAppTemplateItems().map((item) => {
+    if (item.slug !== "wordpress-mariadb") return item;
+    const [first, second] = item.previousVersions!;
+    return { ...item, versionId: second!.versionId, description: second!.description, version: second!.version, previousVersions: [first!] };
+  });
+}
+
+describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036), then to version 3 (#176)", () => {
   let h: AppStackHarness;
   let sim: InMemoryDockerSimulatorAdapter;
   let stackId = "";
   let dbPassword = "";
   let planHash = "";
-  const hostname = `${randomUUID().slice(0, 8)}.example.test`;
 
   beforeAll(async () => {
     h = await startAppStackHarness();
@@ -96,7 +107,7 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036)",
       h.a.token,
       "POST",
       stacksPath(),
-      { templateVersionId: V1, name: "Il blog", deploy: true, domains: [{ hostname, componentKey: "wordpress", port: 80 }] },
+      { templateVersionId: V1, name: "Il blog", deploy: true },
       idem(),
     );
     expect(created.status, created.raw).toBe(202);
@@ -117,14 +128,14 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036)",
 
   it("the next start adds version 2 as the default, leaving version 1 as it was, and the customer is offered it", async () => {
     const [before] = await versions();
-    await ensureBuiltInAppTemplates(h.dbClient.db, builtInAppTemplateItems());
+    await ensureBuiltInAppTemplates(h.dbClient.db, seededAtVersion2());
     const after = await versions();
     expect(after.map((v) => [v.id, v.versionNumber])).toEqual([
       [V1, 1],
       [V2, 2],
     ]);
     expect(after[0]).toEqual(before);
-    expect(await template()).toMatchObject({ defaultVersionId: V2, enabled: true, description: WORDPRESS.description });
+    expect(await template()).toMatchObject({ defaultVersionId: V2, enabled: true, description: seededAtVersion2().find((i) => i.slug === "wordpress-mariadb")!.description });
     expect((await detail()).upgrade).toEqual({ templateVersionId: V2, versionNumber: 2 });
   });
 
@@ -134,8 +145,9 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036)",
     const diff = AppStackPlanDiffDtoSchema.parse(res.body.data);
     expect(diff).toMatchObject({ fromVersionNumber: 1, toTemplateVersionId: V2, toVersionNumber: 2, newRevision: true });
     expect(diff.components).toEqual([
-      { key: "db", change: "unchanged", restart: false },
-      { key: "wordpress", change: "updated", restart: true },
+      { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+      // the image stays the same: an ordinary update is not marked (#214)
+      { key: "wordpress", change: "updated", restart: true, newImageOnData: false },
     ]);
     expect(diff.volumes).toEqual([
       { key: "database", change: "unchanged" },
@@ -169,5 +181,63 @@ describe("WordPress version 1 upgraded to version 2 of the built-in (ADR-0036)",
     const after = await detail();
     expect(after.upgrade).toBeNull();
     expect(after.rollback).toMatchObject({ revisionNumber: 1, templateVersionNumber: 1 });
+  }, 60_000);
+
+  const stackMutations = () => sim.appStacks.appStackMutations.filter((m) => m.name.includes(stackId)).map((m) => `${m.kind} ${m.name}`);
+  let containersBefore: Record<string, unknown> = {};
+
+  it("the next start adds version 3 as the default, with the description that says the application sends no mail, and the customer is offered it", async () => {
+    await ensureBuiltInAppTemplates(h.dbClient.db, builtInAppTemplateItems());
+    const after = await versions();
+    expect(after.map((v) => [v.id, v.versionNumber])).toEqual([
+      [V1, 1],
+      [V2, 2],
+      [V3, 3],
+    ]);
+    const current = await template();
+    expect(current).toMatchObject({ defaultVersionId: V3, enabled: true, description: WORDPRESS.description });
+    expect(current.description).toContain("non invia email da sola");
+    expect((await detail()).upgrade).toEqual({ templateVersionId: V3, versionNumber: 3 });
+  });
+
+  it("the review of version 3 changes no component, no data area, no value and no address, and restarts nothing", async () => {
+    const res = await h.call(h.a.token, "POST", stacksPath(`/${stackId}/plan`), { templateVersionId: V3 });
+    expect(res.status, res.raw).toBe(200);
+    const diff = AppStackPlanDiffDtoSchema.parse(res.body.data);
+    expect(diff).toMatchObject({ fromVersionNumber: 2, toTemplateVersionId: V3, toVersionNumber: 3, newRevision: true });
+    expect(diff.components).toEqual([
+      { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+      { key: "wordpress", change: "unchanged", restart: false, newImageOnData: false },
+    ]);
+    expect(diff.volumes).toEqual([
+      { key: "database", change: "unchanged" },
+      { key: "site", change: "unchanged" },
+    ]);
+    expect(diff.parameters).toEqual([]);
+    expect(diff.ingress).toEqual([{ componentKey: "wordpress", port: 80, change: "unchanged" }]);
+    planHash = diff.planHash;
+  });
+
+  it("the upgrade to version 3 replaces no container, network or data area, and WordPress keeps its command, its environment and its passwords", async () => {
+    containersBefore = { ...sim.appStacks.getAppStackSnapshot(stackId)!.containers };
+    const mutationsBefore = stackMutations();
+    // The filter sees what the install and the upgrade to version 2 did, so an empty list below is a finding, not a blind spot.
+    expect(mutationsBefore.filter((m) => m.startsWith("container_create"))).not.toEqual([]);
+    const res = await h.call(h.a.token, "POST", stacksPath(`/${stackId}/upgrade`), { templateVersionId: V3, planHash }, idem());
+    expect(res.status, res.raw).toBe(202);
+    await drain();
+    expect((await opsOf()).filter((o) => o.kind === "stack.upgrade").at(-1)).toMatchObject({ status: "succeeded", errorCode: null });
+    expect((await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]).toMatchObject({ status: "running", templateVersionId: V3 });
+    // Nothing of the application is created, removed, stopped or restarted by the upgrade.
+    const changed = stackMutations().slice(mutationsBefore.length);
+    expect(changed.filter((m) => /^(container_|network|volume|pull)/.test(m))).toEqual([]);
+    expect(sim.appStacks.getAppStackSnapshot(stackId)!.containers).toEqual(containersBefore);
+    expect(payloadOf("wordpress").Cmd).toEqual(UPLOADS_ARGV);
+    expect(payloadOf("wordpress").Env.filter((entry) => entry.startsWith("WORDPRESS_CONFIG_EXTRA="))).toHaveLength(1);
+    expect(payloadOf("wordpress").Env).toContain(`WORDPRESS_DB_PASSWORD=${dbPassword}`);
+    expect(payloadOf("db").Env).toContain(`MARIADB_PASSWORD=${dbPassword}`);
+    const after = await detail();
+    expect(after.upgrade).toBeNull();
+    expect(after.templateVersionNumber).toBe(3);
   }, 60_000);
 });

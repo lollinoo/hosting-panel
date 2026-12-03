@@ -1,4 +1,4 @@
-import { APP_STACK_BUSY_STATUSES } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES, appFirstRunInBrowser } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
 import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
@@ -103,6 +103,12 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
             </Alert>
           )
         )}
+        {/* What the application does not do, told once for an application made from the built-in WordPress template (#176). */}
+        {s.templateId === APP_BUILT_IN_WORDPRESS_TEMPLATE_ID && (
+          <Alert role="status">
+            <AlertDescription>{d.wordpressMail}</AlertDescription>
+          </Alert>
+        )}
         {s.status === "draft" && (
           <Alert role="status">
             <AlertDescription>{d.draftBody}</AlertDescription>
@@ -112,6 +118,14 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         {s.platformWork !== null && (
           <Alert role="status">
             <AlertDescription>{d.platformWork[s.platformWork]}</AlertDescription>
+          </Alert>
+        )}
+        {/* Containers built by an earlier release of the panel: they keep those settings until the next deploy (issue #172).
+            Said only while nothing changes: a running change replaces them, and its end reads the containers again.
+            Not said after a failed delete either: the only action left is to delete again, so there is nothing to reinstall. */}
+        {s.olderSettings && !changing && s.status !== "delete_failed" && (
+          <Alert role="status">
+            <AlertDescription>{d.olderSettings}</AlertDescription>
           </Alert>
         )}
         <AppStackActions {...ids} status={s.status} actions={s.allowedActions} upgrade={s.upgrade} rollback={s.rollback} />
@@ -138,7 +152,15 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
       </Section>
       <Section id="domains" title={d.section.domains}>
-        <AppStackDomains {...ids} initial={domains} ingress={s.ingress} pathTargets={s.pathTargets} pending={s.routesPending} canUpdate={s.can.update} />
+        <AppStackDomains
+          {...ids}
+          initial={domains}
+          ingress={s.ingress}
+          pathTargets={s.pathTargets}
+          pending={s.routesPending}
+          canUpdate={s.can.update}
+          firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
+        />
       </Section>
       <Section id="data" title={d.section.data}>
         <AppStackData volumes={s.volumes} m={m} />

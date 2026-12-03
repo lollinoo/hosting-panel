@@ -131,6 +131,8 @@ export const organizations = pgTable(
     maxAppStacks: integer("max_app_stacks"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // 0035: set when an administrator removes the customer; the row stays so the audit rows that name it keep it. NULL = live.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [index("idx_organizations_slug").on(t.slug)],
 );
@@ -518,6 +520,8 @@ export const appStackComponents = pgTable(
     componentKey: text("component_key").notNull(),
     health: text("health").$type<AppStackComponentHealth>().notNull().default("unknown"),
     healthObservedAt: timestamp("health_observed_at", { withTimezone: true }),
+    // The last reading of the container: false = built by an earlier release of the builder; null = not known (#172).
+    bodyCurrent: boolean("body_current"),
     appliedRevisionId: text("applied_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

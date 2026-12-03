@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
 import {
-  canTransitionOperation,
-  isTerminalOperationStatus,
   SITE_FILES_RESULT_SCHEMAS,
   SiteWordpressLastImportDtoSchema,
   siteJobClientWaitMs,
@@ -24,12 +22,16 @@ import {
   settleSiteBackup,
   siteBackups,
   sites,
-  transitionOperation,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { DockerExecutorPort, SiteFilesResult } from "@hosting-panel/executor-contracts";
-import { isAmbiguousError, type SiteBackupsApplier } from "../backups/site-backups-applier.js";
+import {
+  isAmbiguousError,
+  updateOpenStep,
+  writeSiteBackupUnconfirmed,
+  type SiteBackupsApplier,
+} from "../backups/site-backups-applier.js";
 import { ControlPlaneError } from "../common/control-plane.error.js";
 import {
   RECOVERY_UNCONFIRMED_TEXT,
@@ -39,6 +41,7 @@ import {
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
 import type { ControlPlaneRuntimeConfig } from "../tokens.js";
+import { settleWithEnd } from "./settle-with-end.js";
 import type { SiteWordpressApplier } from "./site-wordpress-applier.js";
 
 export const SITE_WORDPRESS_IMPORT_STEPS = [
@@ -335,8 +338,8 @@ export class SiteWordpressImportApplier {
       const unknownCopy: Outcome = { ...out, backup: "failed" };
       const settled = reads
         ? await this.backupsApplier.settleBackupJobWithin(op.id, reads, async (tx) => {
-            await this.#closeSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
-            await this.#writeEnd(tx, op, unknownCopy);
+            await closeImportSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+            await writeImportEnd(tx, op, unknownCopy);
           })
         : await this.backupsApplier.settleBackupJob(op.id);
       if (settled === "pending" || settled === "unconfirmed") return settled;
@@ -486,85 +489,34 @@ export class SiteWordpressImportApplier {
     for (const key of KEYS.slice(KEYS.indexOf(at) + 1)) await this.#step(opId, key, "skipped", STOPPED);
   }
 
-  /** Saves lastImport, writes the end audit and settles the operation and its copy row, in one transaction. */
+  /**
+   * Saves lastImport, writes the end audit and settles the operation and its copy row, in one transaction. The
+   * operation row is locked first and nothing is written once it has ended: a break-glass unlock that closed it while
+   * this pass was waiting on a call keeps its own lastImport and its one end audit row (issue #201).
+   */
   async #finish(op: ImportOperation, outcome: Outcome, errorCode: "INTERNAL_ERROR" | "OPERATION_INTERRUPTED"): Promise<void> {
-    await this.dbClient.db.transaction(async (tx) => {
-      const db = tx as unknown as HostingPanelDatabase;
-      await this.#writeEnd(db, op, outcome);
-      // Same moves as succeedOperation / failOperation, inside this transaction.
-      const [row] = await tx.select({ status: operations.status }).from(operations).where(eq(operations.id, op.id));
-      if (!row || isTerminalOperationStatus(row.status)) return;
-      if (outcome.outcome === "imported") {
-        if (row.status !== "reconciling" && canTransitionOperation(row.status, "reconciling")) {
-          await transitionOperation(db, op.id, "reconciling");
-        }
-        await transitionOperation(db, op.id, "succeeded", { errorCode: null, errorMessage: null });
-      } else if (canTransitionOperation(row.status, "failed")) {
-        await transitionOperation(db, op.id, "failed", { errorCode, errorMessage: sentenceOf(outcome) });
-      }
-    });
-  }
-
-  /** What an end writes besides the status of the operation: lastImport, the end audit and the copy row. */
-  async #writeEnd(db: HostingPanelDatabase, op: ImportOperation, outcome: Outcome): Promise<void> {
-    const [site] = await db
-      .select({ id: sites.id })
-      .from(sites)
-      .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
-    if (site) {
-      const lastImport = SiteWordpressLastImportDtoSchema.parse({
-        operationId: op.id,
-        finishedAt: new Date().toISOString(),
-        ...outcome,
-      });
-      await saveSiteWordpressLastImport(db, { organizationId: op.organizationId, siteId: op.resourceId, lastImport });
-    }
-    await appendAuditEvent(db, {
-      actorId: null,
-      actorType: "system",
-      organizationId: op.organizationId,
-      action: "site.wordpress.import.finished",
-      targetType: "site",
-      targetId: op.resourceId,
-      details: {
-        operationId: op.id,
-        outcome: outcome.outcome,
-        reason: outcome.reason,
-        backup: outcome.backup,
-        tables: outcome.tables,
-        // Cut, never parsed: the accepted pattern holds hosts and ports the URL parser refuses (R164.4).
-        oldHost: outcome.oldAddress?.replace(/^https?:\/\//, "") ?? null,
-        leftOut: outcome.leftOut,
-      },
-    });
-    await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
+    await settleWithEnd(
+      this.dbClient.db,
+      op,
+      "site.wordpress.import.finished",
+      outcome.outcome === "imported" ? { status: "succeeded" } : { status: "failed", errorCode, errorMessage: sentenceOf(outcome) },
+      (tx) => writeImportEnd(tx, op, outcome),
+    );
   }
 
   /**
    * Closes an import whose end could not be settled for the whole bound (issue #199): the step still open fails with
    * the fixed text, the steps never begun are skipped, `lastImport` and its audit are written, and the operation
    * closes as not confirmed, all in one transaction. Nothing is sent to the executor: the files of the import and its
-   * gate stay as they are, and the administrator is the one to look at them. An operation unlocked by hand is left
-   * as it is.
+   * gate stay as they are, and the administrator is the one to look at them. The break-glass unlock closes an import
+   * with the same writes (`writeWordpressImportUnconfirmed`, issue #201).
    */
   async #unconfirmed(op: ImportOperation, outcome: Outcome, giveUp: RecoveryGiveUp): Promise<"pending" | "unconfirmed"> {
     const closed = await closeUnconfirmedOperation(this.dbClient.db, op.id, giveUp, async (tx) => {
-      await this.#closeSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
-      await this.#writeEnd(tx, op, outcome);
+      await closeImportSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+      await writeImportEnd(tx, op, outcome);
     });
     return closed ? "unconfirmed" : "pending";
-  }
-
-  /** The step cut off while running fails with `message`; the steps never begun are skipped; ended steps stay. */
-  async #closeSteps(db: HostingPanelDatabase, opId: string, message: string): Promise<void> {
-    const open = await db
-      .select({ key: operationSteps.key, status: operationSteps.status })
-      .from(operationSteps)
-      .where(eq(operationSteps.operationId, opId));
-    for (const step of open) {
-      if (step.status === "running" || step.status === "unknown") await this.#step(opId, step.key, "failed", message, db);
-      else if (step.status === "pending") await this.#step(opId, step.key, "skipped", STOPPED, db);
-    }
   }
 
   #step(
@@ -576,6 +528,81 @@ export class SiteWordpressImportApplier {
   ) {
     return this.backupsApplier.safeUpdateStep(opId, key, status, message, db);
   }
+}
+
+/** The step cut off while running fails with `message`; the steps never begun are skipped; ended steps stay. */
+export async function closeImportSteps(db: HostingPanelDatabase, opId: string, message: string): Promise<void> {
+  const open = await db
+    .select({ key: operationSteps.key, status: operationSteps.status })
+    .from(operationSteps)
+    .where(eq(operationSteps.operationId, opId));
+  for (const step of open) {
+    if (step.status === "running" || step.status === "unknown") await updateOpenStep(db, opId, step.key, "failed", message);
+    else if (step.status === "pending") await updateOpenStep(db, opId, step.key, "skipped", STOPPED);
+  }
+}
+
+/** What an end writes besides the status of the operation: lastImport, the end audit and the copy row. */
+export async function writeImportEnd(db: HostingPanelDatabase, op: ImportOperation, outcome: Outcome): Promise<void> {
+  const [site] = await db
+    .select({ id: sites.id })
+    .from(sites)
+    .where(and(eq(sites.id, op.resourceId), eq(sites.organizationId, op.organizationId)));
+  if (site) {
+    const lastImport = SiteWordpressLastImportDtoSchema.parse({
+      operationId: op.id,
+      finishedAt: new Date().toISOString(),
+      ...outcome,
+    });
+    await saveSiteWordpressLastImport(db, { organizationId: op.organizationId, siteId: op.resourceId, lastImport });
+  }
+  await appendAuditEvent(db, {
+    actorId: null,
+    actorType: "system",
+    organizationId: op.organizationId,
+    action: "site.wordpress.import.finished",
+    targetType: "site",
+    targetId: op.resourceId,
+    details: {
+      operationId: op.id,
+      outcome: outcome.outcome,
+      reason: outcome.reason,
+      backup: outcome.backup,
+      tables: outcome.tables,
+      // Cut, never parsed: the accepted pattern holds hosts and ports the URL parser refuses (R164.4).
+      oldHost: outcome.oldAddress?.replace(/^https?:\/\//, "") ?? null,
+      leftOut: outcome.leftOut,
+    },
+  });
+  await settleSiteBackup(db, op.id, { status: "failed", problem: "interrupted" });
+}
+
+/**
+ * The resource side of closing an import whose outcome nobody read (issue #201), inside the caller's transaction: what
+ * the recovery writes when it gives up (`#unconfirmed`), from the steps alone. The open steps close, `lastImport` reads
+ * `unconfirmed` and the end audit row is written; the executor is not asked, and the files, the tables and the gate of
+ * the site stay as the import left them. While the copy step is open the site is untouched (the unpack runs after it),
+ * so the import ends as the recovery ends it when the copy job is unknown (nothing changed), and the copies close
+ * first, as for a backup.
+ */
+export async function writeWordpressImportUnconfirmed(tx: HostingPanelDatabase, op: ImportOperation): Promise<void> {
+  const steps = new Map(
+    (await tx.select({ key: operationSteps.key, status: operationSteps.status }).from(operationSteps).where(eq(operationSteps.operationId, op.id))).map(
+      (s) => [s.key, s.status],
+    ),
+  );
+  const copy = steps.get("backup");
+  const base: Outcome = { outcome: "nothing_changed", reason: "interrupted", backup: "skipped", oldAddress: null, leftOut: [], tables: null, line: null, errorNumber: null };
+  let outcome: Outcome;
+  if (copy === "running" || copy === "unknown") {
+    const [backup] = await tx.select({ id: siteBackups.id }).from(siteBackups).where(eq(siteBackups.operationId, op.id)).limit(1);
+    if (backup) await writeSiteBackupUnconfirmed(tx, backup.id);
+    outcome = { ...base, backup: "failed" };
+  } else {
+    outcome = { ...base, outcome: "unconfirmed", reason: "other", backup: copy === "succeeded" ? "taken" : copy === "failed" ? "failed" : "skipped" };
+  }
+  await closeImportSteps(tx, op.id, RECOVERY_UNCONFIRMED_TEXT);
+  await writeImportEnd(tx, op, outcome);
 }
 
 /** R157: the reason of an exit code. */

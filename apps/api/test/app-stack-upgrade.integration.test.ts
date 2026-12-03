@@ -136,8 +136,8 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
       toVersionNumber: 2,
       newRevision: true,
       components: [
-        { key: "storage", change: "unchanged", restart: false },
-        { key: "worker", change: "updated", restart: true },
+        { key: "storage", change: "unchanged", restart: false, newImageOnData: false },
+        { key: "worker", change: "updated", restart: true, newImageOnData: false },
       ],
       volumes: [{ key: "data", change: "unchanged" }],
       parameters: [{ key: "worker_interval_seconds", label: "Intervallo del lavoro (secondi)", change: "updated" }],
@@ -179,8 +179,8 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
       toVersionNumber: 1,
       newRevision: true,
       components: [
-        { key: "storage", change: "unchanged", restart: false },
-        { key: "worker", change: "updated", restart: true },
+        { key: "storage", change: "unchanged", restart: false, newImageOnData: false },
+        { key: "worker", change: "updated", restart: true, newImageOnData: false },
       ],
       parameters: [{ key: "worker_interval_seconds", label: "Intervallo del lavoro (secondi)", change: "updated" }],
       dataRisk: true,
@@ -227,6 +227,35 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
     expect(toV3.body.data.parameters).toEqual([{ key: "worker_interval_seconds", label: OLD, change: "removed" }]);
   });
 
+  it("plan marks a component that keeps data and gets another image, going forward and going back, and says no image (#214)", async () => {
+    const { templateId, versionId: v1 } = await h.publish();
+    const stackId = await notesRunning(v1);
+    // v2: the application (it mounts the data) and the cache (it does not) both run another image of the same software
+    const NEW_IMAGES = NOTES_DEMO_SOURCE.replace("a".repeat(64), "c".repeat(64)).replace("b".repeat(64), "d".repeat(64));
+    expect(NEW_IMAGES).not.toBe(NOTES_DEMO_SOURCE);
+    const v2 = await addVersion(templateId, NEW_IMAGES, true);
+    const marked = [
+      { key: "app", change: "updated", restart: true, newImageOnData: true },
+      { key: "cache", change: "updated", restart: true, newImageOnData: false },
+    ];
+
+    const forward = await plan(stackId, { templateVersionId: v2 });
+    expect(forward.status, forward.raw).toBe(200);
+    expect(forward.body.data.components).toEqual(marked);
+    expect(forward.body.data.dataRisk).toBe(true);
+    expect(forward.raw).not.toMatch(/sha256|registry\.example|demo\/(app|cache)/);
+    expect((await queue(stackId, "upgrade", { templateVersionId: v2, planHash: forward.body.data.planHash })).status).toBe(202);
+    await settle(stackId);
+
+    // The review of the way back diffs the revision the application has against the earlier one, so it carries the same mark.
+    const [rev1, rev2] = await revisions(stackId);
+    const back = await plan(stackId, { revisionId: rev1!.id });
+    expect(back.status, back.raw).toBe(200);
+    expect(back.body.data).toMatchObject({ fromRevisionId: rev2!.id, dataRisk: true });
+    expect(back.body.data.components).toEqual(marked);
+    expect(back.raw).not.toMatch(/sha256|registry\.example|demo\/(app|cache)/);
+  });
+
   it("plan names a secret without its value, refuses a missing required one and changes nothing; a foreign stack is 404", async () => {
     const stackId = await create({ templateVersionId: notes, name: "needs-secret", deploy: false });
     let before = await h.counts();
@@ -250,8 +279,8 @@ describe("application stack plan, upgrade and rollback (H8)", () => {
       toVersionNumber: 1,
       newRevision: true,
       components: [
-        { key: "app", change: "added", restart: false },
-        { key: "cache", change: "added", restart: false },
+        { key: "app", change: "added", restart: false, newImageOnData: false },
+        { key: "cache", change: "added", restart: false, newImageOnData: false },
       ],
       volumes: [{ key: "data", change: "added" }],
       parameters: [{ key: "app_secret", label: "Application secret", change: "added" }],

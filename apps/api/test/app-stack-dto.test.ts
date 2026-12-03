@@ -78,12 +78,18 @@ const stackRow = (change: Partial<AppStackRow> = {}): AppStackRow => ({
   deletedAt: null,
   ...change,
 });
-const component = (componentKey: string, health: AppStackComponentHealth, healthObservedAt: Date | null): AppStackComponentRow => ({
+const component = (
+  componentKey: string,
+  health: AppStackComponentHealth,
+  healthObservedAt: Date | null,
+  bodyCurrent: boolean | null = null,
+): AppStackComponentRow => ({
   stackId: STACK,
   organizationId: ORG,
   componentKey,
   health,
   healthObservedAt,
+  bodyCurrent,
   appliedRevisionId: REVISION,
   createdAt: NOW,
   updatedAt: NOW,
@@ -512,6 +518,39 @@ describe("issue #108: the detail says whether the application is a database", ()
       expect(dto.isDatabase).toBe(isDatabase);
       expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
     }
+  });
+});
+
+describe("issue #172: the detail says when an application runs with settings of an earlier release", () => {
+  const rows = (...bodies: (boolean | null)[]) => PLAN.components.map((c, i) => component(c.key, "healthy", FRESH, bodies[i] ?? null));
+  const older = (input: Parameters<typeof appStackDetailDto>[0]) => {
+    const dto = appStackDetailDto(input);
+    expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+    return dto.olderSettings;
+  };
+
+  it("is true when a component of the shown plan was built by an earlier release, whichever it is", () => {
+    expect(older(deployed(rows(false, true)))).toBe(true);
+    expect(older(deployed(rows(true, false)))).toBe(true);
+    expect(older(deployed(rows(false, false)))).toBe(true);
+  });
+
+  it("is false when every container is current, and for one that was never read, which is unknown and not older", () => {
+    expect(older(deployed(rows(true, true)))).toBe(false);
+    expect(older(deployed(rows(null, null)))).toBe(false);
+    expect(older(deployed(rows(true, null)))).toBe(false);
+    expect(older(deployed([]))).toBe(false);
+  });
+
+  it("is false for an application that has no revision yet, and for a row of a component the plan does not have", () => {
+    expect(older(detailInput({ components: rows(false, false) }))).toBe(false);
+    expect(older(deployed([...rows(true, true), component("gone", "healthy", FRESH, false)]))).toBe(false);
+  });
+
+  it("does not depend on the health shown, which a stale reading turns to unknown", () => {
+    const stale = PLAN.components.map((c) => component(c.key, "healthy", STALE, false));
+    const dto = appStackDetailDto(deployed(stale));
+    expect([dto.status, dto.olderSettings]).toEqual(["unknown", true]);
   });
 });
 

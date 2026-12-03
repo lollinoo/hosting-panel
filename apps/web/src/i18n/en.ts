@@ -138,6 +138,7 @@ export const en: Messages = {
       publish_site: "Publishing the site",
       finish: "Done",
       failed: "We could not finish setting up your site. Try again — if it fails again, contact your administrator.",
+      unconfirmed: "We could not confirm how setting up your site ended. Check your site, then try again — if it fails again, contact your administrator.",
       retry: "Try again",
       retrying: "Trying again...",
       pollError: "We lost the connection for a moment. We will keep trying; reload the page if this stays here.",
@@ -1997,6 +1998,8 @@ export const en: Messages = {
         "The operation was interrupted or timed out after being sent and is in the unknown state. The exclusive lock stays held: the reconciler reads the observed state without replaying the request.",
       errorTitle: "Operation error: [{code}]",
       errorFallback: "The asynchronous run did not succeed.",
+      // An action closed without knowing how it ended: by the panel after it could not read the answer, or by an administrator by hand (issue #201).
+      errorUnconfirmed: "The outcome of this action could not be confirmed. Check the current state before you try again.",
       pollTitle: "Operation notice",
       pollFailed: "Unable to refresh the operation status.",
       pollOffline: "Connection temporarily unavailable.",
@@ -2038,6 +2041,11 @@ export const en: Messages = {
       loadError: "The applications could not be loaded. Reload the page in a minute.",
       stacksLoadError: "The multi-service applications could not be loaded. Reload the page in a minute.",
       stacksTruncated: "Only the first 200 multi-service applications are shown.",
+      olderFilterOn: "Show all",
+      olderFilterOff: "Only applications with older settings",
+      olderFilterNote: "Only the applications that still run with settings from an earlier release of the panel are shown. Sites are not listed here.",
+      olderEmpty: "No application runs with settings from an earlier release of the panel.",
+      olderBadge: "Older settings",
       actionsFor: "Actions for {name}",
       domains: "Domains",
       domainsTitle: "Domains of {site}",
@@ -2705,6 +2713,23 @@ export const en: Messages = {
         notReady: "The site isn't ready yet: try again when its setup has finished.",
       },
     },
+    customerRemoval: {
+      action: "Remove customer",
+      actionAria: "Remove customer {name}",
+      title: "Remove customer {name}?",
+      body: "This removes {name} from the server: its people can no longer sign in, and the server can take a new customer. The activity log stays, and so do the backups of its deleted sites and applications, until their own retention ends. This cannot be undone.",
+      typeName: "Type {name} to confirm",
+      confirm: "Remove customer",
+      removing: "Removing…",
+      cancel: "Cancel",
+      gone: "This customer was already removed. Reload the page.",
+      blocked: {
+        has_sites: "This customer still has sites. Delete the sites first, then remove the customer.",
+        has_applications: "This customer still has multi-service applications. Delete the applications first, then remove the customer.",
+        has_certificates: "This customer still has certificates. Delete the certificates first, then remove the customer.",
+        operation_open: "An operation of this customer is still running or waiting. Wait until it ends, then remove the customer.",
+      },
+    },
     users: {
       title: "Users",
       subtitle: "Platform accounts: the administrators and the customer.",
@@ -2780,6 +2805,7 @@ export const en: Messages = {
       terminalAria: "Open a terminal in {component}",
       logsTitle: "Logs",
       logsHint: "The last lines a component printed, with the application's private values hidden. Each read is recorded in the activity log.",
+      olderSettings: "This application still runs with container settings from an earlier release of the panel. They are replaced by its next install, upgrade or return to a previous version.",
       terminal: {
         title: "Terminal: {component} of {name}, customer {customer}",
         back: "Back to {name}",
@@ -3299,6 +3325,8 @@ x-hp-ingress:
       secretPending: "Not saved yet",
       noDomains: "This application publishes no web address.",
       domainsHint: "Optional. The address must point to this server; the certificate is obtained automatically.",
+      addressAfterInstall:
+        "The web address is added after the install, from the application's page, behind a password: the setup page of a new WordPress is open to whoever arrives first. Do the setup, then remove the password.",
       domainLabel: "Web address {n}",
       target: "{component} on port {port}",
       targetLabel: "Component that answers",
@@ -3407,6 +3435,9 @@ x-hp-ingress:
         "The outcome could not be confirmed, and nothing is repeated automatically. Check the application, then start, restart or stop it.",
       staleBody: "The panel could not read the state of the application lately: what this page shows may be out of date.",
       staleBadge: "State not up to date",
+      wordpressMail:
+        "This application sends no mail by itself. For lost-password mail, new-user mail and form notices, you need a mail plugin connected to your own mail account.",
+      olderSettings: "This application still runs with settings from an earlier version of the panel. Reinstall it to apply the current ones.",
       platformWork: {
         backups_cleanup:
           "The panel is removing this application's expired backups: until it is done, no action on it can be started. It usually takes a few minutes.",
@@ -3588,6 +3619,8 @@ x-hp-ingress:
       downtime: "The application will not answer for a few moments.",
       dataRemoved: "This version no longer uses some data: it is kept but the application will not see it.",
       dataWarning: "Going back to an earlier version does not bring the data back: changes the new version makes to it stay.",
+      newImageOnData:
+        "{component} keeps data and the new version runs it with another program version. Make a backup first: going back may not bring the data back.",
       dataKept:
         "The update replaces the programs the application runs. What the application keeps in its own data (for a site: its pages, themes and plugins) stays as it is: update those from inside the application.",
       secretsTitle: "Private values of the new version",
@@ -3600,6 +3633,8 @@ x-hp-ingress:
       open: "Go back to version {n}",
       body: "The application returns to its previous configuration.",
       ack: "I understand that the data does not go back.",
+      newImageOnData:
+        "{component} keeps data and the version you go back to runs it with another program version. Make a backup first: the data may already have changed in a way that version cannot read.",
       confirm: "Go back",
     },
     delete: {
@@ -3712,6 +3747,10 @@ x-hp-ingress:
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
       removingHint: "It stays reserved to this application until it stops answering.",
+      firstRun: {
+        why: "The setup page of a new WordPress is open to whoever arrives first, so its first address opens behind a password that only you know. Do the setup, then remove the password.",
+        afterSetup: "While the password is on, visitors cannot see the site. When the setup is finished, open {options} of the address and uncheck «{protect}».",
+      },
       limitReached: "An application can have at most {max} web addresses.",
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
@@ -3846,6 +3885,10 @@ x-hp-ingress:
       redirect_chain: "The destination address redirects in turn, or another address already redirects here.",
       password_required: "Choose a password to protect this address.",
       address_removing: "This address is already being removed: wait a moment, then reload the page.",
+      protection_required:
+        "The setup page of this application is open to whoever arrives first, so its web address is added with a user name and a password. When you remove the password from an address, that address opens to everyone and the next ones need none. If you remove every address, the password is asked again.",
+      address_after_install:
+        "This application takes its web address after the install, behind a password: the setup page of a new WordPress is open to whoever arrives first. Install it, then add the address from its page.",
       domain_held: "This web address is still being withdrawn from a site, so it can't be added yet. Try again in a few minutes, or after the next successful address change of that site.",
       domain_target_removed: "A web address points at a component the new version removes: remove the address first.",
       path_target_removed: "A path of a web address points at a component the new version removes: remove the path first.",

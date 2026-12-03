@@ -31,3 +31,22 @@ Il pannello non ospita caselle. I siti WordPress però devono inviare email (con
 - Il volume della coda (`hp_mail_relay_spool`) non è mai ripulito.
 - Docker crea `wp-content/mu-plugins` e un punto di mount vuoto `hp-mail.php` nel volume del sito, di proprietà di root: compariranno nei backup dello Step 3 e nelle importazioni dello Step 4.
 - Una newsletter richiede un servizio esterno: il limite di 200/ora non la regge.
+
+## 4. Le applicazioni non usano il relay (decisione del proprietario, issue #176)
+
+Il relay serve i siti WordPress gestiti e nessun altro. Un'applicazione degli stack (`ADR-0035`), anche quella creata dal modello WordPress predefinito, **non usa il relay del pannello, per ora**: non porta il must-use plugin `siteMail`, non riceve i bind di `siteMailBinds` e non ha una rete o un nome del relay. Il prodotto del sito gestito non cambia: ha il suo percorso (decisioni 1-12) e resta com'è.
+
+Perché:
+
+- **Nessun percorso di rete.** Il relay vive sulla rete `hp_mail_net`, una rete della piattaforma che i siti gestiti frequentano. Un container di stack non entra mai in una rete della piattaforma (`ADR-0035` §2.7): ha solo la rete privata e, se ha un ingresso, quella edge del suo stack (o, per un database, anche la rete privata di un'altra applicazione dello stesso cliente, `ADR-0039`), quindi non raggiunge il relay. Collegare il relay alla rete di ogni stack, o aprire le porte 25 e 587 fuori dal recinto della decisione 2, allargherebbe il confine che `ADR-0035` ha chiuso.
+- **Nessun segreto del relay in un piano.** La password del fornitore passa dall'IPC firmato a un file in `/run/hosting-panel` (decisione 3). Il piano di uno stack contiene immagini, comandi, ambiente e volumi del cliente e non deve mai portarla: né in una variabile, né in un file letto dal container.
+- **Nessuna regola per un'applicazione.** I limiti della decisione 7 (200 messaggi e 1000 destinatari all'ora) valgono per «container mittente» di un sito, il mittente della decisione 5 è `noreply@<dominio mittente>` con il nome del sito, e il limite noto «nessuna attribuzione per sito» vale anche qui. Per un'applicazione non c'è un mittente, un volume né un responsabile scritti: lasciarla usare il relay darebbe a un'immagine scelta dal cliente l'account condiviso del fornitore.
+
+Conseguenza per il cliente: l'applicazione WordPress del modello predefinito non invia email da sola. Per la password dimenticata, i nuovi utenti e gli avvisi dei moduli serve un plugin di posta collegato al suo account email; la descrizione del modello e la pagina dell'applicazione lo dicono prima e dopo l'installazione. Nessuna immagine, variabile d'ambiente o rete di un'applicazione cambia per questa decisione.
+
+Cosa deve stabilire un progetto futuro, prima di aprire il relay alle applicazioni:
+
+1. **Chi può inviare**: tutte le applicazioni, solo alcuni modelli o solo chi lo chiede, e con quale consenso del cliente.
+2. **Con quale mittente**: un dominio mittente per applicazione, e come si evitano mittenti falsi fra clienti.
+3. **Quanto**: un limite per applicazione (non per container) e un'attribuzione per applicazione nel relay e nell'audit.
+4. **Come l'applicazione raggiunge il relay senza una rete della piattaforma**: un ingresso dedicato alle applicazioni, con le sue credenziali per applicazione, senza il segreto del fornitore e senza una rotta verso le altre reti.

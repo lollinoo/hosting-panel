@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import * as contracts from "../src/index.js";
-import { APP_BUILT_IN_TEMPLATES } from "../src/app-templates/built-in.js";
+import { APP_BUILT_IN_TEMPLATES, APP_BUILT_IN_WORDPRESS_TEMPLATE_ID } from "../src/app-templates/built-in.js";
 import { APP_IMAGE_ALLOWLIST } from "../src/app-templates/images.js";
 import { APP_STACK_ID_PATTERN, APP_TEMPLATE_CATEGORY_PATTERN, APP_TEMPLATE_LIMITS } from "../src/app-templates/limits.js";
 import { APP_DATABASE_TEMPLATE_CATEGORY } from "../src/app-templates/stack-links.js";
@@ -37,7 +37,7 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
       },
       {
         templateId: "atpl_wordpress_mariadb",
-        versionId: "atv_wordpress_mariadb_2",
+        versionId: "atv_wordpress_mariadb_3",
         slug: "wordpress-mariadb",
         category: "content",
         name: "WordPress in contenitore",
@@ -143,22 +143,73 @@ describe("APP_BUILT_IN_TEMPLATES", () => {
     ]);
   });
 
-  it("wordpress-mariadb: version 1 is kept byte for byte as the earlier version, version 2 is the newest", () => {
+  it("wordpress-mariadb: versions 1 and 2 are kept byte for byte as the earlier versions, version 3 is the newest", () => {
     const t = EXTENDED[0]!;
-    expect(t.versionId).toBe("atv_wordpress_mariadb_2");
+    expect(t.versionId).toBe("atv_wordpress_mariadb_3");
     expect(Object.isFrozen(t.previousVersions)).toBe(true);
-    expect(t.previousVersions?.map((v) => v.versionId)).toEqual(["atv_wordpress_mariadb_1"]);
-    const first = t.previousVersions![0]!;
+    expect(t.previousVersions?.map((v) => v.versionId)).toEqual(["atv_wordpress_mariadb_1", "atv_wordpress_mariadb_2"]);
+    const [first, second] = t.previousVersions!;
     expect(Object.isFrozen(first)).toBe(true);
-    expect(first.source.length).toBe(2361);
-    expect(createHash("sha256").update(first.source).digest("hex")).toBe("90d98e325ce227a7b442f6291bd84f3f821c4e2f20e90e8d4b68c4b30d9ed29e");
-    expect(first.source).not.toContain("command:");
-    expect(first.source).not.toContain("WORDPRESS_CONFIG_EXTRA");
+    expect(Object.isFrozen(second)).toBe(true);
+    expect(first!.source.length).toBe(2361);
+    expect(createHash("sha256").update(first!.source).digest("hex")).toBe("90d98e325ce227a7b442f6291bd84f3f821c4e2f20e90e8d4b68c4b30d9ed29e");
+    expect(first!.source).not.toContain("command:");
+    expect(first!.source).not.toContain("WORDPRESS_CONFIG_EXTRA");
+    expect(second!.source.length).toBe(2907);
+    expect(sha256(second!.source)).toBe("6a74d95f11050b24764d6abea384537ebf02b622314e27c915fd7bc54161e27a");
     // The seeds with an earlier version.
     expect(APP_BUILT_IN_TEMPLATES.filter((s) => s.previousVersions !== undefined).map((s) => s.slug)).toEqual(["wordpress-mariadb", "mariadb", "postgresql", "valkey"]);
   });
 
-  it("wordpress-mariadb version 2: the site follows the address it is asked by, and takes uploads of up to 64 MB", () => {
+  it("wordpress-mariadb version 3: says the application sends no mail and what is needed, in both languages, and changes nothing else (#176)", () => {
+    const t = EXTENDED[0]!;
+    // The application page knows the template by this id.
+    expect(APP_BUILT_IN_WORDPRESS_TEMPLATE_ID).toBe(t.templateId);
+    expect(contracts.APP_BUILT_IN_WORDPRESS_TEMPLATE_ID).toBe("atpl_wordpress_mariadb");
+    // Italian: the text the catalogue shows before the install.
+    expect(t.description).toContain("non invia email da sola");
+    for (const what of ["password dimenticata", "nuovi utenti", "avvisi dei moduli"]) expect(t.description, what).toContain(what);
+    expect(t.description).toMatch(/plugin di posta collegato al tuo account email/);
+    // English twin.
+    expect(t.descriptionEn).toContain("sends no mail by itself");
+    for (const what of ["lost-password mail", "new-user mail", "form notices"]) expect(t.descriptionEn, what).toContain(what);
+    expect(t.descriptionEn).toMatch(/mail plugin connected to your own mail account/);
+    // The earlier sentences are still there, but the one that left the first-time setup open to whoever arrives first (#51).
+    expect(t.description).toContain("64 MB");
+    expect(t.description).not.toMatch(/chiunque|al posto tuo/i);
+    expect(t.descriptionEn).not.toMatch(/anyone|in your place/i);
+    // The source carries the same text, and everything else of version 2 is byte for byte the same: no image, no environment, no network.
+    expect(t.source).toContain(`\n  description: "${t.description}"\n`);
+    const version2 = t.previousVersions![1]!.source;
+    const withoutDescription = (source: string) => source.replace(/^ {2}description: ".*"$/m, "");
+    expect(withoutDescription(t.source)).toBe(withoutDescription(version2));
+    expect(version2).not.toContain("email");
+  });
+
+  it("wordpress-mariadb version 3: tells the domain is connected after the install and opens behind a password, in both languages (#51)", () => {
+    const t = EXTENDED[0]!;
+    expect(t.description).toMatch(/dopo l'installazione/);
+    expect(t.description).toMatch(/protett\w* da (una )?password/);
+    expect(t.description).toMatch(/togli la protezione/);
+    expect(t.descriptionEn).toMatch(/after the install/);
+    expect(t.descriptionEn).toMatch(/behind a password/);
+    expect(t.descriptionEn).toMatch(/remove the protection/);
+    // Neither text tells the customer to open the site at once, which only made sense while the page was open to all.
+    expect(t.description).not.toMatch(/subito/i);
+    expect(t.descriptionEn).not.toMatch(/at once|right away/i);
+  });
+
+  it("only the built-in WordPress application opens its setup in the browser, and an application is asked by its template id (#51)", () => {
+    expect(APP_BUILT_IN_TEMPLATES.filter((t) => t.firstRunInBrowser === true).map((t) => t.slug)).toEqual(["wordpress-mariadb"]);
+    expect(contracts.appFirstRunInBrowser(APP_BUILT_IN_WORDPRESS_TEMPLATE_ID)).toBe(true);
+    for (const t of APP_BUILT_IN_TEMPLATES.filter((s) => s.slug !== "wordpress-mariadb")) {
+      expect(contracts.appFirstRunInBrowser(t.templateId), t.slug).toBe(false);
+    }
+    // An imported or administrator-made template has a generated id: it cannot set the flag in this change.
+    for (const id of ["atpl_custom_1", "", "atpl_wordpress_mariadb_copy"]) expect(contracts.appFirstRunInBrowser(id), id).toBe(false);
+  });
+
+  it("wordpress-mariadb from version 2: the site follows the address it is asked by, and takes uploads of up to 64 MB", () => {
     const t = EXTENDED[0]!;
     expect(t.source).toContain(
       '\n    x-hp-profile: standard\n    command: ["apache2-foreground", "-c", "php_value upload_max_filesize 64M", "-c", "php_value post_max_size 64M"]\n    environment:\n',

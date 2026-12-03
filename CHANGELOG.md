@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A customer can be removed, a new WordPress application opens behind a password and more (2026-12-03)
+*hosting-panel v0.18.0*
+
+**New Features**
+- **apps**: A customer can be removed, a new WordPress application opens behind a password and more
+
+---
+
 ### The site overview reads its own operations, every list shows every row and more fixes (2026-12-03)
 *hosting-panel v0.17.16*
 

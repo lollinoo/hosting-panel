@@ -580,6 +580,109 @@ describe("B3: application web addresses touch only the application's own route f
     });
   });
 
+  describe("an address added behind a password is protected in the first route file that holds it (#51)", () => {
+    const HOST = "setup-guard.example.test";
+    const PASSWORD = "Setup-Canary-Pass-0001";
+
+    it("the file names it behind one protection with the verifier of its row, and never the password", async () => {
+      lookup.set(HOST, [HOST_IPV4]);
+      expect((await files()).get(appFileName())).toBeUndefined();
+      const r = await change(async () => {
+        const res = await owner("POST", base(), { hostname: HOST, ...WEB, protection: { username: "setup", password: PASSWORD } });
+        expect(res.status, res.raw).toBe(201);
+        expect(res.raw).not.toContain(PASSWORD);
+        expect(res.raw).not.toContain("apr1");
+      }, 150);
+      const row = await rowOf(HOST);
+      expect(row).toMatchObject({ status: "active", accessUsername: "setup" });
+      const text = r.filesAfter.get(appFileName())!;
+      expect(text).toContain(HOST);
+      expect(text).toContain(`- "setup:${row.accessPasswordHash!}"`);
+      // One protection middleware, used by the router that names the host: no request reaches the application without it.
+      const count = (word: string) => text.split(word).length - 1;
+      expect(count("basicAuth:")).toBe(1);
+      const used = text.split("\n").filter((line) => /^\s+- "?[A-Za-z0-9_]+_auth"?$/.test(line));
+      expect(used.length).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(PASSWORD);
+      expectSiteAndPanelUntouched(r);
+      expect(r.refreshes).toBe(1);
+      expect(r.publishes).toBe(1);
+      expectOnlyApplicationRequests(r.methods);
+      // The password and its verifier are in no audit row, operation or outbox row.
+      const db = dbClient.db;
+      const kept = JSON.stringify([await db.select().from(auditEvents), await db.select().from(operations), await db.select().from(outboxEvents)]);
+      for (const word of [PASSWORD, "apr1", row.accessPasswordHash!]) expect(kept).not.toContain(word);
+    });
+
+    it("the next pass moves nothing, and removing the address takes the file away", async () => {
+      const next = await change(async () => undefined, 151);
+      expect(next.refreshes).toBe(0);
+      expect(next.publishes).toBe(0);
+      const res = await owner("DELETE", `${base()}/${(await rowOf(HOST)).id}`);
+      expect(res.status, res.raw).toBe(200);
+      await pass(152);
+      expect((await files()).has(appFileName())).toBe(false);
+    });
+  });
+
+  describe("an address that redirected to a protected address stays behind its password when that one is removed (#51)", () => {
+    const MAIN = "heir-main.example.test";
+    const WWW = "heir-www.example.test";
+    const PASSWORD = "Heir-Canary-Pass-0001";
+    const OFF = { redirectToDomainId: null, compression: false, protection: null, pathRoutes: [] };
+
+    it("the file written without the target holds the other address behind the user name and verifier of the target", async () => {
+      lookup.set(MAIN, [HOST_IPV4]);
+      lookup.set(WWW, [HOST_IPV4]);
+      await change(async () => expect((await owner("POST", base(), { hostname: MAIN, ...WEB, protection: { username: "guest", password: PASSWORD } })).status).toBe(201), 160);
+      await change(async () => expect((await addHost(WWW)).status).toBe(201), 161);
+      const mainId = (await rowOf(MAIN)).id;
+      const verifier = (await rowOf(MAIN)).accessPasswordHash!;
+      const redirected = await change(async () => {
+        const res = await owner("PATCH", `${base()}/${(await rowOf(WWW)).id}`, { ...OFF, redirectToDomainId: mainId });
+        expect(res.status, res.raw).toBe(200);
+      }, 162);
+      expect(redirected.filesAfter.get(appFileName())).toContain("redirectRegex:");
+      expect(await rowOf(WWW)).toMatchObject({ status: "active", redirectToDomainId: mainId, accessUsername: null, accessPasswordHash: null });
+
+      const removed = await change(async () => {
+        const res = await owner("DELETE", `${base()}/${mainId}`);
+        expect(res.status, res.raw).toBe(200);
+        expect(res.raw).not.toContain(verifier);
+      }, 163);
+      // The row, whose redirect ended with the removal, carries the protection in the same commit: it was never open to all.
+      expect(await rowOf(WWW)).toMatchObject({ status: "active", redirectToDomainId: null, accessUsername: "guest", accessPasswordHash: verifier });
+      expect((await domainRows()).filter((row) => row.redirectToDomainId === null && row.accessPasswordHash === null)).toEqual([]);
+      const text = removed.filesAfter.get(appFileName())!;
+      expect(text).toContain(WWW);
+      expect(text).not.toContain(MAIN);
+      expect(text).not.toContain("redirectRegex");
+      expect(text).toContain(`- "guest:${verifier}"`);
+      // One protection, used by the router that names the address: no request reaches the application without it.
+      expect(text.split("basicAuth:")).toHaveLength(2);
+      expect(text.split("\n").filter((line) => /^\s+- "?[A-Za-z0-9_]+_auth"?$/.test(line)).length).toBeGreaterThanOrEqual(1);
+      expect(text).not.toContain(PASSWORD);
+      expectSiteAndPanelUntouched(removed);
+      expect(removed.refreshes).toBe(1);
+      expect(removed.publishes).toBe(1);
+      expectOnlyApplicationRequests(removed.methods);
+      const next = await change(async () => undefined, 164);
+      expect(next.refreshes).toBe(0);
+      expect(next.publishes).toBe(0);
+      expect(next.filesAfter).toEqual(next.filesBefore);
+      // The password and its verifier are in no audit row, operation or outbox row.
+      const db = dbClient.db;
+      const kept = JSON.stringify([await db.select().from(auditEvents), await db.select().from(operations), await db.select().from(outboxEvents)]);
+      for (const word of [PASSWORD, "apr1", verifier]) expect(kept).not.toContain(word);
+    });
+
+    it("the last address goes and the file with it", async () => {
+      const r = await change(async () => expect((await owner("DELETE", `${base()}/${(await rowOf(WWW)).id}`)).status).toBe(200), 165);
+      expect(r.filesAfter.has(appFileName())).toBe(false);
+      expect((await stackRow()).appliedRoutesHash).toBeNull();
+    });
+  });
+
   describe("an ACME state change rewrites only the application's file", () => {
     const HOST = "secure.example.test";
 

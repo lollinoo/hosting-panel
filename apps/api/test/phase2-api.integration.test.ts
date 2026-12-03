@@ -1186,7 +1186,7 @@ describe("Control-Plane /v1 API Phase 2 Runtime, Outbox, Signed UDS IPC, Secrets
       actorId: DEMO_IDS.users.infra,
     });
     expect(unlocked.operation.status).toBe("failed");
-    expect(unlocked.operation.errorCode).toBe("OPERATION_INTERRUPTED");
+    expect(unlocked.operation.errorCode).toBe("OPERATION_AMBIGUOUS");
     expect(unlocked.auditEvent.actorType).toBe("system");
     expect(unlocked.auditEvent.action).toBe("breakglass.operation.unlock");
 

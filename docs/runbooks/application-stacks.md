@@ -128,10 +128,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    `DOCKER_ENGINE_UNAVAILABLE` when Docker gives any answer other than success, or data the executor cannot read:
    then the operation stays `unknown` with no end (its history line reads «Da verificare», and after 15 minutes the
    admin **Stato** page shows the `operation_unknown` alert), and only the hand unlock below ends it. To close it
-   earlier, `sudo hp-break-glass unlock --operation-id <id> --reason "<reason>"` marks it failed by hand and leaves the
-   stack as it is. A backup of a site or of the panel, and a deploy,
-   restart or stop of a site's container, are closed by the same rule; the container's wanted status and version stay
-   as the request wrote them.
+   earlier, `sudo hp-break-glass unlock --operation-id <id> --reason "<reason>"` closes it by hand as the recovery does
+   when it gives up (issue #201): `failed` with `OPERATION_AMBIGUOUS`, the deployment failed, the stack `unknown` (a
+   delete: `delete_failed`; a delete that had already committed stays `deleted` with its deployment closed) and a backup, restore or task interrupted, in one transaction, with nothing sent to the
+   executor. What it writes for every kind of operation, and what to check afterwards, is in
+   `docs/runbooks/break-glass-unlock.md`.
 4. **When to retry.** Only after the operation has settled (its line in the history no longer reads «Da verificare»):
    then the customer acts again from the application page with the status it shows. A stack can also read `unknown`
    with no open operation (an interrupted stop, repaired at API start): then **Avvia**, **Arresta**, **Riavvia**,
@@ -275,6 +276,11 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    ```
    Remove only a volume whose stack is `deleted` and that no container uses (the second command lists nothing). Use the
    exact name, never `-f`, never a filter or `prune`. The volume row keeps saying `retained`; nothing reads it again.
+4. **A removed customer's retained data.** Removing a customer (`ADR-0025` §2.6) deletes the rows of its deleted
+   applications, except those that still have a `retained` volume: the application row (still `deleted`, nobody sees
+   it), its volume rows, its secret versions, its revisions and its deployment history stay, because the volume is
+   still on the server. The query of step 3 still finds such a volume, with the stack status `deleted`; the volume is
+   removed with the commands of step 3, by hand, under the same conditions.
 
 ## 4. Downgrade while stacks exist
 
@@ -556,14 +562,21 @@ names only the key of a task, and the command is read from the template version 
    again, with the short interruption a replacement has. The application's volumes and the data in them stay; what a
    container kept outside them is lost: the files it wrote in its own file system, and a folder its image declares
    that the template does not mount (issue #98). A later deploy with nothing changed replaces nothing.
-3. The panel does not show which applications still run older containers. List the containers and their version
-   (an empty version is a container built before the label existed):
+3. The panel says which applications still run older containers (issue #172). Each reading of the containers records,
+   per component, whether the label is the current version; an application with at least one component read as older
+   shows a line on its own page that asks to reinstall it (hidden while a change runs), and the same neutral line on
+   its page in the administrator's area. In the administrator's **Applicazioni** list, the button **Solo applicazioni con
+   impostazioni precedenti** lists only those, across every customer (`GET /v1/admin/app-stacks?olderSettings=true`),
+   and each such row carries the badge **Impostazioni precedenti**. A container that was never read, or whose reading said
+   nothing, is not listed. The line goes away by itself after the next **Reinstalla**, upgrade or return to a
+   previous version, once the panel has read the new containers (the reading that ends the operation). To bring an
+   application to the new settings at a time that suits its customer, the customer (or a hosting administrator of the
+   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console.
+4. To see the version of each container directly on the server (an empty version is a container built before the
+   label existed), which is also the way to check what the panel says:
    ```bash
    sudo docker ps -a --filter label=io.hostingpanel.role=app_component --format '{{.Names}}\t{{.Label "io.hostingpanel.app_body_version"}}'
    ```
-   To bring an application to the new settings at a time that suits its customer, the customer (or a hosting
-   administrator of the organisation) presses **Reinstalla** on its page. The server administrator cannot do it from
-   the console.
 
 ## 9. Read the acceptance scripts' output
 
@@ -591,10 +604,12 @@ names only the key of a task, and the command is read from the template version 
    ```bash
    node infra/linux/accept-app-stack-wordpress.mjs --imported
    ```
-   The built-in run is made for the newest version of the template (procedure 15); without root it ends with
-   `RESULT 26/26 passed, 1 skipped`. With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
+   The built-in run is made for the newest version of the template (procedure 15); without root it ended with
+   `RESULT 26/26 passed, 1 skipped` before the first address was put behind a password (`ADR-0036` §8.11: the steps
+   `first-setup-needs-the-password` and `protection-removed-after-setup` add two to each total, and the first run on a
+   real Engine sets the new ones). With `HP_ACCEPT_WORDPRESS_VERSION=1` it is made for version 1, where
    `address-follows-host`, `address-follows-https` and `uploads-limit` fail (`no-redirect-loop` is expected to fail
-   too, so `RESULT 22/26`): that run reproduces what version 2 fixes:
+   too, so `RESULT 22/26` before those two steps): that run reproduces what version 2 fixes:
    ```bash
    HP_ACCEPT_WORDPRESS_VERSION=1 node infra/linux/accept-app-stack-wordpress.mjs
    ```
@@ -645,7 +660,8 @@ names only the key of a task, and the command is read from the template version 
    ```
    It deploys no stack. It writes a route file with the production writer, starts a throw-away proxy from
    `traefik:v3.7` on `127.0.0.1:16880` and `127.0.0.1:16843` and two small web containers, and asks the proxy what a
-   visitor would get (redirect, password, compression, path rules): once as a server without Let's Encrypt, once
+   visitor would get (redirect, password, compression, path rules, and the request limit of a protected address, which
+   it spends with a few hundred requests to the throw-away proxy): once as a server without Let's Encrypt, once
    with it. Unlike the scripts above it uses the `docker` command line behind a name check, not a gate socket. It
    creates only objects named `hp_swarmtest_rt_<hex>…` or `hp_app_stk_swarmtest_<hex>_…`, puts no label on them (a
    live panel never adopts them) and removes them at the end, also on Ctrl-C. It needs `traefik:v3.7` and the web
@@ -753,8 +769,9 @@ administrator's console has no such action, and nobody writes proxy configuratio
    without Let's Encrypt; the options dialog says so on such an address. Once the certificate is usable, HTTP only
    sends the visitor to HTTPS and asks nothing.
 5. **A redirect** is permanent and keeps path and query. The redirecting address is published only while its
-   destination is. Removing the destination clears the redirect, and the address serves the application again. A
-   redirecting address has no password and no path rule of its own: set them on the destination.
+   destination is. Removing the destination clears the redirect, and the address serves the application again, behind
+   the password of the destination (open to all only when the destination was). A redirecting address has no password
+   and no path rule of its own: set them on the destination.
 6. **A path rule whose target is not ready** (its component is not healthy) is not published: requests under that
    path reach the address's main component until the target reads healthy again. A path must point at an entry
    point of both the version that runs and the one asked for, and an upgrade or a rollback to a version without that
@@ -762,6 +779,30 @@ administrator's console has no such action, and nobody writes proxy configuratio
    (`pathTargets` of the application's detail) and marks a target the application no longer offers as «Non più
    disponibile».
 7. **Downgrade:** procedure 4, step 7. **The real-Docker check:** procedure 9, step 6.
+8. **Guessing a password is slowed (`ADR-0037` R13).** Every request to a protected address counts against a limit
+   of 100 a minute for each visitor address, with a burst of 200; past it the visitor gets `429 Too Many Requests`
+   until the count falls back. The browser shows its plain error page, not the password
+   prompt, and a correct password is refused too while the limit is over. The count includes every request, wrong
+   password or right: the proxy cannot count only the wrong ones, and a page with many files stays under the burst.
+   The numbers are fixed by the platform; nobody, customer or administrator, sets them, and an address without a
+   password has no limit and an unchanged route file. What to tell a customer who reports a `429`:
+   - wait a minute and try again; a visitor on a shared network (an office, a mobile network, a CDN in front of the
+     address) shares the count with everyone behind the same address;
+   - a script that fetches the address with the password should slow down;
+   - there is no log line, metric or counter for it: the proxy's access log is off. Reproduce it from outside with
+     more than 200 requests in under a minute to the address (any user name and password) and read the status.
+
+   The route files of addresses published before this release get the limit when the executor starts
+   (`sudo systemctl restart hp-docker-executor` does it again): it rewrites each `app_<stackId>.yml` whose content
+   would change and leaves the others alone, so the proxy reloads once for each protected stack, and no application is
+   redeployed. A file is left as it is, never rewritten or deleted, and the line `app_stack_routes_left_as_is` names its
+   stack id, in three cases: a route line in it does not parse, its route lines hold no address (only a hand edit does
+   either), or the write of the new file is refused or fails. Only a failure of the whole pass is logged as
+   `app_routes_rerender_failed`. Neither stops the start, and the file is then rewritten by the next change of the
+   stack's addresses. The limits of the check, which are the limits of the
+   feature: a proxy reload resets every count; the two entry points of an address (HTTP and HTTPS) count separately;
+   someone who tries one password every few seconds, or one from each of many addresses, is slowed but not stopped.
+   The strength of the password is a separate matter (issue #347).
 
 ## 11. Backup and restore of an application
 
@@ -924,6 +965,10 @@ approval.
    it and never converts the data. Whoever writes a template with a database image keeps the same major version in
    every version of that template, publishes another major version as a template of its own and, where the image
    chooses its data folder by version (PostgreSQL does), names that folder in the template.
+   The review of an upgrade and the one of a rollback each mark a component that keeps data (it mounts a volume in either
+   version) and runs another image (`newImageOnData` of the plan answer, issue #214) with a line asking for a backup
+   first: it is a warning and the customer's confirmation is asked as before, never a refusal, so an ordinary minor
+   update of a database still goes through.
 2. **Linking.** On the page of an application, section «Database», the customer picks one of their own databases and
    presses **Collega**; the page of either side has **Scollega**. Both need `app.update` on the two applications of
    the link, and the list offers only the databases the person may read and update (the ones they may read, for a
@@ -1146,6 +1191,26 @@ at 2 MB.
    ```
 4. **What it does not change.** Addresses written inside posts and pages (links, images) keep the old name: WordPress
    stores them in the content. The customer changes them in WordPress.
+
+### 15a. WordPress: version 3 says the application sends no mail
+
+Version 3 of the built-in «WordPress in contenitore» template (`atv_wordpress_mariadb_3`, #176) changes only the
+template's description. It now says, before the installation, that the application sends no mail by itself and that lost-password
+mail, new-user mail and form notices need a mail plugin connected to the customer's own mail account, and that the domain
+is connected after the installation, behind a password that comes off once the setup is done (#51). The application's
+page shows the same note for every application made from this template (the note is not tied to a version). The
+managed WordPress site is not touched: it keeps its own mail path through the panel's relay (`ADR-0018`), and the
+applications do not use that relay (`ADR-0018` §4).
+
+1. **What changes.** Nothing that runs. Version 3 has the same components, data areas, web addresses and passwords as
+   version 2, so its review shows no component changed and nothing restarted. The upgrade replaces no container,
+   except one built by an earlier release of the panel, which every deploy replaces (§8a).
+2. **When it arrives.** Like version 2: the first start of `hp-api` after the update adds it and makes it the default
+   when the current default is a built-in version, and the description follows unless an administrator edited it. The
+   check of step 2 of procedure 15 lists it as the newest version.
+3. **Installed applications.** Each is offered **Aggiorna alla versione 3** and may ignore it: the note on its page is
+   shown either way. An application on version 1 or 2 can be upgraded straight to version 3 with the same review as
+   procedure 15 (version 1 still modifies and restarts the WordPress component).
 
 ## 16. Administrator: an old audit row may still hold a piece of a database password
 

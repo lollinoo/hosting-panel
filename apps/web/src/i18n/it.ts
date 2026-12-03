@@ -139,6 +139,7 @@ export const it = {
       publish_site: "Pubblicazione del sito",
       finish: "Fatto",
       failed: "Non siamo riusciti a completare la preparazione del sito. Riprova — se non funziona di nuovo, contatta il tuo amministratore.",
+      unconfirmed: "Non siamo riusciti a confermare come sia finita la preparazione del sito. Controlla il sito, poi riprova — se non funziona di nuovo, contatta il tuo amministratore.",
       retry: "Riprova",
       retrying: "Nuovo tentativo...",
       pollError: "Abbiamo perso la connessione per un attimo e continuiamo a riprovare; se questo messaggio resta, ricarica la pagina.",
@@ -2022,6 +2023,8 @@ export const it = {
         "L'operazione ha subito un'interruzione o un timeout dopo l'invio ed è nello stato unknown. Il blocco esclusivo resta attivo: il riconciliatore legge lo stato osservato senza rieseguire la richiesta.",
       errorTitle: "Errore operazione: [{code}]",
       errorFallback: "L'esecuzione asincrona non è andata a buon fine.",
+      // Un'azione chiusa senza sapere come sia finita: dal pannello, che non ha potuto leggere la risposta, o da un amministratore a mano (issue #201).
+      errorUnconfirmed: "Non è stato possibile confermare l'esito di questa azione. Controlla lo stato attuale prima di riprovare.",
       pollTitle: "Avviso sull'operazione",
       pollFailed: "Impossibile aggiornare lo stato dell'operazione.",
       pollOffline: "Connessione temporaneamente non disponibile.",
@@ -2063,6 +2066,11 @@ export const it = {
       loadError: "Non è stato possibile caricare le applicazioni. Ricarica la pagina tra un minuto.",
       stacksLoadError: "Non è stato possibile caricare le applicazioni multi-servizio. Ricarica la pagina tra un minuto.",
       stacksTruncated: "Sono mostrate solo le prime 200 applicazioni multi-servizio.",
+      olderFilterOn: "Mostra tutto",
+      olderFilterOff: "Solo applicazioni con impostazioni precedenti",
+      olderFilterNote: "Sono mostrate solo le applicazioni che funzionano ancora con le impostazioni di un rilascio precedente del pannello. I siti non sono elencati qui.",
+      olderEmpty: "Nessuna applicazione funziona con le impostazioni di un rilascio precedente del pannello.",
+      olderBadge: "Impostazioni precedenti",
       actionsFor: "Azioni per {name}",
       domains: "Domini",
       domainsTitle: "Domini di {site}",
@@ -2732,6 +2740,23 @@ export const it = {
         notReady: "Il sito non è ancora pronto: riprova quando la configurazione è finita.",
       },
     },
+    customerRemoval: {
+      action: "Rimuovi il cliente",
+      actionAria: "Rimuovi il cliente {name}",
+      title: "Rimuovere il cliente {name}?",
+      body: "Stai per togliere {name} dal server: le sue persone non potranno più accedere e il server potrà accogliere un nuovo cliente. Il registro delle attività resta, e restano anche i backup dei suoi siti e delle sue applicazioni eliminati, fino alla scadenza della loro conservazione. L'operazione non si può annullare.",
+      typeName: "Scrivi {name} per confermare",
+      confirm: "Rimuovi il cliente",
+      removing: "Rimozione…",
+      cancel: "Annulla",
+      gone: "Questo cliente è già stato rimosso. Ricarica la pagina.",
+      blocked: {
+        has_sites: "Questo cliente ha ancora dei siti. Elimina prima i siti, poi rimuovi il cliente.",
+        has_applications: "Questo cliente ha ancora delle applicazioni multi-servizio. Elimina prima le applicazioni, poi rimuovi il cliente.",
+        has_certificates: "Questo cliente ha ancora dei certificati. Elimina prima i certificati, poi rimuovi il cliente.",
+        operation_open: "Un'operazione di questo cliente è ancora in corso o in attesa. Aspetta che finisca, poi rimuovi il cliente.",
+      },
+    },
     users: {
       title: "Utenti",
       subtitle: "Account della piattaforma: gli amministratori e il cliente.",
@@ -2807,6 +2832,7 @@ export const it = {
       terminalAria: "Apri un terminale in {component}",
       logsTitle: "Registri",
       logsHint: "Le ultime righe stampate da un componente, con i valori riservati dell'applicazione nascosti. Ogni lettura è registrata nel registro attività.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni dei container di un rilascio precedente del pannello. Vengono sostituite alla sua prossima installazione, al prossimo aggiornamento o al ritorno a una versione precedente.",
       terminal: {
         title: "Terminale: {component} di {name}, cliente {customer}",
         back: "Torna a {name}",
@@ -3327,6 +3353,8 @@ x-hp-ingress:
       secretPending: "Non ancora salvato",
       noDomains: "Questa applicazione non pubblica indirizzi web.",
       domainsHint: "Facoltativo. L'indirizzo deve puntare a questo server; il certificato si ottiene da solo.",
+      addressAfterInstall:
+        "L'indirizzo web si aggiunge dopo l'installazione, dalla pagina dell'applicazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Fai la configurazione, poi togli la password.",
       domainLabel: "Indirizzo web {n}",
       target: "{component} sulla porta {port}",
       targetLabel: "Componente che risponde",
@@ -3435,6 +3463,9 @@ x-hp-ingress:
         "Non è stato possibile confermare l'esito e nessuna azione viene ripetuta da sola. Controlla l'applicazione, poi avviala, riavviala o fermala.",
       staleBody: "Il pannello non è riuscito a leggere di recente lo stato dell'applicazione: quello che questa pagina mostra potrebbe non essere aggiornato.",
       staleBadge: "Stato non aggiornato",
+      wordpressMail:
+        "Questa applicazione non invia email da sola. Per la password dimenticata, i nuovi utenti e gli avvisi dei moduli serve un plugin di posta collegato al tuo account email.",
+      olderSettings: "Questa applicazione funziona ancora con le impostazioni di una versione precedente del pannello. Reinstallala per applicare quelle attuali.",
       platformWork: {
         backups_cleanup:
           "Il pannello sta togliendo i backup scaduti di questa applicazione: finché non ha finito, nessuna azione su di lei si può avviare. Di solito bastano pochi minuti.",
@@ -3616,6 +3647,8 @@ x-hp-ingress:
       downtime: "L'applicazione non risponderà per qualche momento.",
       dataRemoved: "Questa versione non usa più alcuni dati: restano conservati ma l'applicazione non li vedrà.",
       dataWarning: "Tornare a una versione precedente non riporta indietro i dati: se la nuova versione li modifica, quelle modifiche restano.",
+      newImageOnData:
+        "{component} conserva dei dati e la nuova versione li usa con un'altra versione del programma. Fai prima un backup: tornare indietro potrebbe non riportare indietro i dati.",
       dataKept:
         "L'aggiornamento sostituisce i programmi che l'applicazione esegue. Ciò che l'applicazione conserva nei suoi dati (per un sito: pagine, temi e plugin) resta com'è: aggiornalo dall'interno dell'applicazione.",
       secretsTitle: "Valori riservati della nuova versione",
@@ -3628,6 +3661,8 @@ x-hp-ingress:
       open: "Torna alla versione {n}",
       body: "L'applicazione tornerà alla configurazione precedente.",
       ack: "Ho capito che i dati non tornano indietro.",
+      newImageOnData:
+        "{component} conserva dei dati e la versione a cui torni li usa con un'altra versione del programma. Fai prima un backup: i dati potrebbero essere già cambiati in un modo che quella versione non sa leggere.",
       confirm: "Torna indietro",
     },
     delete: {
@@ -3740,6 +3775,10 @@ x-hp-ingress:
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
+      firstRun: {
+        why: "La pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo, quindi il suo primo indirizzo si apre protetto da una password che conosci solo tu. Fai la configurazione, poi togli la password.",
+        afterSetup: "Finché la password c'è, i visitatori non vedono il sito. Quando la configurazione è finita, apri {options} dell'indirizzo e togli la spunta a «{protect}».",
+      },
       limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
@@ -3875,6 +3914,10 @@ x-hp-ingress:
       redirect_chain: "L'indirizzo di destinazione reindirizza a sua volta, oppure un altro indirizzo reindirizza già qui.",
       password_required: "Scegli una password per proteggere questo indirizzo.",
       address_removing: "Questo indirizzo è già in rimozione: attendi un momento, poi ricarica la pagina.",
+      protection_required:
+        "La pagina di configurazione di questa applicazione è aperta a chiunque arrivi per primo, quindi il suo indirizzo web si aggiunge con un nome utente e una password. Quando togli la password a un indirizzo, quell'indirizzo si apre a tutti e i prossimi non la chiedono. Se rimuovi tutti gli indirizzi, la password viene chiesta di nuovo.",
+      address_after_install:
+        "Questa applicazione prende l'indirizzo web dopo l'installazione, protetto da una password: la pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo. Installala, poi aggiungi l'indirizzo dalla sua pagina.",
       domain_held: "Questo indirizzo web è ancora in fase di rimozione da un sito, quindi non si può aggiungere adesso. Riprova tra qualche minuto, oppure dopo la prossima modifica degli indirizzi di quel sito andata a buon fine.",
       domain_target_removed: "Un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima l'indirizzo.",
       path_target_removed: "Un percorso di un indirizzo web punta a un componente che la nuova versione toglie: rimuovi prima il percorso.",

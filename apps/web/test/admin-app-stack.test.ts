@@ -113,6 +113,7 @@ const stack = (over: Partial<AdminAppStackDto> = {}): AdminAppStackDto => ({
   versionNumber: 3,
   status: "running",
   primaryHostname: "notes.apps.example.test",
+  olderSettings: false,
   components: [
     { key: "web", health: "healthy" },
     { key: "cache", health: "unhealthy" },
@@ -176,6 +177,15 @@ describe("the page of one application", () => {
     expect(out).toContain(`>${m.apps.logs.load}<`);
     expect(out).toContain('<option value="web"');
     expect(out).toContain('<option value="cache"');
+  });
+
+  it.each(locales)("says, in a neutral line, that its containers have settings of an earlier release, and only then (#172, %s)", async (_l, m) => {
+    fetchUpstream.mockResolvedValue(ok(stack({ olderSettings: true })));
+    const older = await page(m);
+    expect(older).toContain(m.admin.appStack.olderSettings);
+    expect(older).not.toContain('role="alert"');
+    fetchUpstream.mockResolvedValue(ok(stack()));
+    expect(await page(m)).not.toContain(m.admin.appStack.olderSettings);
   });
 
   it("an application without an address says so", async () => {

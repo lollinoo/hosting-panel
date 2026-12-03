@@ -219,7 +219,12 @@ export function appStackCreateRefusedBeforeChange(err: unknown): boolean {
 export type ObservedAppStack = AppStackStatusIpcResult;
 export type ObservedAppStackComponent = AppStackComponentObservation;
 type HealthPhase = "waiting" | "final" | "observer";
-type HealthRow = { componentKey: string; health: AppStackComponentHealth };
+/**
+ * `bodyCurrent` is what the reading said about the settings of the container (#172): false for one built by an earlier
+ * release of the panel, null for a component with no container (it has no settings to be older), and absent when the
+ * reading says nothing (an older executor), so the stored value is left as it is.
+ */
+export type HealthRow = { componentKey: string; health: AppStackComponentHealth; bodyCurrent?: boolean | null };
 
 export function appStackObservedComponent(observed: ObservedAppStack, key: string): ObservedAppStackComponent | undefined {
   return observed.components.find((c) => c.componentKey === key);
@@ -249,10 +254,14 @@ export function appStackHealthRows(
   observed: ObservedAppStack,
   phase: HealthPhase,
 ): HealthRow[] {
-  return plan.components.map((c) => ({
-    componentKey: c.key,
-    health: appStackRecordedHealth(appStackObservedComponent(observed, c.key), phase),
-  }));
+  return plan.components.map((c): HealthRow => {
+    const seen = appStackObservedComponent(observed, c.key);
+    return {
+      componentKey: c.key,
+      health: appStackRecordedHealth(seen, phase),
+      ...(seen === undefined ? { bodyCurrent: null } : seen.bodyCurrent === undefined ? {} : { bodyCurrent: seen.bodyCurrent }),
+    };
+  });
 }
 
 export function appStackAggregate(input: {

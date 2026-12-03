@@ -189,6 +189,11 @@ const INSTANCES: [string, z.ZodType, unknown][] = [
   ["remove result", AppStackRemoveIpcResultSchema, removeResult],
   ["status result", AppStackStatusIpcResultSchema, statusResult],
   ["status result of a stack being changed", AppStackStatusIpcResultSchema, { ...statusResult, changing: true }],
+  [
+    "status result that says which container was built by an earlier release",
+    AppStackStatusIpcResultSchema,
+    { ...statusResult, components: statusResult.components.map((c, i) => ({ ...c, bodyCurrent: i !== 0 })) },
+  ],
   ["logs result", AppStackLogsIpcResultSchema, logsResult],
 ];
 
@@ -217,7 +222,7 @@ const WIRE_KEY_NAMES = (
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
   "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
-  "changing"
+  "changing bodyCurrent"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
@@ -238,6 +243,18 @@ describe("application stack IPC wire", () => {
     }
     for (const changing of ["true", 1, null]) {
       expect(AppStackStatusIpcResultSchema.safeParse({ ...statusResult, changing }).success, String(changing)).toBe(false);
+    }
+  });
+
+  it("a component says whether its container was built by this release, and one without that answer still parses (#172)", () => {
+    for (const component of AppStackStatusIpcResultSchema.parse(statusResult).components) expect(component).not.toHaveProperty("bodyCurrent");
+    for (const bodyCurrent of [true, false]) {
+      const parsed = AppStackStatusIpcResultSchema.parse({ ...statusResult, components: [{ ...statusResult.components[0]!, bodyCurrent }] });
+      expect(parsed.components[0]!.bodyCurrent).toBe(bodyCurrent);
+    }
+    for (const bodyCurrent of ["false", 0, null, 1]) {
+      const result = AppStackStatusIpcResultSchema.safeParse({ ...statusResult, components: [{ ...statusResult.components[0]!, bodyCurrent }] });
+      expect(result.success, String(bodyCurrent)).toBe(false);
     }
   });
 

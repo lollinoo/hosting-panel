@@ -52,8 +52,8 @@ describe("diffAppStackPlans", () => {
   it("identical plans give an all-unchanged diff without restart, downtime or data risk", () => {
     expect(diff(plan(), plan())).toEqual({
       components: [
-        { key: "db", change: "unchanged", restart: false },
-        { key: "web", change: "unchanged", restart: false },
+        { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+        { key: "web", change: "unchanged", restart: false, newImageOnData: false },
       ],
       volumes: [{ key: "data", change: "unchanged" }],
       parameters: [
@@ -69,8 +69,8 @@ describe("diffAppStackPlans", () => {
   it("a first install adds everything and restarts nothing", () => {
     const result = diff(null, plan());
     expect(result.components).toEqual([
-      { key: "db", change: "added", restart: false },
-      { key: "web", change: "added", restart: false },
+      { key: "db", change: "added", restart: false, newImageOnData: false },
+      { key: "web", change: "added", restart: false, newImageOnData: false },
     ]);
     expect(result.volumes).toEqual([{ key: "data", change: "added" }]);
     expect(result.parameters.map((p) => p.change)).toEqual(["added", "added"]);
@@ -81,8 +81,8 @@ describe("diffAppStackPlans", () => {
   it("an image change updates and restarts that component only and takes the web address down", () => {
     const result = diff(plan(), plan({ components: [db, { ...web, image: OTHER_IMAGE }] }));
     expect(result.components).toEqual([
-      { key: "db", change: "unchanged", restart: false },
-      { key: "web", change: "updated", restart: true },
+      { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+      { key: "web", change: "updated", restart: true, newImageOnData: false },
     ]);
     expect(result.downtime).toBe(true);
   });
@@ -104,7 +104,7 @@ describe("diffAppStackPlans", () => {
       { key: "db_password", label: "db_password", change: "updated" },
       { key: "site_title", label: "site_title", change: "unchanged" },
     ]);
-    expect(result.components[0]).toEqual({ key: "db", change: "updated", restart: true });
+    expect(result.components[0]).toEqual({ key: "db", change: "updated", restart: true, newImageOnData: false });
     expect(JSON.stringify(result.parameters)).not.toMatch(/version|value|DB_PASSWORD_FILE/);
   });
 
@@ -158,10 +158,10 @@ describe("diffAppStackPlans", () => {
     const cache = component("cache", { healthcheck: null, expose: [] });
     const result = diff(plan({ components: [db, web, worker] }), plan({ components: [cache, db, web] }));
     expect(result.components).toEqual([
-      { key: "cache", change: "added", restart: false },
-      { key: "db", change: "unchanged", restart: false },
-      { key: "web", change: "unchanged", restart: false },
-      { key: "worker", change: "removed", restart: false },
+      { key: "cache", change: "added", restart: false, newImageOnData: false },
+      { key: "db", change: "unchanged", restart: false, newImageOnData: false },
+      { key: "web", change: "unchanged", restart: false, newImageOnData: false },
+      { key: "worker", change: "removed", restart: false, newImageOnData: false },
     ]);
     expect(result.downtime).toBe(false);
   });
@@ -173,7 +173,7 @@ describe("diffAppStackPlans", () => {
       { key: "data", change: "unchanged" },
       { key: "uploads", change: "added" },
     ]);
-    expect(added.components[1]).toEqual({ key: "web", change: "updated", restart: true });
+    expect(added.components[1]).toEqual({ key: "web", change: "updated", restart: true, newImageOnData: false });
 
     const removed = diff(plan(), plan({ components: [{ ...db, volumes: [] }, web], volumes: [] }));
     expect(removed.volumes).toEqual([{ key: "data", change: "removed" }]);
@@ -192,8 +192,8 @@ describe("diffAppStackPlans", () => {
   it("restarts the dependents of a replaced component, as the runtime does", () => {
     const result = diff(plan(), plan({ components: [{ ...db, image: OTHER_IMAGE }, web] }));
     expect(result.components).toEqual([
-      { key: "db", change: "updated", restart: true },
-      { key: "web", change: "unchanged", restart: true },
+      { key: "db", change: "updated", restart: true, newImageOnData: true },
+      { key: "web", change: "unchanged", restart: true, newImageOnData: false },
     ]);
     expect(result.downtime).toBe(true);
   });
@@ -212,6 +212,85 @@ describe("diffAppStackPlans", () => {
     expect(result.volumes).toEqual([{ key: "data", change: "added" }]);
     expect(result.components[0]).toMatchObject({ key: "db", change: "updated" });
     expect(result.dataRisk).toBe(true);
+  });
+
+  describe("a component that keeps data gets another image (#214)", () => {
+    const marked = (result: ReturnType<typeof diff>) => result.components.filter((c) => c.newImageOnData).map((c) => c.key);
+    const newDb = { ...db, image: OTHER_IMAGE };
+    const stateless = (parts: AppStackPlanComponent[]) => plan({ components: parts, volumes: [] });
+    const dbWithoutData = { ...db, volumes: [] };
+
+    it("marks a component that mounts a volume and runs another image, and only that one", () => {
+      const result = diff(plan(), plan({ components: [newDb, { ...web, image: OTHER_IMAGE }] }));
+      expect(marked(result)).toEqual(["db"]);
+      expect(result.components.find((c) => c.key === "web")).toMatchObject({ change: "updated", newImageOnData: false });
+    });
+
+    it("counts a change of the digest alone, the name staying the same", () => {
+      const sameName = `registry.test/acme/web@sha256:${"e".repeat(64)}`;
+      expect(marked(diff(plan(), plan({ components: [{ ...db, image: sameName }, web] })))).toEqual(["db"]);
+    });
+
+    it("does not mark a component with no volume that gets another image", () => {
+      const result = diff(stateless([dbWithoutData, web]), stateless([{ ...dbWithoutData, image: OTHER_IMAGE }, { ...web, image: OTHER_IMAGE }]));
+      expect(result.components.map((c) => c.change)).toEqual(["updated", "updated"]);
+      expect(marked(result)).toEqual([]);
+    });
+
+    it("does not mark a change of the volumes or of the environment while the image stays", () => {
+      const moved = { ...db, volumes: [{ volumeKey: "data", containerPath: "/var/lib/other", readOnly: false }] };
+      const volumeOnly = diff(plan(), plan({ components: [moved, web] }));
+      expect(volumeOnly.components[0]).toMatchObject({ key: "db", change: "updated" });
+      const envOnly = diff(plan(), plan({ components: [{ ...db, environment: [{ name: "MODE", value: "fast" }] }, web] }));
+      expect(envOnly.components[0]).toMatchObject({ key: "db", change: "updated" });
+      expect(marked(volumeOnly)).toEqual([]);
+      expect(marked(envOnly)).toEqual([]);
+    });
+
+    it("does not mark an added component, a removed one, or any component of a first deploy", () => {
+      const worker = component("worker", { dependsOn: ["db"], healthcheck: null, expose: [], volumes: [{ volumeKey: "data", containerPath: "/srv/worker", readOnly: false }] });
+      expect(marked(diff(plan(), plan({ components: [db, web, worker] })))).toEqual([]);
+      expect(marked(diff(plan({ components: [db, web, worker] }), plan()))).toEqual([]);
+      expect(marked(diff(null, plan()))).toEqual([]);
+      expect(diff(null, plan()).components.every((c) => c.newImageOnData === false)).toBe(true);
+    });
+
+    it("marks a component that mounts a volume in the new plan only, or in the old plan only", () => {
+      // the other plan holds the same component with no mount and another image: the data is on one side
+      const mountedLater = diff(stateless([dbWithoutData, web]), plan({ components: [newDb, web] }));
+      expect(marked(mountedLater)).toEqual(["db"]);
+      const mountedBefore = diff(plan(), stateless([{ ...dbWithoutData, image: OTHER_IMAGE }, web]));
+      expect(marked(mountedBefore)).toEqual(["db"]);
+    });
+
+    it("marks the way back as it marks the way forward: the earlier image on newer data", () => {
+      const forward = diff(plan(), plan({ components: [newDb, web] }));
+      const back = diff(plan({ components: [newDb, web] }), plan());
+      expect(marked(forward)).toEqual(["db"]);
+      expect(marked(back)).toEqual(["db"]);
+    });
+
+    it("always comes with the data warning the customer must confirm", () => {
+      const cases = [
+        diff(plan(), plan({ components: [newDb, web] })),
+        diff(plan({ components: [newDb, web] }), plan()),
+        diff(stateless([dbWithoutData, web]), plan({ components: [newDb, web] })),
+        diff(plan(), stateless([{ ...dbWithoutData, image: OTHER_IMAGE }, web])),
+      ];
+      for (const result of cases) {
+        expect(marked(result)).toEqual(["db"]);
+        expect(result.dataRisk).toBe(true);
+      }
+    });
+
+    it("carries no image name, tag, digest or Docker id in the answer", () => {
+      const json = JSON.stringify(diff(plan(), plan({ components: [newDb, web] })));
+      expect(json).toContain('"newImageOnData":true');
+      expect(json).not.toContain("sha256");
+      expect(json).not.toContain("registry.test");
+      expect(json).not.toContain("acme/web");
+      expect(json).not.toMatch(/[0-9a-f]{64}/);
+    });
   });
 
   it("two calls give identical JSON", () => {

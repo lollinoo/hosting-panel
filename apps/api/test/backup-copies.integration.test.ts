@@ -29,7 +29,6 @@ import {
   siteBackupCopies,
   siteBackups,
   sites,
-  unlockOperationBreakGlassTransactional,
   updatePolicySettings,
   users,
   type DatabaseClient,
@@ -60,6 +59,7 @@ import { ControlPlaneError } from "../src/common/control-plane.error.js";
 import { AppModule } from "../src/app.module.js";
 import { AdminBackupPoliciesController } from "../src/controllers/admin-backup-policies.controller.js";
 import { createControlPlaneApp, type ControlPlaneAppHandle } from "../src/index.js";
+import { unlockOperationBreakGlass } from "../src/runtime/operation-unlock-settle.js";
 import {
   RECOVERY_READ_GIVE_UP_MS,
   RECOVERY_UNCONFIRMED_AUDIT_ACTION,
@@ -852,22 +852,23 @@ describe("backup copies ledger: enqueue, apply, recover, retention", () => {
       expect(calls.filter((c) => c.action !== "status")).toEqual([]);
     });
 
-    it("an operation unlocked by hand while the last read fails is left as the unlock wrote it", async () => {
+    it("an operation unlocked by hand while the last read fails is closed once: the unlock settled its copies, the closing writes none", async () => {
       const opId = await inDoubt((await service.create(site, customer(), "k-183-unlock")).operationId);
       const w = worker();
       statusAnswers.set(opId, coded("INTERNAL_ERROR"));
       await w.recoverUnknownOperations();
       clock.t += RECOVERY_READ_GIVE_UP_MS;
       beforeStatus = async () => {
-        await unlockOperationBreakGlassTransactional(db, { operationId: opId, reason: "checked by hand" });
+        await unlockOperationBreakGlass(db, { operationId: opId, reason: "checked by hand" });
       };
       expect(await w.recoverUnknownOperations()).toMatchObject({ convergedFailed: 0 });
 
-      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      expect(await opRow(opId)).toMatchObject({ status: "failed", errorCode: "OPERATION_AMBIGUOUS" });
       expect(await unconfirmed(opId)).toEqual([]);
+      // The unlock settled the copies as the closing does (issue #201).
       const backup = await backupOf(opId);
-      expect(backup.status).toBe("running");
-      expect((await copiesOf(backup.id))[0]!.status).toBe("running");
+      expect(backup).toMatchObject({ status: "failed", problem: "interrupted" });
+      expect((await copiesOf(backup.id)).map((c) => [c.status, c.problem])).toEqual([["failed", "interrupted"]]);
     });
 
     // Issue #202: the executor starts the copy and its answer cannot be read. The start goes through the real client to a

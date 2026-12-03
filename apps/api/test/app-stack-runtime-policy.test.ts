@@ -360,9 +360,26 @@ describe("components", () => {
   it("appStackHealthRows: one row per plan component in plan order, absent ones missing", () => {
     const p = plan([component("db"), component("web", ["db"])]);
     expect(appStackHealthRows(p, observed([seen("web", "running", "unhealthy")]), "waiting")).toEqual([
-      { componentKey: "db", health: "missing" },
+      { componentKey: "db", health: "missing", bodyCurrent: null },
       { componentKey: "web", health: "starting" },
     ]);
+  });
+
+  it("appStackHealthRows: the settings of a container are what the reading said, nothing when it said nothing, cleared when the container is gone (#172)", () => {
+    const p = plan([component("db"), component("web", ["db"]), component("cache")]);
+    const rows = appStackHealthRows(
+      p,
+      observed([{ ...seen("db"), bodyCurrent: false }, { ...seen("web"), bodyCurrent: true }]),
+      "final",
+    );
+    // An older executor does not say: the key is absent, so the stored value is left alone.
+    expect(rows.map((r) => ({ ...r, hasKey: "bodyCurrent" in r }))).toEqual([
+      { componentKey: "db", health: "healthy", bodyCurrent: false, hasKey: true },
+      { componentKey: "web", health: "healthy", bodyCurrent: true, hasKey: true },
+      { componentKey: "cache", health: "missing", bodyCurrent: null, hasKey: true },
+    ]);
+    const silent = appStackHealthRows(p, observed([seen("db")]), "final");
+    expect("bodyCurrent" in silent[0]!).toBe(false);
   });
 
   it("appStackAggregate: essential, accessory, routes", () => {
@@ -701,9 +718,10 @@ describe("appStackRecoveryVerdict", () => {
     seen("web", "running", "healthy", hash("web")),
   ];
   const empty = observed([], { networks: { internal: false, edge: false }, routes: { published: false, hostnames: [] } });
+  // A component with no container has no settings to be older (#172); one that was read, from an executor that says nothing, has no key.
   const finalRows = (cache: AppStackComponentHealth, web: AppStackComponentHealth) => [
-    { componentKey: "cache", health: cache },
-    { componentKey: "web", health: web },
+    { componentKey: "cache", health: cache, ...(cache === "missing" ? { bodyCurrent: null } : {}) },
+    { componentKey: "web", health: web, ...(web === "missing" ? { bodyCurrent: null } : {}) },
   ];
 
   it.each([
