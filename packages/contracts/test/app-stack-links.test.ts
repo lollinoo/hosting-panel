@@ -5,6 +5,7 @@ import {
   APP_DATABASE_TEMPLATE_CATEGORY,
   APP_STACK_LINK_OUTCOMES,
   APP_STACK_LINK_STATES,
+  AppStackLinkConnectionDtoSchema,
   AppStackLinkDtoSchema,
   AppStackLinksDtoSchema,
   AppStackLinksIpcRequestSchema,
@@ -13,6 +14,7 @@ import {
   MAX_APP_STACK_LINKS_PER_APPLICATION,
   MAX_APP_STACK_LINKS_PER_DATABASE,
   appStackLinkAlias,
+  appStackLinkNames,
   appStackLinkTarget,
 } from "../src/app-templates/stack-links.js";
 import { APP_AUDIT_ACTIONS, APP_AUDIT_TARGET_TYPES } from "../src/app-templates/stack-operations.js";
@@ -152,7 +154,7 @@ describe("private links between a database and an application (ADR-0039)", () =>
       databaseKind: "Database MariaDB",
       applicationStackId: minted(2),
       applicationName: "Negozio",
-      connection: { host: appStackLinkAlias(DB), port: 3306 },
+      connection: { host: appStackLinkAlias(DB), port: 3306, database: "app", user: "app" },
     };
     const list = { stackId: DB, role: "database", connection: link.connection, links: [link], candidates: [], limit: 8 };
 
@@ -170,6 +172,68 @@ describe("private links between a database and an application (ADR-0039)", () =>
         expect(findPlaintextSecretKeys(value)).toEqual([]);
       }
       expect(JSON.stringify(list)).not.toMatch(/hp_app|hp_appnet|sha256|password/i);
+    });
+
+    describe("the names to copy (#68)", () => {
+      const host = appStackLinkAlias(DB);
+      const named = { host, port: 3306, database: "app", user: "app" };
+
+      it("the connection carries the database name and the user name, or null for each", () => {
+        expect(AppStackLinkConnectionDtoSchema.safeParse(named).success).toBe(true);
+        expect(AppStackLinkConnectionDtoSchema.safeParse({ host, port: 6379, database: null, user: null }).success).toBe(true);
+        expect(AppStackLinkConnectionDtoSchema.safeParse({ ...named, user: null }).success).toBe(true);
+        // Both are always said: a missing one is not "none".
+        expect(AppStackLinkConnectionDtoSchema.safeParse({ host, port: 3306 }).success).toBe(false);
+        expect(AppStackLinkConnectionDtoSchema.safeParse({ host, port: 3306, database: "app" }).success).toBe(false);
+        for (const bad of ["", "a".repeat(129), "two\nlines", "tab\tbed", 5]) {
+          expect(AppStackLinkConnectionDtoSchema.safeParse({ ...named, database: bad }).success, String(bad)).toBe(false);
+          expect(AppStackLinkConnectionDtoSchema.safeParse({ ...named, user: bad }).success, String(bad)).toBe(false);
+        }
+      });
+
+      it("refuses a key that would carry a secret or say it can be read", () => {
+        for (const key of ["password", "adminPassword", "databasePassword", "passwordReadable", "secret", "token", "revealedPassword"]) {
+          expect(AppStackLinkConnectionDtoSchema.safeParse({ ...named, [key]: "x" }).success, key).toBe(false);
+        }
+        expect(findForbiddenPublicDtoKeys({ connection: named })).toEqual([]);
+        expect(findPlaintextSecretKeys({ connection: named })).toEqual([]);
+        expect(Object.keys(AppStackLinkConnectionDtoSchema.shape).sort()).toEqual(["database", "host", "port", "user"]);
+      });
+
+      it("a link and a list pass the names on", () => {
+        const connection = { host, port: 3306, database: "shop", user: "shop_user" };
+        const link = {
+          id: "slnk_0123456789abcdef01234567",
+          state: "active",
+          createdAt: "2026-11-23T10:00:00.000Z",
+          databaseStackId: DB,
+          databaseName: "Dati",
+          databaseKind: "Database MariaDB",
+          applicationStackId: minted(2),
+          applicationName: "Negozio",
+          connection,
+        };
+        const parsed = AppStackLinksDtoSchema.parse({ stackId: DB, role: "database", connection, links: [link], candidates: [], limit: 8 });
+        expect(parsed.connection).toEqual(connection);
+        expect(parsed.links[0]!.connection).toEqual(connection);
+      });
+
+      it("derives the names from the plain environment through a closed map", () => {
+        const env = (...pairs: [string, string][]) => pairs.map(([name, value]) => ({ name, value }));
+        expect(appStackLinkNames(env(["MARIADB_DATABASE", "app"], ["MARIADB_USER", "app"], ["MARIADB_ROOT_HOST", "localhost"]))).toEqual({ database: "app", user: "app" });
+        expect(appStackLinkNames(env(["POSTGRES_DB", "shop"], ["POSTGRES_USER", "reader"], ["PGDATA", "/x"]))).toEqual({ database: "shop", user: "reader" });
+        // One of the two missing: that one is null, the other is still said.
+        expect(appStackLinkNames(env(["MARIADB_DATABASE", "app"]))).toEqual({ database: "app", user: null });
+        // Anything else says nothing: another image, nothing, a name outside the map, an empty or unusable value.
+        expect(appStackLinkNames([])).toEqual({ database: null, user: null });
+        expect(appStackLinkNames(env(["VALKEY_EXTRA_FLAGS", "--x"], ["USER", "root"], ["DATABASE", "d"]))).toEqual({ database: null, user: null });
+        expect(appStackLinkNames(env(["MARIADB_DATABASE", ""], ["MARIADB_USER", "x\ny"]))).toEqual({ database: null, user: null });
+        // A password or its file is never looked at, whatever the entry is called.
+        const passwords = env(["MARIADB_PASSWORD", "Zq9-planted"], ["MARIADB_PASSWORD_FILE", "/run/secrets/database_password"], ["POSTGRES_PASSWORD", "Zq9-planted"]);
+        expect(appStackLinkNames(passwords)).toEqual({ database: null, user: null });
+        // An entry with no value (a secret of the template) is skipped.
+        expect(appStackLinkNames([{ name: "MARIADB_USER", secretParameter: "database_password" }, ...env(["MARIADB_DATABASE", "app"])])).toEqual({ database: "app", user: null });
+      });
     });
 
     it("the create input is the database to connect and nothing else", () => {
