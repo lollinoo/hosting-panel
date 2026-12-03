@@ -67,6 +67,16 @@ describe("ComposeImportService: the digests the importer needs, asked through th
     expect(dto.source).not.toContain('category: "cms"');
   });
 
+  it("passes the overrides of the import page to the importer: a label, and a secret the customer fills in (#49)", async () => {
+    const parameters = [{ key: "password_root", label: "Database administrator password", filledBy: "customer" as const }, { key: "no_such_key" }];
+    const dto = await service().importCompose({ compose: WORDPRESS_COMPOSE, parameters });
+    expect(dto.source).toContain('label: "Database administrator password"\n    type: secret\n    required: true\n    customer: true\n');
+    expect(dto.report.filter((note) => note.code === "PARAMETER_OVERRIDE_UNKNOWN").map((note) => note.path)).toEqual(["parameters.no_such_key"]);
+    expect((await service().importCompose({ compose: WORDPRESS_COMPOSE, parameters: [] })).source).toBe(
+      (await service().importCompose({ compose: WORDPRESS_COMPOSE })).source,
+    );
+  });
+
   it("asks nothing for a file whose images carry their digest, even where applications cannot run", async () => {
     for (const backend of ["local-simulator", "disabled"] as const) {
       const dto = await service(fake, backend).importCompose({ compose: PINNED_COMPOSE });

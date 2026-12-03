@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   AppStackStatusIpcResultSchema,
+  AppStackWritableSizesIpcResultSchema,
   type ApprovedStackPlan,
   type AppStackRouteWire,
 } from "@hosting-panel/contracts";
@@ -294,9 +295,10 @@ describe("SimulatedAppStacks refusals", () => {
       () => sim.removeAppStack({ ...ref, removeVolumes: true }),
       () => sim.removeAppStackComponents({ plan, componentKeys: ["web"] }),
       () => sim.getAppStackStatus(ref),
+      () => sim.getAppStackWritableSizes(ref),
       () => sim.getAppStackComponentLogs({ ...ref, componentKey: "web", tail: 10 }),
     ];
-    expect(calls).toHaveLength(12);
+    expect(calls).toHaveLength(13);
     for (const call of calls) expect(await failure(call())).toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
     expect(sim.appStacks.appStackMutations).toEqual([]);
   });
@@ -447,6 +449,46 @@ describe("SimulatedAppStacks test hooks", () => {
       outcome: "restarted",
     });
     expect((await sim.getAppStackStatus(ref)).components.map((c) => c.health)).toEqual(["healthy", "healthy"]);
+  });
+
+  it("reports the size of the writable layer of each component, null when none was set, and changes nothing (issue #47)", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const mutations = sim.appStacks.appStackMutations.length;
+    expect(await sim.getAppStackWritableSizes(ref)).toEqual({
+      components: [{ componentKey: "web", writableBytes: null }, { componentKey: "worker", writableBytes: null }],
+    });
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "web", 3_000_000_000);
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "worker", 0);
+    const sizes = await sim.getAppStackWritableSizes(ref);
+    expect(AppStackWritableSizesIpcResultSchema.parse(sizes)).toEqual({
+      components: [{ componentKey: "web", writableBytes: 3_000_000_000 }, { componentKey: "worker", writableBytes: 0 }],
+    });
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "web", null);
+    expect((await sim.getAppStackWritableSizes(ref)).components[0]).toEqual({ componentKey: "web", writableBytes: null });
+    expect(sim.appStacks.appStackMutations).toHaveLength(mutations);
+    expect(sim.appStacks.appStackCalls.at(-1)).toEqual({ method: "getAppStackWritableSizes", stackId: ID });
+  });
+
+  it("a replaced container starts with an empty layer, an unknown application has no component, another organisation's is not read", async () => {
+    const sim = simulator();
+    expect(await sim.getAppStackWritableSizes(ref)).toEqual({ components: [] });
+    await deploy(sim);
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "web", 5);
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "worker", 7);
+    await sim.restartAppStackComponent({ plan, componentKey: "web", secretFileContents: [] });
+    expect((await sim.getAppStackWritableSizes(ref)).components.map((c) => c.writableBytes)).toEqual([5, 7]);
+    await sim.createAppStackComponents({ plan: withComponents({ ...web, environment: [{ name: "A", value: "b" }] }, worker) });
+    expect((await sim.getAppStackWritableSizes(ref)).components.map((c) => c.writableBytes)).toEqual([null, 7]);
+    expect(await sim.getAppStackWritableSizes({ stackId: ID, organizationId: "org_other" })).toEqual({ components: [] });
+  });
+
+  it("the sizes step fails like any other read, once", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    sim.appStacks.failNextAppStackStep("sizes", "engine_unavailable");
+    expect(await failure(sim.getAppStackWritableSizes(ref))).toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect((await sim.getAppStackWritableSizes(ref)).components).toHaveLength(2);
   });
 
   it("masks the component's secret values in its logs", async () => {

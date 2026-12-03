@@ -31,6 +31,13 @@ export const APP_STACK_HEALTH_POLL_MS = 5_000;
 export const APP_STACK_OBSERVE_BATCH = 20;
 export const APP_STACK_OBSERVE_PASS_BUDGET_MS = 45_000;
 /**
+ * Observer (issue #47): the size of the writable layer is read for at most this many applications per pass, one after the
+ * other (the Engine computes it by walking the layer, which costs disk reads), and for an application again only after this
+ * long. Measure and alert, never stop: the observer only reads.
+ */
+export const APP_STACK_MEASURE_BATCH = 2;
+export const APP_STACK_MEASURE_EVERY_MS = 15 * 60_000;
+/**
  * How long a request that changes what the observer applies (a link or a web address) waits for the observer's pass before
  * it answers with what is stored. It must stay below the web tier's bound (apps/web/src/lib/upstream.ts, 8 s): a pass can
  * wait behind others and then for the server for much longer, and the pass goes on after the answer.
@@ -86,6 +93,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_IMAGE_DIGEST_MISMATCH",
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
+  "STACK_NETWORK_RANGE_FULL",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -148,6 +156,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     // The executor's hardening check and its name check refuse with the code and no reason: what they refused is a fault
     // of this server, not of the software's list (#335). Same code as the refusal it replaces, so the status does not move.
     STACK_SAFETY_REFUSED: { code: "HOST_POLICY_DENIED", text: refusedText("STACK_SAFETY_REFUSED") },
+    // The range of addresses for the networks of sites and applications has no free block left (#99). Only the server
+    // administrator can make room, so no "try again". Sites read the same sentence (runtime/network-range.ts).
+    STACK_NETWORK_RANGE_FULL: {
+      code: "HOST_POLICY_DENIED",
+      text: "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
+    },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       text: "The server could not finish this action. Try again in a few minutes.",

@@ -332,10 +332,11 @@ describe("a new web address behind a password (#51)", () => {
 
   it("holds the user name and the password to the rules of the routing form", () => {
     for (const bad of ["", "a:b", "-team", "x".repeat(33), "é", "a b"]) expect(parses({ ...entry, protection: { ...protection, username: bad } }), bad).toBe(false);
-    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
+    // Twelve of one character is long enough but too easy to guess (#347).
+    for (const bad of ["", "short-pass", "x".repeat(11), "x".repeat(12), "x".repeat(129), "pàssword-long-enough", "tab\tpassword-long"]) {
       expect(parses({ ...entry, protection: { ...protection, password: bad } }), bad).toBe(false);
     }
-    for (const good of ["x".repeat(12), "x".repeat(128), "with spaces and symbols !?"]) {
+    for (const good of ["Kq7-mW2p-Zx9t", "Kq7-mW2p-Zx9t-".repeat(10).slice(0, 128), "with spaces and symbols !?"]) {
       expect(parses({ ...entry, protection: { ...protection, password: good } }), good).toBe(true);
     }
   });
@@ -394,6 +395,32 @@ describe("app API input schemas", () => {
     expect(parse({ compose: "x", name: undefined })).toBe(true);
   });
 
+  it("the overrides of an import are bounded, strict and carry a label of the rules of a label (#49)", () => {
+    const parse = (parameters: unknown): boolean => ImportComposeInputSchema.safeParse({ compose: "x", parameters }).success;
+    expect(parse([])).toBe(true);
+    expect(parse([{ key: "smtp_host" }])).toBe(true);
+    expect(parse([{ key: "smtp_host", label: "Mail server", filledBy: "customer" }])).toBe(true);
+    expect(parse([{ key: "db_password", filledBy: "platform" }])).toBe(true);
+    expect(parse(Array.from({ length: 32 }, (_v, n) => ({ key: `p${n}` })))).toBe(true);
+    expect(parse(Array.from({ length: 33 }, (_v, n) => ({ key: `p${n}` })))).toBe(false);
+    expect(parse([{ key: "a" }, { key: "a", label: "Again" }])).toBe(false);
+    expect(parse([{}])).toBe(false);
+    expect(parse([{ key: "Smtp-Host" }])).toBe(false);
+    expect(parse([{ key: "hp_reserved" }])).toBe(false);
+    expect(parse([{ key: "a", label: "" }])).toBe(false);
+    expect(parse([{ key: "a", label: "l".repeat(81) }])).toBe(false);
+    expect(parse([{ key: "a", label: "l".repeat(80) }])).toBe(true);
+    expect(parse([{ key: "a", label: "two\nlines" }])).toBe(false);
+    // The importer refuses a lone surrogate too: a label the API let through would fail the import with VALUE_INVALID.
+    expect(parse([{ key: "a", label: "half \ud800" }])).toBe(false);
+    expect(parse([{ key: "a", label: "\udc00" }])).toBe(false);
+    expect(parse([{ key: "a", label: "Mail \u{1f4e7} server" }])).toBe(true);
+    expect(parse([{ key: "a", filledBy: "nobody" }])).toBe(false);
+    expect(parse([{ key: "a", generate: { kind: "password", length: 8 } }])).toBe(false);
+    expect(parse({ key: "a" })).toBe(false);
+    expect(parse(undefined)).toBe(true);
+  });
+
   it("an import report holds at most 200 notes, each with a known level, a code in capitals and a bounded text", () => {
     const report = (count: number): unknown => ({ source: null, report: Array.from({ length: count }, () => NOTE), validation: null });
     expect(COMPOSE_IMPORT_REPORT_MAX).toBe(200);
@@ -414,6 +441,14 @@ describe("app API input schemas", () => {
     expect(UpdateAppTemplateInputSchema.safeParse({}).success).toBe(false);
     expect(UpdateAppTemplateInputSchema.safeParse({ name: undefined }).success).toBe(false);
     expect(UpdateAppTemplateInputSchema.safeParse({ description: null }).success).toBe(true);
+  });
+
+  it("a template update may carry a slug, with the pattern of the create route", () => {
+    expect(UpdateAppTemplateInputSchema.safeParse({ slug: "notes-demo" }).success).toBe(true);
+    for (const slug of ["", "a", "Notes", "1notes", "notes_demo", `a${"b".repeat(48)}`, null, 7]) {
+      expect(UpdateAppTemplateInputSchema.safeParse({ slug }).success, String(slug)).toBe(false);
+      if (typeof slug === "string") expect(CreateAppTemplateInputSchema.safeParse({ slug, source: "x" }).success, slug).toBe(false);
+    }
   });
 
   it("an upgrade carries each private value once, under the rule of the private values route", () => {

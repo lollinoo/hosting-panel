@@ -37,6 +37,8 @@ const EXPECTED_ROUTES = [
   "app/api/admin/app-templates/route.ts",
   "app/api/admin/app-templates/validate/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/[action]/route.ts",
+  // ADR-0038 K12: the nightly backup switch of an application.
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backup-schedule/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/[backupId]/restore/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/components/[componentKey]/logs/route.ts",
@@ -107,6 +109,17 @@ describe("M6 web guards: browser-side hazards", () => {
     }
   });
 
+  it("the suggested password is drawn by the contracts' generator, held in no state and sent nowhere by its button (#347)", () => {
+    const c = code(path.join(src, "components/app-stacks/route-password-suggest.tsx"));
+    expect(c).toMatch(/\bgenerateAppRoutePassword\(\)/);
+    expect(c).not.toMatch(/Math\.random|\bfetch\b|keyedSend|XMLHttpRequest|sendBeacon|console\./);
+    const slots = [...c.matchAll(/const \[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*useState/g)].map((x) => x[1]!);
+    expect(slots.length, "the scan sees the state slots").toBeGreaterThan(0);
+    expect(slots.filter((n) => /password|secret|typed|value|token/i.test(n))).toEqual([]);
+    // It writes into the field of the form it sits in and has no field of its own.
+    expect(c).not.toMatch(/<Input\b|<input\b/);
+  });
+
   it("the browser never sets a secret value into a URL or query string", () => {
     for (const f of customerFiles) {
       expect(code(f), rel(f)).not.toMatch(/[?&](value|secret|password)=/i);
@@ -115,7 +128,7 @@ describe("M6 web guards: browser-side hazards", () => {
 });
 
 describe("M6 web guards: the BFF route inventory", () => {
-  it("is exactly the fifteen routes of the design, the two of the database links (ADR-0039) and the two of the tasks (ADR-0042), no more (no ports, Git, health, admin stack routes)", () => {
+  it("is exactly the fifteen routes of the design, the two of the database links (ADR-0039) and the two of the tasks (ADR-0042) and the nightly backup switch (ADR-0038), no more (no ports, Git, health, admin stack routes)", () => {
     expect(routeFiles.map(rel).sort()).toEqual(EXPECTED_ROUTES);
   });
 
@@ -127,9 +140,9 @@ describe("M6 web guards: the BFF route inventory", () => {
       // no hand-rolled upstream call that would skip session, CSRF or Origin checks
       expect(c, rel(f)).not.toMatch(/\bfetch(Upstream)?\s*\(/);
       expect(c, rel(f)).not.toMatch(/\bGET\b[^\n]*\bPOST\b[^\n]*=>|export (const|async function) (HEAD|OPTIONS)\b/);
-      // One route replaces a value and is a PUT: the schedule of a task (ADR-0042). No other route exports PUT.
+      // Two routes replace a value and are a PUT: the schedule of a task (ADR-0042) and the nightly backup switch (ADR-0038). No other route exports PUT.
       const exportsPut = /export (const|async function) PUT\b/.test(c);
-      expect(exportsPut, rel(f)).toBe(rel(f).endsWith("/tasks/[taskKey]/schedule/route.ts"));
+      expect(exportsPut, rel(f)).toBe(rel(f).endsWith("/tasks/[taskKey]/schedule/route.ts") || rel(f).endsWith("/[stackId]/backup-schedule/route.ts"));
     }
   });
 
@@ -161,8 +174,8 @@ describe("M6 web guards: the BFF route inventory", () => {
     for (const a of ["delete", "plan", "secrets", "domains", "logs", "ports", "backups", "git"]) expect(c).not.toMatch(new RegExp(`\\b${a}:\\s*\\{`));
   });
 
-  it("only the synchronous routes carry no Idempotency-Key (secrets, domains, links, plan, logs, the schedule of a task)", () => {
-    const sync = ["secrets", "domains", "links", "plan", "components", "schedule"];
+  it("only the synchronous routes carry no Idempotency-Key (secrets, domains, links, plan, logs, the schedule of a task, the nightly backup switch)", () => {
+    const sync = ["secrets", "domains", "links", "plan", "components", "schedule", "backup-schedule"];
     for (const f of customerRoutes) {
       const r = rel(f);
       const isSync = sync.some((s) => r.includes(`/${s}/`) || r.includes(`/${s}`));

@@ -2,11 +2,11 @@
 
 import { useRef, useState } from "react";
 import {
-  APP_ROUTE_PASSWORD_PATTERN,
   APP_ROUTE_PATH_PREFIX_MAX,
   APP_ROUTE_PATH_PREFIX_PATTERN,
   APP_ROUTE_USERNAME_PATTERN,
   MAX_APP_ROUTE_PATHS,
+  appRoutePasswordProblem,
   type AppStackDetailDto,
   type AppStackDomainDto,
   type UpdateAppStackDomainInput,
@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import { RoutePasswordSuggest } from "./route-password-suggest";
 
 /** A path as the form holds it: the target is `component:port`, so a target the application no longer has stays visible. */
 export interface PathDraft {
@@ -26,27 +27,33 @@ export interface PathDraft {
   stripPrefix: boolean;
 }
 
+type Problem = "username" | "password" | "weakPassword" | "passwordRequired" | "path" | "pathTwice";
+
 const targetKey = (to: { componentKey: string; port: number }) => `${to.componentKey}:${String(to.port)}`;
 const SELECT = "flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm";
 
 /**
  * What the form sends, or the fields to correct. The same rules as UpdateAppStackDomainInputSchema, checked here
- * because a body the schema refuses comes back without saying which field is wrong.
+ * because a body the schema refuses comes back without saying which field is wrong. A new password is judged by the
+ * one rule of the contracts (#347); the one already stored is not looked at again.
  */
 export function buildDomainOptions(
   form: { redirectTo: string; compression: boolean; protect: boolean; username: string; password: string; paths: readonly PathDraft[] },
   hasPassword: boolean,
-): { ok: true; body: UpdateAppStackDomainInput } | { ok: false; problems: Record<string, "username" | "password" | "passwordRequired" | "path" | "pathTwice"> } {
+): { ok: true; body: UpdateAppStackDomainInput } | { ok: false; problems: Record<string, Problem> } {
   if (form.redirectTo !== "") {
     return { ok: true, body: { redirectToDomainId: form.redirectTo, compression: form.compression, protection: null, pathRoutes: [] } };
   }
-  const problems: Record<string, "username" | "password" | "passwordRequired" | "path" | "pathTwice"> = {};
+  const problems: Record<string, Problem> = {};
   const username = form.username.trim();
   if (form.protect) {
     if (!APP_ROUTE_USERNAME_PATTERN.test(username)) problems.username = "username";
     if (form.password === "") {
       if (!hasPassword) problems.password = "passwordRequired";
-    } else if (!APP_ROUTE_PASSWORD_PATTERN.test(form.password)) problems.password = "password";
+    } else {
+      const why = appRoutePasswordProblem(form.password, username);
+      if (why !== null) problems.password = why === "weak" ? "weakPassword" : "password";
+    }
   }
   const seen = new Set<string>();
   const pathRoutes = form.paths.map((path, i) => {
@@ -211,6 +218,12 @@ export function AppStackDomainOptions({
                       <p id="app-domain-password-note" className="text-sm text-muted-foreground">
                         {hasPassword ? t.passwordKeep : t.passwordNew}
                       </p>
+                      <RoutePasswordSuggest
+                        id="app-domain-password"
+                        fieldRef={passwordRef}
+                        busy={busy}
+                        onSuggest={() => setProblems(Object.fromEntries(Object.entries(problems).filter(([field]) => field !== "password")))}
+                      />
                       {problem("password") && (
                         <p id="app-domain-password-problem" role="alert" className="text-sm text-destructive">
                           {problem("password")}

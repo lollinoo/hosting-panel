@@ -126,6 +126,8 @@ const FULL: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: T, kind: "restore_stuck", details: { operationId: "op1", ...site, startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: T, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
   operation_stuck: { severity: "warning", subject: "op1", since: T, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "no_space" } },
+  app_writable_layer_large: { severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T } },
 };
 const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
@@ -146,6 +148,8 @@ const EMPTY: Record<AlertKind, unknown> = {
   restore_stuck: { severity: "warning", subject: "op1", since: null, kind: "restore_stuck", details: { operationId: "op1", siteId: null, siteName: null, startedAt: T } },
   operation_unknown: { severity: "warning", subject: "op1", since: null, kind: "operation_unknown", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
+  app_backup_failed: { severity: "warning", subject: "stk_1", since: null, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: null, at: T, reason: "failed" } },
+  app_writable_layer_large: { severity: "warning", subject: "stk_1:a", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "A", componentKey: "a", writableBytes: 2 * 1024 ** 3 + 1, observedAt: T } },
 };
 const parse = (r: Record<AlertKind, unknown>) =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
@@ -162,7 +166,7 @@ const LOCALES = [["en", en], ["it", itMsgs]] as const;
 
 describe("1. every alert reads clearly", () => {
   it("15 kinds x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
-    const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia/ };
+    const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start|ask the customer/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia|chiedi al cliente/ };
     expect(Object.keys(F).sort()).toEqual([...ALERT_KINDS].sort());
     for (const [lc, m] of LOCALES)
       for (const set of [F, E])

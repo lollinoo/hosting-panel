@@ -131,10 +131,11 @@ describe("APP_TEMPLATE_KEY_LEVELS_V2", () => {
     expect(APP_TEMPLATE_KEY_LEVELS_V2.service.allowed).not.toBe(APP_TEMPLATE_KEY_LEVELS.service.allowed);
   });
 
-  it("adds exactly three keys to the v1 table and removes none", () => {
+  it("adds exactly four keys to the v1 table and removes none", () => {
     for (const level of LEVELS) {
       const added = APP_TEMPLATE_KEY_LEVELS_V2[level].allowed.filter((key) => !APP_TEMPLATE_KEY_LEVELS[level].allowed.includes(key));
-      expect(added, level).toEqual(level === "parameter" ? ["generate"] : level === "service" ? ["x-hp-profile"] : []);
+      const expected = level === "parameter" ? ["generate"] : level === "service" ? ["x-hp-profile"] : level === "environmentEntry" ? ["plain"] : [];
+      expect(added, level).toEqual(expected);
       expect(APP_TEMPLATE_KEY_LEVELS_V2[level].allowed.slice(0, APP_TEMPLATE_KEY_LEVELS[level].allowed.length)).toEqual(
         APP_TEMPLATE_KEY_LEVELS[level].allowed,
       );
@@ -171,7 +172,13 @@ describe("appTemplateKeyVerdict with a version", () => {
     expect(appTemplateKeyVerdict("generate", "length")).toBe("KEY_UNKNOWN");
   });
 
-  it("allows the three v2 keys in a v2 source only", () => {
+  it("allows the four v2 keys in a v2 source only", () => {
+    expect(appTemplateKeyVerdict("environmentEntry", "plain")).toBe("KEY_UNKNOWN");
+    expect(appTemplateKeyVerdict("environmentEntry", "plain", 1)).toBe("KEY_UNKNOWN");
+    expect(appTemplateKeyVerdict("environmentEntry", "plain", 2)).toBeNull();
+    for (const level of Object.keys(APP_TEMPLATE_KEY_LEVELS_V2) as AppTemplateKeyLevelName[]) {
+      if (level !== "environmentEntry") expect(appTemplateKeyVerdict(level, "plain", 2), level).toBe("KEY_UNKNOWN");
+    }
     expect(appTemplateKeyVerdict("parameter", "generate", 2)).toBeNull();
     expect(appTemplateKeyVerdict("service", "x-hp-profile", 2)).toBeNull();
     expect(appTemplateKeyVerdict("generate", "kind", 2)).toBeNull();

@@ -32,10 +32,17 @@ vi.mock("next/navigation", () => ({
 import ImportAppTemplatePage from "@/app/admin/templates/apps/import/page";
 import {
   AppTemplateComposeImport,
+  ComposeParameters,
+  canApplyCompose,
   canImportCompose,
+  composeDraftCategory,
+  composeDraftLabels,
   composeImportBody,
   composeImportRefusalText,
   composeNoteText,
+  composeOverrides,
+  composeParameterRows,
+  composeRawLabelKeys,
   composeReportGroups,
   composeTooLarge,
 } from "@/components/admin/app-template-compose-import";
@@ -63,6 +70,12 @@ const VALID: AppTemplateValidationDto = {
   ],
   preview: PREVIEW,
 };
+// A generated secret, a plain value and a secret the customer already types: the three kinds of row the step shows.
+const PARAMETERS = [
+  ...VALID.parameters,
+  { key: "title", label: "TITLE", type: "string", default: "Notes", customer: true },
+  { key: "root_password", label: "ROOT_PASSWORD", type: "secret", required: true, customer: true, generate: null },
+] as AppTemplateValidationDto["parameters"];
 const INVALID: AppTemplateValidationDto = {
   valid: false,
   issues: [{ path: "services.web.image", code: "IMAGE_DIGEST_REQUIRED", reason: "STACK_IMAGE_NOT_ALLOWED", message: "no digest" }],
@@ -70,6 +83,7 @@ const INVALID: AppTemplateValidationDto = {
   preview: null,
 };
 const DRAFTED: ComposeImportDto = { source: DRAFT, report: REPORT, validation: VALID };
+const WITH_PARAMETERS: ComposeImportDto = { ...DRAFTED, validation: { ...VALID, parameters: PARAMETERS } };
 const REFUSED: ComposeImportDto = {
   source: null,
   report: [note("changed", "IMAGE_PINNED", "services.db.image", "pinned"), note("refused", "IMAGE_UNRESOLVED", "services.web.image", "The registry does not know this image.")],
@@ -84,9 +98,11 @@ const disabledButton = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""
 // Calls the client component once with stand-in hooks; `over` forces the value of a state slot (by call order):
 // 0 compose, 1 name, 2 category, 3 busy, 4 error, 5 answer.
 const internals = (React as unknown as Record<string, { H: unknown }>).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE!;
-function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}) {
+// `refs` forces the first value of a ref (by call order: 0 edited, 1 the labels the importer wrote, 2 the choices applied), and `made` returns them.
+function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: Record<number, unknown> = {}, refs: Record<number, unknown> = {}) {
   let s = 0;
   const sets: Array<[number, unknown]> = [];
+  const made: Array<{ current: unknown }> = [];
   const ctx = { locale: m === en ? "en" : "it", messages: m };
   const prev = internals.H;
   internals.H = {
@@ -94,12 +110,16 @@ function callHooks<P>(C: (p: P) => ReactNode, props: P, m: Messages = en, over: 
       const k = s++;
       return [k in over ? over[k] : v, (x: unknown) => void sets.push([k, x])];
     },
-    useRef: (v: unknown) => ({ current: v }),
+    useRef: (v: unknown) => {
+      const ref = { current: made.length in refs ? refs[made.length] : v };
+      made.push(ref);
+      return ref;
+    },
     useEffect: () => {},
     useContext: () => ctx,
   };
   try {
-    return { tree: C(props), sets };
+    return { tree: C(props), sets, made };
   } finally {
     internals.H = prev;
   }
@@ -123,7 +143,8 @@ const click = (tree: ReactNode, label: string) => {
   if (!button) throw new Error(`no button ${label}`);
   return (button.props.onClick as () => Promise<void> | void)();
 };
-const importer = (over: Record<number, unknown> = {}, m: Messages = en) => callHooks(AppTemplateComposeImport, { csrfToken: "csrf" }, m, over);
+const importer = (over: Record<number, unknown> = {}, m: Messages = en, refs: Record<number, unknown> = {}) =>
+  callHooks(AppTemplateComposeImport, { csrfToken: "csrf" }, m, over, refs);
 
 const fetchMock = vi.fn();
 const answer = (status: number, body: unknown) =>
@@ -176,6 +197,67 @@ describe("what can be imported", () => {
       category: "productivity",
     });
     expect(Object.keys(composeImportBody({ compose: COMPOSE, name: "", category: "" }))).toEqual(["compose"]);
+  });
+
+  it("sends the administrator's choices about the parameters only when there are some (#49)", () => {
+    const parameters = [{ key: "db_password", label: "Database password", filledBy: "customer" as const }];
+    expect(composeImportBody({ compose: COMPOSE, name: "", category: "", parameters })).toEqual({ compose: COMPOSE, parameters });
+    expect(Object.keys(composeImportBody({ compose: COMPOSE, name: "", category: "", parameters: [] }))).toEqual(["compose"]);
+    expect(Object.keys(composeImportBody({ compose: COMPOSE, name: "", category: "", parameters: undefined }))).toEqual(["compose"]);
+  });
+});
+
+describe("the choices about the parameters of a draft (#49)", () => {
+  const rows = composeParameterRows(PARAMETERS);
+
+  it("a row per parameter: its label, and for a secret who fills it in (a plain parameter has no choice)", () => {
+    expect(rows).toEqual([
+      { key: "db_password", label: "Database password", filledBy: "platform" },
+      { key: "title", label: "TITLE", filledBy: null },
+      { key: "root_password", label: "ROOT_PASSWORD", filledBy: "customer" },
+    ]);
+    expect(composeParameterRows([])).toEqual([]);
+  });
+
+  it("the overrides carry the label (control characters become spaces, the ends are trimmed) and the choice of a secret", () => {
+    expect(composeOverrides(rows)).toEqual([
+      { key: "db_password", label: "Database password", filledBy: "platform" },
+      { key: "title", label: "TITLE" },
+      { key: "root_password", label: "ROOT_PASSWORD", filledBy: "customer" },
+    ]);
+    expect(composeOverrides([{ key: "title", label: "  My\ttitle \n", filledBy: null }])).toEqual([{ key: "title", label: "My title" }]);
+  });
+
+  it("Apply needs a label in every row and no request out", () => {
+    expect(canApplyCompose(rows)).toBe(true);
+    expect(canApplyCompose([])).toBe(false);
+    expect(canApplyCompose([...rows, { key: "x", label: " \t ", filledBy: null }])).toBe(false);
+    expect(canApplyCompose([{ key: "x", label: "", filledBy: "platform" }])).toBe(false);
+  });
+
+  it("the parameters whose label is still one the importer wrote, by key", () => {
+    const raw = new Set(["Database password", "ROOT_PASSWORD"]);
+    expect(composeRawLabelKeys(raw, PARAMETERS)).toEqual(["db_password", "root_password"]);
+    expect(composeRawLabelKeys(new Set(["TITLE"]), PARAMETERS)).toEqual(["title"]);
+    expect(composeRawLabelKeys(new Set(), PARAMETERS)).toEqual([]);
+    expect(composeRawLabelKeys(raw, [])).toEqual([]);
+  });
+
+  it("the category of a draft is read from its source", () => {
+    expect(composeDraftCategory(DRAFT.replace("name: Notes\n", 'name: Notes\n  category: "mycat"\n'))).toBe("mycat");
+    expect(composeDraftCategory(DRAFT)).toBeNull();
+    expect(composeDraftCategory('x-hp-stack:\n  category: 7\n')).toBeNull();
+    expect(composeDraftCategory("services: [unclosed")).toBeNull();
+    expect(composeDraftCategory("")).toBeNull();
+  });
+
+  it("the labels of a draft are read from its source, valid or not", () => {
+    const source = (labels: string[]) =>
+      `x-hp-stack:\n  schemaVersion: 2\nx-hp-parameters:\n${labels.map((l, n) => `  - key: "p${n}"\n    label: "${l}"\n    type: string\n`).join("")}services: {}\n`;
+    expect(composeDraftLabels(source(["DB_PASSWORD", "TITLE"]))).toEqual(["DB_PASSWORD", "TITLE"]);
+    expect(composeDraftLabels(DRAFT)).toEqual([]);
+    expect(composeDraftLabels("services: [unclosed")).toEqual([]);
+    expect(composeDraftLabels("")).toEqual([]);
   });
 });
 
@@ -328,6 +410,7 @@ describe("AppTemplateComposeImport", () => {
       initialSource: DRAFT,
       initialResult: VALID,
       onDirtyChange: expect.any(Function),
+      saveBlockedReason: expect.any(Function),
     });
     const out = html(en, tree);
     expect(out).toMatch(new RegExp(`role="status"[^>]*>[\\s\\S]*${i.draftReady}`));
@@ -363,6 +446,219 @@ describe("AppTemplateComposeImport", () => {
     const out = html(en, importer({ 5: { ...DRAFTED, report: [] } }).tree);
     expect(out).not.toContain('id="compose-import-report"');
     expect(out).toContain('id="compose-import-draft"');
+  });
+
+  describe("the Parameters step (#49)", () => {
+    const confirm = vi.fn((_message: string) => true);
+    beforeEach(() => {
+      confirm.mockReset();
+      confirm.mockReturnValue(true);
+      vi.stubGlobal("window", { confirm });
+    });
+    const step = (over: Record<number, unknown> = {}, m: Messages = en, onApply: (overrides: unknown) => void = vi.fn()) => ({
+      onApply,
+      ...callHooks(ComposeParameters, { parameters: PARAMETERS, onApply }, m, over),
+    });
+    const field = (tree: ReactNode, label: string) => els(tree).find((e) => e.props["aria-label"] === label);
+    const rows = composeParameterRows(PARAMETERS);
+
+    it("lists every parameter between the report and the draft: its key, an editable label and, for a secret, who fills it in", () => {
+      const { tree } = importer({ 0: COMPOSE, 5: WITH_PARAMETERS });
+      const step = els(tree).find((e) => e.type === ComposeParameters)!;
+      expect(step.props).toEqual({ parameters: PARAMETERS, onApply: expect.any(Function) });
+      const out = html(en, tree);
+      expect(out).toMatch(new RegExp(`<h2[^>]*id="compose-import-parameters"[^>]*>${i.parameters}</h2>`));
+      expect(out).toContain(i.parametersHint);
+      for (const key of ["db_password", "title", "root_password"]) expect(out).toContain(`>${key}</td>`);
+      expect(out.indexOf('id="compose-import-report"')).toBeLessThan(out.indexOf('id="compose-import-parameters"'));
+      expect(out.indexOf('id="compose-import-parameters"')).toBeLessThan(out.indexOf('id="compose-import-draft"'));
+    });
+
+    it("a draft without a parameter, or without a verdict, has no step", () => {
+      for (const validation of [{ ...VALID, parameters: [] }, INVALID, null]) {
+        const { tree } = importer({ 5: { ...DRAFTED, validation } });
+        expect(els(tree).some((e) => e.type === ComposeParameters)).toBe(false);
+        expect(html(en, tree)).not.toContain('id="compose-import-parameters"');
+      }
+    });
+
+    it("a label is an input holding the current label, bounded like the template's; a secret has the two ways to fill it in", () => {
+      const { tree } = step();
+      const label = field(tree, format(i.labelOf, { key: "db_password" }))!;
+      expect(label.props).toMatchObject({ value: "Database password", maxLength: 80 });
+      expect(field(tree, format(i.labelOf, { key: "title" }))!.props.value).toBe("TITLE");
+      const choice = field(tree, format(i.filledByOf, { key: "db_password" }))!;
+      expect(choice.type).toBe("select");
+      expect(choice.props.value).toBe("platform");
+      expect(els(choice.props.children).filter((e) => e.type === "option").map((o) => [o.props.value, textOf(o)])).toEqual([
+        ["platform", i.filledByPlatform],
+        ["customer", i.filledByCustomer],
+      ]);
+      expect(field(tree, format(i.filledByOf, { key: "root_password" }))!.props.value).toBe("customer");
+      // A plain parameter has no choice: the row says it is not a secret.
+      expect(field(tree, format(i.filledByOf, { key: "title" }))).toBeUndefined();
+      expect(html(en, tree)).toContain(i.notSecret);
+    });
+
+    it("typing a label and picking who fills a secret in change that row alone", () => {
+      const { tree, sets } = step();
+      (field(tree, format(i.labelOf, { key: "title" }))!.props.onChange as (ev: unknown) => void)({ target: { value: "Site title" } });
+      (field(tree, format(i.filledByOf, { key: "db_password" }))!.props.onChange as (ev: unknown) => void)({ target: { value: "customer" } });
+      expect(sets).toEqual([
+        [0, [rows[0], { ...rows[1], label: "Site title" }, rows[2]]],
+        [0, [{ ...rows[0], filledBy: "customer" }, rows[1], rows[2]]],
+      ]);
+    });
+
+    it("Apply hands the choices to the page; it is off while a label is blank", () => {
+      const edited = [{ ...rows[0], filledBy: "customer" as const }, { ...rows[1], label: " Site title " }, rows[2]];
+      const { tree, onApply } = step({ 0: edited });
+      void click(tree, i.apply);
+      expect(onApply).toHaveBeenCalledWith([
+        { key: "db_password", label: "Database password", filledBy: "customer" },
+        { key: "title", label: "Site title" },
+        { key: "root_password", label: "ROOT_PASSWORD", filledBy: "customer" },
+      ]);
+      expect(html(en, step({ 0: edited }).tree)).not.toMatch(disabledButton(i.apply));
+      expect(html(en, step({ 0: [{ ...rows[0], label: "  " }, rows[1], rows[2]] }).tree)).toMatch(disabledButton(i.apply));
+    });
+
+    it("Apply imports the file again with the choices, the name and the category, and keeps the answer", async () => {
+      answer(200, { data: WITH_PARAMETERS });
+      const { tree, sets } = importer({ 0: COMPOSE, 1: " Notes ", 2: "productivity", 5: WITH_PARAMETERS });
+      const overrides = composeOverrides(composeParameterRows(PARAMETERS));
+      await (els(tree).find((e) => e.type === ComposeParameters)!.props.onApply as (o: unknown) => Promise<void>)(overrides);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(IMPORT_URL);
+      expect(JSON.parse(init.body as string)).toEqual({ compose: COMPOSE, name: "Notes", category: "productivity", parameters: overrides });
+      expect(sets).toEqual([[3, true], [4, null], [5, null], [5, WITH_PARAMETERS], [3, false]]);
+    });
+
+    it("Apply replaces the draft, so an edited draft asks first and «no» sends nothing", async () => {
+      const apply = async (tree: ReactNode) =>
+        (els(tree).find((e) => e.type === ComposeParameters)!.props.onApply as (o: unknown) => Promise<void>)([{ key: "title", label: "Title" }]);
+      answer(200, { data: WITH_PARAMETERS });
+      confirm.mockReturnValue(false);
+      const { tree, sets } = importer({ 0: COMPOSE, 5: WITH_PARAMETERS });
+      (els(tree).find((e) => e.type === AppTemplateEditor)!.props.onDirtyChange as (dirty: boolean) => void)(true);
+      await apply(tree);
+      expect(confirm).toHaveBeenCalledWith(t.editor.discard);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sets).toEqual([]);
+      confirm.mockReturnValue(true);
+      await apply(tree);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sets.at(-1)).toEqual([3, false]);
+    });
+
+    // The label of a parameter the customer must not read is the name of a variable of the file, as the importer wrote it.
+    const SOURCE_WITH_LABELS =
+      'x-hp-stack:\n  schemaVersion: 2\nx-hp-parameters:\n  - key: "db_password"\n    label: "DB_PASSWORD"\n    type: string\n  - key: "title"\n    label: "TITLE"\n    type: string\nservices: {}\n';
+
+    it("the first import remembers the labels the importer wrote; a later Apply keeps them", async () => {
+      answer(200, { data: { ...WITH_PARAMETERS, source: SOURCE_WITH_LABELS } });
+      const first = importer({ 0: COMPOSE });
+      await click(first.tree, i.run);
+      expect(first.made[1]!.current).toEqual(new Set(["DB_PASSWORD", "TITLE"]));
+      const later = importer({ 0: COMPOSE, 5: WITH_PARAMETERS }, en, { 1: new Set(["DB_PASSWORD"]) });
+      await (els(later.tree).find((e) => e.type === ComposeParameters)!.props.onApply as (o: unknown) => Promise<void>)([{ key: "title", label: "Title" }]);
+      expect(later.made[1]!.current).toEqual(new Set(["DB_PASSWORD"]));
+    });
+
+    it("the editor is told to hold the save back while a parameter still has one of those labels, and says which", () => {
+      const reason = (raw: string[], parameters = PARAMETERS) =>
+        (els(importer({ 5: WITH_PARAMETERS }, en, { 1: new Set(raw) }).tree).find((e) => e.type === AppTemplateEditor)!.props.saveBlockedReason as (p: unknown) => string | null)(parameters);
+      expect(reason(["Database password", "TITLE"])).toBe(format(i.rawLabels, { keys: "db_password, title" }));
+      expect(reason(["Database password"])).toBe(format(i.rawLabels, { keys: "db_password" }));
+      expect(reason(["DB_PASSWORD"])).toBeNull();
+      expect(reason([])).toBeNull();
+    });
+
+    it("speaks Italian, with the same texts in both languages", () => {
+      const it_ = itMsgs.admin.appTemplates.importer;
+      const out = html(itMsgs, step({}, itMsgs).tree);
+      for (const text of [it_.parameters, it_.parametersHint, it_.filledByPlatform, it_.filledByCustomer, it_.notSecret, it_.apply]) expect(out).toContain(text);
+      expect(out).toContain(format(it_.labelOf, { key: "db_password" }));
+    });
+  });
+
+  describe("the category warning (#49)", () => {
+    const confirm = vi.fn((_message: string) => true);
+    beforeEach(() => {
+      confirm.mockReset();
+      confirm.mockReturnValue(true);
+      vi.stubGlobal("window", { confirm });
+    });
+    const withCategory = (category: string): ComposeImportDto => ({ ...DRAFTED, source: DRAFT.replace("name: Notes\n", `name: Notes\n  category: "${category}"\n`) });
+    const UNKNOWN = withCategory("mycat");
+    const field = (tree: ReactNode) => els(tree).find((e) => e.props.id === "compose-import-draft-category")!;
+
+    it("a category the panel has no name for says so beside the draft, with the select of the known ones and the way to import again", () => {
+      const { tree } = importer({ 0: COMPOSE, 5: UNKNOWN });
+      const out = html(en, tree);
+      expect(out).toContain(format(i.categoryUnknown, { category: "mycat" }));
+      expect(out).toMatch(new RegExp(`<label[^>]*for="compose-import-draft-category"[^>]*>${i.category}</label>`));
+      const select = field(tree);
+      expect(select.type).toBe("select");
+      expect(select.props.value).toBe("");
+      expect(els(select.props.children).filter((e) => e.type === "option").map((o) => [o.props.value, textOf(o)])).toEqual([
+        ["", i.categoryChoose],
+        ...Object.entries(t.category),
+      ]);
+      // Nothing to import again with until one is picked.
+      expect(out).toMatch(disabledButton(i.categoryAgain));
+      expect(html(en, importer({ 0: COMPOSE, 2: "productivity", 5: UNKNOWN }).tree)).not.toMatch(disabledButton(i.categoryAgain));
+    });
+
+    it("a known category, or none, has no warning", () => {
+      for (const known of Object.keys(t.category)) {
+        const out = html(en, importer({ 5: withCategory(known) }).tree);
+        expect(out).not.toContain('id="compose-import-draft-category"');
+      }
+      expect(html(en, importer({ 5: DRAFTED }).tree)).not.toContain('id="compose-import-draft-category"');
+      expect(html(en, importer({ 5: { ...DRAFTED, source: "services: [unclosed" } }).tree)).not.toContain('id="compose-import-draft-category"');
+    });
+
+    it("picking a category is the category of the form", () => {
+      const { tree, sets } = importer({ 0: COMPOSE, 5: UNKNOWN });
+      (field(tree).props.onChange as (ev: unknown) => void)({ target: { value: "productivity" } });
+      expect(sets).toEqual([[2, "productivity"]]);
+    });
+
+    it("Import again sends the file with that category and the choices already applied, and keeps the answer", async () => {
+      answer(200, { data: DRAFTED });
+      const applied = [{ key: "db_password", label: "Database password", filledBy: "customer" }];
+      const { tree, sets } = importer({ 0: COMPOSE, 1: "Notes", 2: "productivity", 5: UNKNOWN }, en, { 2: applied });
+      await click(tree, i.categoryAgain);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string)).toEqual({
+        compose: COMPOSE,
+        name: "Notes",
+        category: "productivity",
+        parameters: applied,
+      });
+      expect(sets).toEqual([[3, true], [4, null], [5, null], [5, DRAFTED], [3, false]]);
+    });
+
+    it("Import again replaces the draft, so an edited draft asks first and «no» sends nothing", async () => {
+      answer(200, { data: DRAFTED });
+      confirm.mockReturnValue(false);
+      const { tree, sets } = importer({ 0: COMPOSE, 2: "productivity", 5: UNKNOWN });
+      (els(tree).find((e) => e.type === AppTemplateEditor)!.props.onDirtyChange as (dirty: boolean) => void)(true);
+      await click(tree, i.categoryAgain);
+      expect(confirm).toHaveBeenCalledWith(t.editor.discard);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sets).toEqual([]);
+    });
+
+    it("speaks Italian", () => {
+      const it_ = itMsgs.admin.appTemplates.importer;
+      const out = html(itMsgs, importer({ 5: UNKNOWN }, itMsgs).tree);
+      expect(out).toContain(format(it_.categoryUnknown, { category: "mycat" }));
+      for (const text of [it_.category, it_.categoryChoose, it_.categoryAgain]) expect(out).toContain(text);
+    });
   });
 
   describe("«Import another file»", () => {

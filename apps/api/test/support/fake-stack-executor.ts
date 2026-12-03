@@ -27,6 +27,7 @@ import {
   type AppStackStatusIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
+  type AppStackWritableSizesIpcResult,
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -86,6 +87,7 @@ export class FakeStackExecutor implements StackExecutorPort {
   readonly #faults: { method: FakeStackMethod; mode: "definite" | "ambiguous"; reason?: string; beforeChange: boolean; code?: ErrorCode }[] = [];
   readonly #health = new Map<string, "healthy" | "unhealthy">();
   readonly #unhealthyReads = new Map<string, number>();
+  readonly #writable = new Map<string, number>();
 
   private constructor() {}
 
@@ -125,6 +127,11 @@ export class FakeStackExecutor implements StackExecutorPort {
   /** A running component with a health check probes this way from now on. */
   public setHealth(componentKey: string, health: "healthy" | "unhealthy"): void {
     this.#health.set(componentKey, health);
+  }
+
+  /** The writable layer of the container of a component, as the Engine reports it (issue #47); a layer never set is not reported. */
+  public setWritableBytes(componentKey: string, bytes: number): void {
+    this.#writable.set(componentKey, bytes);
   }
 
   /** A running component with a health check probes unhealthy for the next `reads` status reads (default: always). */
@@ -207,11 +214,15 @@ export class FakeStackExecutor implements StackExecutorPort {
     const s = this.stack(req.plan.stackId);
     const component = s.components.get(req.componentKey);
     if (!component) throw failure("NOT_FOUND", undefined, false);
-    const dependsOn = req.plan.components.find((c) => c.key === req.componentKey)?.dependsOn ?? [];
-    if (dependsOn.some((d) => s.components.get(d)?.state !== "running")) throw definite("STACK_COMPONENT_NOT_READY");
+    const planned = req.plan.components.find((c) => c.key === req.componentKey);
+    if ((planned?.dependsOn ?? []).some((d) => s.components.get(d)?.state !== "running")) throw definite("STACK_COMPONENT_NOT_READY");
     if (!restart && component.state === "running") return { componentKey: req.componentKey, outcome: "already_running" };
+    // The executor restarts a component that loops and has secret files (#349) rather than starting it: Docker reads it
+    // as running. One without secret files it leaves as it is.
+    const repaired = !restart && component.state === "restarting";
+    if (repaired && (planned?.secretFiles.length ?? 0) === 0) return { componentKey: req.componentKey, outcome: "already_running" };
     component.state = "running";
-    return { componentKey: req.componentKey, outcome: restart ? "restarted" : "started" };
+    return { componentKey: req.componentKey, outcome: restart || repaired ? "restarted" : "started" };
   }
 
   public startAppStackComponent(req: AppStackComponentIpcRequest): Promise<AppStackComponentActionIpcResult> {
@@ -339,6 +350,14 @@ export class FakeStackExecutor implements StackExecutorPort {
         routes: { published: s.routes.length > 0, hostnames: hostnamesOf(s.routes) },
       };
     });
+  }
+
+  public getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    return this.#call("getAppStackWritableSizes", req, () => ({
+      components: [...this.stack(req.stackId).components.keys()]
+        .sort()
+        .map((componentKey) => ({ componentKey, writableBytes: this.#writable.get(componentKey) ?? null })),
+    }));
   }
 
   public getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {

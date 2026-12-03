@@ -20,6 +20,7 @@ import type {
   AlertSeverity,
   AppStackBackupCopyStatus,
   AppStackBackupKind,
+  AppStackBackupSkipReason,
   AppStackBackupStatus,
   AppStackComponentHealth,
   AppStackDeploymentStatus,
@@ -520,6 +521,9 @@ export const appStackComponents = pgTable(
     componentKey: text("component_key").notNull(),
     health: text("health").$type<AppStackComponentHealth>().notNull().default("unknown"),
     healthObservedAt: timestamp("health_observed_at", { withTimezone: true }),
+    /** The size of the writable layer of its container as last measured (issue #47); null = not measured or not known. Administrators only. */
+    writableBytes: bigint("writable_bytes", { mode: "number" }),
+    writableObservedAt: timestamp("writable_observed_at", { withTimezone: true }),
     // The last reading of the container: false = built by an earlier release of the builder; null = not known (#172).
     bodyCurrent: boolean("body_current"),
     appliedRevisionId: text("applied_revision_id"),
@@ -1455,12 +1459,35 @@ export const appStackBackups = pgTable(
     incompleteData: boolean("incomplete_data").notNull().default(false),
     /** A safety backup whose own restore left the data half written: it failed so, or wrote back a copy of such data. */
     leftIncomplete: boolean("left_incomplete").notNull().default(false),
+    // 0039: the tar archive of this backup for the server administrator's download (ADR-0038 K13), like a site's own.
+    archiveOperationId: text("archive_operation_id"),
+    archiveStatus: text("archive_status").$type<"preparing" | "ready" | "failed">(),
+    archiveProblem: text("archive_problem").$type<BackupProblem>(),
+    archiveReadyUntil: timestamp("archive_ready_until", { withTimezone: true }),
+    archiveTargetId: text("archive_target_id").references(() => backupTargets.id, { onDelete: "set null" }),
   },
   (t) => [
     unique("uq_app_stack_backups_operation").on(t.operationId),
     index("idx_app_stack_backups_stack").on(t.stackId, t.startedAt),
     index("idx_app_stack_backups_restore_operation").on(t.restoreOperationId).where(sql`${t.restoreOperationId} IS NOT NULL`),
   ],
+);
+
+// The nightly switch of an application (0036, ADR-0038 K12). No row = off. `lastRunOn` is the night (the sites' run day)
+// the application was last dealt with; `lastSkip` the reason when that night skipped it.
+export const appStackBackupSchedules = pgTable(
+  "app_stack_backup_schedules",
+  {
+    stackId: text("stack_id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    enabledAt: timestamp("enabled_at", { withTimezone: true }),
+    lastRunOn: date("last_run_on", { mode: "string" }),
+    lastSkip: text("last_skip").$type<AppStackBackupSkipReason>(),
+    updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [stackOrg("fk_app_stack_backup_schedules_stack_org", t)],
 );
 
 export const appStackBackupCopies = pgTable(

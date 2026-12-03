@@ -383,7 +383,13 @@ const SHELL_CHARACTER = /['"\\`|&;<>()*?[\]~#!]|[^\S ]/;
 
 /** The items of a command as Compose would run them, or null when the file gives none the importer can split. */
 function commandItems(raw: unknown): readonly unknown[] | null {
-  if (typeof raw === "string") return SHELL_CHARACTER.test(raw) ? null : raw.split(" ").filter((item) => item !== "");
+  if (typeof raw === "string") {
+    // The line break a block scalar (`command: >`) ends with is not part of the command.
+    let end = raw.length;
+    while (end > 0 && raw[end - 1] === "\n") end--;
+    const line = raw.slice(0, end);
+    return SHELL_CHARACTER.test(line) ? null : line.split(" ").filter((item) => item !== "");
+  }
   return Array.isArray(raw) ? raw : null;
 }
 

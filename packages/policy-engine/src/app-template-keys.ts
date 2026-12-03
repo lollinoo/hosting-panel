@@ -75,8 +75,9 @@ const copyOf = (row: AppTemplateKeyLevel, added: readonly string[]): AppTemplate
   );
 
 /**
- * `HCP-STACK/v2`: every v1 row, plus `generate` on a parameter (and its own level), and the closed run profile on a
- * service. Every key v1 refuses is still refused: a v2 source names no capability, device, host path, port or user.
+ * `HCP-STACK/v2`: every v1 row, plus `generate` on a parameter (and its own level), the closed run profile on a
+ * service and `plain` on an environment entry. Every key v1 refuses is still refused: a v2 source names no
+ * capability, device, host path, port or user.
  */
 export const APP_TEMPLATE_KEY_LEVELS_V2: Readonly<Record<keyof typeof APP_TEMPLATE_KEY_LEVELS | "generate", AppTemplateKeyLevel>> =
   Object.freeze({
@@ -84,6 +85,7 @@ export const APP_TEMPLATE_KEY_LEVELS_V2: Readonly<Record<keyof typeof APP_TEMPLA
     parameter: copyOf(APP_TEMPLATE_KEY_LEVELS.parameter, ["generate"]),
     generate: level(["kind", "length"]),
     service: copyOf(APP_TEMPLATE_KEY_LEVELS.service, ["x-hp-profile"]),
+    environmentEntry: copyOf(APP_TEMPLATE_KEY_LEVELS.environmentEntry, ["plain"]),
   });
 
 export type AppTemplateKeyLevelName = keyof typeof APP_TEMPLATE_KEY_LEVELS_V2;

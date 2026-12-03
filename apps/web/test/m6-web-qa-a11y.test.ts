@@ -490,7 +490,7 @@ const LINK: AppStackLinkDto = {
   databaseKind: "Database MariaDB",
   applicationStackId: "stk_a1",
   applicationName: "team-notes",
-  connection: { host: "stk-0123456789abcdef01234567", port: 3306 },
+  connection: { host: "stk-0123456789abcdef01234567", port: 3306, database: "orders", user: "orders_app" },
 };
 const LINKS: AppStackLinksDto = {
   stackId: "stk_a1",
@@ -1158,9 +1158,11 @@ describe("words, not colours", () => {
                 ? { ...LINKS, links: [] }
                 : p.endsWith("/backups")
                   ? { backups: [], unavailableReason: null, goBackTo: null }
-                  : p.endsWith("/tasks")
-                    ? { tasks: [], run: { allowed: true, reason: null } }
-                    : [],
+                  : p.endsWith("/backup-schedule")
+                    ? { enabled: false, lastSkip: null, canChange: true }
+                    : p.endsWith("/tasks")
+                      ? { tasks: [], run: { allowed: true, reason: null } }
+                      : [],
             ),
       );
       const h = html(await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) }), m);
@@ -1290,7 +1292,7 @@ describe("Italian and English", () => {
     "SITE_TITLE", "MAX_USERS", "ADMIN_PASSWORD", "MAIL_KEY", "title", "port", "mode", "small", "large", "stk_a1", "my-notes", "team-board", "Acme Srl", "atpl_notes",
     "Title", "Database password", "db_password", "secret", "string", "msg", "services.web", "IMAGE_DIGEST_REQUIRED", "odd-kind", "Check the form", "Bad name", "Bad port",
     "bad host", "x", "No", "Shared notes for the team.", "mystery", "this line is not aligned with its siblings", "notes.example.test:8080", "Notes.Example.test", "https", "HTTP", "Docker",
-    "orders-db", "Database MariaDB", "Archivio Valkey", "stk-0123456789abcdef01234567",
+    "orders-db", "Database MariaDB", "Archivio Valkey", "stk-0123456789abcdef01234567", "orders", "orders_app",
   ]);
   const bothLanguagesAlike = new Set(
     [...sections].flatMap(([, pick]) => {

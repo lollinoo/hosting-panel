@@ -8,6 +8,7 @@ import {
   appStackBackupEnqueueTarget,
   type AppStackAllowedAction,
   type AppStackBackupDto,
+  type AppStackBackupScheduleDto,
   type AppStackBackupsDto,
   type AppStackLinksDto,
   type AppStackStatus,
@@ -33,6 +34,13 @@ export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["st
 };
 
 const muted = "text-sm text-muted-foreground";
+
+/** The night of a skip is a day of the run, not a moment: the same date in every zone, with no time. */
+export function appStackBackupNightText(night: string, locale: string): string {
+  const day = new Date(`${night}T00:00:00Z`);
+  if (Number.isNaN(day.getTime())) return night;
+  return new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "UTC" }).format(day);
+}
 
 /**
  * Whether the application uses at least one database (ADR-0039): its links, read for the page already, list them. A
@@ -80,9 +88,10 @@ export function appStackBackupBlock(
 }
 
 /**
- * Backups of an application (ADR-0038): made by hand, restored into the same application after its name is typed.
- * Both stop the application, so both are confirmed in a dialog that says so. The list is the server's: a 202 only
- * refreshes the page, which then follows the operation. No destination, path or snapshot is ever shown.
+ * Backups of an application (ADR-0038): made by hand or every night, restored into the same application after its
+ * name is typed. A backup by hand and a restore stop the application, so both are confirmed in a dialog that says so;
+ * the nightly switch (K12) says it in its own sentence. The list is the server's: a 202 only refreshes the page, which
+ * then follows the operation. No destination, path or snapshot is ever shown.
  */
 export function AppStackBackups({
   orgId,
@@ -96,6 +105,7 @@ export function AppStackBackups({
   backups,
   database = false,
   linkedDatabases = false,
+  schedule = null,
 }: {
   orgId: string;
   stackId: string;
@@ -111,6 +121,8 @@ export function AppStackBackups({
   database?: boolean;
   /** It uses at least one database (`hasLinkedDatabases`): their data are in no backup of this application (issue #269). */
   linkedDatabases?: boolean;
+  /** The nightly switch as the server read it; null (an older API, a failed read) shows no switch. */
+  schedule?: AppStackBackupScheduleDto | null;
 }) {
   const m = useMessages();
   const t = m.apps.backups;
@@ -124,6 +136,7 @@ export function AppStackBackups({
   const [error, setError] = useState<string | null>(null);
   // After the state above: the hook order, and so the slots a test presets, stay as they were.
   const timeText = useTimeText(locale);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
 
   if (backups === null) return <p className={muted}>{m.apps.detail.sectionError}</p>;
   // Nothing to list and nothing to offer: one sentence says why.
@@ -168,6 +181,20 @@ export function AppStackBackups({
     router.refresh();
   }
 
+  /** The switch is the server's: it answers with the new state and the page is read again, nothing is kept here. */
+  async function changeSchedule(enabled: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setScheduleError(null);
+    const sent = await keyedSend(keys.current, csrfToken, "schedule", "PUT", `/api/bff/orgs/${orgId}/app-stacks/${stackId}/backup-schedule`, { enabled });
+    setBusy(false);
+    if (!sent.ok) {
+      setScheduleError(appStackRefusalText(m, sent.code, sent.reason));
+      return;
+    }
+    router.refresh();
+  }
+
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
@@ -201,6 +228,35 @@ export function AppStackBackups({
           </p>
         )}
       </div>
+      {schedule !== null && (
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <input
+              id="app-backup-schedule"
+              type="checkbox"
+              checked={schedule.enabled}
+              disabled={!schedule.canChange || busy}
+              aria-describedby="app-backup-schedule-note"
+              onChange={(e) => void changeSchedule(e.target.checked)}
+            />
+            <Label htmlFor="app-backup-schedule">{t.schedule.label}</Label>
+          </div>
+          <p id="app-backup-schedule-note" className={muted}>
+            {schedule.enabled ? format(database ? t.schedule.onDatabase : t.schedule.on, { kept: MANUAL_BACKUPS_KEPT }) : t.schedule.off}
+          </p>
+          {!schedule.canChange && <p className={muted}>{t.schedule.notAllowed}</p>}
+          {schedule.lastSkip !== null && (
+            <p className={muted}>
+              {format(t.schedule.lastSkip, { night: appStackBackupNightText(schedule.lastSkip.night, locale), reason: t.schedule.skip[schedule.lastSkip.reason] })}
+            </p>
+          )}
+          {scheduleError && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{scheduleError}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+      )}
       {goBack && (
         <Alert variant="warning" role="status">
           <AlertDescription>{format(t.restoreFailedNote, { date: timeText(goBack.startedAt) })}</AlertDescription>

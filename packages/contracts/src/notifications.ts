@@ -26,10 +26,10 @@ export const NOTIFICATION_GROUP_OF: Readonly<Record<AlertKind, NotificationGroup
   component_down: "availability", site_container_down: "availability",
   backup_failed: "backups", backup_partial: "backups", panel_backup_failed: "backups", backup_storage_test_failed: "backups",
   backup_target_space_low: "backups", backup_site_without_target: "backups", panel_backup_without_target: "backups",
-  restore_undo_incomplete: "backups", restore_stuck: "backups",
+  restore_undo_incomplete: "backups", restore_stuck: "backups", app_backup_failed: "backups",
   certificate_expiring: "certificates", certificate_not_issued: "certificates", panel_certificate_expiring: "certificates",
   manual_certificate_expiring: "certificates",
-  disk_high: "server", operation_unknown: "server", operation_stuck: "server",
+  disk_high: "server", operation_unknown: "server", operation_stuck: "server", app_writable_layer_large: "server",
 };
 
 /** The alert kinds a customer is told of, and only for their own sites; the rest is the administrator's work. */
@@ -93,7 +93,7 @@ export const NotificationEventSchema = z.object({
   severity: z.enum(ALERT_SEVERITIES),
   site: safeText(NOTIFICATION_NAME_MAX).nullable(),
   host: safeText(NOTIFICATION_HOST_MAX).nullable(),
-  /** The name of an imported certificate. */
+  /** The name of an imported certificate, or of an application and its component ("Shop / web"). */
   name: safeText(NOTIFICATION_NAME_MAX).nullable(),
   component: z.enum(PANEL_COMPONENTS).nullable(),
   disks: z.array(z.enum(HOST_DISK_PATHS)).min(1).max(HOST_DISK_PATHS.length).nullable(),
@@ -124,10 +124,18 @@ export function notificationEventFromAlert(alert: AdminAlertDto, id: string, sta
       return { ...head, host: host(alert.details.hostname), date: alert.details.expiresAt };
     case "manual_certificate_expiring":
       return { ...head, site: site(alert.details.siteName), name: cleanNotificationText(alert.details.certificateName), date: alert.details.notAfter };
+    case "app_writable_layer_large": {
+      // The component key is kept whole; the application's name gives way when the two do not fit one name.
+      const key = alert.details.componentKey;
+      const app = cleanNotificationText(alert.details.stackName, Math.max(1, NOTIFICATION_NAME_MAX - Array.from(key).length - 3));
+      return { ...head, name: cleanNotificationText(app === null ? key : `${app} / ${key}`) };
+    }
     case "backup_failed":
       return { ...head, site: site(alert.details.siteName), date: alert.details.failedAt };
     case "panel_backup_failed":
       return { ...head, date: alert.details.failedAt };
+    case "app_backup_failed":
+      return { ...head, name: cleanNotificationText(alert.details.stackName), date: alert.details.at };
     case "panel_backup_without_target":
       return head;
     case "backup_storage_test_failed":

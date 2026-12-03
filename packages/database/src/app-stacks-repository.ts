@@ -918,6 +918,88 @@ export async function recordAppStackComponentHealthTransactional(
   }
 }
 
+/**
+ * The size of the writable layer of the container of each named component (issue #47), as the Engine measured it at
+ * `observedAt`; null = the Engine could not say (it is stored, so a size known before is not kept as if it still held).
+ * Unknown component keys are ignored. Like a health reading, a measure never replaces a newer one: the same time is not older.
+ */
+export async function recordAppStackComponentWritableTransactional(
+  db: DatabaseExecutor,
+  input: StackScope & {
+    readonly observedAt: Date;
+    readonly components: readonly { readonly componentKey: string; readonly writableBytes: number | null }[];
+  },
+): Promise<void> {
+  for (const component of input.components) {
+    await db
+      .update(appStackComponents)
+      .set({ writableBytes: component.writableBytes, writableObservedAt: input.observedAt })
+      .where(
+        and(
+          eq(appStackComponents.stackId, input.stackId),
+          eq(appStackComponents.organizationId, input.organizationId),
+          eq(appStackComponents.componentKey, component.componentKey),
+          or(isNull(appStackComponents.writableObservedAt), lte(appStackComponents.writableObservedAt, input.observedAt)),
+        ),
+      );
+  }
+}
+
+/**
+ * A measure that could not be read: what was known stays, and only the time of the attempt moves, so the application goes
+ * to the back of the queue instead of being asked again at once. Never replaces a newer time.
+ */
+export async function touchAppStackComponentWritableObservedTransactional(
+  db: DatabaseExecutor,
+  input: StackScope & { readonly observedAt: Date; readonly componentKeys: readonly string[] },
+): Promise<void> {
+  if (input.componentKeys.length === 0) return;
+  await db
+    .update(appStackComponents)
+    .set({ writableObservedAt: input.observedAt })
+    .where(
+      and(
+        eq(appStackComponents.stackId, input.stackId),
+        eq(appStackComponents.organizationId, input.organizationId),
+        inArray(appStackComponents.componentKey, [...input.componentKeys]),
+        or(isNull(appStackComponents.writableObservedAt), lte(appStackComponents.writableObservedAt, input.observedAt)),
+      ),
+    );
+}
+
+export interface LargeAppStackWritableLayerRow {
+  readonly stackId: string;
+  readonly stackName: string;
+  readonly componentKey: string;
+  readonly writableBytes: number;
+  readonly observedAt: Date;
+}
+
+/**
+ * Every component of a live application whose last measured layer is strictly above `aboveBytes`, for the administrators'
+ * alert (issue #47). A deleted application has none; a component that is gone has no row.
+ */
+export async function listLargeAppStackWritableLayers(
+  db: DatabaseExecutor,
+  input: { readonly aboveBytes: number },
+): Promise<LargeAppStackWritableLayerRow[]> {
+  const rows = await db
+    .select({
+      stackId: appStackComponents.stackId,
+      stackName: appStacks.name,
+      componentKey: appStackComponents.componentKey,
+      writableBytes: appStackComponents.writableBytes,
+      observedAt: appStackComponents.writableObservedAt,
+    })
+    .from(appStackComponents)
+    .innerJoin(appStacks, and(eq(appStacks.id, appStackComponents.stackId), eq(appStacks.organizationId, appStackComponents.organizationId)))
+    .where(and(isNull(appStacks.deletedAt), gt(appStackComponents.writableBytes, input.aboveBytes)))
+    .orderBy(asc(appStackComponents.stackId), asc(appStackComponents.componentKey));
+  return rows.flatMap((row) =>
+    row.writableBytes === null || row.observedAt === null ? [] : [{ ...row, writableBytes: row.writableBytes, observedAt: row.observedAt }],
+  );
+}
+
 export async function setAppStackVolumeStatusTransactional(
   db: DatabaseExecutor,
   input: StackScope & { readonly volumeKeys: readonly string[]; readonly status: AppStackVolumeStatus },

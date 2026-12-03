@@ -28,7 +28,7 @@ const guards = (value: unknown): string[][] => [
 describe("application stack operations", () => {
   it("the stack kinds and resource type are operation kinds and resource types", () => {
     for (const kind of APP_STACK_OPERATION_KINDS) expect(OPERATION_KINDS).toContain(kind);
-    expect(OPERATION_KINDS.slice(-11)).toEqual([...APP_STACK_OPERATION_KINDS, ...APP_STACK_BACKUP_OPERATION_KINDS, "stack.task"]);
+    expect(OPERATION_KINDS.slice(-12)).toEqual([...APP_STACK_OPERATION_KINDS, ...APP_STACK_BACKUP_OPERATION_KINDS, "stack.task"]);
     expect(OPERATION_RESOURCE_TYPES).toContain("stack");
   });
 

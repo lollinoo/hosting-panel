@@ -377,6 +377,15 @@ export async function lockNightlyRunState(
   return rows[0] ? toNightlyRunState(rows[0]) : null;
 }
 
+/**
+ * Reads the nightly run state with no lock: for a reader that only looks (the applications' nightly phase asks whether
+ * the sites' run is over and on which day). The tick that changes the state locks it with `lockNightlyRunState`.
+ */
+export async function getNightlyRunState(db: DatabaseExecutor): Promise<NightlyRunState | null> {
+  const rows = await db.select(NIGHTLY_STATE_COLUMNS).from(backupPolicies).where(DEFAULT_SITE_POLICY).limit(1);
+  return rows[0] ? toNightlyRunState(rows[0]) : null;
+}
+
 /** Atomically starts a nightly backup run if idle, hour reached, and date differs from today. */
 export async function startNightlyRun(
   tx: DatabaseExecutor,

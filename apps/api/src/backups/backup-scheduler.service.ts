@@ -26,6 +26,7 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { enqueueAppStackPrune, listAppStackPruneCandidates } from "../app-stacks/app-stack-backup-retention.js";
+import { AppStackNightlyBackupsService } from "../app-stacks/app-stack-nightly-backups.service.js";
 import { BACKUP_OPERATION_KINDS, OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import {
   CONTROL_PLANE_CONFIG_TOKEN,
@@ -48,7 +49,16 @@ function isResourceLockedError(err: unknown): boolean {
   );
 }
 
-/** Schedules nightly UTC site backups one site at a time, then queues orphan prunes, the clean-up of application backups and the panel copy. */
+/** The key names another request of the same organisation: the repository refuses it, and its message carries the key. */
+function isIdempotencyConflictError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "IDEMPOTENCY_CONFLICT";
+}
+
+/**
+ * Schedules nightly UTC site backups one site at a time, then queues orphan prunes, the clean-up of application backups
+ * and the panel copy. Once the sites' run is over, the applications that have their switch on are saved, one after
+ * another, over the ticks that follow (ADR-0038 K12).
+ */
 @Injectable()
 export class BackupSchedulerService {
   #timer: NodeJS.Timeout | null = null;
@@ -62,6 +72,7 @@ export class BackupSchedulerService {
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
+    @Inject(AppStackNightlyBackupsService) private readonly applicationNights: AppStackNightlyBackupsService,
   ) {}
 
   /** Starts the polling timer when configured with a positive interval. */
@@ -124,6 +135,8 @@ export class BackupSchedulerService {
     this.#inFlightTicks += 1;
     let shouldTriggerOutbox: boolean;
     let applicationsListed = false;
+    let nightsQueued = false;
+    let nightsFailure: unknown = null;
     try {
       shouldTriggerOutbox = await this.dbClient.db.transaction(async (tx) => {
         // No enabled, non-archived target (S3 or local) → no run for the sites: no run state, no rows, no audit.
@@ -250,6 +263,13 @@ export class BackupSchedulerService {
 
         return pruned > 0 || applicationsQueued > 0 || panelQueued;
       });
+      // After the commit, in transactions of its own: the sites' run is done, or has not begun. A failure here must not
+      // keep the outbox from the work this tick has queued, so it is raised once the worker is awake.
+      try {
+        nightsQueued = await this.applicationNights.run();
+      } catch (err: unknown) {
+        nightsFailure = err;
+      }
     } finally {
       this.#inFlightTicks -= 1;
     }
@@ -258,8 +278,11 @@ export class BackupSchedulerService {
       this.#applicationsListedOn = today;
     }
 
-    if (shouldTriggerOutbox) {
+    if (shouldTriggerOutbox || nightsQueued) {
       this.outboxWorker.triggerAsync();
+    }
+    if (nightsFailure !== null) {
+      throw nightsFailure;
     }
   }
 
@@ -286,7 +309,11 @@ export class BackupSchedulerService {
     return { listed: true, queued: (await enqueueAppStackPrunes(tx, now, today)) > 0 };
   }
 
-  /** Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never fails the run. */
+  /**
+   * Queues tonight's panel copy after the sites (only when the panel policy names a usable target); a busy lock never
+   * fails the run, and neither does a key another request already took (#354): that fails the panel copy of the night
+   * alone, and the run is finished like any other.
+   */
   async #enqueuePanelBackup(tx: DatabaseExecutor, date: string): Promise<boolean> {
     if (!this.config.panelDump || (await resolvePanelTargets(tx)).length === 0) {
       return false;
@@ -318,6 +345,12 @@ export class BackupSchedulerService {
       return true;
     } catch (err: unknown) {
       if (isResourceLockedError(err)) {
+        return false;
+      }
+      if (isIdempotencyConflictError(err)) {
+        // The code only: the error's message carries the key. The enqueue ran in a savepoint of its own, so the tick's
+        // transaction is intact and the run still finishes.
+        console.warn(JSON.stringify({ event: "panel_backup_not_queued", code: "IDEMPOTENCY_CONFLICT" }));
         return false;
       }
       throw err;

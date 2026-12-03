@@ -2277,7 +2277,9 @@ paths:
         operation of that type, one of a deleted site too, except those of a resource a denial
         refuses; a caller who does not reads those of the resources they were granted. Once a site
         is deleted, a grant or a denial on it decides nothing more, so its operations and those of
-        its services are read only with the permission for the whole organization. What the
+        its services are read only with the permission for the whole organization. The server
+        administrator's download of an application backup (`stack.download`, ADR-0038) is queued in
+        the organization but is never read here, whatever the permission. What the
         caller may not read is left out of the page and of `meta.total`, and a cursor naming it is
         an unknown cursor. The optional `resourceId` and `kind` filters narrow that same list and
         never widen it: the page, `meta.total` and the cursor's row all use the readable rule and the
@@ -2356,7 +2358,8 @@ paths:
       summary: Retrieve specific operation timeline and progress (operation.read)
       description: >-
         An operation the caller may not read (see the list route: the permission on the site or
-        application it is about) answers `404 NOT_FOUND` with the body of an unknown operation.
+        application it is about, and a `stack.download` whoever asks) answers `404 NOT_FOUND` with the
+        body of an unknown operation.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
         - in: path
@@ -2652,7 +2655,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -3483,7 +3489,10 @@ paths:
         - in: header
           name: Idempotency-Key
           required: false
-          description: Required when the request carries `tlsVersionId`
+          description: >-
+            Required when the request carries `tlsVersionId`. A key that starts with `app-backup:`, `app-prune:`,
+            `panel-backup:` or `resume:` is kept for the server's own requests and gets 400 `VALIDATION_ERROR`
+            (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`)
           schema:
             type: string
       requestBody:
@@ -5458,7 +5467,7 @@ paths:
         "403":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "Another template already has this slug (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
+          description: "Another template already has this slug, or it is the slug of a built-in template, which is reserved even when that built-in is not installed yet (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5508,7 +5517,10 @@ paths:
       operationId: adminImportComposeAppTemplate
       summary: Read a Docker Compose file into a draft application template without saving it (server administrator only)
       description: >-
-        Always answers 200 for a well-formed request. `report` says what the importer did with each part of the file:
+        Always answers 200 for a well-formed request. The file may use YAML anchors, aliases, the merge key `<<` and
+        block scalars, which are expanded within the template limits (4096 values and keys, 16 levels, 256 alias uses; a
+        file that expands to more is refused with one `YAML_EXPANSION_TOO_LARGE` line); YAML tags are refused.
+        `report` says what the importer did with each part of the file:
         kept with a remark (`info`), `changed`, `dropped` or `refused`. With no refusal, `source` is a draft
         `HCP-STACK/v2` document and `validation` is the verdict `POST /v1/admin/app-templates/validate` gives for it;
         with one, both are `null`. The administrator reviews the draft and saves it with
@@ -5516,7 +5528,7 @@ paths:
         names by tag, the server asks its registry for the digest (a read-only lookup, up to 8 images, which can
         take some tens of seconds); an image the registry does not know is refused in the report by name. Passwords and
         keys written in the file become secrets the platform generates at installation, and are never returned.
-        Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
+        `parameters` lets the administrator label them and hand a secret to the customer. Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
         the capability flag `applicationTemplatesAvailable` is false, or when the file names an image without a digest
         on a server that cannot run applications.
       requestBody:
@@ -5584,10 +5596,17 @@ paths:
     patch:
       tags: [App Templates]
       operationId: adminUpdateAppTemplate
-      summary: Rename an application template, change its description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
+      summary: Rename an application template or change its slug, description or category, publish or withdraw it, or pick its default version (server administrator only; audited as admin.app_template.update and admin.app_template.publish)
       description: >-
-        `enabled: true` publishes the template to customers; applications already installed keep their version when
-        it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
+        `slug` changes the template's short identifier, which nothing else refers to (applications, links and
+        installations use the template's id); the audit row names the old and the new slug. A slug another template
+        holds, or the slug of a built-in template (reserved, installed or not), is refused with `ALREADY_EXISTS`
+        (`details[0].field: slug`, `details[0].reason: slug_taken`); a built-in template keeps its own slug
+        (`RESOURCE_LOCKED`, `details[0].reason: built_in`). A template that holds the slug of a built-in installed by
+        a later release can be renamed here, and the next start adds the built-in. An archived template accepts an
+        update that changes its `slug` and nothing else (the slug rules above apply; it stays archived and
+        disabled); any other change to it is refused with `template_archived`. `enabled: true` publishes the
+        template to customers; applications already installed keep their version when it is withdrawn. Publishing, or picking another default for a published template, checks the stored source
         of that version with today's checks again (`VALIDATION_ERROR`, "This version does not pass the current
         checks.", positioned `details`; nothing changes) and is audited as `admin.app_template.publish`; the other
         changes as `admin.app_template.update`. The default must be a version of this template
@@ -5622,7 +5641,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: "The template is archived (`RESOURCE_LOCKED`, `details[0].reason: template_archived`)"
+          description: "The template is archived and the update changes more than its slug (`RESOURCE_LOCKED`, `details[0].reason: template_archived`), or it is a built-in template and `slug` is not its own (`RESOURCE_LOCKED`, `details[0].reason: built_in`), or the slug is taken or reserved (`ALREADY_EXISTS`, `details[0].reason: slug_taken`)"
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -5713,8 +5732,9 @@ paths:
       operationId: adminArchiveAppTemplate
       summary: Archive an application template (server administrator only; audited as admin.app_template.archive)
       description: >-
-        Nothing is deleted: an archived template is no longer offered and cannot change, and the applications
-        installed from it keep their version. Archiving an archived template answers the same 200 and writes no
+        Nothing is deleted: an archived template is no longer offered and cannot change (except for its slug, which
+        the update route still accepts), and the applications installed from it keep their version. Archiving an
+        archived template answers the same 200 and writes no
         second audit row. A built-in template cannot be archived. Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationTemplatesAvailable` is false.
       parameters:
@@ -5855,6 +5875,168 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/backups:
+    get:
+      tags: [App Stacks]
+      operationId: adminListAppStackBackups
+      summary: List the good backups of one customer's application with the state of their download (server administrator only, read-only)
+      description: >-
+        The backups of the application that ended good (`succeeded` or `partial`), newest first, each with when it
+        was made, its kind, the name of every destination that holds a good copy and what its tar archive is doing
+        (`preparing`, `ready` until a time, `failed` with a problem class, or null when none was asked for or it is
+        gone). It never carries a snapshot id, a job id, an address or a path, and never starts a backup or a
+        restore. The server administrator only: a customer, whatever their role, is 403 and has no route of
+        their own (ADR-0038 K13). A deleted application is 404. Returns 422 NOT_SUPPORTED (reason
+        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false; where this
+        server runs no application backups `available` is false and the list is empty.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: The backups
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackBackupsDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/backups/{backupId}/download:
+    post:
+      tags: [App Stacks]
+      operationId: adminPrepareAppStackBackupDownload
+      summary: Prepare the tar archive of one backup of a customer's application (server administrator only; audited as admin.app_stack.backup.download, 202 Accepted)
+      description: >-
+        Queues the preparation of one tar archive that holds the raw files of each data folder of the backup (a
+        database application's raw data files, usable with the same image; not a SQL dump), read from the snapshot
+        in the backup repository. The application is not stopped and keeps its status; the application's lock is
+        held while the archive is prepared, so a customer's own action waits and a lock held by another action
+        refuses this request with 409. The archive may hold passwords the application wrote into its own files:
+        keep it as safely as the server. One archive is kept per application: asking again while it is preparing or
+        ready, from the same destination, answers with the same operation and queues nothing, and preparing another
+        backup's archive releases the previous one. No hourly limit applies to the server administrator. Follow the
+        preparation by reading the list of the backups. The request leaves one audit row
+        (`admin.app_stack.backup.download`, ids only). `Idempotency-Key` is required.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackBackupIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareAppStackDownloadInput"
+      responses:
+        "202":
+          description: Accepted (or already preparing or ready)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackDownloadAcceptedDto"
+        "400":
+          description: Missing or invalid `Idempotency-Key`, or a body with a field this route does not know (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            Unknown or deleted application, or a backup that is not one of this application's good backups, or a
+            `targetId` that holds no good copy of it (`NOT_FOUND`); queues nothing and writes no audit row
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            The application is locked by another action (`RESOURCE_LOCKED`), or the same `Idempotency-Key` was
+            used for another request (`IDEMPOTENCY_CONFLICT`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications or application backups are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+    get:
+      tags: [App Stacks]
+      operationId: adminReadAppStackBackupArchiveChunk
+      summary: Read a base64 chunk of a prepared tar archive of an application's backup (server administrator only; the first chunk is audited as admin.app_stack.backup.download.fetched)
+      description: >-
+        Chunks of up to 512 KiB (524,288 raw bytes) from the prepared archive, read from the server's backup work
+        directory with no lock held. The archive is kept for a limited time after it is ready (`readyUntil` in the
+        list); one that is gone or past its time answers 404 and the list stops offering it. The read of the
+        first range (`offset` 0) leaves one audit row (`admin.app_stack.backup.download.fetched`, ids only); the
+        ranges that follow leave none.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackBackupIdParam"
+        - in: query
+          name: offset
+          required: false
+          description: Zero-based byte offset to start reading from
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+            default: 0
+        - in: query
+          name: length
+          required: false
+          description: Maximum raw bytes to read (at most 524,288 bytes / 512 KiB before base64)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 524288
+            default: 524288
+      responses:
+        "200":
+          description: Base64-encoded archive chunk with the file name to save it under
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackArchiveChunkDto"
+        "400":
+          description: Invalid `offset` or `length` query parameter (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: >-
+            Unknown or deleted application, a backup that is not one of its good backups (`NOT_FOUND`), or an archive
+            that was never prepared, is gone or is past its time (`NOT_FOUND`, reason `archive_gone`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: The archive is still being prepared (`RESOURCE_LOCKED`, reason `archive_preparing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications or application backups are not available (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server could not confirm the read (`OPERATION_AMBIGUOUS`)
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The download is temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/logs:
@@ -6883,6 +7065,84 @@ paths:
           description: "Backups are not available on this server, or applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/organizations/{orgId}/app-stacks/{stackId}/backup-schedule:
+    get:
+      tags: [App Stacks]
+      operationId: getAppStackBackupSchedule
+      summary: Read whether an application is saved every night (app.read)
+      description: >-
+        `enabled` is the switch of the nightly backup, off until someone turns it on, for the applications that exist
+        and for the new ones. While it is off the application is saved only by hand. While it is on, the application
+        stops for the length of its backup every night, once the backups of the sites are done, and starts again
+        afterwards (one that was stopped stays stopped). `lastSkip` is the last night that did not save it and why,
+        and is `null` when the last night saved it or none has run yet. `canChange` says whether the caller holds
+        `app.control` on this application. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: The switch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupScheduleDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [App Stacks]
+      operationId: setAppStackBackupSchedule
+      summary: Turn the nightly backup of an application on or off (app.control; audited as app.stack.backup.schedule)
+      description: >-
+        Takes effect at once and answers with the switch as it is now. Turning it on does not save the application
+        that night: the first backup is the next night's. A change is audited; setting what is already set is not. The
+        nightly backups are queued by the panel itself (no user), one application at a time, and do not count in the
+        hourly limit of `POST .../backups`. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/OrgIdParam"
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAppStackBackupScheduleInput"
+      responses:
+        "200":
+          description: The switch after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupScheduleDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/organizations/{orgId}/app-stacks/{stackId}/backups/{backupId}/restore:
     post:
       tags: [App Stacks]
@@ -6985,7 +7245,9 @@ paths:
         saved all the same and nothing is queued: the application's `routesPending` stays true until the panel's first
         pass after the run publishes it. `protection` puts the new address behind a user name and a password from its
         first route file; only a verifier of the password is stored, never the password, and it is audited as the user
-        name and `passwordSet: true`. An application that opens its first-time setup in the browser (the built-in
+        name and `passwordSet: true`. A password too easy to guess is refused (`VALIDATION_ERROR`, a `details` entry
+        with `field: protection.password` and a message that names the reason, never the password) and nothing is
+        stored. An application that opens its first-time setup in the browser (the built-in
         WordPress, ADR-0036 §8.11) refuses an address without `protection` while it has no address that is live (not
         being removed), not a redirect and not behind a password (`VALIDATION_ERROR`, `details[0].field: protection`,
         `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
@@ -7039,7 +7301,10 @@ paths:
         Replaces the four options of the address together (ADR-0037): the redirect to another address of the same
         application, the password protection, compression and the paths. An option sent empty is cleared. The password
         is write-only: send `protection.username` alone to keep the one already set (`VALIDATION_ERROR`,
-        `details[0].reason: password_required` when none is set). A redirect goes to another address of this
+        `details[0].reason: password_required` when none is set). A new password that is too easy to guess is
+        refused the same way as when an address is added (`VALIDATION_ERROR`, a `details` entry with
+        `field: protection.password`); the password already stored is never looked at again, so an address whose
+        password was set before that rule is edited, with `protection.username` alone, as before. A redirect goes to another address of this
         application that does not redirect itself and that no address redirects to (`redirect_target`,
         `redirect_chain`), and an address that redirects takes no password and no path. Each path points at an entry
         point of both the revision that runs and the desired one (`unknown_ingress`, `details[0].field:
@@ -10643,6 +10908,12 @@ components:
       required: true
       schema:
         type: string
+    AppStackBackupIdParam:
+      in: path
+      name: backupId
+      required: true
+      schema:
+        type: string
     AppStackLinkIdParam:
       in: path
       name: linkId
@@ -10701,13 +10972,24 @@ components:
       in: header
       name: Idempotency-Key
       required: true
+      description: >-
+        1 to 255 printable ASCII characters. A key that starts with `app-backup:`, `app-prune:`, `panel-backup:` or
+        `resume:` is kept for the server's own requests (the nightly backups and clean-up of applications, the nightly
+        copy of the panel and the start that follows a backup or a restore) and gets 400 `VALIDATION_ERROR`
+        (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`) on any route; a key that only contains one of them later is
+        accepted
       schema:
         type: string
     IdempotencyKeyRuntimeHeader:
       in: header
       name: Idempotency-Key
       required: false
-      description: Required when runtime execution is enabled (`runtimeBackend != 'disabled'`)
+      description: >-
+        Required when runtime execution is enabled (`runtimeBackend != 'disabled'`). A key that starts with
+        `app-backup:`, `app-prune:`, `panel-backup:` or `resume:` is kept for the server's own requests (the nightly
+        backups and clean-up of applications, the nightly copy of the panel and the start that follows a backup or a
+        restore) and gets 400 `VALIDATION_ERROR` (`details[0].reason`: `INVALID_IDEMPOTENCY_KEY`); a key that only
+        contains one of them later is accepted
       schema:
         type: string
     CursorQuery:
@@ -14349,7 +14631,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL]
         message:
           type: string
           minLength: 1
@@ -14646,6 +14928,38 @@ components:
           type: string
           pattern: "^[a-z][a-z0-9-]{0,31}$"
           description: The category of the draft; without it, the `# category:` comment at the head of the file, or `apps`
+        parameters:
+          type: array
+          maxItems: 32
+          description: >-
+            What the administrator decided about the parameters of a first draft, by the key that draft gave each one
+            (the page imports the file once, shows the parameters, and imports again with these). A key the draft does
+            not have, or a `customer` choice for a parameter that is not a secret, is ignored with one
+            `PARAMETER_OVERRIDE_UNKNOWN` line in the report. Without it the draft is the one the file alone gives.
+          items:
+            $ref: "#/components/schemas/ImportComposeParameter"
+
+    ImportComposeParameter:
+      type: object
+      additionalProperties: false
+      required: [key]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,31}$"
+          description: The key of a parameter of the first draft; each key at most once, and none starts with `hp_`
+        label:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: The label of the parameter, in plain text (no control character)
+        filledBy:
+          type: string
+          enum: [platform, customer]
+          description: >-
+            For a secret parameter. `platform` (what the first draft does) is a secret the platform generates at
+            installation; `customer` is a secret the customer types in when installing, stored encrypted and never
+            shown back.
 
     CreateAppTemplateInput:
       type: object
@@ -14655,6 +14969,7 @@ components:
         slug:
           type: string
           pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: The slugs of the built-in templates (`http-cache`, `worker-storage`, `wordpress-mariadb`, `mariadb`, `postgresql`, `valkey`) are reserved
         source:
           type: string
           minLength: 1
@@ -14679,6 +14994,10 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        slug:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{1,47}$"
+          description: A new slug, with the pattern of the create route; not for a built-in template, and never the slug of a built-in template
         name:
           type: string
           minLength: 1
@@ -15329,7 +15648,11 @@ components:
               writeOnly: true
               minLength: 12
               maxLength: 128
-              description: Printable ASCII characters, as the routing form of an address asks
+              description: >-
+                Printable ASCII characters, as the routing form of an address asks. Refused when it is too easy to
+                guess (`VALIDATION_ERROR` on `protection.password`, message "Too easy to guess: avoid repeated letters,
+                simple sequences and common words."): one character repeated or two alternating, a plain run or a row
+                of the keyboard, a common word (digits and symbols at either end are not counted), or the user name
 
     AppStackDomainPathRoute:
       type: object
@@ -15378,7 +15701,12 @@ components:
               writeOnly: true
               minLength: 12
               maxLength: 128
-              description: Printable ASCII characters. Leave it out to keep the password already set
+              description: >-
+                Printable ASCII characters. Leave it out to keep the password already set. A new one is refused when it
+                is too easy to guess (`VALIDATION_ERROR` on `protection.password`, message "Too easy to guess: avoid
+                repeated letters, simple sequences and common words."): one character repeated or two alternating, a
+                plain run or a row of the keyboard, a common word (digits and symbols at either end are not counted),
+                or the user name. The one already stored is never looked at again
         pathRoutes:
           type: array
           maxItems: 4
@@ -15498,8 +15826,9 @@ components:
               nullable: true
               description: >-
                 The application is held by work of the platform (`backups_cleanup`: the nightly clean-up of its
-                backups, ADR-0038). Only the kind of work is given, never the operation, which the organisation cannot
-                read; its actions answer `409 RESOURCE_LOCKED` until it ends
+                backups, or the server administrator reading one of them, ADR-0038). Only the kind of work is given,
+                never the operation, which the organisation cannot read (no list, no read by id, and no administrator
+                is named); its actions answer `409 RESOURCE_LOCKED` until it ends
             allowedActions:
               type: array
               description: >-
@@ -15759,6 +16088,11 @@ components:
             refused the change for its own safety checks, that the action was not done, and to contact the server
             administrator. Until this problem existed such a refusal read as `STACK_IMAGE_NOT_ALLOWED`, which still
             stands for the executor's refusal of the software itself.
+            `STACK_NETWORK_RANGE_FULL` (issue #99): the executor found no free block in the range it takes the addresses
+            of the private networks of the sites and applications from (`172.16.0.0/16`), so a network could not be made
+            (the operation fails with `HOST_POLICY_DENIED`, nothing was changed); the customer is told that the server
+            has no room left for another application or site, that the action was not done, and to contact the server
+            administrator. A site whose setup or change meets the same limit fails with the same code and sentence.
             A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
             refused at its removal has already stopped the application, and one refused at a private network has
             already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
@@ -15771,6 +16105,118 @@ components:
           format: date-time
           nullable: true
 
+    PrepareAppStackDownloadInput:
+      type: object
+      additionalProperties: false
+      description: "`{}` reads the first good copy by priority; `targetId` names the destination whose copy is read"
+      properties:
+        targetId:
+          $ref: "#/components/schemas/BackupTargetId"
+
+    AdminAppStackBackupsDto:
+      type: object
+      additionalProperties: false
+      required: [available, backups]
+      properties:
+        available:
+          type: boolean
+          description: False where this server runs no application backups, so nothing can be downloaded
+        backups:
+          type: array
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/AdminAppStackBackupDto"
+
+    AdminAppStackBackupDto:
+      type: object
+      additionalProperties: false
+      required: [id, kind, startedAt, sizeBytes, destinations, archive]
+      properties:
+        id:
+          $ref: "#/components/schemas/AppEntityId"
+        kind:
+          type: string
+          enum: [manual, pre_restore, scheduled]
+        startedAt:
+          type: string
+          format: date-time
+        sizeBytes:
+          type: integer
+          minimum: 0
+          nullable: true
+        destinations:
+          type: array
+          minItems: 1
+          maxItems: 2
+          description: >-
+            The destinations that hold a good copy, by priority, named as the administrator named them; never an
+            address, a bucket or a path
+          items:
+            type: object
+            additionalProperties: false
+            required: [targetId, name, kind]
+            properties:
+              targetId:
+                $ref: "#/components/schemas/BackupTargetId"
+              name:
+                type: string
+                minLength: 1
+                maxLength: 120
+              kind:
+                type: string
+                enum: [s3, local]
+        archive:
+          type: object
+          additionalProperties: false
+          nullable: true
+          description: What the tar archive of this backup is doing; null when none was asked for or it is gone
+          required: [status, readyUntil, problem]
+          properties:
+            status:
+              type: string
+              enum: [preparing, ready, failed]
+            readyUntil:
+              type: string
+              format: date-time
+              nullable: true
+              description: Until when the ready archive is kept
+            problem:
+              type: string
+              maxLength: 64
+              nullable: true
+              description: A problem class (for example `no_space`), never free text
+
+    AdminAppStackDownloadAcceptedDto:
+      type: object
+      additionalProperties: false
+      required: [stackId, backupId, operationId]
+      properties:
+        stackId:
+          $ref: "#/components/schemas/AppEntityId"
+        backupId:
+          $ref: "#/components/schemas/AppEntityId"
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    AppStackArchiveChunkDto:
+      type: object
+      additionalProperties: false
+      required: [dataBase64, size, eof, fileName]
+      properties:
+        dataBase64:
+          type: string
+        size:
+          type: integer
+          minimum: 0
+          description: The whole size of the archive in bytes
+        eof:
+          type: boolean
+        fileName:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,120}\\.tar$"
+
     AppStackBackupDto:
       type: object
       required: [id, kind, status, problem, sizeBytes, volumeKeys, copies, startedAt, finishedAt, restore, restorable, incompleteData, lacksCurrentData]
@@ -15779,8 +16225,11 @@ components:
           $ref: "#/components/schemas/AppEntityId"
         kind:
           type: string
-          enum: [manual, pre_restore]
-          description: "`pre_restore` is the safety backup a restore makes of the data it is about to replace"
+          enum: [manual, pre_restore, scheduled]
+          description: >-
+            `pre_restore` is the safety backup a restore makes of the data it is about to replace; `scheduled` is the
+            nightly backup of an application whose switch is on. A scheduled backup ages out after the retention
+            period of the server's backup policy and takes no slot of the manual ones
         status:
           type: string
           enum: [running, succeeded, partial, failed]
@@ -15845,13 +16294,57 @@ components:
         incompleteData:
           type: boolean
           description: >-
-            A backup, `manual` or `pre_restore`, taken while the application's data were half written (see
+            A backup, `manual`, `scheduled` or `pre_restore`, taken while the application's data were half written (see
             `goBackTo`): writing it back leaves them so
         lacksCurrentData:
           type: boolean
           description: >-
             The application has data today that this backup does not hold, such as a volume an upgrade added after it:
             a restore leaves that data as it is. No volume name or path is given
+
+    UpdateAppStackBackupScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+
+    AppStackBackupScheduleDto:
+      type: object
+      additionalProperties: false
+      required: [enabled, lastSkip, canChange]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the application is saved every night; off by default
+        lastSkip:
+          type: object
+          additionalProperties: false
+          required: [night, reason]
+          nullable: true
+          description: >-
+            The last night that did not save the application, until a later night saves or skips it again. The
+            application was not stopped for it
+          properties:
+            night:
+              type: string
+              format: date
+              description: The run day of the night, in UTC
+            reason:
+              type: string
+              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed]
+              description: >-
+                `operation_in_progress`: another operation of the customer's held the application (or its status was
+                one of an operation under way); `degraded`, `failed` and `unknown`: the application was in that
+                status and is left for a person to look at; `no_data`: it keeps no data to save; `no_space`: a backup
+                destination answered that it has no room, so the application was not stopped; `not_ready`: it is not
+                a running or stopped application (a draft, or one being deleted); `queue_failed`: the backup could
+                not be queued for a reason none of these name, so the night went on to the next application (the
+                server logs the application and the error code; it raises no alert)
+        canChange:
+          type: boolean
+          description: The caller holds `app.control` on this application
 
     AppStackBackupsDto:
       type: object
@@ -15945,8 +16438,11 @@ components:
 
     AppStackLinkConnectionDto:
       type: object
-      description: Where a connected application reaches the database. It works only from a connected application.
-      required: [host, port]
+      description: >-
+        Where a connected application reaches the database, and the names to type into it. It works only from a connected
+        application. The password is never part of it: it is the one the customer set when installing the database.
+      additionalProperties: false
+      required: [host, port, database, user]
       properties:
         host:
           type: string
@@ -15954,6 +16450,20 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
+        database:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The name of the database inside the server, from the plain environment of the installed plan (`MARIADB_DATABASE`
+            or `POSTGRES_DB`). `null` for a store with no such name, such as Valkey.
+        user:
+          type: string
+          nullable: true
+          pattern: '^[\x20-\x7e]{1,128}$'
+          description: >-
+            The user name to connect with, from the plain environment of the installed plan (`MARIADB_USER` or
+            `POSTGRES_USER`). `null` for a store with no user, such as Valkey.
 
     AppStackLinkDto:
       type: object
@@ -17119,7 +17629,8 @@ components:
       description: >-
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
         `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
-        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`. `details` has a fixed shape per
+        which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
+        which is `warning` above 2 GiB and `critical` above 8 GiB. `details` has a fixed shape per
         `kind` (listed under `details`) and no other field.
       properties:
         severity:
@@ -17134,7 +17645,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large]
         details:
           type: object
           description: >-
@@ -17154,7 +17665,9 @@ components:
             site_container_down `{siteId, siteName, observed}`;
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
-            operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`.
+            operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
+            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -17335,9 +17848,43 @@ components:
               required: [operationId, kind, siteId, siteName]
               properties:
                 operationId: { type: string }
-                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.backup, stack.restore, stack.prune, stack.task] }
+                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
                 siteId: { type: string, nullable: true }
                 siteName: { type: string, nullable: true }
+            - title: app_backup_failed
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, organizationName, at, reason]
+              description: >-
+                The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
+                skipped because a backup destination had no room (`no_space`). A failed backup clears only when a later
+                backup of the application succeeds; a skipped night clears when a later night queues the application or
+                skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
+                the switch was last turned on does not count. An outcome that is not known stays the
+                `operation_unknown` alert and adds none of its own
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                organizationName: { type: string, nullable: true }
+                at: { type: string, format: date-time }
+                reason: { type: string, enum: [failed, no_space] }
+            - title: app_writable_layer_large
+              type: object
+              description: >-
+                The last measured size of the writable layer of one `standard` container of a live application is above
+                2 GiB (`warning`) or above 8 GiB (`critical`). `subject` is `<stackId>:<componentKey>`, `since` is null,
+                and `observedAt` is when the size was measured. Administrators only: a customer never sees it. The panel
+                only measures and tells: it stops nothing. The alert stays while the size is above 2 GiB, also when the
+                application is stopped (nothing measures it then), and ends when a measure is at or below 2 GiB or the
+                component or the application is gone
+              additionalProperties: false
+              required: [stackId, stackName, componentKey, writableBytes, observedAt]
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                componentKey: { type: string }
+                writableBytes: { type: integer, minimum: 0 }
+                observedAt: { type: string, format: date-time }
 
     EncryptedSecretMetadataDto:
       type: object
@@ -17987,6 +18534,7 @@ components:
             - stack.delete
             - stack.backup
             - stack.restore
+            - stack.download
             - stack.prune
             - stack.task
         status:
@@ -18011,6 +18559,10 @@ components:
         errorCode:
           type: string
           nullable: true
+          description: >-
+            `HOST_POLICY_DENIED` also reads for an application or a site whose private network found no free block
+            left in the range of the server (issue #99): `errorMessage` then says that the server has no room left for
+            another application or site.
         errorMessage:
           type: string
           nullable: true

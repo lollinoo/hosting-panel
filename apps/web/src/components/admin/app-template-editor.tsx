@@ -6,6 +6,7 @@ import {
   APP_TEMPLATE_LIMITS,
   APP_TEMPLATE_SLUG_PATTERN,
   appTemplateSecretGenerate,
+  isBuiltInAppTemplateSlug,
   parseTemplateYaml,
   type AppTemplateIssue,
   type AppTemplateValidationDto,
@@ -50,7 +51,7 @@ export function appIssueText(t: EditorMessages, i: AppTemplateIssue): string {
 
 export function canSaveAppTemplate(s: { source: string; syntaxOk: boolean; busy: boolean; archived: boolean; slug: string | null }): boolean {
   if (s.busy || !s.syntaxOk || s.archived || s.source.trim() === "") return false;
-  return s.slug === null || APP_TEMPLATE_SLUG_PATTERN.test(s.slug);
+  return s.slug === null || (APP_TEMPLATE_SLUG_PATTERN.test(s.slug) && !isBuiltInAppTemplateSlug(s.slug));
 }
 
 /** The «default» cell of a parameter: never the value of a secret, and for a secret the platform generates, how it is made. */
@@ -78,6 +79,8 @@ export function AppIssueList({ issues }: { issues: readonly AppTemplateIssue[] }
  * already has it (the Compose import): the editor then opens with it, and the first edit drops it like any other.
  * A source that differs from `initialSource` is never dropped without a confirm: closing the page and following a
  * link ask, and `onDirtyChange` tells the parent, which asks before it removes the editor itself.
+ * `saveBlockedReason` lets the parent hold the save back: given the parameters of a valid verdict, it answers why the
+ * template cannot be created yet, or null. The reason is shown and the save stays off while it holds.
  */
 export function AppTemplateEditor({
   csrfToken,
@@ -85,12 +88,14 @@ export function AppTemplateEditor({
   initialResult = null,
   target,
   onDirtyChange,
+  saveBlockedReason,
 }: {
   csrfToken: string;
   initialSource: string;
   initialResult?: AppTemplateValidationDto | null;
   target: AppEditorTarget;
   onDirtyChange?: (dirty: boolean) => void;
+  saveBlockedReason?: (parameters: AppTemplateValidationDto["parameters"]) => string | null;
 }) {
   const m = useMessages();
   const router = useRouter();
@@ -139,8 +144,12 @@ export function AppTemplateEditor({
   const syntaxError = parsed.ok ? null : parsed.errors[0];
   const tooLarge = appSourceTooLarge(source);
   const archived = target.kind === "version" && target.archived;
-  const slugTaken = error === t.reasons.slug_taken;
+  // Taken: the server said so, or the slug is a built-in's (reserved, as the server knows it too: no request needed).
+  const slugRefused = error === t.reasons.slug_taken;
+  const slugTaken = slugRefused || (target.kind === "create" && isBuiltInAppTemplateSlug(slug));
   const slugInvalid = slugTaken || (slug !== "" && !APP_TEMPLATE_SLUG_PATTERN.test(slug));
+  // Known only for a verdict: after an edit the next check decides, and save() asks again on its fresh answer.
+  const heldBack = result?.valid ? (saveBlockedReason?.(result.parameters) ?? null) : null;
 
   // A result describes the source it was made for: any edit drops it, so a stale preview is never shown.
   function edit(next: string) {
@@ -196,7 +205,8 @@ export function AppTemplateEditor({
     setBusy("save");
     setError(null);
     setUnchanged(false);
-    if ((await check())?.valid) {
+    const checked = await check();
+    if (checked?.valid && (saveBlockedReason?.(checked.parameters) ?? null) === null) {
       // The key is named by the body: a retry after a lost reply sends the same key, an edited body a new one.
       const body = target.kind === "create" ? { slug, source } : { source, makeDefault };
       const url = target.kind === "create" ? "/api/admin/app-templates" : `/api/admin/app-templates/${target.templateId}/versions`;
@@ -252,7 +262,7 @@ export function AppTemplateEditor({
           </p>
           {slugTaken && (
             <p id="app-template-slug-error" role="alert" className="text-sm text-destructive">
-              {error}
+              {t.reasons.slug_taken}
             </p>
           )}
         </div>
@@ -303,6 +313,7 @@ export function AppTemplateEditor({
         <Button
           type="button"
           disabled={
+            heldBack !== null ||
             !canSaveAppTemplate({
               source,
               syntaxOk: syntaxError === null,
@@ -316,12 +327,17 @@ export function AppTemplateEditor({
           {busy === "save" ? e.saving : target.kind === "create" ? e.saveCreate : e.save}
         </Button>
       </div>
+      {heldBack !== null && (
+        <Alert variant="warning" role="status">
+          <AlertDescription>{heldBack}</AlertDescription>
+        </Alert>
+      )}
       {unchanged && (
         <Alert role="status">
           <AlertDescription>{e.unchanged}</AlertDescription>
         </Alert>
       )}
-      {error && !slugTaken && (
+      {error && !slugRefused && (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{error}</AlertDescription>
         </Alert>

@@ -37,12 +37,15 @@ import {
   type AppStackStatusIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
+  type AppStackWritableSizesIpcResult,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import type { ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
 import { LOG_READ_MAX_BYTES } from "../docker-logs.js";
+import type { HostRouteReader } from "../host-routes.js";
+import { APP_INTERNAL_NETWORK_PREFIX, SMALL_NETWORK_PREFIX, createNetworkInRange } from "../network-subnets.js";
 import { ExecutorCodedError, type AppStackRouteEntry } from "../traefik-config.js";
 import {
   appStackBodyIsCurrent,
@@ -78,6 +81,7 @@ import {
   maskAppStackLogLines,
   purgeAppStackComponentSecrets,
   purgeAppStackSecrets,
+  readAppStackComponentSecretFiles,
   writeAppStackComponentSecrets,
 } from "./secrets.js";
 
@@ -113,6 +117,8 @@ export interface AppStackEngineDeps {
   readonly backupLanes?: { holdAppStackLane(stackId: string): (() => void) | null };
   /** A task of the application runs in this executor (ADR-0042): its containers are not created, started or removed. */
   readonly taskRunning?: (stackId: string) => boolean;
+  /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
+  readonly hostRoutes?: HostRouteReader;
 }
 
 export const APP_STACK_PULL_ENGINE_TIMEOUT_MS = 240_000;
@@ -671,6 +677,30 @@ export class AppStackEngine implements StackExecutorPort {
     };
   }
 
+  /**
+   * The size of the writable layer of each own container (issue #47): one list with sizes, nothing started, stopped
+   * or recreated, no lock. A container that carries the application's label and is not own is left out, not a
+   * refusal: this is a measure, not a mutation. Docker leaves SizeRw out for an empty layer and sends -1 when it
+   * could not compute it, so only a whole number of 0 or more is a size; the rest is unknown (null). No container id.
+   */
+  public async getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult> {
+    const summaries = await this.list<{ Names?: string[]; Labels?: Labels | null; SizeRw?: unknown }[]>(
+      `/containers/json?all=true&size=true&filters=${labelFilter(req.stackId)}`,
+      "list application containers",
+    );
+    const components: { componentKey: string; writableBytes: number | null }[] = [];
+    for (const summary of summaries) {
+      const componentKey = ownComponentKey(summary.Labels, summary.Names?.[0], req);
+      if (componentKey === null) continue;
+      const size = summary.SizeRw;
+      components.push({
+        componentKey,
+        writableBytes: typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : null,
+      });
+    }
+    return { components: components.sort((a, b) => byKey({ key: a.componentKey }, { key: b.componentKey })) };
+  }
+
   public async getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]> {
     const target = await this.inspectAppStackComponentContainer(req);
     // Established before any line is read, from this container alone: its binds name the secret files it was given,
@@ -921,13 +951,19 @@ export class AppStackEngine implements StackExecutorPort {
       return view !== null;
     };
     if (await present()) return false;
-    const res = await this.deps.request("POST", "/networks/create", {
-      Name: name,
-      Driver: "bridge",
-      Internal: role === "app_internal",
-      CheckDuplicate: true,
-      Labels: appStackNetworkLabels(plan, role),
-    });
+    // The subnet comes from the platform range (ADR-0044); a network that exists keeps the one it has.
+    const res = await createNetworkInRange(
+      this.deps.request,
+      {
+        Name: name,
+        Driver: "bridge",
+        Internal: role === "app_internal",
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, role),
+      },
+      role === "app_internal" ? APP_INTERNAL_NETWORK_PREFIX : SMALL_NETWORK_PREFIX,
+      this.deps.hostRoutes,
+    );
     if (res.statusCode === 201) return true;
     if (res.statusCode === 409 && (await present())) return false;
     throw engineError("create a stack network", res.statusCode);
@@ -994,7 +1030,18 @@ export class AppStackEngine implements StackExecutorPort {
       if (target.Config?.Labels?.[APP_STACK_LABELS.componentHash] !== computeAppStackComponentHash(plan, key)) {
         refuse("STACK_COMPONENT_NOT_READY", `Component ${key} was created from another plan`);
       }
-      if (action === "start" && target.State?.Running === true) return { componentKey: key, outcome: "already_running" };
+      // Docker keeps Running true while a container loops under its restart policy, and a start on one does nothing.
+      // One that loops, or whose secret files went with the tmpfs at a reboot, is repaired as a restart is. Only the
+      // files go with the tmpfs: an environment secret is in the container's own environment, so it does not count.
+      let call = action;
+      if (action === "start" && target.State?.Running === true) {
+        const files = [...new Set(component.secretFiles.map((file) => file.parameterKey))];
+        const broken =
+          files.length > 0 &&
+          (target.State.Restarting === true || (await readAppStackComponentSecretFiles(this.deps.secretsRootDir, plan.stackId, key, files)) === null);
+        if (!broken) return { componentKey: key, outcome: "already_running" };
+        call = "restart";
+      }
       try {
         // Environment secrets are written beside the file ones (never mounted) so that the log reader masks them too.
         if (Object.keys(contents).length > 0) await writeAppStackComponentSecrets(this.deps.secretsRootDir, plan.stackId, key, contents);
@@ -1004,7 +1051,7 @@ export class AppStackEngine implements StackExecutorPort {
       }
       const res = await this.deps.request(
         "POST",
-        action === "start" ? `/containers/${enc(target.Id)}/start` : `/containers/${enc(target.Id)}/restart?t=10`,
+        call === "start" ? `/containers/${enc(target.Id)}/start` : `/containers/${enc(target.Id)}/restart?t=10`,
       );
       if (res.statusCode === 404) {
         // The engine answers 404 both for the container and for a network its stored attachment names: read it again.
@@ -1014,10 +1061,10 @@ export class AppStackEngine implements StackExecutorPort {
         );
         refuse("STACK_COMPONENT_NOT_READY", again === null ? `Component ${key} is not created` : `Component ${key} is attached to a network that is missing`);
       }
-      if (res.statusCode === 204 || (action === "start" && res.statusCode === 304)) {
-        return { componentKey: key, outcome: action === "start" ? "started" : "restarted" };
+      if (res.statusCode === 204 || (call === "start" && res.statusCode === 304)) {
+        return { componentKey: key, outcome: call === "start" ? "started" : "restarted" };
       }
-      throw engineError(`${action} an application container`, res.statusCode);
+      throw engineError(`${call} an application container`, res.statusCode);
     });
   }
 

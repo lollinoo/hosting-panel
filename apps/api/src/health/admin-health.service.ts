@@ -3,6 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   SITE_TYPE_KEYS,
   ALERT_KINDS,
+  APP_WRITABLE_CRITICAL_BYTES,
+  APP_WRITABLE_WARN_BYTES,
   AdminHealthDtoSchema,
   ALERT_SEVERITY,
   DISK_HIGH_PERCENT,
@@ -36,7 +38,9 @@ import {
   inArray,
   latestPanelBackupOutcome,
   listAdminBackupStatus,
+  listAppStackBackupAlerts,
   listBackupTargets,
+  listLargeAppStackWritableLayers,
   listUnsettledOperations,
   lte,
   not,
@@ -181,6 +185,17 @@ export class AdminHealthService {
         details: { siteId: m.siteId, siteName: m.siteName, certificateId: m.certificateId, certificateName: m.certificateName, notAfter: m.notAfter, tier: m.tier },
       });
     }
+    // The last measured writable layer of a standard container of a live application, from the stored rows (issue #47): the
+    // observer measures, the alert only tells. An application that is stopped keeps its alert, since nothing measures it then.
+    for (const l of await listLargeAppStackWritableLayers(db, { aboveBytes: APP_WRITABLE_WARN_BYTES })) {
+      push({
+        kind: "app_writable_layer_large",
+        severity: l.writableBytes > APP_WRITABLE_CRITICAL_BYTES ? "critical" : "warning",
+        subject: `${l.stackId}:${l.componentKey}`,
+        since: null,
+        details: { stackId: l.stackId, stackName: l.stackName, componentKey: l.componentKey, writableBytes: l.writableBytes, observedAt: l.observedAt.toISOString() },
+      });
+    }
     for (const b of await listAdminBackupStatus(db)) {
       if (b.lastStatus === "failed" && b.lastAttemptAt) {
         push({ kind: "backup_failed", subject: b.siteId, since: b.lastAttemptAt, details: { siteId: b.siteId, siteName: b.siteName, failedAt: b.lastAttemptAt } });
@@ -194,6 +209,16 @@ export class AdminHealthService {
       if (r?.status === "failed" && r.problem === "undo_incomplete") {
         push({ kind: "restore_undo_incomplete", subject: r.backupId, since: r.finishedAt, details: { siteId: b.siteId, siteName: b.siteName, backupId: r.backupId, failedAt: r.finishedAt } });
       }
+    }
+    // An application whose nightly backup is switched on and whose newest night failed, or was skipped for lack of room.
+    for (const a of await listAppStackBackupAlerts(db)) {
+      const at = a.at.toISOString();
+      push({
+        kind: "app_backup_failed",
+        subject: a.stackId,
+        since: at,
+        details: { stackId: a.stackId, stackName: a.stackName, organizationName: a.organizationName, at, reason: a.reason },
+      });
     }
     // Panel copies are the source once any panel backup has settled; backup_settings only covers a panel that never wrote copies.
     const panelOutcome = await latestPanelBackupOutcome(db);

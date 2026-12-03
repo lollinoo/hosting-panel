@@ -158,6 +158,7 @@ export {
   APP_STACK_PULL_TIMEOUT_MS,
   APP_STACK_REMOVE_TIMEOUT_MS,
   APP_STACK_ROUTES_TIMEOUT_MS,
+  APP_STACK_SIZES_TIMEOUT_MS,
   APP_STACK_STATUS_TIMEOUT_MS,
   APP_STACK_STOP_TIMEOUT_MS,
   BACKUPS_SITE_IDLE_TIMEOUT_MS,
@@ -385,6 +386,7 @@ export { SimulatedSiteDatabases } from "./simulator-databases.js";
 
 export {
   SimulatedBackups,
+  type SimulatedAppStackArchiveJob,
   type SimulatedAppStackBackupJob,
   type SimulatedAppStackReadiness,
   type SimulatedBackupsOptions,

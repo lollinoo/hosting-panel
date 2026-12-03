@@ -35,6 +35,7 @@ import {
   type RecoveryOutcome,
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
+import { networkRangeFullFailure, networkRangeFullFailureOfText } from "../runtime/network-range.js";
 import { buildApprovedServiceSpec, recordDeployedState } from "../runtime/service-spec.js";
 import { SITE_STEP_LEASE_MS } from "../runtime/site-provisioner.js";
 import { findApiSiteType, type ApiSiteType } from "../site-types/index.js";
@@ -580,10 +581,11 @@ export class SiteRestoreApplier {
       if (admin) {
         const startFailure = await this.#runStartSite(op, ctx);
         if (startFailure) {
-          await this.parent.safeUpdateStep(op.id, "update_address", "skipped", START_FAILED_MSG);
-          await this.parent.safeUpdateStep(op.id, "sftp", "skipped", START_FAILED_MSG);
+          // The text of the failure: a full range of network addresses is not cured by a redeploy (#99).
+          await this.parent.safeUpdateStep(op.id, "update_address", "skipped", startFailure.message);
+          await this.parent.safeUpdateStep(op.id, "sftp", "skipped", startFailure.message);
           await this.#settleRestoreRowAndAudit(op, "succeeded", "site_not_started");
-          await this.parent.failOperation(op.id, startFailure.code, START_FAILED_MSG);
+          await this.parent.failOperation(op.id, startFailure.code, startFailure.message);
           if (opts.throwOnFailure) {
             throw new BackupSettledFailure(startFailure);
           }
@@ -990,14 +992,15 @@ export class SiteRestoreApplier {
   ): Promise<ControlPlaneError | null> {
     const db = this.dbClient.db;
     const [existing] = await db
-      .select({ status: operationSteps.status })
+      .select({ status: operationSteps.status, message: operationSteps.message })
       .from(operationSteps)
       .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "start_site")))
       .limit(1);
     if (existing && isTerminalStepStatus(existing.status)) {
-      return existing.status === "failed"
-        ? new ControlPlaneError("INTERNAL_ERROR", START_FAILED_MSG)
-        : null;
+      if (existing.status !== "failed") return null;
+      // The step was written before the operation was failed (#99): a full range of network addresses keeps its words.
+      const rangeFull = networkRangeFullFailureOfText(existing.message);
+      return rangeFull ? new ControlPlaneError(rangeFull.code, rangeFull.text) : new ControlPlaneError("INTERNAL_ERROR", START_FAILED_MSG);
     }
 
     await renewOperationLease(db, op.id, SITE_STEP_LEASE_MS);
@@ -1038,9 +1041,12 @@ export class SiteRestoreApplier {
     } catch (err) {
       // R104: an unknown outcome is left to recovery, which asks again before any deploy.
       if (isAmbiguousError(err)) throw err;
-      await this.parent.safeUpdateStep(op.id, "start_site", "failed", START_FAILED_MSG);
+      // A full range of network addresses is the administrator's to fix, and the page says so (#99).
+      const rangeFull = networkRangeFullFailure(err);
+      const text = rangeFull?.text ?? START_FAILED_MSG;
+      await this.parent.safeUpdateStep(op.id, "start_site", "failed", text);
       await db.update(sites).set({ status: "degraded", updatedAt: new Date() }).where(eq(sites.id, op.resourceId));
-      return new ControlPlaneError(extractKnownErrorCode(err) ?? "INTERNAL_ERROR", START_FAILED_MSG);
+      return new ControlPlaneError(rangeFull?.code ?? extractKnownErrorCode(err) ?? "INTERNAL_ERROR", text);
     }
     await this.parent.safeUpdateStep(op.id, "start_site", "succeeded", START_DONE_MSG);
     return null;

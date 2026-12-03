@@ -8,6 +8,10 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   addAppStackDomainsTransactional,
+  clearAppStackArchive,
+  enqueueAppStackDownloadTransactional,
+  listAppStackDownloadableBackups,
+  settleAppStackArchive,
   AppStackBackupRepositoryError,
   AppStackRepositoryError,
   appStackBackupCopies,
@@ -29,6 +33,7 @@ import {
   eq,
   failRunningAppStackBackupCopies,
   getAppStackBackup,
+  getAppStackBackupByArchiveOperation,
   getAppStackBackupByOperation,
   getAppStackIncompleteDataMark,
   getAppStackRestoreSource,
@@ -59,9 +64,11 @@ import {
   updateAppTemplate,
   users,
   type AppStackBackupWriteResult,
+  type AppStackDownloadWriteResult,
   type AppStackRow,
   type DatabaseClient,
   type EnqueueAppStackBackupInput,
+  type EnqueueAppStackDownloadInput,
   type HostingPanelDatabase,
   type NewAppStackRevision,
 } from "../src/index.js";
@@ -1014,6 +1021,310 @@ describe("@hosting-panel/database — application backups", () => {
       expect(await listAppStackBackupCopies(db(), [])).toEqual(new Map());
       const copies = await listAppStackBackupCopies(db(), listed.map((b) => b.id));
       expect([...copies.keys()].sort()).toEqual(listed.map((b) => b.id).sort());
+    });
+  });
+
+  describe("a download request (#61)", () => {
+    const REMOTE_ID = S3;
+
+    function download(stack: AppStackRow, backupId: string, over: Partial<EnqueueAppStackDownloadInput> = {}): Promise<AppStackDownloadWriteResult> {
+      counter += 1;
+      return enqueueAppStackDownloadTransactional(db(), {
+        stackId: stack.id,
+        backupId,
+        targetId: LOCAL,
+        requestedByUserId: ADMIN,
+        idempotencyKey: `sb-dl-${String(counter)}`,
+        requestHash: hex(`download ${String(counter)}`),
+        ...over,
+      });
+    }
+
+    /** Ends the operation the way a finished worker does. */
+    const end = (operationId: string, status: "succeeded" | "failed" = "succeeded") =>
+      db().update(operations).set({ status }).where(eq(operations.id, operationId));
+
+    it("accepts the preparation on the application's lock, marks the backup, and leaves the application as it is", async () => {
+      for (const status of ["running", "stopped", "degraded", "failed"] as const) {
+        const stack = await installed();
+        const good = await goodBackup(stack);
+        // Whatever it is now: a download reads a copy in the repository, not the application.
+        await db().update(appStacks).set({ status }).where(eq(appStacks.id, stack.id));
+        const before = (await backupOf(good.backup.id)).operationId;
+
+        const written = await download(stack, good.backup.id);
+
+        expect(written.idempotentReplay).toBe(false);
+        expect(written.operation).toMatchObject({
+          kind: "stack.download",
+          resourceType: "stack",
+          resourceId: stack.id,
+          organizationId: stack.organizationId,
+          lockKey: `stack:${stack.id}`,
+          requestedByUserId: ADMIN,
+        });
+        expect(
+          (await db().select().from(operationSteps).where(eq(operationSteps.operationId, written.operation.id))).map((r) => r.key).sort(),
+        ).toEqual([...APP_STACK_BACKUP_STEPS_BY_KIND["stack.download"]].sort());
+        expect((await eventOf(written.operation.id))?.payload).toMatchObject({ stackId: stack.id, backupId: good.backup.id });
+        // The backup keeps its own operation; the download links through the archive columns.
+        expect(await backupOf(good.backup.id)).toMatchObject({
+          operationId: before,
+          archiveOperationId: written.operation.id,
+          archiveStatus: "preparing",
+          archiveProblem: null,
+          archiveReadyUntil: null,
+          archiveTargetId: LOCAL,
+        });
+        expect(written.backup).toMatchObject({ archiveOperationId: written.operation.id, archiveStatus: "preparing", archiveTargetId: LOCAL });
+        // Nothing of the application moves: no status, no component, no volume.
+        expect((await stackOf(stack.id)).status).toBe(status);
+        expect(await db().select().from(appStackBackups).where(eq(appStackBackups.stackId, stack.id))).toHaveLength(1);
+      }
+    });
+
+    it("takes the organization from the application, not from the caller", async () => {
+      const stack = await installed({ org: orgB });
+      const good = await goodBackup(stack);
+      const written = await download(stack, good.backup.id);
+      expect(written.operation.organizationId).toBe(orgB);
+    });
+
+    it("is refused while the application's lock is held, and writes nothing", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const running = await request(stack);
+      const before = (await operationsOf(stack.id)).length;
+
+      expect(await refusal(download(stack, good.backup.id))).toMatchObject({ code: "RESOURCE_LOCKED" });
+
+      expect(await operationsOf(stack.id)).toHaveLength(before);
+      expect((await backupOf(good.backup.id)).archiveStatus).toBeNull();
+      // The held lock is the backup's own: it and the application are as they were.
+      expect((await stackOf(stack.id)).status).toBe("stopping");
+      await end(running.operation.id);
+    });
+
+    it("a second download waits for the first: one archive at a time per application", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      await download(stack, good.backup.id);
+      expect(await refusal(download(stack, good.backup.id))).toMatchObject({ code: "RESOURCE_LOCKED" });
+    });
+
+    it("answers one 'backup not found' for a backup that is not downloadable, whatever the reason", async () => {
+      const stack = await installed();
+      const other = await installed();
+      const failed = await request(stack);
+      await finish(failed, "failed");
+      await db().update(appStacks).set({ status: "running" }).where(eq(appStacks.id, stack.id));
+      const foreign = await goodBackup(other);
+      const good = await goodBackup(stack);
+      const unknown = newAppEntityId("sbak");
+
+      // Failed, another application's, unknown, and a good one asked at a destination that holds no copy of it.
+      for (const [backupId, targetId] of [
+        [failed.backup.id, LOCAL],
+        [foreign.backup.id, LOCAL],
+        [unknown, LOCAL],
+        [good.backup.id, REMOTE_ID],
+      ] as const) {
+        expect(await refusal(download(stack, backupId, { targetId }))).toMatchObject({ name: "AppStackBackupRepositoryError", code: "BACKUP_NOT_FOUND" });
+      }
+      // A backup still running has no good copy yet.
+      const running = await request(await installed());
+      await end(running.operation.id);
+      expect(await refusal(download(await stackOf(running.stack.id), running.backup.id))).toMatchObject({ code: "BACKUP_NOT_FOUND" });
+      expect((await operationsOf(stack.id)).filter((o) => o.kind === "stack.download")).toEqual([]);
+      expect((await backupOf(good.backup.id)).archiveStatus).toBeNull();
+    });
+
+    it("a copy that failed is not a copy to read", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const [copy] = await copiesOf(good.backup.id);
+      // The database allows no good copy without its snapshot, so a failed one is the only way a copy is not good.
+      await db().update(appStackBackupCopies).set({ status: "failed", snapshotId: null, problem: "other" }).where(eq(appStackBackupCopies.id, copy!.id));
+      expect(await refusal(download(stack, good.backup.id))).toMatchObject({ code: "BACKUP_NOT_FOUND" });
+    });
+
+    it("a deleted or unknown application is not found", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      await remove(stack.id);
+      expect(await refusal(download(stack, good.backup.id))).toMatchObject({ name: "AppStackRepositoryError", code: "NOT_FOUND" });
+      expect(await refusal(download({ ...stack, id: newAppEntityId("stk") }, good.backup.id))).toMatchObject({ code: "NOT_FOUND" });
+    });
+
+    it("a partial backup is downloadable from the destination that holds a good copy", async () => {
+      await setPolicyTargets(db(), policyId, [S3, LOCAL]);
+      const stack = await installed();
+      const written = await request(stack);
+      const [remote, local] = await copiesOf(written.backup.id);
+      await settleAppStackBackupCopy(db(), remote!.id, { status: "failed", problem: "unreachable" });
+      await settleAppStackBackupCopy(db(), local!.id, { status: "succeeded", snapshotId: snapshot("partial"), sizeBytes: 9 });
+      expect(await settleAppStackBackupAggregate(db(), written.backup.id)).toBe("partial");
+      await end(written.operation.id);
+      await db().update(appStacks).set({ status: "running" }).where(eq(appStacks.id, stack.id));
+
+      expect(await refusal(download(stack, written.backup.id, { targetId: S3 }))).toMatchObject({ code: "BACKUP_NOT_FOUND" });
+      const ok = await download(stack, written.backup.id, { targetId: LOCAL });
+      expect(ok.backup.archiveTargetId).toBe(LOCAL);
+    });
+
+    it("a new archive drops the mark of every other backup of the application, and no other application's", async () => {
+      const stack = await installed();
+      const other = await installed();
+      const first = await goodBackup(stack);
+      const second = await goodBackup(stack);
+      const foreign = await goodBackup(other);
+      const a = await download(stack, first.backup.id);
+      await settleAppStackArchive(db(), a.operation.id, { status: "ready", readyUntil: new Date(Date.now() + 60_000), problem: null });
+      await end(a.operation.id);
+      const b = await download(other, foreign.backup.id);
+      await end(b.operation.id);
+
+      const c = await download(stack, second.backup.id);
+
+      expect(await backupOf(first.backup.id)).toMatchObject({
+        archiveOperationId: null,
+        archiveStatus: null,
+        archiveProblem: null,
+        archiveReadyUntil: null,
+        archiveTargetId: null,
+      });
+      expect(await backupOf(second.backup.id)).toMatchObject({ archiveOperationId: c.operation.id, archiveStatus: "preparing" });
+      expect(await backupOf(foreign.backup.id)).toMatchObject({ archiveOperationId: b.operation.id, archiveStatus: "preparing" });
+    });
+
+    it("a repeated key answers the same operation; the same key for another request is a conflict", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const written = await download(stack, good.backup.id, { idempotencyKey: "sb-dl-key", requestHash: hex("same") });
+      await end(written.operation.id);
+
+      const again = await download(stack, good.backup.id, { idempotencyKey: "sb-dl-key", requestHash: hex("same") });
+      expect(again.idempotentReplay).toBe(true);
+      expect(again.operation.id).toBe(written.operation.id);
+      expect(await refusal(download(stack, good.backup.id, { idempotencyKey: "sb-dl-key", requestHash: hex("other") }))).toMatchObject({
+        code: "IDEMPOTENCY_CONFLICT",
+      });
+      expect((await operationsOf(stack.id)).filter((o) => o.kind === "stack.download")).toHaveLength(1);
+    });
+
+    it("settles the archive by its operation, once, and only while it is preparing", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const written = await download(stack, good.backup.id);
+      const until = new Date(Date.now() + 600_000);
+
+      expect(await settleAppStackArchive(db(), "op_unknown", { status: "failed", readyUntil: null, problem: "other" })).toBe(false);
+      expect(await settleAppStackArchive(db(), written.operation.id, { status: "ready", readyUntil: until, problem: null })).toBe(true);
+      expect(await backupOf(good.backup.id)).toMatchObject({ archiveStatus: "ready", archiveProblem: null, archiveReadyUntil: until });
+      // A late answer of the same operation changes nothing.
+      expect(await settleAppStackArchive(db(), written.operation.id, { status: "failed", readyUntil: null, problem: "interrupted" })).toBe(false);
+      expect((await backupOf(good.backup.id)).archiveStatus).toBe("ready");
+    });
+
+    it("a failed archive keeps its problem and no end date; a ready one keeps no problem", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const written = await download(stack, good.backup.id);
+      await settleAppStackArchive(db(), written.operation.id, { status: "failed", readyUntil: new Date(), problem: "no_space" });
+      expect(await backupOf(good.backup.id)).toMatchObject({ archiveStatus: "failed", archiveProblem: "no_space", archiveReadyUntil: null });
+    });
+
+    it("finds the backup an archive operation prepares, and none once another archive took its place", async () => {
+      const stack = await installed();
+      const first = await goodBackup(stack);
+      const second = await goodBackup(stack);
+      const one = await download(stack, first.backup.id);
+      expect((await getAppStackBackupByArchiveOperation(db(), one.operation.id))?.id).toBe(first.backup.id);
+      expect(await getAppStackBackupByArchiveOperation(db(), "op_unknown")).toBeNull();
+
+      await end(one.operation.id);
+      const two = await download(stack, second.backup.id);
+      expect((await getAppStackBackupByArchiveOperation(db(), two.operation.id))?.id).toBe(second.backup.id);
+      expect(await getAppStackBackupByArchiveOperation(db(), one.operation.id)).toBeNull();
+    });
+
+    it("forgets an archive only for the operation that made it", async () => {
+      const stack = await installed();
+      const good = await goodBackup(stack);
+      const written = await download(stack, good.backup.id);
+      await settleAppStackArchive(db(), written.operation.id, { status: "ready", readyUntil: new Date(), problem: null });
+
+      await clearAppStackArchive(db(), good.backup.id, "op_somebody_else");
+      expect((await backupOf(good.backup.id)).archiveStatus).toBe("ready");
+      await clearAppStackArchive(db(), good.backup.id, written.operation.id);
+      expect(await backupOf(good.backup.id)).toMatchObject({ archiveStatus: null, archiveReadyUntil: null, archiveProblem: null });
+    });
+
+    it("a download never changes what the data are: the half written mark ignores it", async () => {
+      const stack = await installed();
+      const source = await goodBackup(stack);
+      const failed = await request(stack, { kind: "stack.restore", sourceBackupId: source.backup.id });
+      await finish(failed);
+      await settleAppStackRestore(db(), { operationId: failed.operation.id, status: "failed", problem: "no_space", mayHaveWritten: true });
+      await db().update(appStacks).set({ status: "stopped" }).where(eq(appStacks.id, stack.id));
+      expect((await getAppStackIncompleteDataMark(db(), stack.id))?.id).toBe(failed.backup.id);
+
+      // A download that succeeded reads a copy and takes no data as they are: the mark stays.
+      const written = await download(await stackOf(stack.id), source.backup.id);
+      await end(written.operation.id);
+      expect((await getAppStackIncompleteDataMark(db(), stack.id))?.id).toBe(failed.backup.id);
+    });
+
+    describe("the list of what can be downloaded", () => {
+      it("holds the good backups of one application of one organization, newest first, with their destinations by priority", async () => {
+        await setPolicyTargets(db(), policyId, [LOCAL, S3]);
+        const stack = await installed();
+        const other = await installed({ org: orgB });
+        const first = await goodBackup(stack);
+        await db().update(appStackBackups).set({ startedAt: new Date(Date.now() - 60_000) }).where(eq(appStackBackups.id, first.backup.id));
+        const second = await goodBackup(stack);
+        await goodBackup(other);
+
+        const listed = await listAppStackDownloadableBackups(db(), { organizationId: orgA, stackId: stack.id });
+
+        expect(listed.map((l) => l.backup.id)).toEqual([second.backup.id, first.backup.id]);
+        expect(listed[0]!.destinations).toEqual([
+          { targetId: LOCAL, name: "Local", kind: "local", priority: 1 },
+          { targetId: S3, name: "Remote", kind: "s3", priority: 2 },
+        ]);
+        expect(await listAppStackDownloadableBackups(db(), { organizationId: orgA, stackId: stack.id, limit: 1 })).toHaveLength(1);
+        expect(await listAppStackDownloadableBackups(db(), { organizationId: orgB, stackId: stack.id })).toEqual([]);
+      });
+
+      it("leaves out a failed backup, a running one, and a copy that is not good", async () => {
+        await setPolicyTargets(db(), policyId, [LOCAL, S3]);
+        const stack = await installed();
+        const failed = await request(stack);
+        await finish(failed, "failed");
+        await db().update(appStacks).set({ status: "running" }).where(eq(appStacks.id, stack.id));
+        const running = await request(stack);
+        await end(running.operation.id);
+        await db().update(appStacks).set({ status: "running" }).where(eq(appStacks.id, stack.id));
+        const partial = await request(stack);
+        const [local, remote] = await copiesOf(partial.backup.id);
+        await settleAppStackBackupCopy(db(), local!.id, { status: "succeeded", snapshotId: snapshot("list-partial"), sizeBytes: 3 });
+        await settleAppStackBackupCopy(db(), remote!.id, { status: "failed", problem: "unreachable" });
+        await settleAppStackBackupAggregate(db(), partial.backup.id);
+        await end(partial.operation.id);
+
+        const listed = await listAppStackDownloadableBackups(db(), { organizationId: orgA, stackId: stack.id });
+
+        expect(listed.map((l) => l.backup.id)).toEqual([partial.backup.id]);
+        expect(listed[0]!.destinations.map((d) => d.targetId)).toEqual([LOCAL]);
+      });
+
+      it("shows the archive state of a backup, so the page can follow it", async () => {
+        const stack = await installed();
+        const good = await goodBackup(stack);
+        const written = await download(stack, good.backup.id);
+        const [row] = await listAppStackDownloadableBackups(db(), { organizationId: orgA, stackId: stack.id });
+        expect(row!.backup).toMatchObject({ archiveStatus: "preparing", archiveOperationId: written.operation.id });
+      });
     });
   });
 

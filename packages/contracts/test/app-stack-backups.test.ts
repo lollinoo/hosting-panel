@@ -8,6 +8,7 @@ import {
   APP_STACK_BACKUP_STEPS_BY_KIND,
   APP_STACK_OPERATION_KINDS,
   APP_STACK_STATUSES,
+  AdminAppStackBackupsDtoSchema,
   AppStackBackupDtoSchema,
   AppStackBackupOperationPayloadSchema,
   AppStackBackupsDtoSchema,
@@ -17,6 +18,7 @@ import {
   HEAVY_BACKUP_OPERATION_KINDS,
   OPERATION_KINDS,
   PERMISSION_KEYS,
+  PrepareAppStackDownloadInputSchema,
   RestoreAppStackBackupInputSchema,
   appStackBackupEnqueueTarget,
   appStackBackupOperationSteps,
@@ -38,8 +40,8 @@ const guards = (value: unknown): string[][] => [
 ];
 
 describe("application backups: operations", () => {
-  it("three kinds of their own, after the seven stack kinds", () => {
-    expect(APP_STACK_BACKUP_OPERATION_KINDS).toEqual(["stack.backup", "stack.restore", "stack.prune"]);
+  it("four kinds of their own, after the seven stack kinds", () => {
+    expect(APP_STACK_BACKUP_OPERATION_KINDS).toEqual(["stack.backup", "stack.restore", "stack.prune", "stack.download"]);
     for (const kind of APP_STACK_BACKUP_OPERATION_KINDS) {
       expect(OPERATION_KINDS).toContain(kind);
       expect(APP_STACK_OPERATION_KINDS as readonly string[]).not.toContain(kind);
@@ -61,6 +63,12 @@ describe("application backups: operations", () => {
     expect(appStackBackupOperationSteps("stack.prune")).toEqual([
       { key: "validate", label: "Check the request" },
       { key: "expire", label: "Remove old backups" },
+      { key: "settle", label: "Finish" },
+    ]);
+    // The download only prepares a file from a copy: the application is never stopped, so no stop or copy step.
+    expect(appStackBackupOperationSteps("stack.download")).toEqual([
+      { key: "validate", label: "Check the request" },
+      { key: "prepare", label: "Prepare the download" },
       { key: "settle", label: "Finish" },
     ]);
   });
@@ -149,6 +157,43 @@ describe("application backups: DTO and inputs", () => {
   });
 });
 
+describe("application backups: the administrator's download (#61)", () => {
+  const row = {
+    id: "sbak_0123456789abcdef01234567",
+    kind: "scheduled",
+    startedAt: "2026-11-23T10:00:00.000Z",
+    sizeBytes: 2048,
+    destinations: [{ targetId: LOCAL_TARGET.targetId, name: "Local disk", kind: "local" }],
+    archive: null,
+  };
+
+  it("lists the good backups with the name of the destination and the state of an archive", () => {
+    const dto = { available: true, backups: [row, { ...row, archive: { status: "ready", readyUntil: "2026-11-23T11:00:00.000Z", problem: null } }] };
+    expect(AdminAppStackBackupsDtoSchema.parse(dto)).toEqual(dto);
+    expect(guards(dto)).toEqual([[], [], []]);
+    for (const status of ["preparing", "failed"] as const) {
+      expect(AdminAppStackBackupsDtoSchema.safeParse({ ...dto, backups: [{ ...row, archive: { status, readyUntil: null, problem: null } }] }).success).toBe(true);
+    }
+    expect(AdminAppStackBackupsDtoSchema.safeParse({ ...dto, backups: [{ ...row, archive: { status: "gone", readyUntil: null, problem: null } }] }).success).toBe(false);
+  });
+
+  it("names no path, address, snapshot or secret, and refuses any other key", () => {
+    for (const extra of [{ snapshotId: "ab".repeat(32) }, { path: "/srv/x" }, { endpoint: "https://x" }, { jobId: "op_1" }]) {
+      expect(AdminAppStackBackupsDtoSchema.safeParse({ available: true, backups: [{ ...row, ...extra }] }).success, JSON.stringify(extra)).toBe(false);
+    }
+    expect(AdminAppStackBackupsDtoSchema.safeParse({ available: true, backups: [{ ...row, destinations: [] }] }).success).toBe(false);
+    expect(AdminAppStackBackupsDtoSchema.safeParse({ available: true, backups: [{ ...row, destinations: [{ ...row.destinations[0], bucket: "b" }] }] }).success).toBe(false);
+  });
+
+  it("a request names at most the copy to read, as a destination id", () => {
+    expect(PrepareAppStackDownloadInputSchema.parse({})).toEqual({});
+    expect(PrepareAppStackDownloadInputSchema.parse({ targetId: LOCAL_TARGET.targetId })).toEqual({ targetId: LOCAL_TARGET.targetId });
+    for (const bad of [{ targetId: "../x" }, { format: "tar.age" }, { recipient: "age1x" }, { path: "/x" }]) {
+      expect(PrepareAppStackDownloadInputSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
 describe("application backups: executor requests", () => {
   const start = { action: "stackStart", jobId: OP, stackId: STACK, organizationId: "org_1", volumeKeys: ["data", "db"], target: LOCAL_TARGET };
   const restore = { ...start, action: "stackRestore", jobId: `${OP}-apply`, snapshotId: SNAPSHOT };
@@ -163,6 +208,27 @@ describe("application backups: executor requests", () => {
     expect(ok({ ...forget, jobId: `${OP}-forget-t2` })).toBe(true);
     for (const action of ["stackStart", "stackRestore", "stackForget"] as const) {
       expect(BACKUPS_RESULT_SCHEMAS[action]).toBe(BACKUPS_RESULT_SCHEMAS.start);
+    }
+  });
+
+  it("a download names its operation, the application, one destination and one snapshot, and nothing else (#61)", () => {
+    const archive = { action: "stackArchive", jobId: OP, stackId: STACK, target: LOCAL_TARGET, snapshotId: SNAPSHOT };
+    expect(ok(archive)).toBe(true);
+    expect(BACKUPS_RESULT_SCHEMAS.stackArchive).toBe(BACKUPS_RESULT_SCHEMAS.start);
+    for (const bad of [
+      { ...archive, jobId: `${OP}-t2` },
+      { ...archive, jobId: `${OP}-apply` },
+      { ...archive, stackId: "../x" },
+      { ...archive, snapshotId: "latest" },
+      { ...archive, snapshotId: undefined },
+      { ...archive, target: undefined },
+      { ...archive, organizationId: "org_1" },
+      { ...archive, volumeKeys: ["data"] },
+      { ...archive, path: "/srv/other" },
+      { ...archive, repository: "/srv/other" },
+      { ...archive, format: "tar.age" },
+    ]) {
+      expect(ok(bad), JSON.stringify(bad)).toBe(false);
     }
   });
 

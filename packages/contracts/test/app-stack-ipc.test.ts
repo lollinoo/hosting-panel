@@ -32,6 +32,7 @@ import {
   AppStackStatusIpcResultSchema,
   AppStackStopIpcRequestSchema,
   AppStackStopIpcResultSchema,
+  AppStackWritableSizesIpcResultSchema,
   type AppStackComponentActionIpcResult,
   type AppStackComponentIpcRequest,
   type AppStackComponentsRemoveIpcRequest,
@@ -53,6 +54,7 @@ import {
   type AppStackStatusIpcResult,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
+  type AppStackWritableSizesIpcResult,
 } from "../src/app-templates/stack-ipc.js";
 import { ERROR_CODES } from "../src/errors.js";
 import { findForbiddenPublicDtoKeys, findPlaintextSecretKeys, redactSensitiveValue } from "../src/resources.js";
@@ -162,6 +164,13 @@ const statusResult: AppStackStatusIpcResult = {
   volumes: ["data"],
   routes: { published: true, hostnames: ["shop.example.org"] },
 };
+const writableSizesResult: AppStackWritableSizesIpcResult = {
+  components: [
+    { componentKey: "app", writableBytes: 2_684_354_560 },
+    { componentKey: "cache", writableBytes: 0 },
+    { componentKey: "worker", writableBytes: null },
+  ],
+};
 const logsResult: AppStackLogLineWire[] = [
   { at: "2026-11-22T02:09:01.000000000Z", stream: "stdout", text: "listening on 8080" },
   { at: null, stream: "stderr", text: "" },
@@ -189,6 +198,7 @@ const INSTANCES: [string, z.ZodType, unknown][] = [
   ["remove result", AppStackRemoveIpcResultSchema, removeResult],
   ["status result", AppStackStatusIpcResultSchema, statusResult],
   ["status result of a stack being changed", AppStackStatusIpcResultSchema, { ...statusResult, changing: true }],
+  ["writable sizes result", AppStackWritableSizesIpcResultSchema, writableSizesResult],
   [
     "status result that says which container was built by an earlier release",
     AppStackStatusIpcResultSchema,
@@ -222,7 +232,7 @@ const WIRE_KEY_NAMES = (
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
   "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
-  "changing bodyCurrent"
+  "changing bodyCurrent writableBytes"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
@@ -256,6 +266,23 @@ describe("application stack IPC wire", () => {
       const result = AppStackStatusIpcResultSchema.safeParse({ ...statusResult, components: [{ ...statusResult.components[0]!, bodyCurrent }] });
       expect(result.success, String(bodyCurrent)).toBe(false);
     }
+  });
+
+  it("a writable sizes result is a size or null per component key, never an id, and bounded", () => {
+    const parse = (components: unknown) => AppStackWritableSizesIpcResultSchema.safeParse({ components }).success;
+    expect(parse([])).toBe(true);
+    expect(parse([{ componentKey: "app", writableBytes: Number.MAX_SAFE_INTEGER }])).toBe(true);
+    for (const writableBytes of [-1, 1.5, "10", Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
+      expect(parse([{ componentKey: "app", writableBytes }]), String(writableBytes)).toBe(false);
+    }
+    for (const componentKey of ["", "Bad Key", "a/b", `a${"b".repeat(32)}`]) {
+      expect(parse([{ componentKey, writableBytes: 1 }]), componentKey).toBe(false);
+    }
+    expect(parse([{ componentKey: "app", writableBytes: 1, containerId: "abc" }])).toBe(false);
+    expect(parse(Array.from({ length: 64 }, (_, i) => ({ componentKey: `c${String(i)}`, writableBytes: i })))).toBe(true);
+    expect(parse(Array.from({ length: 65 }, (_, i) => ({ componentKey: `c${String(i)}`, writableBytes: i })))).toBe(false);
+    expect(AppStackWritableSizesIpcResultSchema.safeParse({ components: [], extra: 1 }).success).toBe(false);
+    expect(appTemplates.AppStackWritableSizesIpcResultSchema).toBe(AppStackWritableSizesIpcResultSchema);
   });
 
   it("an extra key is refused at every object", () => {
@@ -398,9 +425,9 @@ describe("application stack IPC wire", () => {
     expect(AppStackLogsIpcRequestSchema.parse(logs)).toEqual(logs);
   });
 
-  it("lists thirteen executor reasons, each mapped to an error code by a total frozen map", () => {
-    expect(APP_STACK_EXECUTOR_REASONS).toHaveLength(13);
-    expect(new Set(APP_STACK_EXECUTOR_REASONS).size).toBe(13);
+  it("lists fourteen executor reasons, each mapped to an error code by a total frozen map", () => {
+    expect(APP_STACK_EXECUTOR_REASONS).toHaveLength(14);
+    expect(new Set(APP_STACK_EXECUTOR_REASONS).size).toBe(14);
     for (const reason of APP_STACK_EXECUTOR_REASONS) {
       expect(reason).toMatch(/^STACK_[A-Z_]{1,40}$/);
       expect(AppStackExecutorReasonSchema.parse(reason)).toBe(reason);
@@ -410,6 +437,8 @@ describe("application stack IPC wire", () => {
     expect(Object.isFrozen(APP_STACK_EXECUTOR_REASON_CODES)).toBe(true);
     // An image that declares a folder no mount covers (#98) is refused as a permanent policy denial, never as an outage.
     expect(APP_STACK_EXECUTOR_REASON_CODES.STACK_IMAGE_VOLUME_UNCOVERED).toBe("HOST_POLICY_DENIED");
+    // A full range of site and application networks (#99) is the server's to fix: a policy denial, never an outage.
+    expect(APP_STACK_EXECUTOR_REASON_CODES.STACK_NETWORK_RANGE_FULL).toBe("HOST_POLICY_DENIED");
     expect(APP_STACK_EXECUTOR_REASONS.filter((r) => (APP_STACK_REASONS as readonly string[]).includes(r))).toEqual([
       "STACK_PLAN_HASH_MISMATCH",
       "STACK_IMAGE_NOT_ALLOWED",
@@ -420,6 +449,7 @@ describe("application stack IPC wire", () => {
       "STACK_VOLUME_IN_USE",
       "STACK_BUSY",
       "STACK_UNSUPPORTED_FEATURE",
+      "STACK_NETWORK_RANGE_FULL",
     ]);
     expect(AppStackExecutorReasonSchema.safeParse("TLS_FOO").success).toBe(false);
   });

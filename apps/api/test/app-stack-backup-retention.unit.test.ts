@@ -133,6 +133,34 @@ describe("retention of application backups", () => {
     ]);
   });
 
+  it("a nightly copy ages out with the retention period and takes no slot of the other kinds (ADR-0038 K12)", () => {
+    // The nightly copies of fourteen nights are all kept: they are not counted against the manual or safety slots.
+    const nights = many(DAYS, { kind: "scheduled" }, "s");
+    expect(expired(nights)).toEqual([]);
+    expect(expired([...nights, ...many(MANUAL_BACKUPS_KEPT, {}, "m")])).toEqual([]);
+    expect(expired([...nights, ...many(APP_STACK_PRE_RESTORE_BACKUPS_KEPT, { kind: "pre_restore" }, "p")])).toEqual([]);
+    // The fifteenth is past the retention period: it goes, the others stay.
+    expect(expired([...nights, { id: "s_old", kind: "scheduled", age: DAYS + 1 }])).toEqual(["s_old"]);
+  });
+
+  it("nightly copies leave the manual and safety backups as they were: the same slots, the same ones that go", () => {
+    const rows = [
+      ...many(5, { kind: "scheduled" }, "s"),
+      ...many(MANUAL_BACKUPS_KEPT + 1, {}, "m"),
+      ...many(APP_STACK_PRE_RESTORE_BACKUPS_KEPT + 1, { kind: "pre_restore" }, "p"),
+    ];
+    expect(expired(rows)).toEqual([`m${String(MANUAL_BACKUPS_KEPT + 1)}`, `p${String(APP_STACK_PRE_RESTORE_BACKUPS_KEPT + 1)}`]);
+  });
+
+  it("a failed nightly copy takes no slot and a deleted application's nightly copies go with the retention period", () => {
+    expect(expired([...many(DAYS, { kind: "scheduled" }, "s"), { id: "s_failed", kind: "scheduled", status: "failed", age: 1 }])).toEqual([]);
+    const rows: Spec[] = [
+      { id: "s_new", kind: "scheduled", age: DAYS - 1 },
+      { id: "s_old", kind: "scheduled", age: DAYS + 1 },
+    ];
+    expect(expired(rows, false)).toEqual(["s_old"]);
+  });
+
   it("lists a row without a snapshot too: there is nothing to remove from a destination, only the row", () => {
     const rows: Spec[] = [...many(MANUAL_BACKUPS_KEPT, {}, "m"), { id: "m_bare", age: 2, snapshots: 0 }, { id: "m_two", age: 3, snapshots: 2 }];
     expect(expired(rows)).toEqual(["m_bare", "m_two"]);

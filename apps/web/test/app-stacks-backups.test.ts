@@ -3,6 +3,8 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_STACK_BACKUP_KINDS,
+  APP_STACK_BACKUP_SKIP_REASONS,
   APP_STACK_BACKUP_STATUSES,
   APP_STACK_BACKUP_UNAVAILABLE_REASONS,
   APP_STACK_PRE_RESTORE_BACKUPS_KEPT,
@@ -11,6 +13,7 @@ import {
   appStackAllowedActions,
   type AppStackAllowedAction,
   type AppStackBackupDto,
+  type AppStackBackupScheduleDto,
   type AppStackBackupsDto,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
@@ -45,6 +48,7 @@ import {
   APP_STACK_BACKUP_STATUS_TONE,
   AppStackBackups,
   appStackBackupBlock,
+  appStackBackupNightText,
   canConfirmRestore,
   hasLinkedDatabases,
 } from "@/components/app-stacks/app-stack-backups";
@@ -816,5 +820,126 @@ describe("backups of an application that uses databases (issue #269)", () => {
     expect(hasLinkedDatabases({ ...links("application", 1), links: [{ ...link, state: "removing" }] })).toBe(true);
     // A database lists the applications that use it: those are not databases it uses.
     expect(hasLinkedDatabases(links("database", 2))).toBe(false);
+  });
+});
+
+describe("backups of an application: the nightly switch (ADR-0038 K12)", () => {
+  const SWITCH = "app-backup-schedule";
+  const SCHEDULE_URL = "/api/bff/orgs/org_a1/app-stacks/stk_a1/backup-schedule";
+  const schedule = (over: Partial<AppStackBackupScheduleDto> = {}): AppStackBackupScheduleDto => ({ enabled: false, lastSkip: null, canChange: true, ...over });
+  const box = (tree: unknown) => els(tree).find((e) => e.props.id === SWITCH);
+  const nightOf = (m: Messages, night: string) => appStackBackupNightText(night, m === en ? "en" : "it");
+
+  it.each(locales)("%s: off says the application is saved only by hand, and the switch is a checkbox that is not checked", (_n, m) => {
+    const t = m.apps.backups.schedule;
+    const { out, markup } = run({ schedule: schedule() }, m);
+    expect(markup).toContain(t.label);
+    expect(markup).toContain(t.off);
+    expect(markup).not.toContain(t.on);
+    expect(box(out)!.props.type).toBe("checkbox");
+    expect(box(out)!.props.checked).toBe(false);
+    expect(box(out)!.props.disabled).toBe(false);
+    expect(markup).not.toMatch(/\{\w+\}/);
+  });
+
+  it.each(locales)("%s: on says it stops for the length of its backup and that nightly copies take no manual slot", (_n, m) => {
+    const t = m.apps.backups.schedule;
+    const { out, markup } = run({ schedule: schedule({ enabled: true }) }, m);
+    expect(markup).toContain(format(t.on, { kept: MANUAL_BACKUPS_KEPT }));
+    expect(markup).not.toContain(t.off);
+    expect(box(out)!.props.checked).toBe(true);
+    // A database is stopped too, and what it loses is its connected applications.
+    const db = run({ schedule: schedule({ enabled: true }), database: true }, m).markup;
+    expect(db).toContain(format(t.onDatabase, { kept: MANUAL_BACKUPS_KEPT }));
+    expect(db).not.toContain(format(t.on, { kept: MANUAL_BACKUPS_KEPT }));
+  });
+
+  it.each(locales)("%s: whoever cannot control the application sees the state and cannot change it", (_n, m) => {
+    const t = m.apps.backups.schedule;
+    const { out, markup } = run({ schedule: schedule({ canChange: false }) }, m);
+    expect(box(out)!.props.disabled).toBe(true);
+    expect(markup).toContain(t.notAllowed);
+    expect(run({ schedule: schedule() }, m).markup).not.toContain(t.notAllowed);
+  });
+
+  it.each(locales)("%s: the last skipped night is told with its reason, and nothing is said when none was skipped", (_n, m) => {
+    const t = m.apps.backups.schedule;
+    for (const reason of APP_STACK_BACKUP_SKIP_REASONS) {
+      const { markup } = run({ schedule: schedule({ enabled: true, lastSkip: { night: "2026-12-02", reason } }) }, m);
+      expect(markup, reason).toContain(format(t.lastSkip, { night: nightOf(m, "2026-12-02"), reason: t.skip[reason] }));
+      expect(markup, reason).not.toMatch(/\{\w+\}/);
+    }
+    expect(run({ schedule: schedule({ enabled: true }) }, m).markup).not.toContain(t.lastSkip.split("{")[0]!);
+  });
+
+  it("a night is a date with no time or zone: the same day in every zone", () => {
+    expect(appStackBackupNightText("2026-12-02", "en")).toBe("December 2, 2026");
+    expect(appStackBackupNightText("2026-12-02", "it")).toBe("2 dicembre 2026");
+    expect(appStackBackupNightText("not a date", "en")).toBe("not a date");
+  });
+
+  it("without the answer (an API older than the page, or a failed read) the tab shows no switch and no sentence of it", () => {
+    for (const m of [en, itMsgs]) {
+      const t = m.apps.backups.schedule;
+      for (const over of [{}, { schedule: null }]) {
+        const { out, markup } = run(over, m);
+        expect(box(out)).toBeUndefined();
+        for (const text of [t.label, t.off, t.notAllowed]) expect(markup).not.toContain(text);
+      }
+    }
+  });
+
+  it("changing it sends the new value under its own key, then reads the page again", async () => {
+    keyedSend.mockResolvedValue({ ok: true, data: { data: schedule({ enabled: true }) } });
+    const { out, sets } = run({ schedule: schedule() });
+    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: true } });
+    expect(keyedSend).toHaveBeenCalledTimes(1);
+    expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "schedule", "PUT", SCHEDULE_URL, { enabled: true });
+    expect(sets).toEqual([
+      [3, true],
+      [6, null],
+      [3, false],
+    ]);
+    expect(router.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("turning it off sends false", async () => {
+    keyedSend.mockResolvedValue({ ok: true, data: { data: schedule() } });
+    const { out } = run({ schedule: schedule({ enabled: true }) });
+    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: false } });
+    expect(keyedSend).toHaveBeenCalledWith(expect.any(Object), "csrf", "schedule", "PUT", SCHEDULE_URL, { enabled: false });
+  });
+
+  it.each(locales)("%s: a refusal is said beside the switch, in words, and the page is not read again", async (_n, m) => {
+    keyedSend.mockResolvedValue({ ok: false, code: "NOT_FOUND", reason: undefined });
+    const { out, sets } = run({ schedule: schedule() }, m);
+    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: true } });
+    expect(sets).toEqual([
+      [3, true],
+      [6, null],
+      [3, false],
+      [6, m.apps.codes.NOT_FOUND],
+    ]);
+    expect(router.refresh).not.toHaveBeenCalled();
+    const shown = run({ schedule: schedule() }, m, { 6: m.apps.codes.NOT_FOUND });
+    expect(shown.markup).toContain(m.apps.codes.NOT_FOUND);
+    expect(shown.markup).toContain('role="alert"');
+  });
+
+  it("while a request is out the switch is disabled and a second change is not sent", async () => {
+    const { out } = run({ schedule: schedule() }, en, { 3: true });
+    expect(box(out)!.props.disabled).toBe(true);
+    await (box(out)!.props.onChange as (e: unknown) => Promise<void>)({ target: { checked: true } });
+    expect(keyedSend).not.toHaveBeenCalled();
+  });
+
+  it("every kind and every skip reason has a sentence in both languages, and a nightly row says how it was made", () => {
+    for (const m of [en, itMsgs]) {
+      const t = m.apps.backups;
+      expect(Object.keys(t.kind).sort()).toEqual([...APP_STACK_BACKUP_KINDS].sort());
+      expect(Object.keys(t.schedule.skip).sort()).toEqual([...APP_STACK_BACKUP_SKIP_REASONS].sort());
+      const { markup } = run({ backups: list(backup({ kind: "scheduled" })) }, m);
+      expect(markup).toContain(t.kind.scheduled);
+    }
   });
 });

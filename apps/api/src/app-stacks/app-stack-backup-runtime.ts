@@ -19,6 +19,7 @@ import {
   eq,
   failRunningAppStackBackupCopies,
   getAppStack,
+  getAppStackBackupByArchiveOperation,
   getAppStackBackupByOperation,
   getAppStackIncompleteDataMark,
   getAppStackRestoreSource,
@@ -26,8 +27,10 @@ import {
   listAppStackBackupCopies,
   listAppStackBackupsForRetention,
   operationSteps,
+  releaseAppStackArchive,
   renewOperationLease,
   resolveDispatchTarget,
+  settleAppStackArchive,
   settleAppStackBackupAggregate,
   settleAppStackBackupCopy,
   settleAppStackBackupStopTransactional,
@@ -53,6 +56,7 @@ import {
   type RecoveryReadBound,
 } from "../runtime/recovery-read-bound.js";
 import { isAmbiguousFailure } from "../runtime/site-provisioner.js";
+import { discardAppStackArchive } from "./app-stack-archive-discard.js";
 import { appStackBackupRetentionDays, expiredAppStackBackups } from "./app-stack-backup-retention.js";
 import { appStackStopOrder, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
@@ -98,6 +102,7 @@ export const APP_STACK_BACKUP_STEP_DONE_TEXT: Readonly<Record<AppStackBackupStep
   unpublish: "Web addresses withdrawn",
   stop: "Components stopped",
   copy: "Backup saved",
+  prepare: "Archive prepared",
   restore: "Data restored",
   expire: "Old backups removed",
   settle: "Done",
@@ -107,6 +112,7 @@ export const APP_STACK_BACKUP_FAILED_TEXT: Readonly<Record<AppStackBackupOperati
   "stack.backup": "The backup did not finish.",
   "stack.restore": "The restore did not finish.",
   "stack.prune": "Old backups could not be removed.",
+  "stack.download": "The archive could not be prepared.",
 };
 
 /** How a restore ends on the backup it read: what settleAppStackRestore writes besides the operation it belongs to. */
@@ -158,6 +164,15 @@ export async function writeAppStackBackupUnconfirmed(
   const scope = { organizationId: op.organizationId, stackId: op.resourceId };
   const current = await getAppStack(tx, scope);
   if (current?.status === "stopping") await transitionAppStackTransactional(tx, { ...scope, to: "unknown" });
+}
+
+/**
+ * The same for a download (#61): the archive fails as interrupted, as for a job the executor no longer knows, so nobody is
+ * offered a file that may not exist. The application is not touched: a download never changed it. The worker's give-up
+ * and the break-glass unlock both close with this.
+ */
+export async function writeStackDownloadUnconfirmed(tx: HostingPanelDatabase, operationId: string): Promise<void> {
+  await settleAppStackArchive(tx, operationId, { status: "failed", readyUntil: null, problem: "interrupted" });
 }
 
 export function isAppStackBackupKind(kind: string): kind is AppStackBackupOperationKind {
@@ -230,7 +245,18 @@ function copyOutcome(job: BackupJobStatus): AppStackBackupCopySettlement {
   return { status: "failed", problem: job.state === "succeeded" ? "other" : "interrupted" };
 }
 
+/** When the executor drops the archive a job made; null when its answer carries no date that reads. */
+function archiveReadyUntil(job: BackupJobStatus): Date | null {
+  const at = job.archive?.expiresAt ? new Date(job.archive.expiresAt) : null;
+  return at !== null && !Number.isNaN(at.getTime()) ? at : null;
+}
+
 const ambiguous = () => new ControlPlaneError("OPERATION_AMBIGUOUS", APP_STACK_UNCERTAIN_TEXT);
+
+/** The repository's refusal of a key another request of the organisation already holds (its message carries the key). */
+function isIdempotencyConflict(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "IDEMPOTENCY_CONFLICT";
+}
 
 export class AppStackBackupRuntime {
   readonly #deps: AppStackRuntimeDeps;
@@ -245,11 +271,11 @@ export class AppStackBackupRuntime {
     const st: Progress = { backup: null, unpublished: false, applying: false };
     try {
       if (ctx.kind === "stack.prune") await this.#prune(ctx);
+      else if (ctx.kind === "stack.download") await this.#download(ctx);
       else await this.#run(ctx, st);
     } catch (err) {
       if (isAmbiguousFailure(err)) {
-        // A clean-up belongs to no customer: nothing of the application moves.
-        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        await this.#park(ctx);
         throw ambiguous();
       }
       const failure = err instanceof BackupStepFailure ? err : new BackupStepFailure(refusalProblem(err));
@@ -257,7 +283,7 @@ export class AppStackBackupRuntime {
         await this.#fail(ctx, st, failure);
       } catch {
         // Whether the close was written is not known: recovery reads the jobs and the containers and settles it.
-        await parkAppStackOperationUnknown(this.#deps.db, op, null);
+        await this.#park(ctx);
         throw ambiguous();
       }
       throw new ControlPlaneError(failure.code, APP_STACK_BACKUP_FAILED_TEXT[ctx.kind]);
@@ -279,6 +305,7 @@ export class AppStackBackupRuntime {
       await this.#settle(ctx, { ...interrupted, resume: false });
       return "settled";
     }
+    if (kind === "stack.download") return this.#recoverDownload(ctx, reads);
     const scope = { organizationId: op.organizationId, stackId: op.resourceId };
     const backup = await getAppStackBackupByOperation(db, op.id);
 
@@ -389,6 +416,71 @@ export class AppStackBackupRuntime {
     return "settled";
   }
 
+  /**
+   * The operation is left in doubt and the application is marked `unknown` with it, to be checked. A download only
+   * reads a copy in the repository and never touched the application, so it leaves it as it is.
+   */
+  async #park(ctx: Ctx): Promise<void> {
+    if (ctx.kind === "stack.download") return;
+    await parkAppStackOperationUnknown(this.#deps.db, ctx.op, null);
+  }
+
+  /**
+   * Settles a download from one read of its job, by the operation's id: ended well, the archive is ready; ended badly or
+   * not known any more, it failed; still running, it waits, up to the time a poll is allowed. A job that cannot be read
+   * for the whole bound closes the operation as not confirmed (issue #183). Nothing is sent again.
+   */
+  async #recoverDownload(ctx: Ctx, reads?: RecoveryReadBound): Promise<RecoveryOutcome> {
+    const { op } = ctx;
+    const read = await this.#read(op.id);
+    if ("err" in read) {
+      const giveUp = reads?.failed(op.id, read.err) ?? null;
+      if (giveUp === null) return "pending";
+      const closed = await this.#settle(ctx, {
+        outcome: "failed",
+        failedStep: null,
+        resume: false,
+        unconfirmed: giveUp,
+        write: (tx) => writeStackDownloadUnconfirmed(tx, op.id),
+      });
+      return closed ? "unconfirmed" : "pending";
+    }
+    reads?.answered(op.id);
+    let job = read.job;
+    if (job.state === "running") {
+      const began = (op.startedAt ?? op.submittedAt).getTime();
+      if (this.#deps.clock.now() - began <= APP_STACK_BACKUP_POLL_DEADLINE_MS) return "pending";
+      job = { ...job, state: "failed", failure: "timeout" };
+    }
+    await this.#settleDownload(ctx, job);
+    return "settled";
+  }
+
+  /** The end of a download's job as the archive's row and the operation's end. */
+  #settleDownload(ctx: Ctx, job: BackupJobStatus): Promise<boolean> {
+    const { op } = ctx;
+    if (job.state === "succeeded") {
+      return this.#settle(ctx, {
+        outcome: "succeeded",
+        resume: false,
+        write: async (tx) => {
+          await settleAppStackArchive(tx, op.id, { status: "ready", readyUntil: archiveReadyUntil(job), problem: null });
+        },
+      });
+    }
+    const interrupted = job.state !== "failed";
+    const problem = interrupted ? "interrupted" : normalizeBackupProblem(job.failure);
+    return this.#settle(ctx, {
+      outcome: "failed",
+      ...(interrupted ? { code: "OPERATION_INTERRUPTED" as const } : {}),
+      failedStep: null,
+      resume: false,
+      write: async (tx) => {
+        await settleAppStackArchive(tx, op.id, { status: "failed", readyUntil: null, problem });
+      },
+    });
+  }
+
   #port(): StackExecutorPort | null {
     const { executor, config } = this.#deps;
     return appStackBackupsAvailable(executor, config.runtimeBackend) ? (executor as DockerExecutorPort & StackExecutorPort) : null;
@@ -447,13 +539,24 @@ export class AppStackBackupRuntime {
       write,
       async (tx) => {
         if (!s.resume) return;
-        // A new, ordinary operation: it takes the lock this one has just released.
-        await enqueueAppStackResumeTransactional(tx, {
-          organizationId: op.organizationId,
-          stackId: op.resourceId,
-          requestedByUserId: op.requestedByUserId,
-          sourceOperationId: op.id,
-        });
+        try {
+          // A new, ordinary operation: it takes the lock this one has just released. In a savepoint of its own: whatever
+          // the enqueue leaves half done is undone, and what this transaction has written is not.
+          await tx.transaction((sp) =>
+            enqueueAppStackResumeTransactional(sp, {
+              organizationId: op.organizationId,
+              stackId: op.resourceId,
+              requestedByUserId: op.requestedByUserId,
+              sourceOperationId: op.id,
+            }),
+          );
+        } catch (err: unknown) {
+          // The key of the resume names another request (taken before the key was reserved, #354). It must never undo the
+          // end of this action: the backup or restore settles, the lock is released, and the application stays as it
+          // is, stopped, until its owner starts it. The code only: the error's message carries the key.
+          if (!isIdempotencyConflict(err)) throw err;
+          console.warn(JSON.stringify({ event: "app_stack_resume_not_queued", code: "IDEMPOTENCY_CONFLICT", stackId: op.resourceId }));
+        }
       },
     );
   }
@@ -470,6 +573,10 @@ export class AppStackBackupRuntime {
       resume: kind !== "stack.prune" && backup !== null && backup.resumeAfter && !st.applying,
       write: async (tx) => {
         if (kind === "stack.prune") return;
+        if (kind === "stack.download") {
+          await settleAppStackArchive(tx, op.id, { status: "failed", readyUntil: null, problem: failure.problem });
+          return;
+        }
         if (backup) {
           await failRunningAppStackBackupCopies(tx, backup.id, failure.problem);
           await settleAppStackBackupAggregate(tx, backup.id);
@@ -633,6 +740,46 @@ export class AppStackBackupRuntime {
     await updateOperationStepTransactional(db, op.id, "restore", "succeeded", APP_STACK_BACKUP_STEP_DONE_TEXT.restore);
   }
 
+  /**
+   * stack.download (#61): the tar archive of one backup. The job reads the snapshot in the repository and writes one file
+   * in the executor's archives folder: it never reads or mounts a volume of the application, so the application is not
+   * stopped, not asked anything and not started again; the lock only keeps another action off it meanwhile.
+   */
+  async #download(ctx: Ctx): Promise<void> {
+    const { db, executor, config } = this.#deps;
+    const { op } = ctx;
+    const { snapshotId, target } = await this.#step(ctx, "validate", async () => {
+      if (!this.#port()) throw new BackupStepFailure("tool_unavailable", "NOT_SUPPORTED");
+      // The mark the request left: another archive of the application may have taken its place since.
+      const row = await getAppStackBackupByArchiveOperation(db, op.id);
+      if (!row || row.stackId !== op.resourceId || row.archiveStatus !== "preparing" || row.archiveTargetId === null) {
+        throw new BackupStepFailure("other");
+      }
+      const copy = ((await listAppStackBackupCopies(db, [row.id])).get(row.id) ?? []).find(
+        (c) => c.targetId === row.archiveTargetId && c.status === "succeeded" && c.snapshotId !== null,
+      );
+      if (!copy?.snapshotId) throw new BackupStepFailure("backup_copy_missing");
+      const dispatch = await resolveDispatchTarget(db, config.secretsMasterKey, copy.targetId);
+      if (dispatch === null) throw new BackupStepFailure("other");
+      return { snapshotId: copy.snapshotId, target: dispatch };
+    });
+    const ended = await this.#step(ctx, "prepare", async () => {
+      let started: BackupJobStatus;
+      try {
+        started = await executor.backups({ action: "stackArchive", jobId: op.id, stackId: op.resourceId, target, snapshotId });
+      } catch (err) {
+        throw isAmbiguousFailure(err) ? err : new BackupStepFailure(refusalProblem(err));
+      }
+      const job = await this.#poll(ctx, op.id, started);
+      if (job.state !== "succeeded") {
+        throw new BackupStepFailure(job.state === "failed" ? normalizeBackupProblem(job.failure) : "interrupted");
+      }
+      return job;
+    });
+    ctx.current = "settle";
+    await this.#settleDownload(ctx, ended);
+  }
+
   /** stack.prune: closes rows an interrupted action left open, then removes what the retention rule lets go. */
   async #prune(ctx: Ctx): Promise<void> {
     const { db } = this.#deps;
@@ -730,6 +877,21 @@ export class AppStackBackupRuntime {
         if (isAmbiguousFailure(err)) throw err;
         clean = false;
       }
+    }
+    // The archive prepared from a backup (#61) lives only as long as the copy it was read from: when that copy is gone
+    // its job is released, whether the backup goes (no copy left) or stays for another night with a copy that failed to
+    // go (the row then stops offering an archive of a snapshot that no longer exists).
+    const left = await listAppStackBackupCopies(db, expired);
+    const rows = new Map(backups.map((b) => [b.id, b]));
+    for (const id of expired) {
+      const row = rows.get(id);
+      const held = left.get(id) ?? [];
+      if (!row) continue;
+      // A mark with no destination (it should not exist) cannot name the copy it came from: the last copy ends it.
+      const sourceGone = row.archiveTargetId === null ? held.length === 0 : !held.some((c) => c.targetId === row.archiveTargetId);
+      if (!sourceGone) continue;
+      await discardAppStackArchive(executor, row);
+      if (held.length > 0 && row.archiveOperationId !== null) await releaseAppStackArchive(db, row.id, row.archiveOperationId);
     }
     await deleteAppStackBackupsWithoutCopies(db, expired);
     return clean;

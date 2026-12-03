@@ -27,7 +27,7 @@ export const APP_STACK_LOG_TAIL_MAX = 500;
 export const APP_STACK_NETWORK_ROLES = ["app_internal", "app_edge"] as const;
 export type AppStackNetworkRole = (typeof APP_STACK_NETWORK_ROLES)[number];
 
-/** details[0].reason of every executor refusal of the stack routes. Nine names are in APP_STACK_REASONS. */
+/** details[0].reason of every executor refusal of the stack routes. Ten names are in APP_STACK_REASONS. */
 export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_PLAN_INVALID",
   "STACK_PLAN_HASH_MISMATCH",
@@ -42,6 +42,7 @@ export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_VOLUME_IN_USE",
   "STACK_BUSY",
   "STACK_UNSUPPORTED_FEATURE",
+  "STACK_NETWORK_RANGE_FULL",
 ] as const;
 export type AppStackExecutorReason = (typeof APP_STACK_EXECUTOR_REASONS)[number];
 export const AppStackExecutorReasonSchema = z.enum(APP_STACK_EXECUTOR_REASONS);
@@ -59,6 +60,7 @@ export const APP_STACK_EXECUTOR_REASON_CODES: Readonly<Record<AppStackExecutorRe
   STACK_VOLUME_IN_USE: "RESOURCE_LOCKED", // volume delete answered 409
   STACK_BUSY: "RESOURCE_LOCKED", // a task, a backup, a restore or another mutating call for this stack is running in this executor
   STACK_UNSUPPORTED_FEATURE: "VALIDATION_ERROR", // route host with source "manual" or a redirectTo
+  STACK_NETWORK_RANGE_FULL: "HOST_POLICY_DENIED", // no free block is left in the range of the site and application networks (#99); sites raise it too
 });
 
 /**
@@ -313,6 +315,19 @@ export const AppStackStatusIpcResultSchema = z
   })
   .strict();
 export type AppStackStatusIpcResult = z.infer<typeof AppStackStatusIpcResultSchema>;
+/**
+ * The size of the writable layer of each container of a stack (issue #47), by component key. `writableBytes` is
+ * what the Engine reports as `SizeRw`, or null when it did not report one. A container id never crosses the wire.
+ */
+export const AppStackWritableSizesIpcResultSchema = z
+  .object({
+    /** Own containers only, by componentKey ascending. */
+    components: z
+      .array(z.object({ componentKey: AppStackKeySchema, writableBytes: z.number().int().min(0).nullable() }).strict())
+      .max(64),
+  })
+  .strict();
+export type AppStackWritableSizesIpcResult = z.infer<typeof AppStackWritableSizesIpcResultSchema>;
 export const AppStackLogLineWireSchema = z
   .object({
     at: z.string().nullable(),

@@ -4,11 +4,13 @@ import path from "node:path";
 import { RESTIC_IMAGE, type BackupDispatchTarget, type BackupTarget } from "@hosting-panel/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  APP_STACK_ARCHIVE_SCRIPT,
   APP_STACK_BACKUP_COPY_CAPABILITIES,
   APP_STACK_BACKUP_OF_LABEL,
   APP_STACK_JOB_USER,
   APP_STACK_RESTORE_CAPABILITIES,
   appStackBackupDataPath,
+  buildAppStackArchiveContainerPayload,
   buildAppStackBackupCopyContainerPayload,
   buildAppStackForgetContainerPayload,
   buildAppStackJobLabels,
@@ -477,5 +479,123 @@ describe("job containers of application backups (ADR-0038 K4)", () => {
       expect(() => buildAppStackRepoContainerPayload({ ...base(), stackId, init: true })).toThrow(coded("VALIDATION_ERROR"));
       expect(() => buildAppStackJobLabels(stackId, JOB)).toThrow(coded("VALIDATION_ERROR"));
     }
+  });
+});
+
+describe("the tar archive job of an application backup (#61)", () => {
+  const ARCHIVES = "/var/lib/hosting-panel/backups/archives";
+  const EXECUTOR_USER = "1001:987";
+  const archive = (repo = localRepo(STACK, true), over: Record<string, unknown> = {}) =>
+    buildAppStackArchiveContainerPayload({
+      ...base(repo),
+      snapshotId: SNAPSHOT,
+      executorUser: EXECUTOR_USER,
+      archivesHostDir: ARCHIVES,
+      ...over,
+    });
+
+  it("runs as the executor's user with no capability, a read-only root and the hardening of the site jobs", () => {
+    for (const repo of [localRepo(STACK, true), s3Repo()]) {
+      const { containerName, payload } = archive(repo);
+      expect(containerName).toBe(`hp_bk_${JOB}_tar`);
+      expect(payload.Image).toBe(RESTIC_IMAGE);
+      expect(payload.User).toBe(EXECUTOR_USER);
+      expect(payload.User).not.toBe(APP_STACK_JOB_USER);
+      expect(payload.Hostname).toBe(BACKUP_HOSTNAME);
+      expect(payload.HostConfig).toMatchObject({
+        Privileged: false,
+        ReadonlyRootfs: true,
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges:true"],
+        PidsLimit: 128,
+        RestartPolicy: { Name: "no" },
+        NetworkMode: repo.kind === "local" ? "none" : NET,
+      });
+      expect((payload.HostConfig as unknown as { CapAdd?: unknown }).CapAdd).toBeUndefined();
+      expect(Object.keys(payload.HostConfig.Tmpfs)).toEqual(["/tmp"]);
+      expect(JSON.stringify(payload)).not.toContain("docker.sock");
+      expect(payload.Labels).toEqual(buildAppStackJobLabels(STACK, JOB));
+    }
+  });
+
+  it("binds only the archives folder and the secret files, and mounts the local repository read-only", () => {
+    const local = archive(localRepo(STACK, true)).payload;
+    expect(local.HostConfig.Binds).toEqual([`${ARCHIVES}:/a`, ...SECRET_BINDS]);
+    expect(local.HostConfig.Mounts).toEqual([
+      {
+        Type: "bind",
+        Source: guarded(STACK).hostDir,
+        Target: `/backup/repository/stacks/${STACK}`,
+        ReadOnly: true,
+      },
+    ]);
+    expect(local.HostConfig.GroupAdd).toEqual(["987"]);
+    const s3 = archive(s3Repo()).payload;
+    expect(s3.HostConfig.Binds).toEqual([`${ARCHIVES}:/a`, ...SECRET_BINDS]);
+    expect(s3.HostConfig.Mounts ?? []).toEqual([]);
+    for (const payload of [local, s3]) {
+      // Never a volume of the application: the job reads the snapshot in the repository.
+      const text = JSON.stringify(payload);
+      expect(text).not.toContain("hp_appvol_");
+      const targets = [
+        ...(payload.HostConfig.Binds ?? []).map((b) => b.split(":")[1]),
+        ...(payload.HostConfig.Mounts ?? []).map((m) => m.Target),
+      ];
+      expect(targets.filter((t) => t?.startsWith("/data"))).toEqual([]);
+      expect(payload.Env.filter((e) => /PASSWORD|SECRET|ACCESS_KEY/i.test(e))).toEqual(SECRET_FILE_ENV);
+      expect(text).not.toContain(S3.secretAccessKey);
+    }
+  });
+
+  it("dumps the data folders of the snapshot as a tar after a free-space check, and publishes it only whole", () => {
+    expect(APP_STACK_ARCHIVE_SCRIPT).toContain('dump --archive tar "$HP_SNAP:/data" /');
+    expect(APP_STACK_ARCHIVE_SCRIPT).not.toContain("zip");
+    expect(APP_STACK_ARCHIVE_SCRIPT).toContain("--no-lock stats --json --mode restore-size");
+    expect(APP_STACK_ARCHIVE_SCRIPT).toContain("$((need + HP_FLOOR)) ] || exit 75");
+    expect(APP_STACK_ARCHIVE_SCRIPT).toContain('> "/a/$HP_JOB.part"');
+    expect(APP_STACK_ARCHIVE_SCRIPT).toContain('mv -Tf "/a/$HP_JOB.part" "/a/$HP_JOB.tar"');
+    for (const line of APP_STACK_ARCHIVE_SCRIPT.split("\n").filter((l) => /\brestic\b/.test(l) && !l.startsWith("RO="))) {
+      // A local repository is mounted read-only: restic must not try to lock it.
+      expect(line).toContain("--no-lock");
+    }
+    const s3 = archive(s3Repo()).payload;
+    expect(s3.Entrypoint).toEqual(["/bin/sh", "-c", APP_STACK_ARCHIVE_SCRIPT]);
+    expect(s3.Cmd).toBeUndefined();
+    const local = archive(localRepo(STACK, true)).payload;
+    expect(local.Entrypoint?.[0]).toBe("/bin/sh");
+    expect(local.Entrypoint?.[2]).not.toContain("s3.");
+    expect(local.Entrypoint?.[2]).toContain('dump --archive tar "$HP_SNAP:/data" /');
+  });
+
+  it("hands the snapshot only in its environment, never in a command line", () => {
+    for (const repo of [localRepo(STACK, true), s3Repo()]) {
+      const { payload } = archive(repo);
+      expect(payload.Env).toContain(`HP_SNAP=${SNAPSHOT}`);
+      expect(payload.Env).toContain(`HP_JOB=${JOB}`);
+      expect(payload.Env).toContain("HP_FLOOR=1073741824");
+      expect(JSON.stringify(payload.Entrypoint)).not.toContain(SNAPSHOT);
+      expect(JSON.stringify(payload.Cmd ?? [])).not.toContain(SNAPSHOT);
+    }
+    expect(archive(s3Repo()).payload.Env).toContain("HP_REGION=eu-central-1");
+  });
+
+  it("refuses a repository that is not this application's own and values it could not have minted", () => {
+    for (const repo of [localRepo(OTHER_STACK, true), s3Repo(OTHER_STACK)]) {
+      expect(() => archive(repo)).toThrow(coded("HOST_POLICY_DENIED"));
+    }
+    for (const snapshotId of ["", "latest", SNAPSHOT.slice(1), `${SNAPSHOT}:/etc`, SNAPSHOT.toUpperCase()]) {
+      expect(() => archive(localRepo(STACK, true), { snapshotId })).toThrow(coded("VALIDATION_ERROR"));
+    }
+    for (const executorUser of ["", "root", "0:0:0", "1001", "1001:987; id"]) {
+      expect(() => archive(localRepo(STACK, true), { executorUser })).toThrow(coded("VALIDATION_ERROR"));
+    }
+    for (const archivesHostDir of ["", "/run/docker.sock", `${ARCHIVES}:/etc`, `${ARCHIVES}\n/etc`]) {
+      expect(() => archive(localRepo(STACK, true), { archivesHostDir })).toThrow(coded("HOST_POLICY_DENIED"));
+    }
+    for (const jobId of ["", "op_1", `${JOB}; rm -rf /`, `x${JOB}`]) {
+      expect(() => archive(localRepo(STACK, true), { jobId })).toThrow(coded("VALIDATION_ERROR"));
+    }
+    expect(() => archive(localRepo(STACK, true), { stackId: "../x" })).toThrow(coded("VALIDATION_ERROR"));
+    expect(() => archive(localRepo(STACK, true), { secretBinds: ["/etc/shadow:/x"] })).toThrow();
   });
 });

@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A protected address refuses a weak password, a built-in slug no longer stops the start and more (2026-12-03)
+*hosting-panel v0.19.0*
+
+**New Features**
+- **apps**: A protected address refuses a weak password, a built-in slug no longer stops the start and more
+
+---
+
 ### A customer can be removed, a new WordPress application opens behind a password and more (2026-12-03)
 *hosting-panel v0.18.0*
 

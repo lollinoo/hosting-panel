@@ -19,6 +19,7 @@ import { getRequestLocale } from "@/i18n/server";
 import {
   fetchServerOrgAppStack,
   fetchServerOrgAppStackBackups,
+  fetchServerOrgAppStackBackupSchedule,
   fetchServerOrgAppStackDeployments,
   fetchServerOrgAppStackDomains,
   fetchServerOrgAppStackLinks,
@@ -53,10 +54,11 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
     return r.code === "NOT_SUPPORTED" ? <AppsUnavailable m={m} reason="off" /> : <LoadError m={m} />;
   }
   const s = r.data;
-  const [deployments, domains, backups, links, tasks] = await Promise.all([
+  const [deployments, domains, backups, backupSchedule, links, tasks] = await Promise.all([
     fetchServerOrgAppStackDeployments(orgId, stackId),
     fetchServerOrgAppStackDomains(orgId, stackId),
     fetchServerOrgAppStackBackups(orgId, stackId),
+    fetchServerOrgAppStackBackupSchedule(orgId, stackId),
     fetchServerOrgAppStackLinks(orgId, stackId),
     fetchServerOrgAppStackTasks(orgId, stackId),
   ]);
@@ -145,8 +147,15 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
       <Section id="settings" title={d.section.settings}>
         <AppStackSettings parameters={s.parameters} m={m} />
         {/* A draft was never installed: its first install uses the value, so the note that a database keeps its password
-            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). */}
-        <AppStackSecrets {...ids} secrets={s.secretParameters} canUpdate={s.can.update} database={s.isDatabase && s.status !== "draft"} />
+            would be false there. `installed` cannot tell (it is set only after a change that failed halfway). For the same
+            reason a draft database is offered a suggested password, and an installed one is not. */}
+        <AppStackSecrets
+          {...ids}
+          secrets={s.secretParameters}
+          canUpdate={s.can.update}
+          database={s.isDatabase && s.status !== "draft"}
+          suggest={s.isDatabase && s.status === "draft"}
+        />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
         <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
@@ -174,6 +183,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           actions={s.allowedActions}
           busy={s.activeOperationId !== null || s.platformWork !== null}
           backups={backups}
+          schedule={backupSchedule}
           database={s.isDatabase}
           linkedDatabases={hasLinkedDatabases(links)}
         />

@@ -1671,6 +1671,38 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stackOf(stackId)).status).toBe("failed");
     });
 
+    it("a start of a failed application whose component loops after a reboot ends running (#349)", async () => {
+      const web = component("web", { dependsOn: ["cache"], secretFiles: [{ envName: "APP_SECRET_FILE", parameterKey: "app_secret", version: 1 }] });
+      const { stackId, write } = await create([CACHE, web]);
+      await setAppStackSecretTransactional(db(), { organizationId: ORG, stackId, parameterKey: "app_secret", value: "first", masterKey: config.secretsMasterKey });
+      expect(await run(write)).toBeUndefined();
+      // Docker restarted the container before the executor ran and it loops for lack of its secret files.
+      fake.stack(stackId).components.get("web")!.state = "restarting";
+      await db().update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+      fake.calls.length = 0;
+
+      const start = await enqueue(stackId, "stack.start");
+      expect(await run(start)).toBeUndefined();
+
+      expect(trace().filter((c) => /^(start|restart)AppStackComponent/.test(c))).toEqual(["startAppStackComponent:cache", "startAppStackComponent:web"]);
+      expect(fake.stack(stackId).components.get("web")!.state).toBe("running");
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      expect(await deploymentOf(start)).toMatchObject({ status: "succeeded", problem: null });
+    });
+
+    it("a start leaves a looping component without secret files as it is (#349)", async () => {
+      const { stackId, rev } = await running([CACHE, WEB], false);
+      fake.stack(stackId).components.get("web")!.state = "restarting";
+
+      // Its files are not what is missing: the executor answers as for a running component and does not restart it.
+      await expect(fake.startAppStackComponent({ plan: ApprovedStackPlanSchema.parse(rev.plan), componentKey: "web", secretFileContents: [] })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "already_running",
+      });
+      expect(fake.stack(stackId).components.get("web")!.state).toBe("restarting");
+    });
+
     it("a restart or a start refused at validate touches nothing and shows what runs; the operation fails with its reason", async () => {
       const web = component("web", { secretFiles: [{ envName: "APP_SECRET_FILE", parameterKey: "app_secret", version: 1 }] });
       const { stackId, write } = await create([CACHE, web]);
@@ -2098,6 +2130,34 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await opOf(del.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
       expect(await run(await enqueue(stackId, "stack.delete"))).toBeUndefined();
       expect((await stackOf(stackId)).status).toBe("deleted");
+    });
+  });
+
+  // The executor found no free block in the range of the site and application networks (#99): the server's fault, told
+  // as it is, and a deploy that never started leaves nothing behind.
+  describe("a refusal because the range of network addresses is full is told as it is (#99)", () => {
+    const PROBLEM = "STACK_NETWORK_RANGE_FULL";
+    const told = () => {
+      const { code, text } = APP_STACK_FAILURE[PROBLEM];
+      expect(code).toBe("HOST_POLICY_DENIED");
+      expect(text).toMatch(/no room left/i);
+      expect(text).toMatch(/contact the server administrator/i);
+      expect(text).not.toMatch(/not allowed|does not allow|try again|network|address|docker/i);
+      expect(text).not.toBe(APP_STACK_FAILURE.STACK_SAFETY_REFUSED.text);
+      return text;
+    };
+
+    it("a first deploy fails with that problem and its own code at the preparation of the networks", async () => {
+      const text = told();
+      const { stackId, write } = await create([CACHE, WEB]);
+      fake.failNext("prepareAppStack", "definite", PROBLEM);
+
+      expectFailure(await run(write), PROBLEM);
+
+      expect(trace()).toEqual(["pullAppStackImage", "pullAppStackImage", "prepareAppStack"]);
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: PROBLEM });
+      expect(await opOf(write.operation!.id)).toMatchObject({ status: "failed", errorCode: "HOST_POLICY_DENIED", errorMessage: text });
     });
   });
 

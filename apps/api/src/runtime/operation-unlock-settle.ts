@@ -14,6 +14,7 @@ import {
   appStackRestoreEnd,
   appStackRestoreWasSent,
   writeAppStackBackupUnconfirmed,
+  writeStackDownloadUnconfirmed,
 } from "../app-stacks/app-stack-backup-runtime.js";
 import { readAppStackOfOperation } from "../app-stacks/app-stack-recovery.js";
 import { writeAppStackSettlement, writeAppStackUnconfirmed } from "../app-stacks/app-stack-settle.js";
@@ -91,6 +92,7 @@ export const UNLOCK_SETTLERS: Readonly<Record<OperationKind, UnlockSettler>> = {
   "stack.backup": stackBackupOrRestore,
   "stack.restore": stackBackupOrRestore,
   "stack.prune": operationOnly,
+  "stack.download": (tx, op) => writeStackDownloadUnconfirmed(tx, op.id),
   "stack.task": stackTask,
   "site.provision": siteDegraded,
   "site.delete": siteDegraded,

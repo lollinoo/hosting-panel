@@ -1,0 +1,314 @@
+{
+  "wordpress-mariadb": {
+    "images": [
+      "wordpress:6.8-apache",
+      "mariadb:11.4"
+    ],
+    "result": {
+      "ok": true,
+      "source": "x-hp-stack:\n  schemaVersion: 2\n  name: \"WordPress\"\n  category: \"cms\"\nx-hp-parameters:\n  - key: \"user_wordpress\"\n    label: \"SERVICE_USER_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: user\n      length: 16\n  - key: \"password_wordpress\"\n    label: \"SERVICE_PASSWORD_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"wordpress_db_name\"\n    label: \"WORDPRESS_DB_NAME\"\n    type: string\n    default: \"wordpress\"\n    customer: false\n  - key: \"password_root\"\n    label: \"SERVICE_PASSWORD_ROOT\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\nservices:\n  wordpress:\n    x-hp-profile: standard\n    image: \"wordpress:6.8-apache@sha256:0101010101010101010101010101010101010101010101010101010101010101\"\n    environment:\n      - name: \"WORDPRESS_DB_HOST\"\n        value: \"mariadb\"\n      - name: \"WORDPRESS_DB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"WORDPRESS_DB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"WORDPRESS_DB_NAME\"\n        value: \"${wordpress_db_name}\"\n      - name: \"WORDPRESS_TABLE_PREFIX\"\n        value: \"wp_\"\n    volumes:\n      - \"wordpress-data:/var/www/html\"\n    expose:\n      - 80\n    depends_on:\n      - \"mariadb\"\n    healthcheck:\n      kind: http\n      port: 80\n      path: \"/wp-login.php\"\n      intervalSeconds: 30\n      timeoutSeconds: 10\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\n  mariadb:\n    x-hp-profile: standard\n    image: \"mariadb:11.4@sha256:0202020202020202020202020202020202020202020202020202020202020202\"\n    environment:\n      - name: \"MARIADB_DATABASE\"\n        value: \"${wordpress_db_name}\"\n      - name: \"MARIADB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"MARIADB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"MARIADB_ROOT_PASSWORD\"\n        secret: \"password_root\"\n    volumes:\n      - \"mariadb-data:/var/lib/mysql\"\n    expose:\n      - 3306\n    healthcheck:\n      kind: tcp\n      port: 3306\n      intervalSeconds: 10\n      timeoutSeconds: 5\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\nvolumes:\n  wordpress-data: {}\n  mariadb-data: {}\nx-hp-ingress:\n  - service: \"wordpress\"\n    port: 80\n    protocol: http\n",
+      "report": [
+        {
+          "level": "dropped",
+          "path": "services.wordpress.restart",
+          "code": "KEY_DROPPED",
+          "message": "'restart' has no equivalent in a template: it is dropped."
+        },
+        {
+          "level": "dropped",
+          "path": "services.mariadb.restart",
+          "code": "KEY_DROPPED",
+          "message": "'restart' has no equivalent in a template: it is dropped."
+        },
+        {
+          "level": "changed",
+          "path": "services.wordpress.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'wordpress:6.8-apache' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "info",
+          "path": "services.wordpress.environment.WORDPRESS_DB_USER",
+          "code": "SECRET_FROM_VARIABLE",
+          "message": "The variable SERVICE_USER_WORDPRESS became the generated secret parameter 'user_wordpress' (user of 16 characters)."
+        },
+        {
+          "level": "info",
+          "path": "services.wordpress.environment.WORDPRESS_DB_PASSWORD",
+          "code": "SECRET_FROM_VARIABLE",
+          "message": "The variable SERVICE_PASSWORD_WORDPRESS became the generated secret parameter 'password_wordpress' (password of 32 characters)."
+        },
+        {
+          "level": "info",
+          "path": "services.wordpress.environment.WORDPRESS_DB_NAME",
+          "code": "PARAMETER_FROM_VARIABLE",
+          "message": "The variable WORDPRESS_DB_NAME became the parameter 'wordpress_db_name' with the default of the file."
+        },
+        {
+          "level": "dropped",
+          "path": "services.wordpress.environment.SITE_ADDRESS",
+          "code": "ENV_URL_VARIABLE_DROPPED",
+          "message": "The environment variable SITE_ADDRESS carries the public address of the service, which the platform does not pass to a container yet: it is dropped."
+        },
+        {
+          "level": "dropped",
+          "path": "services.wordpress.ports",
+          "code": "PORTS_DROPPED",
+          "message": "Published ports are dropped: a stack is reached through its ingress entries only. The container side (80) is kept under 'expose'."
+        },
+        {
+          "level": "changed",
+          "path": "services.wordpress.environment.SITE_ADDRESS",
+          "code": "INGRESS_FROM_VARIABLE",
+          "message": "The service is published by an ingress entry on port 80, as its platform URL variable asks."
+        },
+        {
+          "level": "changed",
+          "path": "services.wordpress.healthcheck",
+          "code": "HEALTHCHECK_CONVERTED",
+          "message": "The health check became an http check of the same path on port 80, every 30 s with a timeout of 10 s: the platform probes from outside the container, and keeps neither the command, the retries nor the start period."
+        },
+        {
+          "level": "info",
+          "path": "services.wordpress",
+          "code": "LIMITS_DEFAULTED",
+          "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
+        },
+        {
+          "level": "changed",
+          "path": "services.mariadb.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'mariadb:11.4' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "info",
+          "path": "services.mariadb.environment.MARIADB_ROOT_PASSWORD",
+          "code": "SECRET_FROM_VARIABLE",
+          "message": "The variable SERVICE_PASSWORD_ROOT became the generated secret parameter 'password_root' (password of 32 characters)."
+        },
+        {
+          "level": "changed",
+          "path": "services.mariadb.healthcheck",
+          "code": "HEALTHCHECK_CONVERTED",
+          "message": "The health check became a tcp check on port 3306, every 10 s with a timeout of 5 s: the platform probes from outside the container, and keeps neither the command, the retries nor the start period."
+        },
+        {
+          "level": "info",
+          "path": "services.mariadb",
+          "code": "LIMITS_DEFAULTED",
+          "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
+        },
+        {
+          "level": "info",
+          "path": "services.mariadb.expose",
+          "code": "EXPOSE_ADDED",
+          "message": "Port 3306 is not among the ports the file gives the service: it is added to 'expose', because the health check of the service uses it."
+        }
+      ]
+    }
+  },
+  "literal-secrets": {
+    "images": [
+      "registry.example.invalid/forum/app:3.2",
+      "postgres:17"
+    ],
+    "result": {
+      "ok": true,
+      "source": "x-hp-stack:\n  schemaVersion: 2\n  name: \"Forum\"\n  category: \"community\"\nx-hp-parameters:\n  - key: \"forum_db_password\"\n    label: \"FORUM_DB_PASSWORD\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"forum_secret_key_base\"\n    label: \"FORUM_SECRET_KEY_BASE\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"forum_upstream_header\"\n    label: \"FORUM_UPSTREAM_HEADER\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"forum_mail_password\"\n    label: \"FORUM_MAIL_PASSWORD\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\nservices:\n  app:\n    x-hp-profile: standard\n    image: \"registry.example.invalid/forum/app:3.2@sha256:0101010101010101010101010101010101010101010101010101010101010101\"\n    environment:\n      - name: \"FORUM_DB_HOST\"\n        value: \"db\"\n      - name: \"FORUM_DB_USER\"\n        value: \"forum\"\n      - name: \"FORUM_DB_PASSWORD\"\n        secret: \"forum_db_password\"\n      - name: \"FORUM_SECRET_KEY_BASE\"\n        secret: \"forum_secret_key_base\"\n      - name: \"FORUM_UPSTREAM_HEADER\"\n        secret: \"forum_upstream_header\"\n      - name: \"FORUM_MAIL_URL\"\n        value: \"smtp://mailer:${forum_mail_password}@mail.example.invalid:587\"\n    expose:\n      - 3000\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\n  db:\n    x-hp-profile: standard\n    image: \"postgres:17@sha256:0202020202020202020202020202020202020202020202020202020202020202\"\n    environment:\n      - name: \"POSTGRES_USER\"\n        value: \"forum\"\n      - name: \"POSTGRES_PASSWORD\"\n        secret: \"forum_db_password\"\n      - name: \"POSTGRES_DB\"\n        value: \"forum\"\n    volumes:\n      - \"db-data:/var/lib/postgresql/data\"\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\nvolumes:\n  db-data: {}\n",
+      "report": [
+        {
+          "level": "changed",
+          "path": "volumes.db_data",
+          "code": "VOLUME_RENAMED",
+          "message": "The volume is named 'db-data' in the draft: a volume name uses lower-case letters, digits and '-'."
+        },
+        {
+          "level": "changed",
+          "path": "services.app.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'registry.example.invalid/forum/app:3.2' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "changed",
+          "path": "services.app.environment.FORUM_DB_PASSWORD",
+          "code": "SECRET_GENERATED",
+          "message": "The value of FORUM_DB_PASSWORD is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter 'forum_db_password' (password of 32 characters). The value of the file is not kept."
+        },
+        {
+          "level": "changed",
+          "path": "services.app.environment.FORUM_SECRET_KEY_BASE",
+          "code": "SECRET_GENERATED",
+          "message": "The value of FORUM_SECRET_KEY_BASE is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter 'forum_secret_key_base' (password of 32 characters). The value of the file is not kept."
+        },
+        {
+          "level": "changed",
+          "path": "services.app.environment.FORUM_UPSTREAM_HEADER",
+          "code": "SECRET_GENERATED",
+          "message": "The value of FORUM_UPSTREAM_HEADER is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter 'forum_upstream_header' (password of 32 characters). The value of the file is not kept."
+        },
+        {
+          "level": "changed",
+          "path": "services.app.environment.FORUM_MAIL_URL",
+          "code": "SECRET_EXTRACTED",
+          "message": "A part of the value of FORUM_MAIL_URL is a secret (the password of an address, or a secret the file also writes elsewhere): that part is replaced by the generated secret parameter 'forum_mail_password', and the rest of the value is kept."
+        },
+        {
+          "level": "info",
+          "path": "services.app",
+          "code": "LIMITS_DEFAULTED",
+          "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
+        },
+        {
+          "level": "changed",
+          "path": "services.db.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'postgres:17' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "changed",
+          "path": "services.db.environment[1]",
+          "code": "SECRET_GENERATED",
+          "message": "The value of POSTGRES_PASSWORD is a secret, or stands under a name that looks like one: it is replaced by the generated secret parameter 'forum_db_password' (password of 32 characters). The value of the file is not kept."
+        },
+        {
+          "level": "info",
+          "path": "services.db",
+          "code": "LIMITS_DEFAULTED",
+          "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
+        }
+      ]
+    }
+  },
+  "tracker-postgres-redis": {
+    "images": [
+      "registry.example.invalid/acme/tracker:2.4.1",
+      "postgres:17-alpine"
+    ],
+    "result": {
+      "ok": true,
+      "source": "x-hp-stack:\n  schemaVersion: 2\n  name: \"Applicazione importata\"\n  category: \"apps\"\nx-hp-parameters:\n  - key: \"tracker_workers\"\n    label: \"TRACKER_WORKERS\"\n    type: string\n    default: \"2\"\n    customer: false\n  - key: \"password_postgres\"\n    label: \"SERVICE_PASSWORD_POSTGRES\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"base64_64_session\"\n    label: \"SERVICE_BASE64_64_SESSION\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: base64\n      length: 64\n  - key: \"log_level\"\n    label: \"LOG_LEVEL\"\n    type: string\n    default: \"info\"\n    customer: false\nservices:\n  web:\n    x-hp-profile: standard\n    image: \"registry.example.invalid/acme/tracker:2.4.1@sha256:0101010101010101010101010101010101010101010101010101010101010101\"\n    command:\n      - \"tracker\"\n      - \"serve\"\n      - \"--port\"\n      - \"8000\"\n      - \"--workers\"\n      - \"${tracker_workers}\"\n    environment:\n      - name: \"TRACKER_DATABASE_URL\"\n        value: \"postgres://tracker:${password_postgres}@postgres:5432/tracker\"\n      - name: \"TRACKER_REDIS_URL\"\n        value: \"redis://redis:6379/0\"\n      - name: \"TRACKER_SESSION_SECRET\"\n        secret: \"base64_64_session\"\n      - name: \"TRACKER_LOG_LEVEL\"\n        value: \"${log_level}\"\n      - name: \"TRACKER_PRICE_FORMAT\"\n        value: \"$$%.2f\"\n    volumes:\n      - \"uploads:/srv/tracker/uploads\"\n    expose:\n      - 8000\n    depends_on:\n      - \"postgres\"\n      - \"redis\"\n    healthcheck:\n      kind: http\n      port: 8000\n      path: \"/healthz\"\n      intervalSeconds: 90\n      timeoutSeconds: 30\n    deploy:\n      resources:\n        limits:\n          cpus: \"1.5\"\n          memory: \"1G\"\n  postgres:\n    x-hp-profile: standard\n    image: \"postgres:17-alpine@sha256:0202020202020202020202020202020202020202020202020202020202020202\"\n    environment:\n      - name: \"POSTGRES_USER\"\n        value: \"tracker\"\n      - name: \"POSTGRES_PASSWORD\"\n        secret: \"password_postgres\"\n      - name: \"POSTGRES_DB\"\n        value: \"tracker\"\n    volumes:\n      - \"pgdata:/var/lib/postgresql/data\"\n    expose:\n      - 5432\n    healthcheck:\n      kind: tcp\n      port: 5432\n      intervalSeconds: 5\n      timeoutSeconds: 3\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.75\"\n          memory: \"768M\"\n  redis:\n    x-hp-profile: standard\n    image: \"redis:7.4@sha256:5c1d7e2f9a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d\"\n    command:\n      - \"redis-server\"\n      - \"--appendonly\"\n      - \"yes\"\n    volumes:\n      - \"redis-data:/data\"\n      - \"redis-conf:/usr/local/etc/redis:ro\"\n    expose:\n      - 6379\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\nvolumes:\n  uploads: {}\n  pgdata: {}\n  redis-data: {}\n  redis-conf: {}\nx-hp-ingress:\n  - service: \"web\"\n    port: 8000\n    protocol: http\n",
+      "report": [
+        {
+          "level": "dropped",
+          "path": "name",
+          "code": "KEY_DROPPED",
+          "message": "'name' has no equivalent in a template: it is dropped."
+        },
+        {
+          "level": "dropped",
+          "path": "volumes.pgdata",
+          "code": "VOLUME_OPTION_DROPPED",
+          "message": "The options of the volume are dropped: the platform creates and owns every volume."
+        },
+        {
+          "level": "changed",
+          "path": "services.web.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'registry.example.invalid/acme/tracker:2.4.1' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "info",
+          "path": "services.web.command",
+          "code": "PARAMETER_FROM_VARIABLE",
+          "message": "The variable TRACKER_WORKERS became the parameter 'tracker_workers' with the default of the file."
+        },
+        {
+          "level": "dropped",
+          "path": "services.web.environment[0]",
+          "code": "ENV_URL_VARIABLE_DROPPED",
+          "message": "The environment variable SERVICE_URL_TRACKER_8000 carries the public address of the service, which the platform does not pass to a container yet: it is dropped."
+        },
+        {
+          "level": "info",
+          "path": "services.web.environment[1]",
+          "code": "SECRET_FROM_VARIABLE",
+          "message": "The variable SERVICE_PASSWORD_POSTGRES became the generated secret parameter 'password_postgres' (password of 32 characters)."
+        },
+        {
+          "level": "info",
+          "path": "services.web.environment[3]",
+          "code": "SECRET_FROM_VARIABLE",
+          "message": "The variable SERVICE_BASE64_64_SESSION became the generated secret parameter 'base64_64_session' (base64 of 64 random bytes)."
+        },
+        {
+          "level": "info",
+          "path": "services.web.environment[4]",
+          "code": "PARAMETER_FROM_VARIABLE",
+          "message": "The variable LOG_LEVEL became the parameter 'log_level' with the default of the file."
+        },
+        {
+          "level": "dropped",
+          "path": "services.web.depends_on",
+          "code": "DEPENDS_ON_CONDITION_DROPPED",
+          "message": "The conditions of 'depends_on' are dropped: the draft keeps which services come first, nothing else."
+        },
+        {
+          "level": "changed",
+          "path": "services.web.environment[0]",
+          "code": "INGRESS_FROM_VARIABLE",
+          "message": "The service is published by an ingress entry on port 8000, as its platform URL variable asks."
+        },
+        {
+          "level": "changed",
+          "path": "services.web.healthcheck",
+          "code": "HEALTHCHECK_CONVERTED",
+          "message": "The health check became an http check of the same path on port 8000, every 90 s with a timeout of 30 s: the platform probes from outside the container, and keeps neither the command, the retries nor the start period."
+        },
+        {
+          "level": "changed",
+          "path": "services.web.healthcheck.timeout",
+          "code": "HEALTHCHECK_TIMING_ADJUSTED",
+          "message": "'timeout' is outside 1 to 30 s: the draft uses 30 s."
+        },
+        {
+          "level": "dropped",
+          "path": "services.web.deploy.resources.reservations",
+          "code": "KEY_DROPPED",
+          "message": "'reservations' has no equivalent in a template: it is dropped."
+        },
+        {
+          "level": "info",
+          "path": "services.web.expose",
+          "code": "EXPOSE_ADDED",
+          "message": "Port 8000 is not among the ports the file gives the service: it is added to 'expose', because the ingress entry of the service uses it."
+        },
+        {
+          "level": "changed",
+          "path": "services.postgres.image",
+          "code": "IMAGE_PINNED",
+          "message": "The image 'postgres:17-alpine' is pinned to the digest resolved for it."
+        },
+        {
+          "level": "changed",
+          "path": "services.postgres.healthcheck",
+          "code": "HEALTHCHECK_CONVERTED",
+          "message": "The health check became a tcp check on port 5432, every 5 s with a timeout of 3 s: the platform probes from outside the container, and keeps neither the command, the retries nor the start period."
+        },
+        {
+          "level": "info",
+          "path": "services.postgres.expose",
+          "code": "EXPOSE_ADDED",
+          "message": "Port 5432 is not among the ports the file gives the service: it is added to 'expose', because the health check of the service uses it."
+        },
+        {
+          "level": "info",
+          "path": "services.redis.image",
+          "code": "IMAGE_DIGEST_KEPT",
+          "message": "The image already names a digest: it is kept as written."
+        },
+        {
+          "level": "changed",
+          "path": "services.redis.command",
+          "code": "COMMAND_SPLIT",
+          "message": "The command was one line of plain words: it is split on spaces into a list."
+        },
+        {
+          "level": "info",
+          "path": "services.redis",
+          "code": "LIMITS_DEFAULTED",
+          "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
+        }
+      ]
+    }
+  }
+}

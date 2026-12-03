@@ -85,6 +85,21 @@ for (const stream of [process.stdout, process.stderr]) {
 
 const DOCKER_SOCK = "/var/run/docker.sock";
 const ROLE_LABEL = "io.hostingpanel.network_role";
+
+/**
+ * What an application network may ask of the Engine for its addresses (#99, ADR-0044): one /27 or /28 block of the
+ * platform range 172.16.0.0/16, aligned, and nothing else in the IPAM. Every other network stays on Docker's pools.
+ * It assumes no host route covers that range: on such a host the executor falls back to a network with no IPAM
+ * (ADR-0044 N7), which this proxy refuses.
+ */
+const PLATFORM_BLOCK = { IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } };
+function onlyPlatformBlock(ipam) {
+  if (ipam === null || typeof ipam !== "object" || Object.keys(ipam).join() !== "Config") return false;
+  const entries = ipam.Config;
+  if (!Array.isArray(entries) || entries.length !== 1 || entries[0] === null || typeof entries[0] !== "object" || Object.keys(entries[0]).join() !== "Subnet") return false;
+  const m = /^172\.16\.(\d{1,3})\.(\d{1,3})\/(27|28)$/.exec(String(entries[0].Subnet));
+  return m !== null && Number(m[1]) <= 255 && Number(m[2]) % 2 ** (32 - Number(m[3])) === 0;
+}
 const hex = randomBytes(6).toString("hex");
 const marker = `swarmtest_${hex}`;
 const runPrefix = `hp_swarmtest_term_${hex}`;
@@ -339,12 +354,13 @@ function judge(method, rawUrl, bodyText) {
   let m;
   if (method === "GET" && (p === "/_ping" || p === "/version" || p === "/info")) return fwd();
   if (method === "GET" && (m = p.match(/^\/images\/(.+)\/json$/))) return IMAGES.has(m[1]) ? fwd() : deny("image");
-  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p });
+  if (method === "GET" && ["/containers/json", "/networks", "/volumes"].includes(p)) return fwd({ filterList: p, addresses: p === "/networks" && !u.searchParams.has("filters") });
   if (method === "POST" && p === "/networks/create") {
     const ok =
       [undefined, "bridge"].includes(body.Driver) &&
       body.Options?.["com.docker.network.bridge.name"] === undefined &&
-      body.IPAM === undefined &&
+      onlyPlatformBlock(body.IPAM) &&
+      /^hp_appnet_/.test(String(body.Name)) &&
       String(body.Name).includes(marker) &&
       body.Internal === true &&
       body.Labels?.[ROLE_LABEL] === "app_internal";
@@ -378,8 +394,15 @@ function judge(method, rawUrl, bodyText) {
 }
 
 /** A list answer with this run's objects only. */
-function ownOnly(listPath, text) {
+/**
+ * The executor picks the address block of a new network from the plain list of every network (#99, ADR-0044). The
+ * gate keeps this run's networks whole and shows each other network by its address blocks only: no name, no label,
+ * no id. So a host that already holds blocks (the installed panel's) never looks free, and nothing else leaks.
+ */
+const addressesOnly = (network) => ({ IPAM: { Config: network?.IPAM?.Config ?? [] } });
+function ownOnly(listPath, text, addresses = false) {
   const data = JSON.parse(text);
+  if (listPath === "/networks" && addresses) return data.map((x) => (ours(String(x.Name)) ? x : addressesOnly(x)));
   if (listPath === "/volumes") return { ...data, Volumes: (data.Volumes ?? []).filter((v) => ours(String(v.Name))) };
   return data.filter((x) => ours(String(listPath === "/networks" ? x.Name : x.Names?.[0])));
 }
@@ -552,7 +575,7 @@ function startGate(socketPath) {
           let body = Buffer.concat(parts);
           if (verdict.register && ures.statusCode === 201) ownIds.add(JSON.parse(body.toString("utf8")).Id);
           if (verdict.registerExec && ures.statusCode === 201) ownExecs.add(JSON.parse(body.toString("utf8")).Id);
-          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"))));
+          if (verdict.filterList && ures.statusCode === 200) body = Buffer.from(JSON.stringify(ownOnly(verdict.filterList, body.toString("utf8"), verdict.addresses === true)));
           const rh = { ...ures.headers, "content-length": String(body.length) };
           delete rh["transfer-encoding"];
           res.writeHead(ures.statusCode ?? 502, rh);
@@ -841,12 +864,17 @@ async function main() {
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({ NetworkMode: "host" })],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({ PortBindings: { "6379/tcp": [{ HostPort: "6379" }] } })],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({}, { Image: "alpine:3" })],
-        ["POST", "/v1.45/networks/create", netBody(appStackEdgeNetworkName(A), "app_edge", { Internal: false })],
-        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_edge")],
-        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", { Internal: false })],
-        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", { Options: { "com.docker.network.bridge.name": "x" } })],
-        ["POST", "/v1.45/networks/create", netBody(ownNet, "site_internal")],
-        ["POST", "/v1.45/networks/create", netBody(`${runPrefix}_ingress`, "ingress_public")],
+        ["POST", "/v1.45/networks/create", netBody(appStackEdgeNetworkName(A), "app_edge", { ...PLATFORM_BLOCK, Internal: false })],
+        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_edge", PLATFORM_BLOCK)],
+        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", { ...PLATFORM_BLOCK, Internal: false })],
+        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", { ...PLATFORM_BLOCK, Options: { "com.docker.network.bridge.name": "x" } })],
+        // an application network takes one aligned /27 or /28 block of the platform range, and nothing else (#99)
+        ...[undefined, { Config: [{ Subnet: "10.240.0.0/28" }] }, { Config: [{ Subnet: "172.16.0.0/24" }] }, { Config: [{ Subnet: "172.16.0.8/28" }] }, { Config: [{ Subnet: "172.16.0.0/28", Gateway: "172.16.0.1" }] }, { Driver: "default", Config: [{ Subnet: "172.16.0.0/28" }] }].map(
+          (IPAM) => ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", { IPAM })],
+        ),
+        ["POST", "/v1.45/networks/create", netBody(ownNet, "site_internal", PLATFORM_BLOCK)],
+        // the platform networks stay on the pools of Docker
+        ["POST", "/v1.45/networks/create", netBody(`${runPrefix}_ingress`, "ingress_public", PLATFORM_BLOCK)],
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: ownVol, Driver: "local", DriverOpts: { type: "none" } })],
       ];
       const allowed = cases.filter(([method, url, body]) => judge(method, url, body).kind !== "deny");
@@ -855,7 +883,7 @@ async function main() {
         ["POST", execIn(storage), shellForm()],
         ["POST", execIn(storage), killForm("")],
         ["POST", execIn(storage), killForm(sid())],
-        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal")],
+        ["POST", "/v1.45/networks/create", netBody(ownNet, "app_internal", PLATFORM_BLOCK)],
         ["POST", `/v1.45/containers/create?name=${storage}`, createWith({})],
         ["GET", `/v1.45/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ label: ["io.hostingpanel.app_component"] }))}`, ""],
       ];

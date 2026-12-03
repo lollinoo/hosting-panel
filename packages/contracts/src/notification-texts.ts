@@ -70,12 +70,14 @@ const IT: Words = {
     backup_site_without_target: "Sito senza una destinazione di backup utilizzabile",
     panel_backup_without_target: "Copia del pannello senza una destinazione di backup utilizzabile",
     backup_partial: "Backup riuscito in una destinazione e non nell'altra",
+    app_backup_failed: "Backup notturno di un'applicazione non riuscito",
     component_down: "Componente del pannello non in funzione",
     site_container_down: "Sito non in funzione",
     restore_undo_incomplete: "Ripristino non riuscito, sito non rimesso com'era",
     restore_stuck: "Ripristino non ancora finito",
     operation_unknown: "Operazione in uno stato indeterminato",
     operation_stuck: "Operazione ferma",
+    app_writable_layer_large: "Livello scrivibile di un container di un'applicazione troppo grande",
   },
   customer: {
     site_container_down: "Sito non in funzione",
@@ -125,12 +127,14 @@ const EN: Words = {
     backup_site_without_target: "Site without a usable backup destination",
     panel_backup_without_target: "Panel copy without a usable backup destination",
     backup_partial: "Backup succeeded on one destination and not on the other",
+    app_backup_failed: "Nightly backup of an application failed",
     component_down: "Panel component not working",
     site_container_down: "Site not running",
     restore_undo_incomplete: "Restore failed, site not put back as it was",
     restore_stuck: "Restore not finished yet",
     operation_unknown: "Operation in an undetermined state",
     operation_stuck: "Operation stuck",
+    app_writable_layer_large: "Writable layer of an application container too large",
   },
   customer: {
     site_container_down: "Site not running",
@@ -178,6 +182,8 @@ function about(w: Words, e: NotificationEvent): string | null {
     case "panel_certificate_expiring":
       return e.host;
     case "manual_certificate_expiring":
+    case "app_writable_layer_large":
+    case "app_backup_failed":
       return e.name;
     case "component_down":
       return e.component ? w.components[e.component] : null;

@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AppStackStatusIpcResultSchema, type AppStackRouteWire, type ApprovedStackPlan } from "@hosting-panel/contracts";
+import { AppStackStatusIpcResultSchema, AppStackWritableSizesIpcResultSchema, type AppStackRouteWire, type ApprovedStackPlan } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,9 +16,12 @@ import {
   type AppStackHealthProbe,
 } from "../src/app-stacks/index.js";
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
+import type { HostRouteReader } from "../src/host-routes.js";
 import type { AppStackRouteEntry } from "../src/traefik-config.js";
 import { createAppStackFakeEngine, type FakeHostConfig } from "./support/app-stack-fake-engine.js";
-import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
+import { noRoutes, routesOf } from "./support/host-routes.js";
+import { POOL_OVERLAP_MESSAGE } from "./support/ipam.js";
+import { TEST_ALLOWLIST, V2_CREATE_SECRETS, appStackTestPlan, appStackTestPlanV2, rehash, v2SecretEntry } from "./support/app-stack-plans.js";
 
 const ID = "stk_0123456789abcdef";
 const ORG = "org_acme";
@@ -45,7 +48,9 @@ afterEach(async () => {
 
 const mutations = (log: readonly string[]) => log.filter((line) => !line.startsWith("GET "));
 
-async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe } = {}) {
+async function setup(
+  options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe; hostRoutes?: HostRouteReader } = {},
+) {
   const fake = createAppStackFakeEngine();
   const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-engine-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -71,8 +76,11 @@ async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: st
   const readLogs = vi.fn(async () => logLines);
   const probe = vi.fn<AppStackHealthProbe>(options.probe ?? (async () => "passed"));
   const request = vi.fn(fake.request);
+  // No route of the machine that runs the test is read: the subnets below are the ones the range gives to an empty host.
+  const hostRoutes = options.hostRoutes ?? noRoutes;
   const engine = new AppStackEngine({
     request,
+    hostRoutes,
     secretsRootDir: options.secretsRootDir ?? root,
     pullMissingImages: options.pullMissingImages ?? true,
     allowlist: TEST_ALLOWLIST,
@@ -86,7 +94,7 @@ async function setup(options: { pullMissingImages?: boolean; secretsRootDir?: st
   await fake.request("POST", `/containers/create?name=${PROXY}`, { Image: "traefik:test" });
   fake.log.length = 0;
   fake.bodies.clear();
-  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine };
+  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine, hostRoutes };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -381,9 +389,24 @@ describe("prepareAppStack (5.9)", () => {
       ],
       volumes: [{ volumeKey: "data", created: true }],
     });
+    // Each bridge names its subnet, from the platform range (ADR-0044): a /27 inside, a /28 for the edge.
     expect(h.fake.bodies.get("POST /networks/create")).toEqual([
-      { Name: NET, Driver: "bridge", Internal: true, CheckDuplicate: true, Labels: appStackNetworkLabels(plan, "app_internal") },
-      { Name: EDGE, Driver: "bridge", Internal: false, CheckDuplicate: true, Labels: appStackNetworkLabels(plan, "app_edge") },
+      {
+        Name: NET,
+        Driver: "bridge",
+        Internal: true,
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, "app_internal"),
+        IPAM: { Config: [{ Subnet: "172.16.0.0/27" }] },
+      },
+      {
+        Name: EDGE,
+        Driver: "bridge",
+        Internal: false,
+        CheckDuplicate: true,
+        Labels: appStackNetworkLabels(plan, "app_edge"),
+        IPAM: { Config: [{ Subnet: "172.16.0.32/28" }] },
+      },
     ]);
     expect(h.fake.bodies.get("POST /volumes/create")).toEqual([
       { Name: VOL, Driver: "local", Labels: appStackVolumeLabels(plan, "data") },
@@ -397,6 +420,71 @@ describe("prepareAppStack (5.9)", () => {
       volumes: [{ volumeKey: "data", created: false }],
     });
     expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("gives the next application the next blocks and keeps the subnets of networks that exist", async () => {
+    const h = await setup();
+    await h.fake.request("POST", "/networks/create", { Name: "hp_other_net", Driver: "bridge", IPAM: { Config: [{ Subnet: "172.16.0.0/28" }] } });
+    await h.engine.prepareAppStack({ plan });
+    const other = appStackTestPlan({ stackId: "stk_fedcba9876543210" });
+    await h.engine.prepareAppStack({ plan: other });
+    const subnet = (name: string) => h.fake.networks.get(name)?.IPAM?.Config?.[0]?.Subnet;
+    expect([subnet(NET), subnet(EDGE), subnet("hp_appnet_stk_fedcba9876543210"), subnet("hp_appedge_stk_fedcba9876543210")]).toEqual([
+      "172.16.0.32/27",
+      "172.16.0.16/28",
+      "172.16.0.64/27",
+      "172.16.0.96/28",
+    ]);
+    // A re-run finds both networks and creates nothing, even one that was made before subnets were named.
+    const own = h.fake.networks.get(NET);
+    if (own) own.IPAM = { Config: [{ Subnet: "172.18.0.0/16" }] };
+    h.fake.log.length = 0;
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toMatchObject({ networks: [{ created: false }, { created: false }] });
+    expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("tries the next block when the engine answers that the pool overlaps", async () => {
+    const h = await setup();
+    h.fake.failNext(/^POST \/networks\/create/, 403, JSON.stringify({ message: POOL_OVERLAP_MESSAGE }));
+    await h.engine.prepareAppStack({ plan });
+    expect(h.fake.bodies.get("POST /networks/create")?.map((b) => (b as { IPAM: { Config: Array<{ Subnet: string }> } }).IPAM.Config[0]?.Subnet)).toEqual([
+      "172.16.0.0/27",
+      "172.16.0.32/27",
+      "172.16.0.0/28",
+    ]);
+  });
+
+  it("skips the blocks that a route of the host overlaps (a VPN or a LAN inside the range)", async () => {
+    const h = await setup({ hostRoutes: routesOf("172.16.0.0/27", "172.16.0.40/32") });
+    await h.engine.prepareAppStack({ plan });
+    const subnet = (name: string) => h.fake.networks.get(name)?.IPAM?.Config?.[0]?.Subnet;
+    expect([subnet(NET), subnet(EDGE)]).toEqual(["172.16.0.64/27", "172.16.0.48/28"]);
+  });
+
+  it("creates the networks with no subnet, for Docker to pick, when a route of the host covers the platform range", async () => {
+    const h = await setup({ hostRoutes: routesOf("172.16.0.0/12") });
+    await expect(h.engine.prepareAppStack({ plan })).resolves.toMatchObject({ networks: [{ created: true }, { created: true }] });
+    const posted = h.fake.bodies.get("POST /networks/create") ?? [];
+    expect(posted).toHaveLength(2);
+    for (const create of posted) expect("IPAM" in (create as object)).toBe(false);
+    expect(h.fake.networks.get(NET)?.IPAM).toBeUndefined();
+    expect(h.fake.networks.get(EDGE)?.IPAM).toBeUndefined();
+  });
+
+  it("refuses with its own reason, not as an engine failure, when the platform range has no free block", async () => {
+    const h = await setup();
+    await h.fake.request("POST", "/networks/create", { Name: "hp_wide_net", Driver: "bridge", IPAM: { Config: [{ Subnet: "172.16.0.0/16" }] } });
+    h.fake.log.length = 0;
+    const err = await h.engine.prepareAppStack({ plan }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ reason: "STACK_NETWORK_RANGE_FULL", code: "HOST_POLICY_DENIED" });
+    expect(mutations(h.fake.log)).toEqual([]);
+  });
+
+  it("an engine failure of the create is still an engine failure, whatever the range holds", async () => {
+    const h = await setup();
+    h.fake.failNext(/^POST \/networks\/create/, 500);
+    await expect(h.engine.prepareAppStack({ plan })).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(h.fake.bodies.get("POST /networks/create")).toHaveLength(1);
   });
 
   it("creates no edge network without ingress", async () => {
@@ -939,6 +1027,124 @@ describe("start and restart (5.11)", () => {
     expect(mutations(h.fake.log)).toEqual([]);
   });
 
+  describe("a start on a component Docker reads as running (#349)", () => {
+    /** Docker keeps Running true while a container is restarting under its restart policy. */
+    const loops = (h: Harness, name: string) => {
+      const container = h.fake.containers.get(name);
+      if (container) container.State = { ...container.State, Status: "restarting", Running: true, Restarting: true };
+    };
+    const fresh = [{ ...SECRETS[0]!, content: "rewritten-secret-77" }];
+
+    it("writes the secret files and restarts a component that loops", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await rm(secretDir(h, "worker"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(await readFile(path.join(secretDir(h, "worker"), "shared_key"), "utf8")).toBe("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+      expect(h.fake.containers.get(WORKER)?.State).toMatchObject({ Running: true, Restarting: false });
+      expect(JSON.stringify(h.fake.log)).not.toContain("rewritten-secret-77");
+    });
+
+    it("restarts a component that loops even when its files are all there", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: SECRETS })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("writes the secret files and restarts a running component whose files are gone", async () => {
+      const h = await setup();
+      await deployed(h);
+      await rm(secretDir(h, "worker"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "restarted",
+      });
+      expect(await readFile(path.join(secretDir(h, "worker"), "shared_key"), "utf8")).toBe("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("treats a file that is not a regular file as missing", async () => {
+      const h = await setup();
+      await deployed(h);
+      await rm(path.join(secretDir(h, "worker"), "shared_key"));
+      await mkdir(path.join(secretDir(h, "worker"), "shared_key"));
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh })).resolves.toMatchObject({
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WORKER)}/restart?t=10`]);
+    });
+
+    it("leaves alone a running component with every file present, and one without secret files", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WEB);
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: SECRETS })).resolves.toEqual({
+        componentKey: "worker",
+        outcome: "already_running",
+      });
+      await expect(h.engine.startAppStackComponent({ plan, componentKey: "web", secretFileContents: [] })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "already_running",
+      });
+      expect(mutations(h.fake.log)).toEqual([]);
+    });
+
+    it("repairs only on secret files: environment secrets live in the container and outlive the folder", async () => {
+      const v2 = appStackTestPlanV2();
+      const DB = `hp_app_${ID}_db`;
+      const dbSecrets = [v2SecretEntry("db_password"), v2SecretEntry("db_root_password")];
+      const webSecrets = [v2SecretEntry("app_key"), v2SecretEntry("db_password")];
+      const h = await setup();
+      for (const c of v2.components) h.fake.images.set(c.image, { repoDigests: [c.image] });
+      await h.engine.prepareAppStack({ plan: v2 });
+      await h.engine.createAppStackComponents({ plan: v2, secretContents: [...V2_CREATE_SECRETS] });
+      await h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets });
+      await h.engine.startAppStackComponent({ plan: v2, componentKey: "web", secretFileContents: webSecrets });
+      h.fake.log.length = 0;
+      // db has environment secrets only: with an empty folder, or looping, there is nothing a restart would write back.
+      await rm(secretDir(h, "db"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets })).resolves.toEqual({
+        componentKey: "db",
+        outcome: "already_running",
+      });
+      loops(h, DB);
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "db", secretFileContents: dbSecrets })).resolves.toEqual({
+        componentKey: "db",
+        outcome: "already_running",
+      });
+      expect(mutations(h.fake.log)).toEqual([]);
+      // web has a secret file as well: with its folder gone, it is repaired.
+      await rm(secretDir(h, "web"), { recursive: true, force: true });
+      await expect(h.engine.startAppStackComponent({ plan: v2, componentKey: "web", secretFileContents: webSecrets })).resolves.toEqual({
+        componentKey: "web",
+        outcome: "restarted",
+      });
+      expect(mutations(h.fake.log)).toEqual([`POST /containers/${idOf(h, WEB)}/restart?t=10`]);
+    });
+
+    it("names no secret, path or id in the error when the files cannot be written", async () => {
+      const h = await setup();
+      await deployed(h);
+      loops(h, WORKER);
+      await rm(h.root, { recursive: true, force: true });
+      await writeFile(h.root, "x");
+      const error = await h.engine.startAppStackComponent({ plan, componentKey: "worker", secretFileContents: fresh }).catch((err: unknown) => err);
+      expect(error).toMatchObject({ message: "Could not prepare the secret files of component worker" });
+      expect(JSON.stringify(error)).not.toContain("rewritten-secret-77");
+      expect(mutations(h.fake.log)).toEqual([]);
+    });
+  });
+
   it("restart rewrites the secret files before /restart and also starts a stopped component", async () => {
     const h = await setup();
     await deployed(h);
@@ -1449,6 +1655,67 @@ describe("getAppStackStatus (5.16)", () => {
     const h = await setup();
     await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
     await expect(h.engine.getAppStackStatus(REF)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+  });
+});
+
+describe("getAppStackWritableSizes (issue #47)", () => {
+  const LIST = `GET /containers/json?all=true&size=true&filters=${enc(JSON.stringify({ label: [`${APP_STACK_LABELS.stackId}=${ID}`] }))}`;
+  const sizes = (h: Harness) => h.engine.getAppStackWritableSizes(REF);
+
+  it("asks the Engine once, for the containers of this application only, with their sizes", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = 3_000_000_000;
+    await sizes(h);
+    expect(h.fake.log).toEqual([LIST]);
+    expect(h.probe).not.toHaveBeenCalled();
+  });
+
+  it("maps SizeRw to the component key, a zero to 0 and an absent size to null, by key", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WORKER)!.sizeRw = 0;
+    await expect(sizes(h)).resolves.toEqual({ components: [{ componentKey: "web", writableBytes: null }, { componentKey: "worker", writableBytes: 0 }] });
+    h.fake.containers.get(WEB)!.sizeRw = 2_147_483_649;
+    const result = await sizes(h);
+    expect(result.components).toEqual([{ componentKey: "web", writableBytes: 2_147_483_649 }, { componentKey: "worker", writableBytes: 0 }]);
+    expect(AppStackWritableSizesIpcResultSchema.parse(result)).toEqual(result);
+  });
+
+  it.each([[-1], [1.5], ["10"], [null], [Number.MAX_SAFE_INTEGER + 2]])("a size the Engine could not compute (%s) is null", async (size) => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = size;
+    expect((await sizes(h)).components[0]).toEqual({ componentKey: "web", writableBytes: null });
+  });
+
+  it("drops a container that carries the label and is not own, and every other application's", async () => {
+    const h = await setup();
+    await deployed(h);
+    await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
+    await foreignContainer(h, "other", { [APP_STACK_LABELS.stackId]: "stk_fedcba9876543210" });
+    h.fake.containers.get("lookalike")!.sizeRw = 9_000_000_000;
+    h.fake.containers.get("other")!.sizeRw = 9_000_000_000;
+    h.fake.containers.get(WEB)!.sizeRw = 5;
+    await expect(sizes(h)).resolves.toEqual({ components: [{ componentKey: "web", writableBytes: 5 }, { componentKey: "worker", writableBytes: null }] });
+  });
+
+  it("returns no container id, and only reads", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.get(WEB)!.sizeRw = 7;
+    const result = await sizes(h);
+    expect(Object.keys(result)).toEqual(["components"]);
+    for (const component of result.components) expect(Object.keys(component).sort()).toEqual(["componentKey", "writableBytes"]);
+    for (const container of h.fake.containers.values()) expect(JSON.stringify(result)).not.toContain(container.Id);
+    expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
+  });
+
+  it("an application with no container has no component, and an Engine that refuses the list is an error", async () => {
+    const h = await setup();
+    await expect(sizes(h)).resolves.toEqual({ components: [] });
+    h.fake.failNext(/^GET \/containers\/json/, 500);
+    await expect(sizes(h)).rejects.toBeDefined();
   });
 });
 

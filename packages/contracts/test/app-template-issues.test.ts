@@ -12,7 +12,7 @@ import {
 import { YAML_ERROR_CODES } from "../src/site-templates/yaml-subset.js";
 
 describe("APP_STACK_REASONS", () => {
-  it("holds the ten spec §16 names verbatim, then STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, the three policy refusals and the server's own safety refusal", () => {
+  it("holds the ten spec §16 names verbatim, then STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, the three policy refusals, the server's own safety refusal and the full network range", () => {
     expect(APP_STACK_REASONS).toEqual([
       "STACK_TEMPLATE_INVALID",
       "STACK_TEMPLATE_UNPUBLISHED",
@@ -31,6 +31,7 @@ describe("APP_STACK_REASONS", () => {
       "STACK_IMAGE_DIGEST_MISMATCH",
       "STACK_PLAN_HASH_MISMATCH",
       "STACK_SAFETY_REFUSED",
+      "STACK_NETWORK_RANGE_FULL",
     ]);
   });
 });
@@ -40,12 +41,19 @@ describe("APP_TEMPLATE_ISSUE_CODES", () => {
     expect(APP_TEMPLATE_ISSUE_CODES).toEqual([...YAML_ERROR_CODES, ...APP_TEMPLATE_VALIDATOR_ISSUE_CODES, ...APP_TEMPLATE_VALUE_ISSUE_CODES]);
     expect(new Set(APP_TEMPLATE_ISSUE_CODES).size).toBe(APP_TEMPLATE_ISSUE_CODES.length);
     for (const code of APP_TEMPLATE_ISSUE_CODES) expect(code).toMatch(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/);
-    expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES).toHaveLength(114);
+    expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES).toHaveLength(116);
     expect(APP_TEMPLATE_VALUE_ISSUE_CODES).toHaveLength(14);
     expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES[0]).toBe("DOCUMENT_NOT_MAPPING");
     expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES.at(-1)).toBe("SPEC_INTERNAL");
     expect(APP_TEMPLATE_VALUE_ISSUE_CODES[0]).toBe("PARAM_VALUE_UNKNOWN");
     expect(APP_TEMPLATE_VALUE_ISSUE_CODES.at(-1)).toBe("PLAN_TOO_LARGE");
+  });
+
+  it("has the two codes of a declared plain value (#49), both a refusal of the template", () => {
+    for (const code of ["ENV_PLAIN_VALUE_INVALID", "ENV_PLAIN_NOT_NEEDED"] as const) {
+      expect(APP_TEMPLATE_VALIDATOR_ISSUE_CODES).toContain(code);
+      expect(APP_TEMPLATE_ISSUE_REASON[code]).toBe("STACK_TEMPLATE_INVALID");
+    }
   });
 });
 

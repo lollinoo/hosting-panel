@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { AppTemplateIssueSchema } from "./issues.js";
-import { APP_STACK_HASH_PATTERN, APP_TEMPLATE_CATEGORY_PATTERN, APP_TEMPLATE_LIMITS, AppStackKeySchema } from "./limits.js";
+import {
+  APP_STACK_HASH_PATTERN,
+  APP_TEMPLATE_CATEGORY_PATTERN,
+  APP_TEMPLATE_LIMITS,
+  AppStackKeySchema,
+  AppTemplateParameterKeySchema,
+} from "./limits.js";
 import { AppStackPreviewSchema } from "./plan.js";
 import { AppTemplateAnyParameterSchema } from "./spec.js";
 import { AppEntityIdSchema } from "./stack-ids.js";
@@ -35,6 +41,7 @@ export const AddAppTemplateVersionInputSchema = z
 export type AddAppTemplateVersionInput = z.infer<typeof AddAppTemplateVersionInputSchema>;
 export const UpdateAppTemplateInputSchema = z
   .object({
+    slug: z.string().regex(APP_TEMPLATE_SLUG_PATTERN).optional(), // not for a built-in template; a clash is slug_taken
     name: TemplateNameSchema.optional(),
     description: TemplateDescriptionSchema.nullable().optional(), // "" and null both store NULL
     category: TemplateCategorySchema.optional(),
@@ -60,9 +67,39 @@ export const ComposeFileSchema = z
   .string()
   .min(1)
   .refine((s) => new TextEncoder().encode(s).length <= APP_TEMPLATE_LIMITS.sourceBytes, { message: "The Compose file is larger than 64 KiB." });
+/** Who fills in a secret parameter of the draft: the platform generates it, or the customer types it when installing. */
+export const COMPOSE_IMPORT_FILLED_BY = ["platform", "customer"] as const;
+export type ComposeImportFilledBy = (typeof COMPOSE_IMPORT_FILLED_BY)[number];
+/**
+ * What the administrator decides about one parameter of the draft in the import page (#49), by the key the first draft
+ * gave it: its label (the rule of a template's label) and, for a secret the platform would generate, who fills it in.
+ */
+export const ImportComposeParameterSchema = z
+  .object({
+    key: AppTemplateParameterKeySchema,
+    label: z
+      .string()
+      .min(1)
+      .max(APP_TEMPLATE_LIMITS.parameterLabel)
+      // A control character or a lone surrogate (\p{Cs}), as the importer refuses them, so no label passes here and fails there.
+      .refine(noControl, { message: "A label is plain text." })
+      .optional(),
+    filledBy: z.enum(COMPOSE_IMPORT_FILLED_BY).optional(),
+  })
+  .strict();
+export type ImportComposeParameter = z.infer<typeof ImportComposeParameterSchema>;
 /** Body of POST /v1/admin/app-templates/import-compose. Without name or category the importer reads the file's header comments. */
 export const ImportComposeInputSchema = z
-  .object({ compose: ComposeFileSchema, name: TemplateNameSchema.optional(), category: TemplateCategorySchema.optional() })
+  .object({
+    compose: ComposeFileSchema,
+    name: TemplateNameSchema.optional(),
+    category: TemplateCategorySchema.optional(),
+    parameters: z
+      .array(ImportComposeParameterSchema)
+      .max(APP_TEMPLATE_LIMITS.parameters)
+      .refine((list) => new Set(list.map((entry) => entry.key)).size === list.length, { message: "A parameter is named once." })
+      .optional(),
+  })
   .strict();
 export type ImportComposeInput = z.infer<typeof ImportComposeInputSchema>;
 

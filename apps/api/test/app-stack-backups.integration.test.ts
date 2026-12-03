@@ -7,6 +7,7 @@ import {
   AppStackBackupsDtoSchema,
   MANUAL_BACKUPS_KEPT,
   PLATFORM_OPS_ORG_ID,
+  RESERVED_IDEMPOTENCY_KEY_PREFIXES,
   isTerminalOperationStatus,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
@@ -38,6 +39,7 @@ import {
 } from "@hosting-panel/database";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { enqueueAppStackPrune } from "../src/app-stacks/app-stack-backup-retention.js";
+import { AppStackNightlyBackupsService } from "../src/app-stacks/app-stack-nightly-backups.service.js";
 import { BackupSchedulerService, ensurePlatformOpsOrg } from "../src/backups/backup-scheduler.service.js";
 import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DATABASE_CLIENT_TOKEN } from "../src/tokens.js";
@@ -430,6 +432,40 @@ describe("application backups HTTP API (ADR-0038)", () => {
     expect(await settle(stackId)).toBe("running");
   });
 
+  it("a key that starts like the night's is refused on every route that queues work, and nothing is queued (ADR-0038 K12)", async () => {
+    const stackId = await running("chiave-riservata");
+    const before = await h.counts();
+    const reserved = `app-backup:${stackId}:2099-01-01`;
+    for (const verb of ["backups", "stop", "restart"]) {
+      const res = await act(h.a.token, stackId, verb, {}, reserved);
+      expectRefusal(res, 400, "VALIDATION_ERROR", { field: "Idempotency-Key", reason: "INVALID_IDEMPOTENCY_KEY" });
+    }
+    // Whatever follows the prefix, and a restore too.
+    expect(await rowsOf(stackId)).toHaveLength(0);
+    expectRefusal(await act(h.a.token, stackId, "backups", {}, "app-backup:"), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
+    expectRefusal(await restore(stackId, "sbak_none", "chiave-riservata", h.a.token, reserved), 400, "VALIDATION_ERROR", { field: "Idempotency-Key" });
+    // Every key the server builds for its own work is kept the same way (#354): the clean-up, the panel copy, the resume.
+    for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES) {
+      const own = `${prefix}${stackId}:2099-01-01`;
+      for (const verb of ["backups", "stop"]) {
+        expectRefusal(await act(h.a.token, stackId, verb, {}, own), 400, "VALIDATION_ERROR", { field: "Idempotency-Key", reason: "INVALID_IDEMPOTENCY_KEY" });
+      }
+    }
+    expect(await h.counts()).toEqual(before);
+    // A key that only contains a prefix is a key like any other.
+    for (const prefix of RESERVED_IDEMPOTENCY_KEY_PREFIXES.slice(1)) {
+      const other = await act(h.a.token, stackId, "stop", {}, `mine-${prefix}${stackId}`);
+      expect(other.status, other.raw).toBe(202);
+      expect(await settle(stackId)).toBe("stopped");
+      const start = await act(h.a.token, stackId, "start");
+      expect(start.status, start.raw).toBe(202);
+      expect(await settle(stackId)).toBe("running");
+    }
+    const fine = await backup(stackId, h.a.token, `mine-app-backup:${stackId}`);
+    expect(fine.status, fine.raw).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+  });
+
   it("an application that was never deployed has nothing to save: 409 with its status", async () => {
     const created = await h.call(h.a.token, "POST", base(h.a), { templateVersionId: storage, name: "bozza", deploy: false }, idem());
     expect(created.status, created.raw).toBe(201);
@@ -803,6 +839,7 @@ describe("application backups HTTP API (ADR-0038)", () => {
           h.app.nestApp.get(DATABASE_CLIENT_TOKEN),
           h.app.nestApp.get(CONTROL_PLANE_CONFIG_TOKEN),
           h.app.nestApp.get(OutboxWorkerService),
+          h.app.nestApp.get(AppStackNightlyBackupsService),
         );
         await restarted.tick(night(10));
         await restarted.tick(night(10));

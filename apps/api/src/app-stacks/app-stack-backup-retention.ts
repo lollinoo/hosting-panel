@@ -4,6 +4,8 @@ import {
   PLATFORM_OPS_ORG_ID,
   appStackBackupOperationSteps,
   appStackLockKey,
+  type AppStackBackupKind,
+  type BackupKind,
 } from "@hosting-panel/contracts";
 import {
   enqueueOperationTransactional,
@@ -22,6 +24,17 @@ import { APP_STACK_STEP_LEASE_MS } from "./app-stack-runtime-policy.js";
 
 // Which backups of an application go, and the nightly request that removes them (ADR-0038 K7). The rule is the one
 // sites have: nothing here decides a number of its own.
+
+/**
+ * The slots each kind of backup of an application takes in the sites' rule. Exhaustive: a new kind does not compile until
+ * someone says which slots it takes. The manual ones keep their own; the safety backups take the slots of the backups
+ * sites make before an update; the nightly ones take none and age out with the retention period (ADR-0038 K12).
+ */
+const RETENTION_KIND: Readonly<Record<AppStackBackupKind, BackupKind>> = {
+  manual: "manual",
+  pre_restore: "pre_update",
+  scheduled: "nightly",
+};
 
 const newestFirst = (a: AppStackBackupRow, b: AppStackBackupRow): number =>
   b.startedAt.getTime() - a.startedAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -51,8 +64,8 @@ export function expiredAppStackBackups(
 ): string[] {
   const rows: RetentionRow[] = backups.map((b) => ({
     id: b.id,
-    // Safety backups take the slots of the backups sites make before an update; a partial backup counts as good.
-    kind: b.kind === "manual" ? "manual" : "pre_update",
+    // A partial backup counts as good.
+    kind: RETENTION_KIND[b.kind],
     status: b.status === "partial" ? "succeeded" : b.status,
     snapshotId: (copies.get(b.id) ?? []).find((c) => c.snapshotId !== null)?.snapshotId ?? null,
     startedAt: b.startedAt,
@@ -92,7 +105,8 @@ export async function listAppStackPruneCandidates(db: DatabaseExecutor, now: Dat
  * Queues the clean-up of one application's backups. It belongs to the platform, like the clean-up of a deleted site,
  * so it also works once the application is gone; the platform organisation must exist. With a key, a request the key
  * already names (whatever became of it) is not queued again. False = nothing new was queued: the application is busy
- * (a backup or a restore holds its lock) or the key's request exists; the next night asks again.
+ * (a backup or a restore holds its lock), the key's request exists, or the key was taken by another request (one warn
+ * line, never a failure of the night's tick); the next night asks again.
  */
 export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string, idempotencyKey?: string): Promise<boolean> {
   try {
@@ -113,7 +127,14 @@ export async function enqueueAppStackPrune(tx: DatabaseExecutor, stackId: string
     });
     return queued;
   } catch (err: unknown) {
-    if (typeof err === "object" && err !== null && (err as { code?: unknown }).code === "RESOURCE_LOCKED") return false;
+    const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    if (code === "RESOURCE_LOCKED") return false;
+    if (code === "IDEMPOTENCY_CONFLICT") {
+      // The key names another request (taken before the key was reserved, #354): this application is not cleaned tonight
+      // and the others are. The code and the application's id only: the error's message carries the key.
+      console.warn(JSON.stringify({ event: "app_stack_prune_not_queued", code, stackId }));
+      return false;
+    }
     throw err;
   }
 }

@@ -9,7 +9,10 @@ import {
   APP_STACK_KEY_PATTERN,
   APP_TEMPLATE_CATEGORY_PATTERN,
   APP_TEMPLATE_LIMITS as LIMITS,
+  COMPOSE_YAML_MAX_ALIAS_USES,
   TEMPLATE_SOURCE_MAX_BYTES,
+  YAML_MAX_NODES,
+  type ComposeYamlErrorCode,
   type TemplatePath,
 } from "@hosting-panel/contracts";
 import { orderAppTemplateServices } from "./app-template-graph.js";
@@ -23,6 +26,7 @@ import {
   type ComposeEnvEntry,
 } from "./compose-import-environment.js";
 import { checkComposeKeys } from "./compose-import-keys.js";
+import { readParameterOverrides } from "./compose-import-overrides.js";
 import { LITERAL_SECRETS_MAX, ParameterRegistry, VariableCensus } from "./compose-import-parameters.js";
 import { ImportReport, type ComposeImportNote } from "./compose-import-report.js";
 import { convertHealthcheck, convertLimits, readComposeHealthcheck } from "./compose-import-runtime.js";
@@ -50,6 +54,11 @@ export interface ComposeImportInput {
   readonly category?: string;
   /** Image reference, as `listComposeImages` gives it -> the digest resolved for it ("sha256:<64 hex>"). */
   readonly digests: ReadonlyMap<string, string>;
+  /**
+   * What the administrator decided about the parameters of a first draft, by the key it gave them (#49): a label and,
+   * for a secret, that the customer fills it in. Anything else is refused. Without it the draft is the same as before.
+   */
+  readonly parameters?: unknown;
 }
 
 export type ComposeImportResult =
@@ -142,18 +151,34 @@ interface ServiceInput {
 
 const distinct = (ports: readonly number[]): number[] => [...new Set(ports)];
 
+/** What to say, besides the reader's code and position, when the reader refuses a construct only a Compose file may use. */
+const YAML_HINTS: Readonly<Partial<Record<ComposeYamlErrorCode, string>>> = Object.freeze({
+  TAG: "Tags are not supported.",
+  ANCHOR: "An anchor is '&name' in front of a whole value after 'key:' or '-', with a name of at most 64 letters, digits, '_', '-' or '.'.",
+  ALIAS: "An alias is '*name' for a value whose anchor '&name' was completely written before it.",
+  MERGE_KEY: "A merge key is a plain '<<' that takes a mapping or a list of mappings.",
+  BLOCK_SCALAR: "A block scalar is '|' or '>' with at most one '-' or '+' and one digit from 1 to 9, and its text is indented under its key.",
+});
+
 /** The source of the draft, or null after at least one refusal. */
 function buildDraft(report: ImportReport, input: Mapping): string | null {
   const compose = own(input, "compose");
   const document = readComposeDocument(compose);
   if (!document.ok) {
-    return document.problem === "too_large"
-      ? report.refused("INPUT_TOO_LARGE", [], `The file is larger than ${TEMPLATE_SOURCE_MAX_BYTES} bytes.`)
-      : report.refused(
-          "YAML_UNREADABLE",
-          [],
-          `The file is not YAML the importer can read (${document.code} at line ${document.line}, column ${document.column}). Anchors, tags and block scalars are not supported.`,
-        );
+    if (document.problem === "too_large") return report.refused("INPUT_TOO_LARGE", [], `The file is larger than ${TEMPLATE_SOURCE_MAX_BYTES} bytes.`);
+    if (document.code === "EXPANSION_TOO_LARGE") {
+      return report.refused(
+        "YAML_EXPANSION_TOO_LARGE",
+        [],
+        `The anchors and aliases expand to more than ${YAML_MAX_NODES} values or are used more than ${COMPOSE_YAML_MAX_ALIAS_USES} times (line ${document.line}, column ${document.column}). Write the repeated part out, or use fewer aliases.`,
+      );
+    }
+    const hint = YAML_HINTS[document.code];
+    return report.refused(
+      "YAML_UNREADABLE",
+      [],
+      `The file is not YAML the importer can read (${document.code} at line ${document.line}, column ${document.column}).${hint === undefined ? "" : ` ${hint}`}`,
+    );
   }
   const { root } = document;
   if (!isMapping(root)) return report.refused("DOCUMENT_INVALID", [], "A Compose file is a mapping with a 'services' key.");
@@ -197,7 +222,8 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
     recordEnvironmentVariables(census, service.environment);
     recordCommandVariables(census, own(service.raw, "command"));
   }
-  const registry = new ParameterRegistry(report, census);
+  const overrides = readParameterOverrides(report, own(input, "parameters"));
+  const registry = new ParameterRegistry(report, census, overrides);
   // The secrets written in the clear are known before the first value is converted: the same text is the same secret everywhere.
   claimLiteralSecrets(
     registry,
@@ -272,6 +298,13 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
   }
   if (ingress.length > LIMITS.ingress) report.refused("INGRESS_TOO_MANY", ["services"], `A stack has at most ${LIMITS.ingress} ingress entries; this file asks for ${ingress.length}.`);
   const parameters = registry.used();
+  for (const [key, choice] of overrides) {
+    const made = parameters.find((parameter) => parameter.key === key);
+    if (made === undefined) report.dropped("PARAMETER_OVERRIDE_UNKNOWN", ["parameters", key], `The draft has no parameter '${key}': the override is ignored.`);
+    else if (choice.filledBy === "customer" && !made.secret) {
+      report.dropped("PARAMETER_OVERRIDE_UNKNOWN", ["parameters", key], `The parameter '${key}' is not a secret: it cannot be handed to the customer as one: that part of the override is ignored.`);
+    }
+  }
   const secrets = parameters.filter((parameter) => parameter.secret).length;
   if (parameters.length > LIMITS.parameters) {
     report.refused("PARAMETERS_TOO_MANY", [], `A template has at most ${LIMITS.parameters} parameters; the variables and secrets of this file need ${parameters.length}.`);

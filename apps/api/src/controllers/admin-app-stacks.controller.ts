@@ -3,25 +3,36 @@ import {
   APP_STACK_LOG_TAIL_DEFAULT,
   AdminAppStacksQuerySchema,
   AppStackLogsQuerySchema,
+  PrepareAppStackDownloadInputSchema,
+  SiteFileReadQuerySchema,
+  type AdminAppStackBackupsDto,
+  type AdminAppStackDownloadAcceptedDto,
   type AdminAppStackDto,
   type AdminAppStacksDto,
+  type AppStackArchiveChunkDto,
   type AppStackComponentLogsDto,
   type AppTerminalSessionDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { AdminAppStacksService } from "../app-stacks/admin-app-stacks.service.js";
 import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
+import { AppStackDownloadsService } from "../app-stacks/app-stack-downloads.service.js";
 import { AppTemplatesService } from "../app-templates/app-templates.service.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
+import { requireIdempotencyKey } from "../common/control-plane.error.js";
+import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import { AdminTerminalService } from "../terminal/admin-terminal.service.js";
 
 type RawQuery = Record<string, string | string[] | undefined>;
 
+const ArchiveReadQuerySchema = SiteFileReadQuerySchema.omit({ path: true });
+
 /**
  * The server administrator's routes on customers' applications. The list and the page of one application only read;
- * the two things an administrator can do are read the logs of a component and open a terminal in it (ADR-0041).
- * Nothing here deploys, stops, changes or deletes an application: that stays with its customer.
+ * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041) and download one
+ * backup as a tar archive (ADR-0038 K13). Nothing here deploys, stops, changes or deletes an application: that stays
+ * with its customer, and the download reads the copy in the repository, never the application.
  */
 @Controller("v1/admin/app-stacks")
 export class AdminAppStacksController {
@@ -31,6 +42,8 @@ export class AdminAppStacksController {
     @Inject(APP_FEATURE_GATE_TOKEN) private readonly gate: AppFeatureGate,
     @Inject(AdminAppStacksService) private readonly stacks: AdminAppStacksService,
     @Inject(AdminTerminalService) private readonly terminal: AdminTerminalService,
+    @Inject(AppStackDownloadsService) private readonly downloads: AppStackDownloadsService,
+    @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
   ) {}
 
   /** Read-only list for the administrator's «Applicazioni» page (ADR-0035 §9). */
@@ -83,5 +96,67 @@ export class AdminAppStacksController {
     const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return { data: await this.terminal.openInComponent(auth, req, stackId, componentKey, body) };
+  }
+
+  /** The application's good backups, newest first, with what the archive of each one is doing. */
+  @Get(":stackId/backups")
+  public async backups(@Req() req: FastifyRequest, @Param("stackId") stackId: string): Promise<{ data: AdminAppStackBackupsDto }> {
+    await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    return { data: await this.downloads.list(stackId) };
+  }
+
+  /** Prepares the tar archive of one backup; asking again while it is kept answers with the same operation. */
+  @Post(":stackId/backups/:backupId/download")
+  @HttpCode(202)
+  public async prepareDownload(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("backupId") backupId: string,
+    @Body() rawBody?: unknown,
+  ): Promise<{ data: AdminAppStackDownloadAcceptedDto }> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const idempotencyKey = requireIdempotencyKey(req.headers as Record<string, string | string[] | undefined>);
+    const input = PrepareAppStackDownloadInputSchema.parse(rawBody === undefined ? {} : rawBody);
+    const { organizationId, targetId, data } = await this.downloads.prepare(stackId, backupId, input, {
+      userId: auth.user.id,
+      idempotencyKey,
+    });
+    // Ids of the panel's own rows only: never a destination's address, a path or a snapshot.
+    await this.authz.recordAudit(auth, req, {
+      organizationId,
+      action: "admin.app_stack.backup.download",
+      targetType: "app_stack",
+      targetId: stackId,
+      details: { backupId, targetId, operationId: data.operationId },
+    });
+    this.outboxWorker.triggerAsync();
+    return { data };
+  }
+
+  /** One range of the prepared archive; the first one leaves an audit row. */
+  @Get(":stackId/backups/:backupId/download")
+  @HttpCode(200)
+  public async readDownload(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("backupId") backupId: string,
+    @Query() rawQuery?: RawQuery,
+  ): Promise<{ data: AppStackArchiveChunkDto }> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const query = ArchiveReadQuerySchema.parse(rawQuery ?? {});
+    const { organizationId, operationId, targetId, data } = await this.downloads.readArchive(stackId, backupId, query);
+    if (query.offset === 0) {
+      await this.authz.recordAudit(auth, req, {
+        organizationId,
+        action: "admin.app_stack.backup.download.fetched",
+        targetType: "app_stack",
+        targetId: stackId,
+        details: { backupId, targetId, operationId },
+      });
+    }
+    return { data };
   }
 }
