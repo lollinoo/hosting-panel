@@ -20,6 +20,7 @@ import * as planRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/plan
 import * as secretsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/secrets/route";
 import * as domainsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/route";
 import * as domainRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/route";
+import * as domainCheckRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/check/route";
 import * as linksRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/route";
 import * as linkRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/[linkId]/route";
 import * as logsRoute from "@/app/api/bff/orgs/[orgId]/app-stacks/[stackId]/components/[componentKey]/logs/route";
@@ -219,6 +220,18 @@ const cases: Case[] = [
       { ...domain, protection: { password: "correct horse battery" } },
       [domain],
     ],
+  },
+  {
+    name: "domain check",
+    handler: domainCheckRoute.POST as unknown as Handler,
+    method: "POST",
+    params: { orgId: ORG, stackId: STACK, domainId: "sdom_1" },
+    path: `${BASE}/${STACK}/domains/sdom_1/check`,
+    body: {},
+    idempotency: false,
+    status: 200,
+    timeoutMs: 8_000,
+    badBodies: EMPTY_ONLY,
   },
   {
     name: "domain options",

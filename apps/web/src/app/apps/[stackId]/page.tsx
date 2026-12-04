@@ -168,6 +168,8 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           ingress={s.ingress}
           pathTargets={s.pathTargets}
           pending={s.routesPending}
+          watchCertificates={s.status === "running" || s.status === "degraded" || stale}
+          httpAddresses={s.httpAddresses}
           canUpdate={s.can.update}
           firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
           readsAddress={s.readsAddress}

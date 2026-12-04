@@ -42,6 +42,7 @@ const EXPECTED_ROUTES = [
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/[backupId]/restore/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/backups/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/components/[componentKey]/logs/route.ts",
+  "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/check/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/[domainId]/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/domains/route.ts",
   "app/api/bff/orgs/[orgId]/app-stacks/[stackId]/links/[linkId]/route.ts",
@@ -128,7 +129,7 @@ describe("M6 web guards: browser-side hazards", () => {
 });
 
 describe("M6 web guards: the BFF route inventory", () => {
-  it("is exactly the fifteen routes of the design, the two of the database links (ADR-0039) and the two of the tasks (ADR-0042) and the nightly backup switch (ADR-0038), no more (no ports, Git, health, admin stack routes)", () => {
+  it("includes only the approved application routes, including the per-address DNS and certificate check", () => {
     expect(routeFiles.map(rel).sort()).toEqual(EXPECTED_ROUTES);
   });
 

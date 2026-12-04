@@ -29,7 +29,7 @@ import type {
   AppStackWriteResult,
 } from "@hosting-panel/database";
 import { keptCustomerSecrets } from "./app-stack-compile.js";
-import { appStackDisplayStatus, appStackRoutesPending, shownComponentHealth } from "./app-stack-runtime-policy.js";
+import { appStackDisplayStatus, appStackRoutePlan, appStackRoutesHash, appStackRoutesPending, shownComponentHealth } from "./app-stack-runtime-policy.js";
 
 const iso = (at: Date | null): string | null => at?.toISOString() ?? null;
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -124,6 +124,22 @@ export function appStackDetailDto(input: {
   }
   // The status follows what runs: the applied revision's plan, also while the desired one differs.
   const applied = desired !== null && desired.revision.id === stack.appliedRevisionId ? desired.plan : input.appliedPlan;
+  // DNS status alone does not prove a route was published. Only name addresses from a plan that matches the
+  // last successful publication, so an address added while its component was stopped never gets an HTTP notice.
+  let httpAddresses: string[] = [];
+  if (applied !== null && stack.appliedRoutesHash !== null) {
+    const domains = input.domains.filter((row) => row.removalRequestedAt === null);
+    const include = new Set(input.components
+      .filter((row) => componentHealth(row, stack.status, now).health === "healthy")
+      .map((row) => row.componentKey));
+    const { entries } = appStackRoutePlan({ plan: applied, domains, include, now, acmeEnabled: true });
+    if (appStackRoutesHash(entries) === stack.appliedRoutesHash) {
+      const dnsReady = new Set(domains.filter((row) => row.dnsStatus === "ok").map((row) => row.hostname));
+      httpAddresses = entries.flatMap((entry) => entry.hosts
+        .filter((host) => host.redirectTo === null && !host.httpsRedirect && dnsReady.has(host.hostname))
+        .map((host) => host.hostname));
+    }
+  }
   return {
     ...appStackSummaryDto({ ...input, appliedPlan: applied }),
     templateVersionId: stack.templateVersionId,
@@ -199,6 +215,7 @@ export function appStackDetailDto(input: {
     ingress,
     // A path must point at an entry point of the plan that runs too (the API refuses any other).
     pathTargets: ingress.filter((i) => input.appliedPlan?.ingress.some((a) => a.componentKey === i.componentKey && a.port === i.port) ?? true),
+    httpAddresses,
     routesPending: appStackRoutesPending({
       domains: input.domains,
       appliedRoutesHash: stack.appliedRoutesHash,

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   APP_ROUTE_USERNAME_PATTERN,
+  CERT_PROBLEMS,
   MAX_APP_STACK_DOMAINS,
   appRoutePasswordProblem,
   type AddAppStackDomainInput,
@@ -30,6 +31,8 @@ const tone = (s: string) => (s === "active" ? "success" : s === "failed" ? "dest
 const opensToAll = (d: AppStackDomainDto) => !d.removing && d.redirectToDomainId === null && d.protection === null;
 /** The user name offered for the password of a first address; the customer can change it. */
 const SETUP_USERNAME = "setup";
+const ADDRESS_POLL_MS = 8_000;
+const ADDRESS_POLL_LIMIT_MS = 12 * 60_000;
 
 /**
  * Web addresses: adding, removing and changing the options are synchronous, the answer is the whole list. `pending`
@@ -47,6 +50,8 @@ export function AppStackDomains({
   canUpdate,
   firstRunInBrowser = false,
   readsAddress = false,
+  watchCertificates = false,
+  httpAddresses = [],
 }: {
   orgId: string;
   stackId: string;
@@ -55,6 +60,8 @@ export function AppStackDomains({
   ingress: AppStackDetailDto["ingress"];
   pathTargets: AppStackDetailDto["pathTargets"];
   pending: boolean;
+  watchCertificates?: boolean;
+  httpAddresses?: AppStackDetailDto["httpAddresses"];
   /** The caller holds `app.update` on this application (`can.update` of its detail): without it the list is read and no address is added, changed or removed. */
   canUpdate: boolean;
   /**
@@ -95,6 +102,20 @@ export function AppStackDomains({
   useEffect(() => {
     if (initial) setRows(initial);
   }, [initial]);
+  const following = watchCertificates && rows.some((row) =>
+    !row.removing &&
+    (row.status === "pending" || (row.status === "active" && (row.certificateStatus === "none" || row.certificateStatus === "requested"))),
+  );
+  useEffect(() => {
+    if (!following || busy) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt >= ADDRESS_POLL_LIMIT_MS) clearInterval(timer);
+      else router.refresh();
+    }, ADDRESS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [following, busy, router]);
+
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const confirming = rows.find((d) => d.id === removing);
   const edited = rows.find((d) => d.id === editing);
@@ -109,10 +130,12 @@ export function AppStackDomains({
   // The site is closed to visitors while every address is behind its password: whoever can open the options is told how to end it.
   const closed = mustProtect && canUpdate && rows.some((d) => !d.removing && d.protection !== null);
 
-  if (initial === null) return <p className="text-sm text-muted-foreground">{m.apps.detail.sectionError}</p>;
+  if (initial === null && rows.length === 0) return <p className="text-sm text-muted-foreground">{m.apps.detail.sectionError}</p>;
 
   /** The answer of the API, or null when it refused (the refusal is shown). */
-  async function send(name: string, method: string, url: string, body: object): Promise<{ data?: unknown; applies?: unknown } | null> {
+  async function send(
+    name: string, method: string, url: string, body: object, uncertain?: string,
+  ): Promise<{ data?: unknown; applies?: unknown } | null> {
     setBusy(true);
     setError(null);
     setInvalid(null);
@@ -126,8 +149,8 @@ export function AppStackDomains({
       if (gaveUp) router.refresh();
       // The plan's sentence for this reason speaks of applications and resources: here the limit is of addresses, and fixed.
       setError(
-        gaveUp
-          ? m.apps.links.stillApplying
+        gaveUp || (sent.code === "" && uncertain !== undefined)
+          ? uncertain ?? m.apps.links.stillApplying
           : sent.reason === "STACK_QUOTA_EXCEEDED"
             ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
             : appStackRefusalText(m, sent.code, sent.reason),
@@ -211,6 +234,18 @@ export function AppStackDomains({
     if (answer) setNotice(format(t.primary.saved, { hostname: d.hostname }));
   }
 
+  function certificateFailure(problem: string | null): string {
+    const reason = CERT_PROBLEMS.find((entry) => entry === problem) ?? "other";
+    if (reason === "caa_blocked") return m.site.domains.hint.caa_blocked;
+    if (reason === "not_pointing") return t.certificateDnsHint;
+    return m.site.domains.hintNoTime[reason];
+  }
+
+  async function check(id: string) {
+    if (busy) return;
+    await send(`check:${id}`, "POST", `${base}/${id}/check`, {}, t.checkFailed);
+  }
+
   async function remove(id: string) {
     if (busy) return;
     await send(`remove:${id}`, "DELETE", `${base}/${id}`, {});
@@ -253,10 +288,16 @@ export function AppStackDomains({
                     )}
                   </div>
                 )}
+                {!d.removing && d.certificateStatus !== "active" && httpAddresses.includes(d.hostname) && (
+                  <p className="text-muted-foreground">{t.temporaryHttp}</p>
+                )}
+                {!d.removing && d.certificateStatus === "failed" && (
+                  <p className="text-muted-foreground">{certificateFailure(d.certificateProblem)}</p>
+                )}
               </div>
-              {canUpdate && !d.removing && (
+              {!d.removing && (
                 <div className="flex flex-wrap gap-2">
-                  {readsAddress && !d.isPrimary && d.redirectToDomainId === null && (
+                  {canUpdate && readsAddress && !d.isPrimary && d.redirectToDomainId === null && (
                     <Button
                       type="button"
                       variant="outline"
@@ -268,19 +309,33 @@ export function AppStackDomains({
                       {t.primary.make}
                     </Button>
                   )}
+                  {canUpdate && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={format(t.options.title, { hostname: d.hostname })}
+                      onClick={() => open(d.id)}
+                    >
+                      {t.options.open}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    aria-label={format(t.options.title, { hostname: d.hostname })}
-                    onClick={() => open(d.id)}
+                    aria-label={format(t.checkNamed, { hostname: d.hostname })}
+                    onClick={() => check(d.id)}
                   >
-                    {t.options.open}
+                    {t.check}
                   </Button>
-                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(d.id)}>
-                    {t.remove}
-                  </Button>
+                  {canUpdate && (
+                    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(d.id)}>
+                      {t.remove}
+                    </Button>
+                  )}
                 </div>
               )}
             </li>

@@ -1399,7 +1399,8 @@ describe("web addresses", () => {
   it("a caller who may not update the application reads its addresses and has no way to add, change or remove one (#217)", () => {
     // The options and the removal are open in the state given: a caller without the right must not get them either.
     const read = callHooks(AppStackDomains, props({ canUpdate: false, initial: [DOMAIN, SECOND] }), en, { 5: "sdom_1", 6: "sdom_2" }).out;
-    expect(els(read).filter((e) => e.type === Button)).toHaveLength(0);
+    expect(buttons(read, en.apps.domains.check)).toHaveLength(2);
+    expect(els(read).filter((e) => e.type === Button)).toHaveLength(2);
     expect(els(read).filter((e) => e.type === "form")).toHaveLength(0);
     expect(els(read).find((e) => e.type === AppStackDomainOptions)).toBeUndefined();
     expect(byId(read, "app-domain-hostname")).toBeUndefined();
@@ -1412,6 +1413,70 @@ describe("web addresses", () => {
     expect(buttons(allowed, en.apps.domains.remove).filter((b) => b.props.variant !== "destructive")).toHaveLength(2);
     expect(byId(allowed, "app-domain-hostname")).toBeDefined();
     expect(els(allowed).find((e) => e.type === AppStackDomainOptions)).toBeDefined();
+  });
+
+  it("refreshes while a certificate is requested and stops after it becomes active or the section unmounts", () => {
+    vi.useFakeTimers();
+    try {
+      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
+      const before = callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true }));
+      const cleanup = before.effects[1]!() as () => void;
+      vi.advanceTimersByTime(8_000);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      cleanup();
+      const after = callHooks(AppStackDomains, props({ watchCertificates: true }));
+      after.effects[1]!();
+      vi.advanceTimersByTime(16_000);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      expect(html(after.out)).toContain(en.apps.domains.certificate.active);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the previous pending address and retries when a refresh could not read the rows", () => {
+    vi.useFakeTimers();
+    try {
+      const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
+      const { out, effects } = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
+      expect(html(out)).toContain(en.apps.domains.certificate.requested);
+      const cleanup = effects[1]!() as () => void;
+      vi.advanceTimersByTime(8_000);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows HTTP only for an address confirmed published and puts the check on that row", async () => {
+    const waiting = { ...DOMAIN, certificateStatus: "requested", certificateExpiresAt: null };
+    const { out } = callHooks(AppStackDomains, props({ initial: [waiting, SECOND], httpAddresses: [waiting.hostname] }));
+    const rows = els(out).filter((e) => e.type === "li");
+    expect(html(rows[0])).toContain("Currently reachable over HTTP");
+    expect(html(rows[1])).not.toContain("Currently reachable over HTTP");
+    const check = buttons(rows[1], "Check now")[0]!;
+    keyedSend.mockResolvedValueOnce({ ok: true, data: { data: [waiting, { ...SECOND, certificateStatus: "failed" }] } });
+    await (check.props.onClick as () => Promise<void>)();
+    expect(keyedSend).toHaveBeenCalledWith(
+      expect.any(Object), "csrf", "check:sdom_2", "POST", `${BASE}/domains/sdom_2/check`, {},
+    );
+  });
+
+  it("offers a retry when Check now cannot reach the server", async () => {
+    const { out, sets } = callHooks(AppStackDomains, props());
+    keyedSend.mockResolvedValueOnce({ ok: false, code: "" });
+    await (buttons(out, "Check now")[0]!.props.onClick as () => Promise<void>)();
+    expect(sets).toContainEqual([4, en.apps.domains.checkFailed]);
+  });
+
+  it("tells the customer what to check if a certificate could not be issued", () => {
+    const failed = { ...DOMAIN, certificateStatus: "failed", certificateProblem: "not_pointing", certificateExpiresAt: null };
+    const { out } = callHooks(AppStackDomains, props({ initial: [failed] }));
+    expect(html(out)).toContain(en.apps.domains.certificateDnsHint);
+    const limited = callHooks(AppStackDomains, props({ initial: [{ ...failed, certificateProblem: "rate_limited" }] }));
+    expect(html(limited.out)).toContain("try again automatically");
+    expect(html(limited.out)).not.toContain(en.apps.domains.certificateDnsHint);
   });
 
   it("rows show the address, its target, its status and certificate in words; the add form has its labels and hint", () => {
