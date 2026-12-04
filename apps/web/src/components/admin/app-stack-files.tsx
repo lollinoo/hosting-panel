@@ -17,11 +17,14 @@ export function adminAppFilesBase(stackId: string, volumeKey: string): string {
 /**
  * The administrator's own words for the refusals the site's file browser words for a site's customer ("your site",
  * "contact your hosting provider", "ask your administrator"): the API answers most executor failures with
- * `DOCKER_ENGINE_UNAVAILABLE`. Every other refusal keeps `fileErrorText`'s sentence.
+ * `DOCKER_ENGINE_UNAVAILABLE`. Every other refusal keeps `fileErrorText`'s sentence. A `PERMISSION_DENIED` is the files
+ * helper's only with the reason `protected` (the only reason that maps to it): the API's own refusal of a session
+ * that lost its rights carries none, and keeps the sentence that says "no permission".
  */
-export const appFilesErrorText: FileErrorOverride = (m: Messages, { code }) => {
+export const appFilesErrorText: FileErrorOverride = (m: Messages, { code, reason }) => {
   const errors = m.admin.appStack.files.errors;
-  return code === "DOCKER_ENGINE_UNAVAILABLE" || code === "NOT_SUPPORTED" || code === "PERMISSION_DENIED" ? errors[code] : null;
+  if (code === "PERMISSION_DENIED") return reason === "protected" ? errors.PERMISSION_DENIED : null;
+  return code === "DOCKER_ENGINE_UNAVAILABLE" || code === "NOT_SUPPORTED" ? errors[code] : null;
 };
 
 /** Another volume starts at its root: the folder of the address belonged to the one before. */

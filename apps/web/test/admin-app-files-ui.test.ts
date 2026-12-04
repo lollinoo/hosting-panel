@@ -171,7 +171,6 @@ describe("the words of the application's files page are the administrator's (BUG
     expect(appFilesErrorText(m, { code: "DOCKER_ENGINE_UNAVAILABLE" })).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
     expect(appFilesErrorText(m, { code: "NOT_SUPPORTED" })).toBe(t.NOT_SUPPORTED);
     expect(appFilesErrorText(m, { code: "PERMISSION_DENIED", reason: "protected" })).toBe(t.PERMISSION_DENIED);
-    expect(appFilesErrorText(m, { code: "PERMISSION_DENIED" })).toBe(t.PERMISSION_DENIED);
     expect(t.DOCKER_ENGINE_UNAVAILABLE).toContain(m === en ? "Health" : "Stato");
     for (const text of Object.values(t)) {
       expect(text).not.toMatch(wrongReader);
@@ -195,10 +194,20 @@ describe("the words of the application's files page are the administrator's (BUG
       expect(mutationErrorFromResponse(m, 503, refusal("DOCKER_ENGINE_UNAVAILABLE"), scope, appFilesErrorText), scope).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
       expect(mutationErrorFromResponse(m, 501, refusal("NOT_SUPPORTED"), scope, appFilesErrorText), scope).toBe(t.NOT_SUPPORTED);
       expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED", "protected"), scope, appFilesErrorText), scope).toBe(t.PERMISSION_DENIED);
-      expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED"), scope, appFilesErrorText), scope).toBe(t.PERMISSION_DENIED);
     }
     // A page kept open across a new sign-in still only needs a reload.
     expect(fileErrorText(m, "PERMISSION_DENIED", "files", [{ reason: "csrf_token_stale" }], appFilesErrorText)).toBe(m.errors.csrfStale);
+  });
+
+  it.each(locales)("the API's own refusal of a session that lost its rights says \"no permission\", not \"protected\" (%s)", (_l, m) => {
+    // The executor's refusal always names its reason (`protected`); the API's refusal of the session names none.
+    expect(appFilesErrorText(m, { code: "PERMISSION_DENIED" })).toBeNull();
+    for (const scope of ["files", "upload"] as const) {
+      expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED"), scope, appFilesErrorText), scope).toBe(m.errors.PERMISSION_DENIED);
+      expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED"), scope, appFilesErrorText), scope).not.toBe(
+        m.admin.appStack.files.errors.PERMISSION_DENIED,
+      );
+    }
   });
 
   it.each(locales)("a site's files page keeps the site's words for the same refusals (%s)", (_l, m) => {
