@@ -1984,7 +1984,9 @@ visit get nothing here.
 2. **What it does.** List, download, upload (in chunks), new folder, move (rename) and delete, with the limits of the
    sites: 2 GiB a file, 1 GiB left free on the disk, 5,000 entries in a list, 100 paths in one delete. There is no zip,
    no unzip and no SFTP link. Every file belongs to whoever owns the volume's top folder, whatever user the
-   application's image runs as.
+   application's image runs as. A name holding a control character (a tab, a newline) is not listed (issue #362):
+   inside a folder it goes when the folder is deleted; at the top of the volume the panel cannot reach it, so it
+   stays until the application itself removes it.
 3. **What it never has.** The helper container (`hp_appfiles_<stackId>_<volumeKey>`) mounts the one volume at `/files`
    and nothing of the host (memory-only folders aside, and no hidden volume), has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
    root and no label `io.hostingpanel.stack_id`: the panel never counts it as a component. It lives until it has been

@@ -140,6 +140,22 @@ function hp_rel_ok($p, bool $allowEmpty = false): bool {
     return true;
 }
 
+// A name the panel can show is one it could also be asked for, so a name hp_rel_ok would refuse (not UTF-8, over 255
+// bytes, a control character, the staging prefix) is left out of the list and the archive, the two walks that show
+// names to the person. Such a name goes with its folder (hp_rm_tree does not use this) or through SFTP.
+function hp_name_listable(string $name): bool {
+    if ($name === '.' || $name === '..') {
+        return false;
+    }
+    if (strncmp($name, '.htpanel-', 9) === 0) {
+        return false;
+    }
+    if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+        return false;
+    }
+    return preg_match('/[\x00-\x1f\x7f]/', $name) !== 1;
+}
+
 function hp_inside(string $real, string $root): bool {
     if ($root === '/') {
         return str_starts_with($real, '/');
@@ -364,13 +380,7 @@ function hp_op_list(array $req, string $root): array {
     $totalBytes = 64;
     $truncated = false;
     while (($name = readdir($dh)) !== false) {
-        if ($name === '.' || $name === '..') {
-            continue;
-        }
-        if (strncmp($name, '.htpanel-', 9) === 0) {
-            continue;
-        }
-        if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+        if (!hp_name_listable($name)) {
             continue;
         }
         $full = hp_join($d, $name);
@@ -816,13 +826,7 @@ function hp_archive_walk(
         }
         $children = array();
         while (($name = readdir($dh)) !== false) {
-            if ($name === '.' || $name === '..') {
-                continue;
-            }
-            if (strncmp($name, '.htpanel-', 9) === 0) {
-                continue;
-            }
-            if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+            if (!hp_name_listable($name)) {
                 continue;
             }
             $children[] = $name;

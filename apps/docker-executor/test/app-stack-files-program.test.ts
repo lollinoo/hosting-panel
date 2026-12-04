@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { SITE_FILE_CORE_ERROR_REASONS, SITE_FILE_CORE_REASON_CODES, SITE_FILES_RESULT_SCHEMAS } from "@hosting-panel/contracts";
@@ -27,8 +27,10 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-// The site program as shipped before the application one existed: the refactor of its builder changed no byte of it.
-const SITE_PROGRAM_SHA256 = "e364f85178f62eb20123c888ac77c82fe42bf894ce0be7158b13bd4051eedcc2";
+// The site program, byte for byte: the application's builder shares its core and changed none of it. The hash moves
+// with the core (#362: the list and the archive walk leave out a name with a control character), as does
+// fixtures/site-type-pins/files-program.php.
+const SITE_PROGRAM_SHA256 = "b390e883d64bee6e5ecfcca9e04c2e24ffbae33126397d42c5d754c02562f2ba";
 
 describe("application files program: the argv", () => {
   const argv = buildAppStackFilesProgramArgv();
@@ -110,6 +112,23 @@ describe.skipIf(!hasPhp)("application files program under php -r", () => {
     expect(run(root, { op: "move", from: "conf/a.txt", to: "conf/b.txt" }).ok).toBe(true);
     expect(run(root, { op: "delete", paths: ["conf/b.txt"] }).ok).toBe(true);
     expect(SITE_FILES_RESULT_SCHEMAS.list.parse(run(root, { op: "list", path: "conf" }).result).entries).toEqual([]);
+  });
+
+  it("lists no name with a control character, and a folder that holds one still goes whole", async () => {
+    const root = await tempDir();
+    await mkdir(path.join(root, "conf"));
+    await writeFile(path.join(root, "conf", "a.txt"), "a");
+    for (const name of ["tab\there.txt", "new\nline.txt", "del\x7fchar.txt"]) {
+      await writeFile(path.join(root, name), "odd");
+      await writeFile(path.join(root, "conf", name), "odd");
+    }
+    const names = (p: string): string[] => SITE_FILES_RESULT_SCHEMAS.list.parse(run(root, { op: "list", path: p }).result).entries.map((e) => e.name);
+    expect(names("")).toEqual(["conf"]);
+    expect(names("conf")).toEqual(["a.txt"]);
+    expect(run(root, { op: "stat", path: "tab\there.txt" }).ok).toBe(false);
+    expect(run(root, { op: "delete", paths: ["conf"] }).ok).toBe(true);
+    expect((await readdir(root)).length).toBe(3);
+    await expect(lstat(path.join(root, "conf"))).rejects.toThrow();
   });
 
   it("protects no path that a site would", async () => {

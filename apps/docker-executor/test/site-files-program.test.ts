@@ -118,6 +118,26 @@ function expectRefusal(reply: PhpProgramReply, reason: SiteFileErrorReason): voi
   expect(reply.code).toBe(SITE_FILE_REASON_CODES[reason]);
 }
 
+/**
+ * Names the panel cannot address: a control character (tab, newline, DEL, unit separator) is refused by every path
+ * check, so a listed one could be neither opened nor renamed nor deleted. They sit at the top, in a folder, and as a
+ * folder with a file inside, next to one ordinary file and one ordinary folder.
+ */
+const CONTROL_NAMES = ["tab\there.txt", "new\nline.txt", "del\x7fchar.txt", "unit\x1fsep.txt"];
+async function seedControlNames(root: string): Promise<void> {
+  await writeFile(path.join(root, "ok.txt"), "ok");
+  await mkdir(path.join(root, "dir"));
+  await writeFile(path.join(root, "dir", "fine.txt"), "fine");
+  for (const name of CONTROL_NAMES) {
+    await writeFile(path.join(root, name), "odd");
+    await writeFile(path.join(root, "dir", name), "odd");
+  }
+  for (const folder of ["fold\ter", "dir/sub\nfolder"]) {
+    await mkdir(path.join(root, folder));
+    await writeFile(path.join(root, folder, "inner.txt"), "inner");
+  }
+}
+
 async function listTreeSnapshot(root: string, rel = ""): Promise<string[]> {
   const full = rel === "" ? root : path.join(root, rel);
   const items = await readdir(full);
@@ -335,6 +355,32 @@ describe("site files program (real php)", () => {
     const overLimit = expectOk(runPhp(script, root, { op: "list", path: "big" }), "list");
     expect(overLimit.entries).toHaveLength(SITE_FILES_LIST_MAX);
     expect(overLimit.truncated).toBe(true);
+  });
+
+  it.skipIf(!hasPhp)("list leaves out a name with a control character; deleting its folder still removes it", async () => {
+    const script = await writeProgramScript();
+    const root = await makeTempDir();
+    await seedControlNames(root);
+
+    const top = expectOk(runPhp(script, root, { op: "list", path: "" }), "list");
+    expect(top.entries.map((e) => [e.name, e.kind])).toEqual([
+      ["dir", "dir"],
+      ["ok.txt", "file"],
+    ]);
+    const inner = expectOk(runPhp(script, root, { op: "list", path: "dir" }), "list");
+    expect(inner.entries.map((e) => [e.name, e.kind])).toEqual([["fine.txt", "file"]]);
+
+    // The path checks stay as they are: such a name is no path the panel accepts, so nothing can be asked of it.
+    for (const name of CONTROL_NAMES) {
+      expectRefusal(runPhp(script, root, { op: "stat", path: name }), "invalid_path");
+      expectRefusal(runPhp(script, root, { op: "delete", paths: [`dir/${name}`] }), "invalid_path");
+    }
+
+    // The names are on disk, so they go with their folder.
+    expect((await readdir(path.join(root, "dir"))).length).toBe(CONTROL_NAMES.length + 2);
+    expectOk(runPhp(script, root, { op: "delete", paths: ["dir"] }), "delete");
+    await expect(lstat(path.join(root, "dir"))).rejects.toThrow();
+    expect((await readdir(root)).sort()).toEqual([...CONTROL_NAMES, "fold\ter", "ok.txt"].sort());
   });
 
   it.skipIf(!hasPhp)(
@@ -985,6 +1031,26 @@ describe("site files program zip operations (real php + ZipArchive)", () => {
     expect(await readFile(path.join(root, "merged", "wp-content", "uploads", "a.txt"), "utf8")).toBe(
       "hello-zip",
     );
+  });
+
+  it.skipIf(!hasZip)("archive leaves out a name with a control character, so the archive still extracts", async () => {
+    const script = await writeProgramScript();
+    const root = await makeTempDir();
+    await seedControlNames(root);
+
+    // dir, dir/fine.txt, ok.txt: the odd names inside dir are not walked, and the extract would refuse them as unsafe.
+    const archived = expectOk(
+      runPhp(script, root, { op: "archive", paths: ["dir", "ok.txt"], to: "out.zip" }),
+      "archive",
+    );
+    expect(archived.entries).toBe(3);
+    const extracted = expectOk(
+      runPhp(script, root, { op: "extract", path: "out.zip", to: "restored" }),
+      "extract",
+    );
+    expect(extracted.entries).toBe(3);
+    expect((await readdir(path.join(root, "restored"))).sort()).toEqual(["dir", "ok.txt"]);
+    expect(await readdir(path.join(root, "restored", "dir"))).toEqual(["fine.txt"]);
   });
 
   it.skipIf(!hasZip)("extract refuses unsafe names, symlinks, specials, limits, existing targets and garbage with nothing left behind", async () => {
