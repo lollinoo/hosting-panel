@@ -1151,18 +1151,18 @@ approval.
       (`PUT /v1/admin/app-stacks/<stackId>/backup-targets`, body `{ "targetIds": null }` or
       `{ "targetIds": ["bkt_…", "bkt_…"] }`).
     - **A chosen destination is archived or switched off.** The choice is kept and the page marks that destination
-      («archiviata» or «disattivata») with a warning. An archived one stays in
-      its list, greyed out: it cannot be picked again, and a save that still names it is refused on the page, with its
-      name, until it is replaced or the default destinations are chosen. A switched-off one can be saved as it is. When none of the chosen destinations can be used, the application is
-      **not saved anywhere**, and never on the default destinations: a backup by hand is refused (the customer reads that
-      backups are not active yet and to contact the hosting provider), and the nightly run (switch on) does not stop the
-      application, closes the night with the skip `no_destination` and raises the alert `app_backup_failed` with the
-      reason `no_destination` (step 10, **The alert**). It clears when a later night queues the application or
-      skips it for another reason, or when the switch is turned off. The way out is to open the application and choose
-      other destinations, or to switch the chosen ones on again (**Amministrazione › Backup**). A destination an
-      application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps the choice. An application
-      with no choice, while the default policy has no usable destination, waits for one and records nothing; the other
-      applications are saved.
+      («archiviata» or «disattivata») with a warning. An archived one stays in its list, greyed out: it cannot be picked
+      again, and a save that still names it is refused on the page, with its name, until it is replaced or the default
+      destinations are chosen. A switched-off one can be saved as it is. When none of the chosen destinations can be
+      used, the application is **not saved anywhere**, and never on the default destinations: a backup by hand is
+      refused (the customer reads that backups are not active yet and to contact the hosting provider), and the nightly
+      run (switch on) does not stop the application, closes the night with the skip `no_destination` and raises the
+      alert `app_backup_failed` with the reason `no_destination` (step 10, **The alert**). It clears when a later night
+      queues the application or skips it for another reason, or when the switch is turned off. The way out is to open
+      the application and choose other destinations, or to switch the chosen ones on again (**Amministrazione ›
+      Backup**). A destination an application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps
+      the choice. An application with no choice, while the default policy has no usable destination, waits for one and
+      records nothing; the other applications are saved.
     - **Read it.**
       ```bash
       cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, target_id, priority from app_stack_backup_targets order by stack_id, priority"
