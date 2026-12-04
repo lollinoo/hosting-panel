@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -50,8 +51,8 @@ import {
   appStackBackupBlock,
   appStackBackupNightText,
   canConfirmRestore,
-  hasLinkedDatabases,
 } from "@/components/app-stacks/app-stack-backups";
+import { hasLinkedDatabases } from "@/components/app-stacks/app-stack-view";
 
 const NOW = "2026-11-22T10:00:00.000Z";
 const BASE = "/api/bff/orgs/org_a1/app-stacks/stk_a1/backups";
@@ -818,6 +819,11 @@ describe("backups of an application that uses databases (issue #269)", () => {
   it("the key holds the sentence in both languages", () => {
     expect(en.apps.backups.linkedDatabases).toBe(NOTE.en);
     expect(itMsgs.apps.backups.linkedDatabases).toBe(NOTE.it);
+  });
+
+  it("does not import the linked-database predicate from a Client Component into the server page", () => {
+    const page = readFileSync(new URL("../src/app/apps/[stackId]/page.tsx", import.meta.url), "utf8");
+    expect(page).not.toMatch(/import\s*\{[^}]*\bhasLinkedDatabases\b[^}]*\}\s*from\s*["']@\/components\/app-stacks\/app-stack-backups["']/);
   });
 
   it("the page asks for the sentence only when the links it already read name a database the application uses", () => {

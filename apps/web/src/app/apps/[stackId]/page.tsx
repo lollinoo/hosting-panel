@@ -1,7 +1,7 @@
 import { APP_BUILT_IN_WORDPRESS_TEMPLATE_ID, APP_STACK_BUSY_STATUSES, appFirstRunInBrowser } from "@hosting-panel/contracts";
 import { notFound } from "next/navigation";
 import { AppStackActions } from "@/components/app-stacks/app-stack-actions";
-import { AppStackBackups, hasLinkedDatabases } from "@/components/app-stacks/app-stack-backups";
+import { AppStackBackups } from "@/components/app-stacks/app-stack-backups";
 import { AppStackDelete } from "@/components/app-stacks/app-stack-delete";
 import { AppStackDomains } from "@/components/app-stacks/app-stack-domains";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
@@ -9,6 +9,7 @@ import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 import { AppStackProgress } from "@/components/app-stacks/app-stack-progress";
 import { AppStackSecrets } from "@/components/app-stacks/app-stack-secrets";
 import { AppStackComponents, AppStackData, AppStackHistory, AppStackResources, AppStackSettings } from "@/components/app-stacks/app-stack-sections";
+import { hasLinkedDatabases } from "@/components/app-stacks/app-stack-view";
 import { StackStatusBadge } from "@/components/app-stacks/app-stack-status";
 import { AppStackTasks } from "@/components/app-stacks/app-stack-tasks";
 import { AppsUnavailable, appsGate } from "@/components/app-stacks/apps-unavailable";
