@@ -33,10 +33,10 @@
  *  - Cleanup (memoised, in `finally` and on SIGINT/SIGTERM): removeAppStack(..., removeVolumes: true), then leftovers
  *    by exact own names (rm -f, network rm, volume rm), gate closed, temp dirs removed.
  *
- * The S3 destination (#63, ADR-0038 K3, K4) is checked against a RustFS stand-in on a network of this run (internal when this host can
- * reach it, else a plain bridge): the adapter's backup network is that one. The bucket and the stand-in's keys are this script's own,
+ * The S3 destination (#63, ADR-0038 K3, K4) is checked against a RustFS stand-in on an `--internal` network of this run (never a plain
+ * bridge): the adapter's backup network is that one. The bucket and the stand-in's keys are this script's own,
  * the stand-in's environment is the only place the secret goes, the jobs read a credentials file. The six `s3-*` steps are skipped,
- * and say why, when the RustFS image is not local or this host has no route to the stand-in.
+ * and say why, when the RustFS image is not local or this host has no route to the stand-in on that network.
  *
  * Run: corepack pnpm -C apps/docker-executor run build, then node infra/linux/accept-app-stack-backups.mjs
  * (needs the two images below locally, and for the S3 steps the RustFS image: this script never pulls). Steps print
@@ -1936,9 +1936,9 @@ async function main() {
     const s3Name = `${runPrefix}_s3`;
     // The user the RustFS image runs as (a uid, not a port): the same tmpfs ownership as accept-m3-backups.mjs.
     const RUSTFS_UID = 10_001;
-    /** The stand-in on a new network of this run; its address, or null when this host has no route to it. */
-    const s3Start = async (internal) => {
-      await docker(["network", "create", ...(internal ? ["--internal"] : []), BKNET]);
+    /** The stand-in on a new `--internal` network of this run; its address, or null when this host has no route to it. */
+    const s3Start = async () => {
+      await docker(["network", "create", "--internal", BKNET]);
       await docker([
         "run", "-d", "--name", s3Name, "--network", BKNET, "--pull", "never", "--restart", "no", "--read-only", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges:true", "--tmpfs", `/tmp:rw,size=64m,uid=${RUSTFS_UID},gid=${RUSTFS_UID}`, "--tmpfs", `/data:rw,size=512m,uid=${RUSTFS_UID},gid=${RUSTFS_UID}`,
@@ -1972,24 +1972,18 @@ async function main() {
       // The stand-in's own environment is the only place the S3 secret goes (a file this script owns, 0600); the jobs get a credentials file.
       await writeFile(path.join(tmpDir, "s3.env"), `RUSTFS_ACCESS_KEY=${S3_ACCESS_KEY}\nRUSTFS_SECRET_KEY=${S3_SECRET_KEY}\n`, { mode: 0o600 });
       await writeFile(path.join(tmpDir, "s3-aws.creds"), buildAwsSharedCredentials(S3_ACCESS_KEY, S3_SECRET_KEY), { mode: 0o400 });
-      for (const internal of [true, false]) {
-        let ip = null;
-        try {
-          ip = await s3Start(internal);
-        } finally {
-          if (ip === null) await s3Stop();
-        }
-        if (ip === null) {
-          if (internal) info("s3: this host has no route to an internal network's address; the stand-in goes on a plain bridge of this run instead (the backup network of the product is not internal either)");
-          continue;
-        }
-        const target = { endpoint: `http://${ip}:9000`, region: S3_REGION, bucket: `hp-backups-${hex}`, prefix: `tenant-${hex}`, accessKeyId: S3_ACCESS_KEY, secretAccessKey: S3_SECRET_KEY };
-        const made = await s3Request(target, "PUT", "");
-        if (made.status !== 200 && made.status !== 204) throw new Error(`the bucket was refused (${String(made.status)})`);
-        S3 = { target, internal, repositoryOf: (stackId) => `s3:${target.endpoint}/${target.bucket}/${target.prefix}/stacks/${stackId}` };
-        return null;
+      let ip = null;
+      try {
+        ip = await s3Start();
+      } finally {
+        if (ip === null) await s3Stop();
       }
-      return "this host has no route to the address of a container on a network of this run";
+      if (ip === null) return "this host has no route to the address of a container on an --internal network of this run (the stand-in is never put on a plain bridge)";
+      const target = { endpoint: `http://${ip}:9000`, region: S3_REGION, bucket: `hp-backups-${hex}`, prefix: `tenant-${hex}`, accessKeyId: S3_ACCESS_KEY, secretAccessKey: S3_SECRET_KEY };
+      const made = await s3Request(target, "PUT", "");
+      if (made.status !== 200 && made.status !== 204) throw new Error(`the bucket was refused (${String(made.status)})`);
+      S3 = { target, repositoryOf: (stackId) => `s3:${target.endpoint}/${target.bucket}/${target.prefix}/stacks/${stackId}` };
+      return null;
     };
     const s3Why = await s3Up().catch((err) => `the stand-in could not be made (${String(err?.message ?? err).slice(0, 300)})`);
     const s3Steps = ["s3-gate-rules", "s3-backup", "s3-bucket-is-ciphertext-under-own-folder", "s3-job-hardening", "s3-restore", "s3-stand-in-removed"];
@@ -1997,7 +1991,7 @@ async function main() {
       for (const name of s3Steps) skip(name, s3Why);
       await s3Stop().catch((err) => info(`s3: ${err.message}`));
     } else {
-      info(`s3: RustFS on ${S3.internal ? "an internal network" : "a plain bridge"} of this run, the bucket made by this script`);
+      info("s3: RustFS on an --internal network of this run, the bucket made by this script");
       let backupS3 = null; // { jobId, snapshotId } of the copy of the special volume to the bucket
 
       await step("s3-gate-rules", async () => {
