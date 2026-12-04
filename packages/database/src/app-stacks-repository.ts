@@ -882,6 +882,10 @@ export async function updateAppStackDeploymentTransactional(
  * Unknown component keys are ignored. A reading never replaces a newer one: a component whose stored time is later than
  * `observedAt` keeps its row, so a reading taken before a stop settled cannot be written after it. The same time is not
  * older: two writes of one millisecond keep the later one.
+ *
+ * `updated_at` moves only when the health is another one: it is the time the component has been in its health since, which
+ * the alert of an application that is down counts its grace from (issue #356). The time of the reading is
+ * `health_observed_at`, and it moves every time.
  */
 export async function recordAppStackComponentHealthTransactional(
   db: DatabaseExecutor,
@@ -904,7 +908,7 @@ export async function recordAppStackComponentHealthTransactional(
       .set({
         health: component.health,
         healthObservedAt: input.observedAt,
-        updatedAt: new Date(),
+        updatedAt: sql`CASE WHEN ${appStackComponents.health} IS DISTINCT FROM ${component.health} THEN ${new Date().toISOString()}::timestamptz ELSE ${appStackComponents.updatedAt} END`,
         ...(component.bodyCurrent !== undefined ? { bodyCurrent: component.bodyCurrent } : {}),
       })
       .where(

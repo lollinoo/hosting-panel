@@ -1258,6 +1258,32 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await listAppStackVolumes(db(), { organizationId: orgA, stackId: stack.id })).map((v) => v.status)).toEqual(["present"]);
   });
 
+  it("the time of a component moves only when its health changes, so it says since when the component is as it is (#356)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 12, minutes));
+    const changedAt = async () => new Map((await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.updatedAt.getTime()]));
+    const read = (observedAt: Date, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt, components: [{ componentKey: "web", health }] });
+
+    await read(at(1), "unhealthy");
+    const first = (await changedAt()).get("web")!;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // The same health read again, even a minute later: the reading is newer, the component has not changed.
+    await read(at(2), "unhealthy");
+    expect((await changedAt()).get("web")).toBe(first);
+    expect((await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!.healthObservedAt?.toISOString()).toBe(at(2).toISOString());
+
+    // Another health, and then the same one back: each change moves it.
+    await read(at(3), "healthy");
+    const healed = (await changedAt()).get("web")!;
+    expect(healed).toBeGreaterThan(first);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await read(at(4), "unhealthy");
+    expect((await changedAt()).get("web")).toBeGreaterThan(healed);
+  });
+
   it("keeps what a reading said about the settings of a container, only when it said it (#172)", async () => {
     const { stack } = await create();
     const scope = { organizationId: orgA, stackId: stack.id };
