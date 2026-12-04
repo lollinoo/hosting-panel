@@ -1934,13 +1934,15 @@ async function main() {
     // ---- the S3 destination (#63): a RustFS stand-in on a network of this run, which is the adapter's backup network ----
     // Optional: with no RustFS image, or no route from this host to the stand-in, the steps are skipped and say why.
     const s3Name = `${runPrefix}_s3`;
+    // The user the RustFS image runs as (a uid, not a port): the same tmpfs ownership as accept-m3-backups.mjs.
+    const RUSTFS_UID = 10_001;
     /** The stand-in on a new network of this run; its address, or null when this host has no route to it. */
     const s3Start = async (internal) => {
       await docker(["network", "create", ...(internal ? ["--internal"] : []), BKNET]);
       await docker([
         "run", "-d", "--name", s3Name, "--network", BKNET, "--pull", "never", "--restart", "no", "--read-only", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges:true", "--tmpfs", "/tmp:rw,size=64m,uid=10001,gid=10001", "--tmpfs", "/data:rw,size=512m,uid=10001,gid=10001",
-        "--tmpfs", "/logs:rw,size=16m,uid=10001,gid=10001", "--env-file", path.join(tmpDir, "s3.env"), RUSTFS_IMAGE,
+        "--security-opt", "no-new-privileges:true", "--tmpfs", `/tmp:rw,size=64m,uid=${RUSTFS_UID},gid=${RUSTFS_UID}`, "--tmpfs", `/data:rw,size=512m,uid=${RUSTFS_UID},gid=${RUSTFS_UID}`,
+        "--tmpfs", `/logs:rw,size=16m,uid=${RUSTFS_UID},gid=${RUSTFS_UID}`, "--env-file", path.join(tmpDir, "s3.env"), RUSTFS_IMAGE,
       ]);
       const ip = (await inspectOf(s3Name)).NetworkSettings?.Networks?.[BKNET]?.IPAddress ?? "";
       if (ip === "") throw new Error("the stand-in got no address");
