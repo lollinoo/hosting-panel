@@ -1163,7 +1163,8 @@ approval.
       ```
       To go back without forcing, open each application in **Amministrazione › Applicazioni** and press **Usa le
       destinazioni predefinite**, then wait for a night that saves each application whose last night is
-      `no_destination` (its switch on), and run the downgrade again. The other way out is `--allow-feature-loss`, which
+      `no_destination` (its switch on), or turn that application's nightly backup off (the skip is cleared at once), and run
+      the downgrade again. The other way out is `--allow-feature-loss`, which
       leaves those applications saved to the default destinations and the skipped night named `undefined` until a later
       night; an older release also cannot delete a destination an application chose (the foreign key refuses
       it). The migration `0040` is additive, so the automatic rollback of a failed update stays ungated.
