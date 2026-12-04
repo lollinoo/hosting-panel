@@ -94,7 +94,7 @@ Niente di nuovo è memorizzato: i permessi sono nel codice e le righe di audit s
 
 - **L'applicazione va fermata** prima di aprire i suoi file, e la ferma il cliente dalla sua pagina (l'amministratore del server non ha un'azione di arresto sulle applicazioni dei clienti); mentre i file sono aperti, un avvio è rifiutato fino alla fine dell'operazione in corso. Un helper fermo non blocca niente: il primo avvio, la prima creazione o il primo backup lo tolgono.
 - **Un'operazione in corso blocca un backup** (e un backup in corso blocca l'operazione), con `RESOURCE_LOCKED` per il backup, come blocca un avvio. Un backup notturno che trovasse un helper fermo lo toglie e prosegue.
-- **La prima operazione dopo un'installazione senza siti** può prendere l'immagine dell'helper dal registro, e il client dell'API ha un tempo limite di 60 secondi come per un sito: la prima richiesta può scadere, la seconda trova l'immagine.
+- **La prima operazione dopo un'installazione senza siti** trova l'immagine dell'helper assente: l'esecutore ne avvia il pull in background (uno per immagine, con il limite di 240 secondi di `ensureImageAvailable`) e risponde subito `not_ready`, «i file di questa applicazione non sono disponibili in questo momento», senza aspettare il pull e senza tenere il conteggio delle operazioni. Un pull fallito è registrato con il solo riferimento dell'immagine e ritentato alla prossima apertura; un esecutore che non scarica immagini (le prove) rifiuta subito l'immagine mancante come non disponibile, senza `not_ready`.
 - **Il proprietario dei file nuovi** è quello della cartella principale del volume, non l'utente con cui gira l'applicazione. Se l'applicazione cambia l'utente dopo, i nuovi file seguono ancora la cartella.
 - **Nessuna capability**, nemmeno per root: un file di un altro utente non leggibile dal proprietario della cartella resta non leggibile.
 
@@ -124,7 +124,7 @@ Niente di nuovo è memorizzato: i permessi sono nel codice e le righe di audit s
 
 - **Un Docker reale.** Tutte le prove dell'API e dell'esecutore usano il simulatore o un demone finto. La procedura 25 di `docs/runbooks/application-stacks.md` dice che cosa controllare su un server vero (un volume, un proprietario, un link piantato, `inspect` dell'helper, un avvio con un helper fermo, un avvio durante un caricamento, un backup con un helper fermo): **nessuno l'ha eseguita** a mano. Lo script `infra/linux/accept-app-files.mjs` esegue le parti principali su un Docker reale, fuori dalle prove, su un'applicazione usa e getta e senza scaricare immagini: il 2026-12-04, su una macchina di prova con Engine 29.10.0, ha superato i suoi 14 passi (l'helper con il solo volume montato e una memoria temporanea sulla cartella che l'immagine dichiara, nessun volume nascosto, nessuna rete).
 - **PHP.** Su questa macchina PHP non c'è: le prove che eseguono il programma restano saltate, e che `php -r` regga `declare(strict_types=1)` e il nucleo intero non è verificato qui. Lo copre la procedura 25 e il collaudo dei siti, che esegue lo stesso nucleo.
-- **Il pull dell'immagine** su un server senza siti (§3).
+- **Il pull dell'immagine** su un server senza siti (§3): il pull in background e la risposta `not_ready` della prima apertura sono provati solo con un motore finto; su un Docker reale non sono stati eseguiti.
 
 ## 7. Punti aperti
 

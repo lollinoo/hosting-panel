@@ -1528,6 +1528,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       target: execTarget,
       // The image a site create uses: from the local store, else pulled (the same code, none of its own).
       ensureImage: (image) => this.ensureImageAvailable(image),
+      // An executor that pulls nothing (a test) has no pull to wait for: a missing image is refused as it always was.
+      pullMissingImages: this.pullMissingImages,
       ...(options?.filesHelperIdleMs !== undefined ? { idleMs: options.filesHelperIdleMs } : {}),
     });
     this.databases = new SiteDatabasesRunner({

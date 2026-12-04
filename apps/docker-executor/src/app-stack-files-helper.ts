@@ -224,6 +224,18 @@ function logHelperFailure(exitCode: number | null, truncated: boolean): void {
   );
 }
 
+/** A pull that failed, told by the image only: the cause of the failure can hold a path or a credential. */
+function logPullFailure(image: string): void {
+  console.warn(
+    JSON.stringify({
+      component: "hp-docker-executor",
+      event: "app_stack_files_image_pull_failed",
+      image,
+      timestamp: new Date().toISOString(),
+    }),
+  );
+}
+
 type ExecFn = typeof runDockerExec;
 const stateKey = (stackId: string, volumeKey: string): string => `${stackId}\u0000${volumeKey}`;
 
@@ -231,17 +243,25 @@ export class AppStackFilesHelpers {
   private readonly target: DockerExecTarget;
   private readonly exec: ExecFn;
   private readonly ensureImage: (image: string) => Promise<void>;
+  private readonly pullMissingImages: boolean;
   private readonly idleMs: number;
   private readonly opTimeoutMs?: number;
   private readonly states = new Map<string, HelperState>();
   private readonly ensureInFlight = new Map<string, Promise<string>>();
+  /** The pulls running in the background, one per image: an opening that finds the image missing starts none twice. */
+  private readonly pulls = new Map<string, Promise<void>>();
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
 
   public constructor(deps: {
     target: DockerExecTarget;
-    /** Gets an image the way a site create does: from the local store, else pulled. */
+    /**
+     * Gets an image the way a site create does: from the local store, else pulled (with the same time limit). It is
+     * called in the background, for an image the Engine does not have: no request waits for it (#363).
+     */
     ensureImage: (image: string) => Promise<void>;
+    /** False when the executor pulls no image: a missing helper image is then refused, not waited for (default true). */
+    pullMissingImages?: boolean;
     exec?: ExecFn;
     idleMs?: number;
     opTimeoutMs?: number;
@@ -249,6 +269,7 @@ export class AppStackFilesHelpers {
     this.target = deps.target;
     this.exec = deps.exec ?? runDockerExec;
     this.ensureImage = deps.ensureImage;
+    this.pullMissingImages = deps.pullMissingImages ?? true;
     this.idleMs = Math.max(1, deps.idleMs ?? DEFAULT_IDLE_MS);
     this.opTimeoutMs = deps.opTimeoutMs;
   }
@@ -441,6 +462,21 @@ export class AppStackFilesHelpers {
     this.syncIdleTimer();
   }
 
+  /**
+   * Starts the pull of an image that is not on the server, unless one of that image runs. Nothing waits for it: an
+   * opening that comes during the pull finds the image missing again and starts nothing, and the first one after it
+   * finds the image. A pull that fails is logged by the image and forgotten, so the next opening tries again.
+   */
+  private pullInBackground(image: string): void {
+    if (this.stopped || this.pulls.has(image)) return;
+    const pull: Promise<void> = (async () => this.ensureImage(image))()
+      .catch(() => logPullFailure(image))
+      .finally(() => {
+        if (this.pulls.get(image) === pull) this.pulls.delete(image);
+      });
+    this.pulls.set(image, pull);
+  }
+
   private async forceRemoveTracked(key: string, containerRef: string): Promise<void> {
     const state = this.states.get(key);
     if (state && state.containerId === containerRef) {
@@ -503,10 +539,15 @@ export class AppStackFilesHelpers {
         throw new ExecutorCodedError(`Failed to inspect application files helper (HTTP ${String(inspectRes.statusCode)})`, "DOCKER_ENGINE_UNAVAILABLE");
       }
 
-      // The image of a site's files helper, got the way a site create gets it.
+      // The image of a site's files helper. One inspect says whether it is on the server and what folders it declares.
       const image = resolveExecutorSiteType(LEGACY_SITE_TYPE).files.helperImage(undefined);
-      await this.ensureImage(image);
       const imgRes = await this.dockerRequest("GET", `/images/${encodeURIComponent(image)}/json`);
+      if (imgRes.statusCode === 404 && this.pullMissingImages) {
+        // Not on the server: the first opening must not wait for a pull of minutes (the caller gives up at 60 s and the
+        // operation would end ambiguous). The pull goes on in the background, and this opening is told to come back.
+        this.pullInBackground(image);
+        throw new ExecutorCodedError("not_ready", SITE_FILE_REASON_CODES.not_ready);
+      }
       if (imgRes.statusCode !== 200) {
         throw new ExecutorCodedError("Application files helper image is unavailable", "DOCKER_ENGINE_UNAVAILABLE");
       }

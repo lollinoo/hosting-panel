@@ -8,6 +8,7 @@ import {
   buildAppStackFilesHelperPayload,
   parseAppStackFilesRequest,
 } from "../src/app-stack-files-helper.js";
+import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import type { DockerExecResult, DockerExecSpec, DockerExecTarget } from "../src/docker-exec.js";
 import { ExecutorCodedError } from "../src/traefik-config.js";
 
@@ -162,6 +163,24 @@ afterEach(() => {
   while (live.length > 0) live.pop()?.stop();
 });
 
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** A pull the test holds: the image is on the server once `finish` is called, and the pull fails when `fail` is. */
+function heldPull(f: ReturnType<typeof fake>) {
+  const held = { finish: (): void => undefined, fail: (_err: Error): void => undefined };
+  f.ensureImage.mockImplementation((image: string) => {
+    f.state.pulled.push(image);
+    return new Promise<void>((resolve, reject) => {
+      held.finish = () => {
+        f.state.images.add(image);
+        resolve();
+      };
+      held.fail = reject;
+    });
+  });
+  return held;
+}
+
 const userOps = (f: ReturnType<typeof fake>) => f.state.execs.filter((e) => !["owner", "sweep"].includes((JSON.parse(e.stdin) as { op: string }).op));
 
 describe("the payload of an application files helper", () => {
@@ -287,7 +306,8 @@ describe("running an operation", () => {
     expect(created).toHaveLength(1);
     expect(created[0]?.name).toBe(`hp_appfiles_${STACK}_data`);
     expect(created[0]?.running).toBe(true);
-    expect(f.state.pulled).toEqual([IMAGE]);
+    // The image is on the server: nothing is pulled.
+    expect(f.state.pulled).toEqual([]);
 
     const [owner, op] = userOps(f).length === 1 ? [f.state.execs[0], userOps(f)[0]] : [undefined, undefined];
     expect(owner?.spec.user).toBe("65534:65534");
@@ -366,15 +386,35 @@ describe("running an operation", () => {
     }
   });
 
-  it("gets the image the way a site create does, and refuses when it is still missing", async () => {
+  it("gets a missing image the way a site create does, in the background, and answers not_ready meanwhile", async () => {
     const f = fake({ images: [] });
-    await helpers(f).run(LIST);
+    const h = helpers(f);
+    await expect(h.run(LIST)).rejects.toMatchObject({ message: "not_ready", code: "RESOURCE_LOCKED" });
     expect(f.ensureImage).toHaveBeenCalledWith(IMAGE);
+    expect(f.state.containers.size).toBe(0);
+    await settle();
+    // The pull brought the image: the next opening makes the helper.
+    await expect(h.run(LIST)).resolves.toEqual({ entries: [], truncated: false });
+    expect(f.state.containers.size).toBe(1);
+  });
 
-    const g = fake({ images: [] });
-    g.ensureImage.mockImplementation(() => Promise.resolve());
-    await expect(helpers(g).run(LIST)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
-    expect(g.state.containers.size).toBe(0);
+  it("refuses a missing image at once, with no pull, when the executor pulls no images", async () => {
+    const f = fake({ images: [] });
+    const h = helpers(f, { pullMissingImages: false });
+    // As before #363: not a not_ready that would last for ever, since nothing is going to bring the image.
+    await expect(h.run(LIST)).rejects.toMatchObject({ message: "Application files helper image is unavailable", code: "DOCKER_ENGINE_UNAVAILABLE" });
+    await expect(h.run(LIST)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(f.ensureImage).not.toHaveBeenCalled();
+    expect(f.state.containers.size).toBe(0);
+  });
+
+  // A guard of the order, not a test of the pull: the old code also read the volume first, so this passes on it too.
+  // It fails if the image inspect (and so the pull) ever comes before the volume check.
+  it("answers a volume that is not this application's before it looks at the image or pulls anything", async () => {
+    const f = fake({ images: [], volumeLabels: null });
+    await expect(helpers(f).run(LIST)).rejects.toMatchObject({ message: "not_found" });
+    expect(f.ensureImage).not.toHaveBeenCalled();
+    expect(f.state.calls.some((c) => c.startsWith("GET /images/"))).toBe(false);
   });
 
   it("covers the folders the image declares, read from the image inspect it already makes, and adds no call", async () => {
@@ -531,5 +571,86 @@ describe("removing helpers", () => {
     const g = helpers(f, { exec: flaky as never });
     await expect(g.run(LIST)).resolves.toEqual({ entries: [], truncated: false });
     expect(f.state.containers.size).toBe(1);
+  });
+});
+
+describe("a helper image that is not on the server (#363)", () => {
+  const NOT_READY = { message: "not_ready", code: "RESOURCE_LOCKED" };
+
+  it("answers not_ready at once while the pull runs in the background, and makes no helper", async () => {
+    const f = fake({ images: [] });
+    const pull = heldPull(f);
+    // The pull never answers: this call returns all the same.
+    await expect(helpers(f).run(LIST)).rejects.toMatchObject(NOT_READY);
+    expect(f.ensureImage).toHaveBeenCalledTimes(1);
+    expect(f.ensureImage).toHaveBeenCalledWith(IMAGE);
+    expect(f.state.containers.size).toBe(0);
+    expect(f.state.execs).toHaveLength(0);
+    expect(f.state.calls.some((c) => c.startsWith("POST /containers/create"))).toBe(false);
+    pull.finish();
+  });
+
+  it("starts no second pull for a call that comes during the pull", async () => {
+    const f = fake({ images: [] });
+    const pull = heldPull(f);
+    const h = helpers(f);
+    await expect(h.run(LIST)).rejects.toMatchObject(NOT_READY);
+    await expect(h.run(LIST)).rejects.toMatchObject(NOT_READY);
+    await expect(h.run({ ...ref, op: "mkdir", path: "a" })).rejects.toMatchObject(NOT_READY);
+    expect(f.ensureImage).toHaveBeenCalledTimes(1);
+    pull.finish();
+  });
+
+  it("lists once the pull has ended, with the pull of that one image only", async () => {
+    const f = fake({ images: [] });
+    const pull = heldPull(f);
+    const h = helpers(f);
+    await expect(h.run(LIST)).rejects.toMatchObject(NOT_READY);
+    pull.finish();
+    await settle();
+    await expect(h.run(LIST)).resolves.toEqual({ entries: [], truncated: false });
+    expect(f.ensureImage).toHaveBeenCalledTimes(1);
+    expect(f.state.containers.size).toBe(1);
+    // The image is there now: the next call asks for no pull.
+    await expect(h.run(LIST)).resolves.toEqual({ entries: [], truncated: false });
+    expect(f.ensureImage).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the file-operation count back at once, so a start is not refused for the pull", async () => {
+    const f = fake({ images: [] });
+    const pull = heldPull(f);
+    const ops = new AppStackFileOps();
+    // What the engine does around every operation: the count is held for as long as the helper's call runs.
+    const end = ops.begin(STACK);
+    const call = helpers(f).run(LIST).finally(end);
+    expect(ops.active(STACK)).toBe(1);
+    await expect(call).rejects.toMatchObject(NOT_READY);
+    // The pull is still running, and nothing counts as an operation of the application.
+    expect(f.ensureImage).toHaveBeenCalledTimes(1);
+    expect(ops.active(STACK)).toBe(0);
+    pull.finish();
+  });
+
+  it("tries a pull that failed again on the next opening, and logs the image only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const f = fake({ images: [] });
+      const pull = heldPull(f);
+      const h = helpers(f);
+      await expect(h.run(LIST)).rejects.toMatchObject(NOT_READY);
+      pull.fail(new ExecutorCodedError("Failed to pull container image: /home/someone/.docker/config.json token=abc", "DOCKER_ENGINE_UNAVAILABLE"));
+      await settle();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0]?.[0]);
+      expect(logged).toContain(IMAGE);
+      expect(logged).not.toMatch(/someone|token|config\.json/);
+
+      // The next opening starts a new pull, and still answers not_ready at once.
+      await expect(h.run(LIST)).rejects.toMatchObject(NOT_READY);
+      expect(f.ensureImage).toHaveBeenCalledTimes(2);
+      pull.finish();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
