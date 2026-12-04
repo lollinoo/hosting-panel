@@ -21,9 +21,11 @@ import { isImageLookup, isMapping, own, readComposeDocument, type Mapping } from
 import {
   claimLiteralSecrets,
   convertComposeEnvironment,
+  ingressRequestsOf,
   readComposeEnvironment,
   recordEnvironmentVariables,
   type ComposeEnvEntry,
+  type IngressRequest,
 } from "./compose-import-environment.js";
 import { checkComposeKeys } from "./compose-import-keys.js";
 import { readParameterOverrides } from "./compose-import-overrides.js";
@@ -245,6 +247,13 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
   const graph: { key: string; dependsOn: string[] }[] = [];
   const ingress: { service: string; port: number }[] = [];
   const serviceNames = services.map((service) => service.name);
+  // A variable publishes the service it names, which may be read before the one that carries the variable: every request is known first.
+  const requests = new Map<string, IngressRequest[]>();
+  for (const { name, environment } of services) {
+    for (const request of ingressRequestsOf(environment, { service: name, services: serviceNames })) {
+      requests.set(request.service, [...(requests.get(request.service) ?? []), request]);
+    }
+  }
   for (const { name, path, raw, environment: entries } of services) {
     const image = convertImage(report, own(raw, "image"), [...path, "image"], digests);
     const command = convertCommand(report, registry, own(raw, "command"), [...path, "command"]);
@@ -255,23 +264,34 @@ function buildDraft(report: ImportReport, input: Mapping): string | null {
     const dependsOn = convertDependsOn(report, own(raw, "depends_on"), [...path, "depends_on"], name, names);
 
     const routes: number[] = [];
-    for (const request of environment.ingress) {
+    for (const request of requests.get(name) ?? []) {
       if (request.port === null && filePorts.length === 0 && published.unread) {
         // The service does publish a port, one the importer could not read: port 80 would be a guess.
         report.refused(
           "INGRESS_PORT_UNKNOWN",
           request.path,
-          "The variable asks for the public address of the service without naming a port, and no 'ports' entry of the service could be read as one TCP port: name the port in the variable (SERVICE_FQDN_<NAME>_<PORT>) or write one TCP port.",
+          `The variable ${request.variable} asks for the public address of the service ${name} without naming a port, and no 'ports' entry of that service could be read as one TCP port: name the port in the variable (SERVICE_FQDN_<NAME>_<PORT>, with the name of the service in upper case and '_' for '-') or write one TCP port.`,
         );
         continue;
       }
       const port = request.port ?? filePorts[0] ?? 80;
       if (routes.includes(port)) continue;
       routes.push(port);
+      if (!request.named) {
+        report.info(
+          "INGRESS_SERVICE_UNKNOWN",
+          request.path,
+          `The variable ${request.variable} names no service of the file: the service that carries it, ${name}, is published.`,
+        );
+      }
       if (request.port === null && filePorts.length === 0) {
         report.info("INGRESS_PORT_DEFAULTED", request.path, "The variable names no port and the service exposes none: the ingress entry uses port 80.");
       }
-      report.changed("INGRESS_FROM_VARIABLE", request.path, `The service is published by an ingress entry on port ${port}, as its platform URL variable asks.`);
+      const because =
+        request.carrier === name
+          ? "as its platform URL variable asks"
+          : `because the variable ${request.variable} of the service ${request.carrier} names it`;
+      report.changed("INGRESS_FROM_VARIABLE", request.path, `The service ${name} is published by an ingress entry on port ${port}, ${because}.`);
     }
     const healthPath = [...path, "healthcheck"];
     const healthcheck = convertHealthcheck(report, readComposeHealthcheck(report, own(raw, "healthcheck"), healthPath), healthPath, {

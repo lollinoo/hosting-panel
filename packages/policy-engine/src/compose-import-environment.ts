@@ -43,8 +43,22 @@ export type DraftEnvEntry = { readonly name: string; readonly value: string; rea
 
 export interface DraftEnvironment {
   readonly entries: readonly DraftEnvEntry[];
-  /** One per platform URL variable met: the port its name asks for (null when it names none) and where it stands. */
-  readonly ingress: readonly { readonly port: number | null; readonly path: TemplatePath }[];
+}
+
+/** One request for a public address: a platform URL variable of an entry (ADR-0036 §8.12) and the service it asks to publish. */
+export interface IngressRequest {
+  /** The port the name of the variable asks for; null when it names none. */
+  readonly port: number | null;
+  /** Where the variable stands: the entry of the service that carries it. */
+  readonly path: TemplatePath;
+  /** The variable, as the file spells it. */
+  readonly variable: string;
+  /** The service that carries the variable. */
+  readonly carrier: string;
+  /** The service the request publishes: the one the variable names, else the one that carries it. */
+  readonly service: string;
+  /** False when the variable names no service of the file (the service that carries it is published then). */
+  readonly named: boolean;
 }
 
 /** A stretch of a value: text as the container receives it, the parameter that stands there, or a platform value (ADR-0036 §8.12). */
@@ -56,14 +70,44 @@ export interface ComposeAddressScope {
   readonly services: readonly string[];
 }
 
-/** True when `SERVICE_FQDN_<NAME>[_<PORT>]` or `SERVICE_URL_<NAME>[_<PORT>]` names another service of the file than the one that carries it. */
+/**
+ * The service of the file that `SERVICE_FQDN_<NAME>[_<PORT>]` or `SERVICE_URL_<NAME>[_<PORT>]` names: the name is read in upper
+ * case with '_' for '-', as the convention writes it. Null when the variable is no such variable or names no service of the file.
+ */
+function serviceNamedBy(variable: string, services: readonly string[]): string | null {
+  const kind = classifyComposeVariable(variable);
+  if (kind.kind !== "ingress") return null;
+  return services.find((service) => service.toUpperCase().replaceAll("-", "_") === kind.name) ?? null;
+}
+
+/** True when the variable names another service of the file than the one that carries it. */
 function namesOtherService(variable: string, scope: ComposeAddressScope): boolean {
-  const rest = variable.replace(/^SERVICE_(?:FQDN|URL)_/, "");
-  const names = (service: string): boolean => {
-    const stem = service.toUpperCase().replaceAll("-", "_");
-    return rest === stem || (rest.startsWith(`${stem}_`) && /^[0-9]{1,5}$/.test(rest.slice(stem.length + 1)));
-  };
-  return !names(scope.service) && scope.services.some(names);
+  const named = serviceNamedBy(variable, scope.services);
+  return named !== null && named !== scope.service;
+}
+
+/**
+ * The requests for a public address that the entries of one service make: one per entry for each service and port its
+ * variables ask for, whether the variable is the name of the entry or stands inside its value. A request publishes the service
+ * the variable names; a variable that names no service of the file publishes the one that carries it.
+ */
+export function ingressRequestsOf(entries: readonly ComposeEnvEntry[], scope: ComposeAddressScope): IngressRequest[] {
+  const requests: IngressRequest[] = [];
+  for (const { name, path, scan } of entries) {
+    const variables = scan.ok ? scan.pieces.flatMap((piece) => ("variable" in piece ? [piece.variable] : [])) : [];
+    const seen = new Set<string>();
+    for (const variable of [name, ...variables]) {
+      const kind = classifyComposeVariable(variable);
+      if (kind.kind !== "ingress") continue;
+      const named = serviceNamedBy(variable, scope.services);
+      const service = named ?? scope.service;
+      const key = `${service} ${kind.port ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requests.push({ port: kind.port, path, variable, carrier: scope.service, service, named: named !== null });
+    }
+  }
+  return requests;
 }
 
 /** The host for `SERVICE_FQDN_*`, the address with its scheme for `SERVICE_URL_*`. */
@@ -215,7 +259,6 @@ export function convertComposeEnvironment(
   scope: ComposeAddressScope,
 ): DraftEnvironment {
   const out: DraftEnvEntry[] = [];
-  const ingress: { port: number | null; path: TemplatePath }[] = [];
 
   const replaced = (entry: ComposeEnvEntry, parameter: DraftParameter): void => {
     report.changed(
@@ -235,9 +278,7 @@ export function convertComposeEnvironment(
   for (const entry of entries) {
     const { name, scan } = entry;
     const variables = scan.ok ? scan.pieces.flatMap((piece) => ("variable" in piece ? [piece.variable] : [])) : [];
-    const urls = [name, ...variables].map(classifyComposeVariable).flatMap((kind) => (kind.kind === "ingress" ? [kind.port] : []));
-    if (urls.length > 0) {
-      for (const port of new Set(urls)) ingress.push({ port, path: entry.path });
+    if ([name, ...variables].some((variable) => classifyComposeVariable(variable).kind === "ingress")) {
       // Inside a value, the address of the service itself is a platform value. The declaration of the convention (the name of
       // the entry) and the address of another service are not: a stack has one primary address.
       const ownAddress = classifyComposeVariable(name).kind !== "ingress" && !variables.some((variable) => namesOtherService(variable, scope));
@@ -451,5 +492,5 @@ export function convertComposeEnvironment(
   if (out.length > LIMITS.environment) {
     report.refused("ENV_TOO_MANY", path, `A service has at most ${LIMITS.environment} environment variables; this one would have ${out.length}.`);
   }
-  return { entries: out, ingress };
+  return { entries: out };
 }

@@ -54,6 +54,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "PARAMETERS_TOO_MANY", // refused
   "PARAMETER_OVERRIDE_UNKNOWN", // dropped: the administrator's choice names no parameter of the draft, or one it cannot apply to
   "INGRESS_FROM_VARIABLE", // changed
+  "INGRESS_SERVICE_UNKNOWN", // info: the variable names no service of the file, so the service that carries it is the one published
   "INGRESS_PORT_DEFAULTED", // info
   "INGRESS_PORT_UNKNOWN", // refused
   "INGRESS_TOO_MANY", // refused

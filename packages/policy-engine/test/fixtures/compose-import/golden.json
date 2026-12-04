@@ -60,7 +60,7 @@
           "level": "changed",
           "path": "services.wordpress.environment.SITE_ADDRESS",
           "code": "INGRESS_FROM_VARIABLE",
-          "message": "The service is published by an ingress entry on port 80, as its platform URL variable asks."
+          "message": "The service wordpress is published by an ingress entry on port 80, as its platform URL variable asks."
         },
         {
           "level": "changed",
@@ -243,10 +243,16 @@
           "message": "The conditions of 'depends_on' are dropped: the draft keeps which services come first, nothing else."
         },
         {
+          "level": "info",
+          "path": "services.web.environment[0]",
+          "code": "INGRESS_SERVICE_UNKNOWN",
+          "message": "The variable SERVICE_URL_TRACKER_8000 names no service of the file: the service that carries it, web, is published."
+        },
+        {
           "level": "changed",
           "path": "services.web.environment[0]",
           "code": "INGRESS_FROM_VARIABLE",
-          "message": "The service is published by an ingress entry on port 8000, as its platform URL variable asks."
+          "message": "The service web is published by an ingress entry on port 8000, as its platform URL variable asks."
         },
         {
           "level": "changed",

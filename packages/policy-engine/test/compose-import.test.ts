@@ -318,6 +318,7 @@ describe("tracker with PostgreSQL and Redis", () => {
       "info SECRET_FROM_VARIABLE services.web.environment[3]",
       "info PARAMETER_FROM_VARIABLE services.web.environment[4]",
       "dropped DEPENDS_ON_CONDITION_DROPPED services.web.depends_on",
+      "info INGRESS_SERVICE_UNKNOWN services.web.environment[0]",
       "changed INGRESS_FROM_VARIABLE services.web.environment[0]",
       "changed HEALTHCHECK_CONVERTED services.web.healthcheck",
       "changed HEALTHCHECK_TIMING_ADJUSTED services.web.healthcheck.timeout",
@@ -368,6 +369,117 @@ describe("the address of the application in an invented application", () => {
   it("writes the platform values as text of the draft, with no parameter made for them", () => {
     expect(result.ok && result.source).toContain('value: "${HP_APP_URL}/auth/callback"');
     expect(specOf(result).parameters.map((parameter) => parameter.key)).toEqual(["password_db"]);
+  });
+});
+
+describe("an address variable publishes the service it names (#355)", () => {
+  const WEB = "registry.example.invalid/acme/web:1.0";
+  const API = "registry.example.invalid/acme/api:1.0";
+  const lines = (...text: string[]): string => `${text.join("\n")}\n`;
+  /** Two services, `web` and `api`, each with the given lines under it. */
+  const pair = (under: { web?: string[]; api?: string[] }): string =>
+    lines(
+      "services:",
+      "  web:",
+      `    image: ${WEB}`,
+      ...(under.web ?? []).map((line) => `    ${line}`),
+      "  api:",
+      `    image: ${API}`,
+      ...(under.api ?? []).map((line) => `    ${line}`),
+    );
+  const note = (result: ComposeImportResult, code: ComposeImportCode): { path: string; message: string }[] =>
+    result.report.filter((candidate) => candidate.code === code).map(({ path, message }) => ({ path, message }));
+
+  it("publishes the service a reference names, not the one that carries it", () => {
+    const result = run(pair({ web: ["expose:", '  - "8080"', "environment:", "  API_BASE: ${SERVICE_URL_API_3000}", "  KEPT: x"] }));
+    const spec = specOf(result);
+    expect(spec.ingress).toEqual([{ service: "api", port: 3000 }]);
+    expect(service(spec, "web")).toMatchObject({ expose: [8080], healthcheck: null, environment: [{ name: "KEPT", value: "x" }] });
+    expect(service(spec, "api")).toMatchObject({ expose: [3000], healthcheck: { kind: "tcp", port: 3000 } });
+    expect(notes(result)).toContain("dropped ENV_URL_VARIABLE_DROPPED services.web.environment.API_BASE");
+    expect(notes(result).filter((entry) => entry.includes("EXPOSE_ADDED"))).toEqual(["info EXPOSE_ADDED services.api.expose"]);
+  });
+
+  it("publishes the service a declaration under another service names", () => {
+    const result = run(pair({ web: ["environment:", "  - SERVICE_FQDN_API_3000"] }));
+    const spec = specOf(result);
+    expect(spec.ingress).toEqual([{ service: "api", port: 3000 }]);
+    expect(service(spec, "web")).toMatchObject({ expose: [], healthcheck: null });
+    expect(service(spec, "api").expose).toEqual([3000]);
+  });
+
+  it("reads a name with a '-' as the name of the variable with a '_'", () => {
+    const compose = lines(
+      "services:",
+      "  web:",
+      `    image: ${WEB}`,
+      "    environment:",
+      "      API_BASE: ${SERVICE_URL_API_GATEWAY_3000}",
+      "  api-gateway:",
+      `    image: ${API}`,
+    );
+    expect(specOf(run(compose)).ingress).toEqual([{ service: "api-gateway", port: 3000 }]);
+  });
+
+  it("still publishes the service that carries a variable naming it", () => {
+    const result = run(pair({ web: ["environment:", "  OWN: ${SERVICE_URL_WEB_3000}"] }));
+    const spec = specOf(result);
+    expect(spec.ingress).toEqual([{ service: "web", port: 3000 }]);
+    expect(service(spec, "web")).toMatchObject({ expose: [3000], healthcheck: { kind: "tcp", port: 3000 } });
+    expect(service(spec, "api")).toMatchObject({ expose: [], healthcheck: null });
+    expect(note(result, "INGRESS_SERVICE_UNKNOWN")).toEqual([]);
+  });
+
+  it("asks the service it names for the port the variable does not give", () => {
+    const result = run(pair({ web: ["expose:", '  - "8080"', "environment:", "  API_BASE: ${SERVICE_URL_API}"], api: ["expose:", '  - "9000"'] }));
+    expect(specOf(result).ingress).toEqual([{ service: "api", port: 9000 }]);
+  });
+
+  it("refuses a port that no one gives, naming the service the variable asks for", () => {
+    const result = run(pair({ web: ["expose:", '  - "8080"', "environment:", "  API_BASE: ${SERVICE_URL_API}"], api: ["ports:", "  - 70000"] }));
+    expect(result.ok).toBe(false);
+    expect(note(result, "INGRESS_PORT_UNKNOWN")).toEqual([
+      {
+        path: "services.web.environment.API_BASE",
+        message:
+          "The variable SERVICE_URL_API asks for the public address of the service api without naming a port, and no 'ports' entry of that service could be read as one TCP port: name the port in the variable (SERVICE_FQDN_<NAME>_<PORT>, with the name of the service in upper case and '_' for '-') or write one TCP port.",
+      },
+    ]);
+  });
+
+  it("makes one entry when the carrier and the named service ask for the same address", () => {
+    const result = run(pair({ web: ["environment:", "  API_BASE: ${SERVICE_URL_API_3000}"], api: ["environment:", "  - SERVICE_FQDN_API_3000"] }));
+    expect(specOf(result).ingress).toEqual([{ service: "api", port: 3000 }]);
+    expect(note(result, "INGRESS_FROM_VARIABLE")).toHaveLength(1);
+  });
+
+  it("names the service it published in the report, and where the variable stands", () => {
+    const own = run(pair({ web: ["environment:", "  OWN: ${SERVICE_URL_WEB_3000}"] }));
+    expect(note(own, "INGRESS_FROM_VARIABLE")).toEqual([
+      { path: "services.web.environment.OWN", message: "The service web is published by an ingress entry on port 3000, as its platform URL variable asks." },
+    ]);
+    const other = run(pair({ web: ["environment:", "  API_BASE: ${SERVICE_URL_API_3000}"] }));
+    expect(note(other, "INGRESS_FROM_VARIABLE")).toEqual([
+      {
+        path: "services.web.environment.API_BASE",
+        message: "The service api is published by an ingress entry on port 3000, because the variable SERVICE_URL_API_3000 of the service web names it.",
+      },
+    ]);
+  });
+
+  it("keeps the service that carries a variable naming no service of the file, and says so", () => {
+    const result = run(pair({ web: ["environment:", "  SHOP_BASE: ${SERVICE_URL_SHOP_3000}"] }));
+    const spec = specOf(result);
+    expect(spec.ingress).toEqual([{ service: "web", port: 3000 }]);
+    expect(service(spec, "web")).toMatchObject({ expose: [3000], healthcheck: { kind: "tcp", port: 3000 } });
+    expect(note(result, "INGRESS_SERVICE_UNKNOWN")).toEqual([
+      {
+        path: "services.web.environment.SHOP_BASE",
+        message: "The variable SERVICE_URL_SHOP_3000 names no service of the file: the service that carries it, web, is published.",
+      },
+    ]);
+    expect(result.report.find((candidate) => candidate.code === "INGRESS_SERVICE_UNKNOWN")?.level).toBe("info");
+    expect(note(result, "INGRESS_FROM_VARIABLE")[0]?.message).toBe("The service web is published by an ingress entry on port 3000, as its platform URL variable asks.");
   });
 });
 
