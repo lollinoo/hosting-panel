@@ -292,12 +292,17 @@ export class AppStackRuntime {
     }
   }
 
-  /** A readiness poll: one status read whose component health is recorded. A failed read is null. */
-  async #poll(ctx: StackContext, plan: ApprovedStackPlan, phase: "waiting" | "final"): Promise<ObservedAppStack | null> {
+  /**
+   * A readiness poll: one status read whose component health is recorded. A failed read is null. `byOperation` says whether
+   * the reading belongs to an operation that begins a new period of the application (a deploy, a start, a stop...): it then
+   * starts no trouble and clears the one stored (issue #361). The observer's route refresh changes nothing about the
+   * application, so what it reads is a reading between operations and passes false.
+   */
+  async #poll(ctx: StackContext, plan: ApprovedStackPlan, phase: "waiting" | "final", byOperation: boolean): Promise<ObservedAppStack | null> {
     const observed = await this.#status(ctx);
     if (!observed) return null;
     ctx.lastHealth = appStackHealthRows(plan, observed, phase);
-    await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), byOperation: true, components: ctx.lastHealth });
+    await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), byOperation, components: ctx.lastHealth });
     return observed;
   }
 
@@ -435,7 +440,7 @@ export class AppStackRuntime {
       const deadline = clock.now() + APP_STACK_HEALTH_BUDGET_MS;
       const readyWithin = async (ready: (observed: ObservedAppStack) => boolean): Promise<boolean> => {
         for (;;) {
-          const observed = await this.#poll(ctx, plan, "waiting");
+          const observed = await this.#poll(ctx, plan, "waiting", true);
           if (observed && ready(observed)) return true;
           if (clock.now() >= deadline) return false;
           await clock.sleep(APP_STACK_HEALTH_POLL_MS);
@@ -465,7 +470,7 @@ export class AppStackRuntime {
             let observed: ObservedAppStack | null | undefined;
             for (const component of [...waiting]) {
               if (component.dependsOn.length > 0) {
-                observed ??= await this.#poll(ctx, plan, "waiting");
+                observed ??= await this.#poll(ctx, plan, "waiting", true);
                 const seen = observed;
                 if (!seen) continue;
                 // A dependency still waiting is not ready, even when its old process reads healthy (a restart): it goes first.
@@ -487,7 +492,7 @@ export class AppStackRuntime {
       const budgetSpent = skipped.length > 0;
       const final = await this.#step(ctx, "health", async () => {
         if (!budgetSpent) await readyWithin((o) => plan.components.every((c) => appStackComponentReady(appStackObservedComponent(o, c.key))));
-        const observed = await this.#poll(ctx, plan, "final");
+        const observed = await this.#poll(ctx, plan, "final", true);
         if (!observed) throw new AppStackStepRefusal("DOCKER_ENGINE_UNAVAILABLE");
         if ([...appStackEssentialKeys(plan)].some((key) => !appStackComponentReady(appStackObservedComponent(observed, key)))) {
           throw new AppStackStepRefusal("STACK_HEALTH_TIMEOUT");
@@ -658,7 +663,7 @@ export class AppStackRuntime {
       for (const key of ROUTES_NOT_NEEDED) await updateOperationStepTransactional(db, ctx.op.id, key, "skipped", APP_STACK_STEP_NOT_NEEDED_TEXT);
       const domains = await listAppStackDomains(db, ctx.ref);
       const routesHash = await this.#step(ctx, "publish", async () => {
-        const observed = await this.#poll(ctx, plan, "final");
+        const observed = await this.#poll(ctx, plan, "final", false);
         if (!observed) throw new AppStackStepRefusal("DOCKER_ENGINE_UNAVAILABLE");
         return this.#publishReady(ctx, stack, plan, observed, domains);
       });
@@ -741,7 +746,7 @@ export class AppStackRuntime {
     withdrawn: boolean,
   ): Promise<Pick<AppStackSettlement, "stackStatus" | "appliedRoutesHash"> | null> {
     try {
-      const observed = await this.#poll(ctx, plan, "final");
+      const observed = await this.#poll(ctx, plan, "final", true);
       if (!observed) return null;
       const domains = await listAppStackDomains(this.#deps.db, ctx.ref);
       // The withdrawal took the file away whatever hash the row still holds, so the entries are written when there are any.

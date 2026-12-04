@@ -2306,6 +2306,34 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await healthOf(stackId)).toEqual({ cache: "stopped", web: "healthy" });
     });
 
+    it("a refresh between the flaps of an address's target moves the start of its trouble no more than the observer does (#361)", async () => {
+      const { stackId } = await running();
+      const read = (health: "healthy" | "unhealthy", observedAt: Date) =>
+        recordAppStackComponentHealthTransactional(db(), {
+          organizationId: ORG,
+          stackId,
+          observedAt,
+          components: [{ componentKey: "cache", health: "healthy" }, { componentKey: "web", health }],
+        });
+      const web = async () => (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).find((c) => c.componentKey === "web")!;
+
+      // The target goes down, and has been for 8 minutes when it comes back.
+      await read("unhealthy", new Date(clock.now()));
+      await db().execute(sql`UPDATE app_stack_components SET updated_at = updated_at - interval '8 minutes', unhealthy_since = unhealthy_since - interval '8 minutes'
+        WHERE stack_id = ${stackId} AND component_key = 'web'`);
+      const began = (await web()).unhealthySince!;
+      await read("healthy", new Date(clock.now()));
+
+      // The observer's refresh reads it healthy: a reading between operations, so the trouble is not over.
+      expect(await run(await refresh(stackId))).toBeUndefined();
+      expect((await web()).unhealthySince).toEqual(began);
+
+      // It fails again, and the alert counts from the first trouble, past the grace.
+      await read("unhealthy", new Date());
+      const alerts = (await readAppStackAlerts(db(), new Date())).alerts.filter((a) => a.subject === stackId);
+      expect(alerts).toMatchObject([{ kind: "app_stack_down", severity: "critical", since: began.toISOString() }]);
+    });
+
     it("the last address removed: exactly a status read and an unpublish, no routes hash", async () => {
       const { stackId } = await running();
       await db().delete(appStackDomains).where(eq(appStackDomains.stackId, stackId));
