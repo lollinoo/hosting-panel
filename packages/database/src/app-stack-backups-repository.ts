@@ -304,7 +304,8 @@ export async function settleAppStackBackupStopTransactional(
   if (input.to === "stopped") {
     await db
       .update(appStackComponents)
-      .set({ health: "stopped", healthObservedAt: now, updatedAt: now })
+      // A stop on purpose is no trouble, and the start that follows is not counted from the trouble before it (issue #361).
+      .set({ health: "stopped", healthObservedAt: now, updatedAt: now, unhealthySince: null })
       .where(eq(appStackComponents.stackId, stack.id));
   }
   // No route file holds a name being removed any more (issue #112).

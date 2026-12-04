@@ -893,12 +893,19 @@ export async function updateAppStackDeploymentTransactional(
  * flaps keeps the start of its trouble instead of dating it from the last change. A healthy reading clears it once the
  * component has been healthy for the quiet period. `starting` (a deployment waiting for its budget) and `unknown` (a read
  * that could not be made) change nothing. No start stored on a component that is not healthy (a row from before the
- * column, set by a deployment): it is dated by `updated_at`.
+ * column, set by an operation): it is dated by `updated_at`.
+ *
+ * Trouble is what the observer reads between operations. With `byOperation` (the polls and the settlement of a stop, a
+ * start, a restart, a deploy, an update or a recreate) the health is written as it is, a stop being no trouble, and the
+ * start is cleared for every component written: an operation begins a new period, so a start after a long stop is not
+ * counted from the stop.
  */
 export async function recordAppStackComponentHealthTransactional(
   db: DatabaseExecutor,
   input: StackScope & {
     readonly observedAt: Date;
+    /** Written by an operation, not read by the observer: no trouble starts and the start stored is cleared (issue #361). */
+    readonly byOperation?: boolean;
     /**
      * `bodyCurrent` is what the reading said about the settings of the container (#172): false = built by an earlier
      * release of the builder, null = there is no container to say it of. Left out, the stored value stays as it was.
@@ -917,18 +924,20 @@ export async function recordAppStackComponentHealthTransactional(
     // Healthy for at least the quiet period as the row stands now (the right-hand side of an UPDATE reads the old row).
     const quiet = sql`(${column.health} = 'healthy' AND ${column.updatedAt} <= ${new Date(now.getTime() - SITE_RESTART_QUIET_MS).toISOString()}::timestamptz)`;
     const trouble =
-      component.health === "unhealthy" || component.health === "missing" || component.health === "stopped"
-        ? sql`CASE WHEN ${quiet} THEN ${stamp} WHEN ${column.unhealthySince} IS NOT NULL THEN ${column.unhealthySince} WHEN ${column.health} IN ('unhealthy', 'missing', 'stopped') THEN ${column.updatedAt} ELSE ${stamp} END`
-        : component.health === "healthy"
-          ? sql`CASE WHEN ${quiet} THEN NULL ELSE ${column.unhealthySince} END`
-          : null;
+      input.byOperation === true
+        ? null
+        : component.health === "unhealthy" || component.health === "missing" || component.health === "stopped"
+          ? sql`CASE WHEN ${quiet} THEN ${stamp} WHEN ${column.unhealthySince} IS NOT NULL THEN ${column.unhealthySince} WHEN ${column.health} IN ('unhealthy', 'missing', 'stopped') THEN ${column.updatedAt} ELSE ${stamp} END`
+          : component.health === "healthy"
+            ? sql`CASE WHEN ${quiet} THEN NULL ELSE ${column.unhealthySince} END`
+            : undefined;
     await db
       .update(appStackComponents)
       .set({
         health: component.health,
         healthObservedAt: input.observedAt,
         updatedAt: sql`CASE WHEN ${column.health} IS DISTINCT FROM ${component.health} THEN ${stamp} ELSE ${column.updatedAt} END`,
-        ...(trouble !== null ? { unhealthySince: trouble } : {}),
+        ...(trouble !== undefined ? { unhealthySince: trouble } : {}),
         ...(component.bodyCurrent !== undefined ? { bodyCurrent: component.bodyCurrent } : {}),
       })
       .where(

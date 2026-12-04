@@ -1358,6 +1358,45 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await web()).unhealthySince?.getTime()).toBe(changed);
   });
 
+  it("what an operation writes never starts the trouble of a component and ends the one that was stored (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 15, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const read = (minutes: number, health: AppStackComponentHealth, byOperation: boolean) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), byOperation, components: [{ componentKey: "web", health }] });
+    // A trouble that began 8 minutes ago, whatever the part reads now.
+    const troubled = (health: AppStackComponentHealth) =>
+      db().execute(sql`UPDATE app_stack_components SET health = ${health}, updated_at = now() - interval '8 minutes', unhealthy_since = now() - interval '8 minutes'
+        WHERE stack_id = ${stack.id} AND component_key = 'web'`);
+
+    // A stop (every part `stopped`) is a state the operation set on purpose: it is no trouble, and it ends any before it.
+    await read(1, "healthy", true);
+    await read(2, "stopped", true);
+    expect(await web()).toMatchObject({ health: "stopped", unhealthySince: null });
+    await troubled("unhealthy");
+    await read(3, "stopped", true);
+    expect((await web()).unhealthySince).toBeNull();
+
+    // The start that follows reads healthy: the trouble before the stop is not carried into the running application.
+    await troubled("stopped");
+    await read(4, "healthy", true);
+    expect(await web()).toMatchObject({ health: "healthy", unhealthySince: null });
+
+    // What an operation leaves not healthy (a start that did not come up) has no start of its own, so the next reading
+    // dates it by when its health changed, as it does a row from before the column.
+    await troubled("healthy");
+    await read(5, "unhealthy", true);
+    expect((await web()).unhealthySince).toBeNull();
+    await read(6, "unhealthy", false);
+    expect((await web()).unhealthySince?.getTime()).toBe((await web()).updatedAt.getTime());
+
+    // A reading between operations still starts it.
+    await troubled("healthy");
+    await read(7, "unhealthy", false);
+    expect((await web()).unhealthySince).not.toBeNull();
+  });
+
   it("keeps what a reading said about the settings of a container, only when it said it (#172)", async () => {
     const { stack } = await create();
     const scope = { organizationId: orgA, stackId: stack.id };
