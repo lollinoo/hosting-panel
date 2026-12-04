@@ -260,7 +260,7 @@ describe("the administrator's files of an application's volume (ADR-0045)", () =
     const d = "d".repeat(100);
     const de = `${d}/${"e".repeat(100)}`;
     const def = `${de}/${"f".repeat(100)}`;
-    for (const path of [d, de, def]) expect((await mkdir(storageId, "data", path)).status, path.length).toBe(204);
+    for (const path of [d, de, def]) expect((await mkdir(storageId, "data", path)).status, `${path.length} characters`).toBe(204);
     const rows = await audits("admin.app_stack.files.folder.create");
     expect(rows.map((r) => ((r.details as Json).path as string).length)).toEqual([100, 201, 256]);
     expect((rows[2]!.details as Json).path).toBe(def.slice(0, 256));
