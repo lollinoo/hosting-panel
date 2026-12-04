@@ -1589,42 +1589,74 @@ visit get nothing here.
 
 ### Check it on a real Docker
 
-Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server, with a built-in
-application (WordPress) that has a customer and some data. `<vol>` is `hp_appvol_<stackId>_<volumeKey>`.
+Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server. Use a **stopped
+application that has a data volume and no web address**: with no address it has no edge network and no routing, so the
+check touches nothing outside the application. The built-in «Database MariaDB» (`atpl_mariadb`: one component `db`,
+one volume `data`, no address; procedure 12) is the one meant here, installed by a test customer after the server
+administrator has published it. Any other stopped application with a volume and no address, whose images are already
+on the server, does as well (use its own volume key where this text says `data`).
 
-1. **Stop it.** **Ferma** on the customer's page. `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>
-   --format '{{.Names}}\t{{.Status}}'` shows every container `Exited` (or `Created`).
-2. **Refused while running.** Start it again, open the **File** section: it only says the application must be stopped.
-   Call the list route with the page's session: `409`, reason `app_not_stopped`. Stop it again.
-3. **Upload, read, move, delete.** In the section: make a folder `probe`, upload a text file and a file of about
-   2 MiB (more than one chunk), download both (the sizes and `sha256sum` are the ones uploaded), open the text file in
-   the editor and save it, rename it, move it into `probe`, delete both. Each step appears in the audit query of
-   step 6, with the key of the volume and no path of the host.
-4. **The owner.** `sudo stat -c '%u:%g' $(sudo docker volume inspect -f '{{.Mountpoint}}' <vol>)` and the same on a file
-   just uploaded: the same `uid:gid`.
-5. **A planted link.** Plant it from the server: `sudo ln -s /etc <mountpoint>/outward` in the volume's folder. In the
-   section the link is listed as a link and cannot be opened, read, written into or deleted through; `/etc` is not
-   listed and nothing in it changes. Remove the link by hand afterwards.
+`<vol>` is `hp_appvol_<stackId>_data` and `<mount>` is what `sudo docker volume inspect -f '{{.Mountpoint}}' <vol>`
+prints. Every name the check creates (`hp-files-probe`, `note.txt`, `big.bin`, `hp-files-link`) is removed again by
+step 12.
+
+0. **The images first. Pull nothing.** The panel pulls a missing image on first use, and this check must not be the
+   thing that does it. Run each line; every one prints an id:
+   ```bash
+   # the helper's image (the one a site create uses)
+   sudo docker image inspect --format '{{.Id}}' wordpress:7.1.4-php8.4-apache
+   # the application's own image (the one in the MariaDB template)
+   sudo docker image inspect --format '{{.Id}}' docker.io/library/mariadb:12.3.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
+   # only for step 9 (the backup job's image)
+   sudo docker image inspect --format '{{.Id}}' restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+   ```
+   `Error: No such image` for the first or the second: **stop here** (the server has never made a site, or never run
+   that application); do the check on a server that has. For the third, skip step 9 and say so in the report.
+1. **A stopped application.** As the test customer, install «Database MariaDB» and wait for `running`, then press
+   **Ferma** and wait for `stopped`. `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId> --format
+   '{{.Names}}\t{{.Status}}'` shows `hp_app_<stackId>_db`, `Exited`, and nothing else.
+2. **Refused while running.** Press **Avvia**, and when it is `running` open the **File** section of the application's
+   page (procedure 13): it only says the application must be stopped. Call the list route with the page's session:
+   `409`, reason `app_not_stopped`. Press **Ferma** again.
+3. **Upload, read, move, delete.** Make two files on your own machine: `printf 'hp files check\n' > /tmp/note.txt` and
+   `head -c 2097152 /dev/urandom > /tmp/big.bin`; note `sha256sum /tmp/big.bin`. In the section: make the folder
+   `hp-files-probe`, upload `note.txt` and `big.bin` (the second is more than one chunk), download both (the sizes and
+   the `sha256sum` are the ones uploaded), open `note.txt` in the editor and save it, rename it to `note2.txt`, move it
+   into `hp-files-probe`, and delete `note2.txt`, leaving the folder and `big.bin` in place. Each step appears in the
+   audit query of item 6 of the first list («What is recorded»), with the key `data` and no path of the host.
+4. **The owner.** `sudo stat -c '%u:%g' <mount>` and `sudo stat -c '%u:%g' <mount>/big.bin` print the same
+   `uid:gid` (whoever owns the volume's top folder, the `mysql` user for this image), and so does
+   `<mount>/hp-files-probe`.
+5. **A planted link.** From the server: `sudo ln -s /etc <mount>/hp-files-link`. In the section, entering
+   `hp-files-link`, reading `hp-files-link/hostname` and writing or deleting anything under it are refused, and
+   nothing of `/etc` is listed or changed. Then `sudo rm <mount>/hp-files-link`.
 6. **The helper.** While the section is open (inside two minutes of the last click):
-   `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_<volumeKey>`;
-   `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' <name>`
+   `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_data`;
+   `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' hp_appfiles_<stackId>_data`
    shows **one** mount (the volume `<vol>` at `/files`, read-write), the labels `managed`, `role=app_files` and
    `app_files_of=<stackId>` with **no** `io.hostingpanel.stack_id`, network `none`, `["ALL"]` and `true`.
    `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>` does not list it.
 7. **A start with an idle helper.** With the helper still there, the customer presses **Avvia**: the application
-   starts, and the helper is gone (`sudo docker ps -a --filter label=io.hostingpanel.role=app_files` is empty).
-   Stop it again for the next steps.
+   starts (its image is on the server, nothing is pulled), and the helper is gone
+   (`sudo docker ps -a --filter label=io.hostingpanel.role=app_files` is empty). Press **Ferma** again for the next
+   steps.
 8. **A start during an upload.** Begin an upload of a file of a few hundred MiB over a slow link (a file of more than
    2 GiB is refused before it starts). While a chunk is being written the customer presses **Avvia**: it is refused
-   (`STACK_BUSY`) and nothing starts; once the upload has ended a new **Avvia** works. Between two chunks the helper
-   is only idle, so a press in that gap removes it and starts the application: that is the intended behaviour, and
-   the upload then fails on its next chunk.
-9. **A backup with an idle helper.** Open the section, list a folder, and within two minutes create a backup of the
-   application (procedure 11): it succeeds, and the helper is removed first. A backup created while an upload runs is
-   refused with `RESOURCE_LOCKED`.
+   (`STACK_BUSY`) and nothing starts; once the upload has ended a new **Avvia** works, then **Ferma** again. Between
+   two chunks the helper is only idle, so a press in that gap removes it and starts the application: that is the
+   intended behaviour, and the upload then fails on its next chunk.
+9. **A backup with an idle helper.** Needs a backup destination (procedure 11 step 2) and the third image of step 0.
+   Open the section, list a folder, and within two minutes the customer presses **Crea backup**: it succeeds, and the
+   helper is removed first. A backup created while an upload runs is refused with `RESOURCE_LOCKED`. The application
+   stays `stopped`.
 10. **Restart of the executor.** Open the section, then `sudo systemctl restart hp-docker-executor`: no `role=app_files`
     container is left, and the next click makes a new helper.
 11. **The program under `php -r`.** The steps 3 and 5 are also the proof that the program (about 70 KB, no open tag,
     in the exec's argv) runs under `php -r` with `declare(strict_types=1)`: if the section answers `500` or the executor
     logs `app_stack_files_helper_failed` with a non-zero `exitCode`, stop and report it with that line
     (`journalctl -u hp-docker-executor`).
+12. **Clean up.** In the section delete `hp-files-probe` and `big.bin` (if step 8 left a file, delete it too);
+    `sudo ls -A <mount>/hp-files-link` must print `No such file`; `rm /tmp/note.txt /tmp/big.bin` on your machine.
+    Then delete the test application from the customer's page with its data destroyed (procedure 3). Afterwards
+    `sudo docker ps -a --filter label=io.hostingpanel.role=app_files` and
+    `sudo docker volume ls --filter name=hp_appvol_<stackId>` print nothing.
