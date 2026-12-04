@@ -2971,6 +2971,7 @@ export const en: Messages = {
         unusableSome: "A chosen destination is archived or switched off: backups go only to the other one.",
         required: "Choose a destination.",
         distinct: "Choose two different destinations.",
+        archivedChosen: "{name} is archived. Choose another destination, or the default ones, to save.",
         saved: "Destinations saved.",
         retention: "How long backups are kept does not change here: it is always the retention of the default policy.",
       },

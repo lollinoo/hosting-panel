@@ -20,6 +20,8 @@ function unusable(target: AdminBackupTargetDto | undefined): boolean {
 /**
  * The destinations of one application (ADR-0038 K14): the default ones, or one or two of the server's own. Only the
  * ids travel; a choice that holds a destination archived or switched off since is kept and says so, never replaced.
+ * A switched-off one can be saved again (the API accepts it); an archived one is listed so it can be read, but it
+ * cannot be picked and no choice that names it is sent: the API refuses it as "not found", which says nothing.
  */
 export function AppStackBackupDestinations(p: {
   stackId: string;
@@ -56,6 +58,8 @@ export function AppStackBackupDestinations(p: {
     if (busy) return;
     if (mode === "chosen" && first === "") return setNotice({ ok: false, text: d.required });
     if (mode === "chosen" && first === second) return setNotice({ ok: false, text: d.distinct });
+    const archived = mode === "chosen" ? [first, second].map((id) => byId.get(id)).find((x) => x !== undefined && x.archivedAt !== null) : undefined;
+    if (archived) return setNotice({ ok: false, text: format(d.archivedChosen, { name: archived.name }) });
     const targetIds = mode === "default" ? null : second === "" ? [first] : [first, second];
     if (JSON.stringify(targetIds) === JSON.stringify(saved)) return setNotice({ ok: true, text: m.admin.backups.policy.unchanged });
     setBusy(true);
@@ -74,7 +78,7 @@ export function AppStackBackupDestinations(p: {
       <select id={id} value={value} onChange={(e) => set(e.target.value)} className={SELECT}>
         <option value="">{empty}</option>
         {choices.map((x) => (
-          <option key={x.id} value={x.id}>
+          <option key={x.id} value={x.id} disabled={x.archivedAt !== null}>
             {label(x)}
           </option>
         ))}

@@ -2998,6 +2998,7 @@ export const it = {
         unusableSome: "Una destinazione scelta è archiviata o disattivata: i backup vanno solo all'altra.",
         required: "Scegli una destinazione.",
         distinct: "Scegli due destinazioni diverse.",
+        archivedChosen: "{name} è archiviata. Per salvare, scegli un'altra destinazione oppure quelle predefinite.",
         saved: "Destinazioni salvate.",
         retention: "Per quanto tempo si conservano i backup non cambia qui: è sempre quello delle regole predefinite.",
       },

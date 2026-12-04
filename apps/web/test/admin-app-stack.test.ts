@@ -968,6 +968,53 @@ describe("the destinations of one application", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  const ARCHIVED = "bkt_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  const SWITCHED_OFF = "bkt_dddddddddddddddddddddddddddddddd";
+  const OFFSITE = "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const COLD = "bkt_cccccccccccccccccccccccccccccccc";
+
+  it.each(locales)("a choice that still names an archived destination is never sent: the page names it and says what to do (%s)", async (_l, m) => {
+    const said = { ok: false, text: format(m.admin.appStack.destinations.archivedChosen, { name: "Old bucket" }) };
+    // The other destination changed, the two swapped, the second slot cleared, and nothing touched at all.
+    for (const state of [{ 1: "chosen", 2: ARCHIVED, 3: COLD }, { 1: "chosen", 2: OFFSITE, 3: ARCHIVED }, { 1: "chosen", 2: ARCHIVED, 3: "" }, { 1: "chosen", 2: ARCHIVED, 3: OFFSITE }]) {
+      expect(notice(await submit([ARCHIVED, OFFSITE], state, m)).at(-1)).toEqual(said);
+    }
+    expect(said.text).toContain("Old bucket");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("saves once the archived destination is replaced, or the default destinations are chosen", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: [COLD, OFFSITE] } }));
+    const sets = await submit([ARCHIVED, OFFSITE], { 1: "chosen", 2: COLD, 3: OFFSITE });
+    expect(sentBody()).toEqual({ targetIds: [COLD, OFFSITE] });
+    expect(notice(sets).at(-1)).toEqual({ ok: true, text: en.admin.appStack.destinations.saved });
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: null } }));
+    await submit([ARCHIVED, OFFSITE], { 1: "default", 2: ARCHIVED, 3: OFFSITE });
+    expect(sentBody()).toEqual({ targetIds: null });
+  });
+
+  it("a switched-off destination in the choice is still sent, as the API accepts it", async () => {
+    fetchMock.mockImplementation(async () => answer(200, { data: { targetIds: [SWITCHED_OFF, COLD] } }));
+    const sets = await submit([SWITCHED_OFF, OFFSITE], { 1: "chosen", 2: SWITCHED_OFF, 3: COLD });
+    expect(sentBody()).toEqual({ targetIds: [SWITCHED_OFF, COLD] });
+    expect(notice(sets).at(-1)).toEqual({ ok: true, text: en.admin.appStack.destinations.saved });
+  });
+
+  it("the archived destination of the choice stays listed but cannot be picked, and the others can", () => {
+    const options = (saved: string[]) => els(callHooks(AppStackBackupDestinations, props(saved), en).tree).filter((e) => e.type === "option" && e.props.value !== "");
+    const first = options([ARCHIVED, SWITCHED_OFF]);
+    // One option per select: the archived one is there to be read, and disabled in both.
+    const archived = first.filter((e) => e.props.value === ARCHIVED);
+    const marked = format(en.admin.appStack.destinations.optionArchived, { name: "Old bucket", kind: en.admin.backups.targets.kind.s3 });
+    expect(archived.map((e) => e.props.disabled)).toEqual([true, true]);
+    expect(archived.map((e) => textOf(e))).toEqual([marked, marked]);
+    for (const e of first.filter((x) => x.props.value !== ARCHIVED)) expect(e.props.disabled).toBeFalsy();
+    expect(first.some((e) => e.props.value === SWITCHED_OFF)).toBe(true);
+    // A choice that holds no archived destination has none of them in its list.
+    expect(options([OFFSITE]).some((e) => e.props.value === ARCHIVED)).toBe(false);
+  });
+
   it.each(locales)("a refusal says why in the page's language and keeps the saved choice (%s)", async (_l, m) => {
     fetchMock.mockImplementation(async () => answer(404, err("NOT_FOUND")));
     const sets = await submit(null, { 1: "chosen", 2: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, m);
