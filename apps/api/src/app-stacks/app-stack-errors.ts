@@ -62,6 +62,11 @@ export function addressRemovingInTheWay(): ControlPlaneError {
   return appRefusal("RESOURCE_LOCKED", message, { field: "domains", message, reason: "address_removing" }, false);
 }
 
+const PLAN_CHANGED_MESSAGE = "The changes are not the ones you reviewed. Review them again.";
+/** A review the request does not match any more: its plan, or the address it was compiled with (issue #366). */
+export const planChanged = () =>
+  appRefusal("VALIDATION_ERROR", PLAN_CHANGED_MESSAGE, { field: "planHash", message: PLAN_CHANGED_MESSAGE, reason: "plan_changed" });
+
 function mapRepositoryError(err: AppStackRepositoryError): ControlPlaneError {
   switch (err.code) {
     case "NOT_FOUND":
@@ -98,6 +103,8 @@ function mapRepositoryError(err: AppStackRepositoryError): ControlPlaneError {
       const message = "Applications still use this database. Disconnect them first.";
       return appRefusal("VALIDATION_ERROR", message, { field: "links", message, reason: "database_in_use" });
     }
+    case "PLAN_CHANGED":
+      return planChanged();
   }
 }
 

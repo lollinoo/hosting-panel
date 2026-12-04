@@ -909,6 +909,86 @@ x-hp-ingress:
       expect(siteEnv(stackId)).toEqual(["SITE_HOST=draft-first.reader.test", "SITE_URL=https://draft-first.reader.test"]);
     });
 
+    // Issue #366: an address given to an application never installed queues nothing and holds nothing, and a change of the
+    // primary address of an installed one is a deploy that has finished by the time a slow request is queued. A request
+    // that read the address a moment before it is refused at the lock of the stack row, as a review out of date is.
+    /** Commits `change` after the next write transaction is asked for, which is after the request has read the address. */
+    const raceWith = (change: () => Promise<void>) => {
+      const transaction = h.dbClient.db.transaction.bind(h.dbClient.db) as (...args: unknown[]) => Promise<unknown>;
+      return vi.spyOn(h.dbClient.db, "transaction").mockImplementationOnce(((...args: unknown[]) => change().then(() => transaction(...args))) as never);
+    };
+    const outOfDate = { field: "planHash", reason: "plan_changed" };
+
+    it("a draft deployed while it is given its first address is refused, queues nothing, and the next try installs with it", async () => {
+      const stackId = (await createStack(h.a, reader.versionId, false)).body.data.stackId as string;
+      const race = raceWith(async () => void expect((await add(stackId, appDomain("race.reader.test"))).status).toBe(201));
+      const stale = await queue(stackId, "deploy", {});
+      race.mockRestore();
+      expectRefusal(stale, 400, "VALIDATION_ERROR", outOfDate);
+      expect(await revisionsOf(stackId)).toHaveLength(0);
+      expect(await opsOf(stackId)).toHaveLength(0);
+      expect((await stackOf(stackId)).status).toBe("draft");
+
+      const queued = await queue(stackId, "deploy", {});
+      expect(queued.status, queued.raw).toBe(202);
+      expect(planEnv((await revisionsOf(stackId))[0]!)).toContainEqual({ name: "SITE_URL", value: "https://race.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=race.reader.test", "SITE_URL=https://race.reader.test"]);
+    });
+
+    it("an upgrade read before the application was given an address is refused, though the deploy of that address has finished", async () => {
+      const own = await h.publish(ADDRESS_SOURCE, `address-race-up-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/versions`, {
+        source: ADDRESS_SOURCE.replace("memory: 256M", "memory: 320M"),
+        makeDefault: true,
+      });
+      expect(added.status, added.raw).toBe(201);
+      const body = { templateVersionId: added.body.data.versionId as string };
+      const shown = await planOf(stackId, body);
+      expect(shown.status, shown.raw).toBe(200);
+      const race = raceWith(async () => {
+        expect((await add(stackId, appDomain("race-up.reader.test"))).status).toBe(201);
+        await settle(stackId);
+      });
+      const stale = await queue(stackId, "upgrade", { ...body, planHash: shown.body.data.planHash });
+      race.mockRestore();
+      expectRefusal(stale, 400, "VALIDATION_ERROR", outOfDate);
+      // The install and the deploy of the address, and no upgrade that would run with no address.
+      expect((await revisionsOf(stackId)).map((r) => r.templateVersionId)).toEqual([own.versionId, own.versionId]);
+      expect((await stackOf(stackId)).templateVersionId).toBe(own.versionId);
+
+      const again = await planOf(stackId, body);
+      expect((await queue(stackId, "upgrade", { ...body, planHash: again.body.data.planHash })).status).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(planEnv(revisions[2]!)).toContainEqual({ name: "SITE_URL", value: "https://race-up.reader.test" });
+    });
+
+    it("a way back read before the primary address was chosen again is refused, and the next one installs the address of today", async () => {
+      const stackId = await running();
+      await add(stackId, appDomain("one.race.test"));
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      const race = raceWith(async () => {
+        const second = await add(stackId, appDomain("two.race.test"));
+        await settle(stackId);
+        expect((await patch(stackId, idOf(second, "two.race.test"), { ...OFF, primary: true })).status).toBe(200);
+        await settle(stackId);
+      });
+      const stale = await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash });
+      race.mockRestore();
+      expectRefusal(stale, 400, "VALIDATION_ERROR", outOfDate);
+      expect(await revisionsOf(stackId)).toHaveLength(3);
+
+      const again = await planOf(stackId, { revisionId: first!.id });
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: again.body.data.planHash })).status).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(4);
+      expect(planEnv(revisions[3]!)).toContainEqual({ name: "SITE_URL", value: "https://two.race.test" });
+    });
+
     it("an upgrade carries the primary address into the new version", async () => {
       const own = await h.publish(ADDRESS_SOURCE, `address-up-${randomUUID().slice(0, 8)}`);
       const stackId = await running(own.versionId);

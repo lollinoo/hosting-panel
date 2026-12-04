@@ -180,6 +180,12 @@ describe("mapAppStackError", () => {
     });
   });
 
+  it("a plan compiled with an address the application no longer has is the refusal of a review that is out of date (issue #366)", () => {
+    expect(mapped(new AppStackRepositoryError("PLAN_CHANGED", "x"))).toMatchObject(
+      one(400, "VALIDATION_ERROR", "The changes are not the ones you reviewed. Review them again.", { field: "planHash", reason: "plan_changed" }),
+    );
+  });
+
   it("maps a TLS coverage refusal like a site domain add", () => {
     expect(mapped(new TlsCoverageError("DOMAIN_CONFLICT", "foreign_coverage", "x"))).toMatchObject({
       code: "DOMAIN_CONFLICT",

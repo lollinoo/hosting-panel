@@ -123,7 +123,7 @@ import { addressWayBack } from "./app-stack-address-values.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
 import { isDatabaseCategory } from "./app-stack-links-applier.js";
-import { addressRemovingInTheWay, customerIssuesError, mapAppStackError } from "./app-stack-errors.js";
+import { addressRemovingInTheWay, customerIssuesError, mapAppStackError, planChanged } from "./app-stack-errors.js";
 import { readAppStackComponentLogs } from "./app-stack-logs.js";
 import { shownComponentHealth } from "./app-stack-runtime-policy.js";
 
@@ -160,6 +160,11 @@ type Candidate = {
   readonly stored?: ReadonlySet<string>;
   /** Deploy: the plan differs from the desired one only in its private values, so the installed version is kept (#299). */
   readonly privateValuesOnly?: boolean;
+  /**
+   * The primary address the plan was compiled with (null: the application had none), read again when the plan is queued
+   * (issue #366). Absent: no address was read, as for a way back of a template that reads none.
+   */
+  readonly host?: string | null;
 };
 /** A private value given with an upgrade; it reaches only app_stack_secrets. */
 type TypedSecret = { readonly parameterKey: string; readonly value: string };
@@ -179,7 +184,6 @@ const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", mes
 function refusal(field: string, reason: string, message: string): ControlPlaneError {
   return appRefusal("VALIDATION_ERROR", message, { field, message, reason });
 }
-const planChanged = () => refusal("planHash", "plan_changed", "The changes are not the ones you reviewed. Review them again.");
 function assertReviewed(candidate: Candidate, planHash: string): void {
   if (candidate.plan.planHash !== planHash) throw planChanged();
 }
@@ -611,7 +615,19 @@ export class AppStacksService {
     if (await this.#keyUsed(ctx)) return this.#enqueue(ctx, stack, "stack.deploy", input, null);
     const candidate = await this.#deployCandidate(stack, input.parameters);
     if (candidate.newRevision) await this.#assertDomainTargets(stack, candidate.plan);
-    return this.#enqueue(ctx, stack, "stack.deploy", input, candidate.newRevision ? candidate.revision : null, false, [], [], candidate.privateValuesOnly);
+    return this.#enqueue(
+      ctx,
+      stack,
+      "stack.deploy",
+      input,
+      candidate.newRevision ? candidate.revision : null,
+      false,
+      [],
+      [],
+      candidate.privateValuesOnly,
+      undefined,
+      candidate.host,
+    );
   }
 
   public act(ctx: AppStackRequestContext, stack: AppStackRow, kind: "stack.start" | "stack.stop" | "stack.restart"): Promise<AppStackWriteResult> {
@@ -628,7 +644,7 @@ export class AppStacksService {
     assertReviewed(candidate, input.planHash);
     const typed = this.#askedValues(candidate, input.secrets ?? []);
     await this.#assertDomainTargets(stack, candidate.plan);
-    return this.#enqueue(ctx, stack, "stack.upgrade", hashed, candidate.revision, false, candidate.generate, typed);
+    return this.#enqueue(ctx, stack, "stack.upgrade", hashed, candidate.revision, false, candidate.generate, typed, false, undefined, candidate.host);
   }
 
   /** A new revision with the plan and public parameters of an earlier one; volumes and their data are left as they are. */
@@ -636,7 +652,7 @@ export class AppStacksService {
     const candidate = await this.#rollbackCandidate(stack, input.revisionId);
     assertReviewed(candidate, input.planHash);
     await this.#assertDomainTargets(stack, candidate.plan);
-    return this.#enqueue(ctx, stack, "stack.rollback", input, candidate.revision);
+    return this.#enqueue(ctx, stack, "stack.rollback", input, candidate.revision, false, [], [], false, undefined, candidate.host);
   }
 
   public async remove(ctx: AppStackRequestContext, stack: AppStackRow, input: DeleteAppStackInput): Promise<AppStackWriteResult> {
@@ -773,6 +789,7 @@ export class AppStacksService {
     typed: readonly TypedSecret[] = [],
     privateValuesOnly = false,
     componentKey?: string,
+    host?: string | null,
   ): Promise<AppStackWriteResult> {
     const action = ACTIONS[kind];
     const requestHash = canonicalRequestHash({ route: action, organizationId: ctx.organizationId, stackId: stack.id, body });
@@ -788,6 +805,7 @@ export class AppStacksService {
         destroyData,
         privateValuesOnly,
         ...(componentKey === undefined ? {} : { componentKey }),
+        ...(host === undefined ? {} : { applicationHost: host }),
       });
       if (!r.idempotentReplay) {
         // After the queue accepted the request: a locked or replayed one stores nothing.
@@ -826,13 +844,14 @@ export class AppStacksService {
     const scope = { organizationId: stack.organizationId, stackId: stack.id };
     const version = await this.#version(stack);
     const stored = entriesOf(await listAppStackParameters(db, scope));
+    const host = await this.#applicationHost(stack);
     const c = compileRevision(
       {
         source: version.source,
         parameters: parameters ?? stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: this.#ids(stack, stack.templateVersionId),
-        platform: { applicationHost: await this.#applicationHost(stack) },
+        platform: { applicationHost: host },
       },
       this.validation,
     );
@@ -853,7 +872,7 @@ export class AppStacksService {
         ? draftOutdated()
         : refusal("templateVersionId", "STACK_TEMPLATE_UNPUBLISHED", "Install the current version with an upgrade first.");
     }
-    return { version, ...c, newRevision, privateValuesOnly };
+    return { version, ...c, newRevision, privateValuesOnly, host };
   }
 
   async #upgradeCandidate(
@@ -883,17 +902,18 @@ export class AppStacksService {
     const ask = requiredCustomerSecrets(spec).filter((s) => !secretVersions.has(s.key));
     for (const { parameterKey } of generate) secretVersions.set(parameterKey, 1);
     for (const { key } of ask) secretVersions.set(key, 1);
+    const host = await this.#applicationHost(stack);
     const c = compileRevision(
       {
         source: version.source,
         parameters: parameters ?? carryOverParameters(spec, entriesOf(await listAppStackParameters(db, scope))),
         secretVersions,
         ids: this.#ids(stack, version.id),
-        platform: { applicationHost: await this.#applicationHost(stack) },
+        platform: { applicationHost: host },
       },
       this.validation,
     );
-    return { version, ...c, newRevision: true, generate, ask, stored };
+    return { version, ...c, newRevision: true, generate, ask, stored, host };
   }
 
   /** What an upgrade request carries must be exactly the private values its plan asks for, each under the route's rules. */
@@ -946,7 +966,7 @@ export class AppStacksService {
     if (appTemplateUsesPlatformValues(spec)) {
       const host = await this.#applicationHost(stack);
       const compiled = addressWayBack(this.validation, { source: version.source, old: old.data, parameters: revision.parameters, host });
-      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true };
+      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true, host };
     }
     const plan = { ...old.data, revisionId: newAppEntityId("srev") };
     return { version, plan, revision: revisionFromPlan(plan, revision.parameters), entries: revision.parameters, newRevision: true };
