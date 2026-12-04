@@ -363,6 +363,34 @@ describe("detail page", () => {
     expect(writes(await page())).toEqual(none);
   });
 
+  it("the page tells the addresses panel the status it shows, so a stopped application that reads its address offers no change of it (#380)", async () => {
+    const other: AppStackDomainDto = { ...DOMAIN, id: "sdom_2", hostname: "notes2.example.test", isPrimary: false };
+    const P = en.apps.domains.primary;
+    const read = async (status: AppStackDetailDto["status"], readsAddress: boolean) => {
+      answer({
+        [UP]: ok({ ...DETAIL, status, readsAddress }),
+        [`${UP}/deployments?limit=20`]: ok([]),
+        [`${UP}/domains`]: ok([DOMAIN, other]),
+        [`${UP}/links`]: ok(LINKS),
+      });
+      const tree = await AppStackPage({ params: Promise.resolve({ stackId: "stk_a1" }) });
+      return { shown: els(tree).find((e) => e.type === AppStackDomains)!.props.status, h: html(tree) };
+    };
+    const makeMain = new RegExp(`<button[^>]*>${P.make}<`);
+    const stopped = await read("stopped", true);
+    expect(stopped.shown).toBe("stopped");
+    expect(stopped.h).toContain(P.startFirst);
+    expect(stopped.h).not.toMatch(makeMain);
+    const running = await read("running", true);
+    expect(running.shown).toBe("running");
+    expect(running.h).not.toContain(P.startFirst);
+    expect(running.h).toMatch(makeMain);
+    // Stopped, but the application does not read its address: nothing of it is said.
+    const plain = await read("stopped", false);
+    expect(plain.h).not.toContain(P.startFirst);
+    expect(plain.h).not.toMatch(makeMain);
+  });
+
   it("issue #106: a crashed application reads «Non riuscita» and offers restart, never a start the API refuses", async () => {
     const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
     for (const m of [en, itMsgs]) {
@@ -1624,7 +1652,7 @@ describe("web addresses", () => {
   describe("an application that reads its own address shows its main address, lets the customer choose it and warns about the restart (#46)", () => {
     const P = en.apps.domains.primary;
     const withReads = (over: Record<string, unknown> = {}) => props({ readsAddress: true, initial: [DOMAIN, SECOND], ...over });
-    const WORDS = [P.badge, P.hint, P.addFirst, P.makeTitle, P.removeWarning];
+    const WORDS = [P.badge, P.hint, P.addFirst, P.startFirst, P.makeTitle, P.removeWarning];
 
     it("a template that does not read it shows none of it, whatever the addresses are", () => {
       for (const initial of [[DOMAIN, SECOND], []]) {
@@ -1727,6 +1755,115 @@ describe("web addresses", () => {
       expect(html(callHooks(AppStackDomains, withReads({ initial: [leaving] })).out)).toContain(P.addFirst);
       // Who may not update has no form, so no sentence about it.
       expect(html(callHooks(AppStackDomains, withReads({ initial: [], canUpdate: false })).out)).not.toContain(P.addFirst);
+    });
+
+    describe("a stopped application takes no change of its main address: none is offered, and the way out is said (#380)", () => {
+      /** The buttons of one address's row, by text; the destructive ones are the confirmations inside the dialogs. */
+      const row = (out: unknown, hostname: string) => els(out).find((e) => e.type === "li" && textOf(e).includes(hostname))!;
+      const own = (out: unknown, hostname: string, text: string) => buttons(row(out, hostname), text).filter((b) => b.props.variant === "outline");
+      const makeOf = (out: unknown, hostname: string) =>
+        els(row(out, hostname)).filter((e) => typeof e.props["aria-label"] === "string" && String(e.props["aria-label"]).startsWith("Make "));
+      const MAIN = DOMAIN.hostname;
+      const OTHER = "notes2.example.test";
+
+      it("no Make main, no Remove on the main address, the sentence instead of the hint; Remove on the other address stays", () => {
+        const out = callHooks(AppStackDomains, withReads({ status: "stopped" })).out;
+        const h = html(out);
+        expect(makeOf(out, OTHER)).toHaveLength(0);
+        expect(own(out, MAIN, en.apps.domains.remove)).toHaveLength(0);
+        expect(own(out, OTHER, en.apps.domains.remove)).toHaveLength(1);
+        // What does not change the main address stays: the options of both, a second address to add.
+        expect(own(out, MAIN, en.apps.domains.options.open)).toHaveLength(1);
+        expect(own(out, OTHER, en.apps.domains.options.open)).toHaveLength(1);
+        expect(byId(out, "app-domain-hostname")).toBeDefined();
+        expect(h).toContain(P.startFirst);
+        expect(h).not.toContain(P.hint);
+        expect(h).toContain(P.badge);
+      });
+
+      it("the same application running, or in any other state, is as it was: Make main, Remove on both, the old hint", () => {
+        for (const status of [undefined, "running", "degraded", "failed", "unknown", "draft"] as const) {
+          const out = callHooks(AppStackDomains, withReads({ status })).out;
+          const h = html(out);
+          expect(makeOf(out, OTHER), String(status)).toHaveLength(1);
+          expect(own(out, MAIN, en.apps.domains.remove), String(status)).toHaveLength(1);
+          expect(own(out, OTHER, en.apps.domains.remove), String(status)).toHaveLength(1);
+          expect(h, String(status)).toContain(P.hint);
+          expect(h, String(status)).not.toContain(P.startFirst);
+        }
+      });
+
+      it("an application that does not read its address, or a caller who may not update it, sees nothing of it", () => {
+        const plain = callHooks(AppStackDomains, props({ initial: [DOMAIN, SECOND], status: "stopped" })).out;
+        expect(own(plain, MAIN, en.apps.domains.remove)).toHaveLength(1);
+        expect(html(plain)).not.toContain(P.startFirst);
+        const read = html(callHooks(AppStackDomains, withReads({ status: "stopped", canUpdate: false })).out);
+        expect(read).toContain(P.hint);
+        expect(read).not.toContain(P.startFirst);
+      });
+
+      it("with no main address there is no form to add the first one, and the sentence stands for the hint and the restart note", () => {
+        for (const initial of [[], [{ ...DOMAIN, removing: true }]]) {
+          const out = callHooks(AppStackDomains, withReads({ status: "stopped", initial })).out;
+          const h = html(out);
+          expect(byId(out, "app-domain-hostname")).toBeUndefined();
+          expect(els(out).filter((e) => e.type === "form")).toHaveLength(0);
+          expect(h).toContain(P.startFirst);
+          expect(h).not.toContain(P.addFirst);
+          expect(h).not.toContain(P.hint);
+        }
+        // Running, the form and its note are as they were.
+        const running = callHooks(AppStackDomains, withReads({ status: "running", initial: [] })).out;
+        expect(byId(running, "app-domain-hostname")).toBeDefined();
+        expect(html(running)).toContain(P.addFirst);
+      });
+
+      it("a refusal for a stopped application from a change of the main address shows the sentence; any other refusal keeps its words", async () => {
+        const refuse = (reason: string) => keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason });
+        const errorOf = (sets: Array<[number, unknown]>) => sets.filter(([i, v]) => i === 4 && typeof v === "string" && v !== "").map(([, v]) => v);
+        const choose = async (reason: string, status?: string) => {
+          const { out, sets } = callHooks(AppStackDomains, withReads({ status }), en, { 12: "sdom_2" });
+          refuse(reason);
+          await (buttons(out, P.make).find((b) => b.props.variant !== "outline")!.props.onClick as () => Promise<void>)();
+          return errorOf(sets);
+        };
+        // The page was read while the application ran: it was stopped since, and the answer says how to go on.
+        expect(await choose("stopped", "running")).toEqual([P.startFirst]);
+        expect(await choose("stopped")).toEqual([P.startFirst]);
+        // A stop that did not finish, a task, an operation: their own sentences.
+        expect(await choose("stop_unfinished", "running")).toEqual([en.apps.reasons.stop_unfinished]);
+        expect(await choose("task_running", "running")).toEqual([en.apps.reasons.task_running]);
+        // A status the page does not show reads «not now» (the state changed under it), the one it shows is named.
+        expect(await choose("failed", "running")).toEqual([en.apps.reasons.notNow]);
+        expect(await choose("failed", "failed")).toEqual([format(en.apps.reasons.status, { status: en.apps.status.failed })]);
+        // Removing the main address, and adding the first one, are changes of the main address too.
+        const removeMain = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 5: "sdom_1" });
+        refuse("stopped");
+        await (buttons(removeMain.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+        expect(errorOf(removeMain.sets)).toEqual([P.startFirst]);
+        const addFirst = callHooks(AppStackDomains, withReads({ status: "running", initial: [] }), en, { 1: "blog.example.test" });
+        refuse("stopped");
+        await submit(addFirst.out);
+        expect(errorOf(addFirst.sets)).toEqual([P.startFirst]);
+        // Removing another address, or adding one beside a main one, changes no main address: the sentence does not apply.
+        const removeOther = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 5: "sdom_2" });
+        refuse("stopped");
+        await (buttons(removeOther.out, en.apps.domains.remove).find((b) => b.props.variant === "destructive")!.props.onClick as () => Promise<void>)();
+        expect(errorOf(removeOther.sets)).toEqual([en.apps.reasons.notNow]);
+        const addSecond = callHooks(AppStackDomains, withReads({ status: "running" }), en, { 1: "blog.example.test" });
+        refuse("stopped");
+        await submit(addSecond.out);
+        expect(errorOf(addSecond.sets)).toEqual([en.apps.reasons.notNow]);
+      });
+
+      it("the sentence is said in Italian too", () => {
+        const out = callHooks(AppStackDomains, withReads({ status: "stopped" }), itMsgs).out;
+        const h = html(out, itMsgs);
+        expect(h).toContain(itMsgs.apps.domains.primary.startFirst);
+        expect(h).not.toContain(itMsgs.apps.domains.primary.hint);
+        expect(itMsgs.apps.domains.primary.startFirst).toBe("Avvia l'applicazione per cambiarne l'indirizzo principale.");
+        expect(en.apps.domains.primary.startFirst).toBe("Start the application to change its main address.");
+      });
     });
 
     it("both languages have the words, each said in its own", () => {

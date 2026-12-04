@@ -4018,6 +4018,7 @@ x-hp-ingress:
         makeNamed: "Rendi {hostname} l'indirizzo principale",
         hint: "Questa applicazione legge il suo indirizzo principale: quando cambia, si riavvia per usare quello nuovo.",
         addFirst: "Sarà l'indirizzo principale, quello che l'applicazione legge: l'applicazione si riavvia per usarlo.",
+        startFirst: "Avvia l'applicazione per cambiarne l'indirizzo principale.",
         makeTitle: "Rendere principale questo indirizzo?",
         makeBody:
           "{hostname} diventa l'indirizzo principale, quello che l'applicazione legge. L'applicazione si riavvia per usarlo e per un momento non è disponibile.",

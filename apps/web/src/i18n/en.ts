@@ -3990,6 +3990,7 @@ x-hp-ingress:
         makeNamed: "Make {hostname} the main address",
         hint: "This application reads its main address: when it changes, the application restarts to use the new one.",
         addFirst: "This will be the main address, the one the application reads: the application restarts to use it.",
+        startFirst: "Start the application to change its main address.",
         makeTitle: "Make this the main address?",
         makeBody:
           "{hostname} becomes the main address, the one the application reads. The application restarts to use it and is briefly unavailable.",

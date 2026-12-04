@@ -10,6 +10,7 @@ import {
   type AddAppStackDomainInput,
   type AppStackDetailDto,
   type AppStackDomainDto,
+  type AppStackStatus,
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -52,6 +53,7 @@ export function AppStackDomains({
   readsAddress = false,
   watchCertificates = false,
   httpAddresses = [],
+  status,
 }: {
   orgId: string;
   stackId: string;
@@ -74,6 +76,11 @@ export function AppStackDomains({
    * address is the main one, offers to choose it, and says where a change of it restarts the application.
    */
   readsAddress?: boolean;
+  /**
+   * The status the page shows. A stopped application that reads its address does not take a change of the main one (its
+   * start reads the new value, and the API refuses until then, #380), so the page offers none and says to start it first.
+   */
+  status?: AppStackStatus;
 }) {
   const m = useMessages();
   const t = m.apps.domains;
@@ -122,6 +129,8 @@ export function AppStackDomains({
   const choosing = rows.find((d) => d.id === making);
   // The address added now becomes the main one when there is none: the application then restarts with it.
   const firstMain = readsAddress && !rows.some((d) => d.isPrimary && !d.removing);
+  // Where the main address cannot be changed now: no button for it, and the way out is told once (#380). Another address is not the main one, and is added and removed as always.
+  const startFirst = canUpdate && readsAddress && status === "stopped";
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   const targetText = (componentKey: string, port: number) => format(m.apps.wizard.target, { component: componentKey, port });
   // Behind a password until an address is open to everyone: the box is checked and stays so, as the API would refuse otherwise.
@@ -134,7 +143,7 @@ export function AppStackDomains({
 
   /** The answer of the API, or null when it refused (the refusal is shown). */
   async function send(
-    name: string, method: string, url: string, body: object, uncertain?: string,
+    name: string, method: string, url: string, body: object, uncertain?: string, mainChange = false,
   ): Promise<{ data?: unknown; applies?: unknown } | null> {
     setBusy(true);
     setError(null);
@@ -153,7 +162,9 @@ export function AppStackDomains({
           ? uncertain ?? m.apps.links.stillApplying
           : sent.reason === "STACK_QUOTA_EXCEEDED"
             ? format(t.limitReached, { max: MAX_APP_STACK_DOMAINS })
-            : appStackRefusalText(m, sent.code, sent.reason),
+            : mainChange && sent.reason === "stopped"
+              ? t.primary.startFirst
+              : appStackRefusalText(m, sent.code, sent.reason, status),
       );
       return null;
     }
@@ -192,7 +203,7 @@ export function AppStackDomains({
       }
       body.protection = { username: user, password };
     }
-    if (await send("add", "POST", base, body)) {
+    if (await send("add", "POST", base, body, undefined, firstMain)) {
       setHostname("");
       // A refusal keeps the password typed; only an address that was added empties the field, hides it again and
       // starts the suggestion over.
@@ -229,7 +240,7 @@ export function AppStackDomains({
       pathRoutes: d.pathRoutes,
       primary: true,
     };
-    const answer = await send(`primary:${d.id}`, "PATCH", `${base}/${d.id}`, body);
+    const answer = await send(`primary:${d.id}`, "PATCH", `${base}/${d.id}`, body, undefined, true);
     setMaking(null);
     if (answer) setNotice(format(t.primary.saved, { hostname: d.hostname }));
   }
@@ -248,7 +259,7 @@ export function AppStackDomains({
 
   async function remove(id: string) {
     if (busy) return;
-    await send(`remove:${id}`, "DELETE", `${base}/${id}`, {});
+    await send(`remove:${id}`, "DELETE", `${base}/${id}`, {}, undefined, readsAddress && rows.find((d) => d.id === id)?.isPrimary === true);
     setRemoving(null);
   }
 
@@ -297,7 +308,7 @@ export function AppStackDomains({
               </div>
               {!d.removing && (
                 <div className="flex flex-wrap gap-2">
-                  {canUpdate && readsAddress && !d.isPrimary && d.redirectToDomainId === null && (
+                  {canUpdate && readsAddress && !startFirst && !d.isPrimary && d.redirectToDomainId === null && (
                     <Button
                       type="button"
                       variant="outline"
@@ -331,7 +342,7 @@ export function AppStackDomains({
                   >
                     {t.check}
                   </Button>
-                  {canUpdate && (
+                  {canUpdate && !(startFirst && d.isPrimary) && (
                     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setRemoving(d.id)}>
                       {t.remove}
                     </Button>
@@ -342,7 +353,7 @@ export function AppStackDomains({
           ))}
         </ul>
       )}
-      {canUpdate && ingress.length > 0 && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
+      {canUpdate && ingress.length > 0 && !(startFirst && firstMain) && rows.filter((d) => !d.removing).length < MAX_APP_STACK_DOMAINS && (
         <form onSubmit={add} className="flex flex-wrap items-end gap-2">
           <div className="min-w-64 flex-1 space-y-1">
             <Label htmlFor="app-domain-hostname">{m.apps.list.col.address}</Label>
@@ -452,10 +463,8 @@ export function AppStackDomains({
       <p id="app-domain-hint" className="text-sm text-muted-foreground">
         {t.hint}
       </p>
-      {readsAddress && (
-        <p className="text-sm text-muted-foreground">{t.primary.hint}</p>
-      )}
-      {firstMain && canUpdate && ingress.length > 0 && (
+      {readsAddress && <p className="text-sm text-muted-foreground">{startFirst ? t.primary.startFirst : t.primary.hint}</p>}
+      {firstMain && canUpdate && ingress.length > 0 && !startFirst && (
         <p id="app-domain-first-main" className="text-sm text-muted-foreground">
           {t.primary.addFirst}
         </p>
