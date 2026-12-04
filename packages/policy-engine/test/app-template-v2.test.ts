@@ -580,6 +580,19 @@ describe("the application's own address in a value (ADR-0036 §8.13)", () => {
       "TASK_COMMAND_PLACEHOLDER",
       "x-hp-tasks[0].command[1]",
     ],
+    // The command of a health check is fixed, as the command of a task: the address is no argument of it either.
+    [
+      "the host in a health command",
+      build([web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready", "${HP_APP_HOST}"], intervalSeconds: 15, timeoutSeconds: 3 }]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "services.web.healthcheck.command[1]",
+    ],
+    [
+      "the address in a health command",
+      build([web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready", "--url=${HP_APP_URL}"], intervalSeconds: 15, timeoutSeconds: 3 }]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "services.web.healthcheck.command[1]",
+    ],
     ["a name of the family that is not one", build([env(0, "value"), "${HP_APP_FOO}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
     ["a site's variable", build([env(0, "value"), "${HP_SITE_URL}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
     ["the name in lower case", build([env(0, "value"), "${hp_app_host}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
