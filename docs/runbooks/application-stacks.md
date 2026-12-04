@@ -1556,7 +1556,11 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    one (procedure 1, step 2). A component counts as essential when an address's target depends on it, directly or
    through `dependsOn` (a stopped database behind WordPress makes it `failed`); a component that nothing behind an
    address needs (a cache that is not in use) leaves the application `degraded` at worst. `failed` is critical,
-   `degraded` is a warning. The time is that of the first component that stopped being healthy.
+   `degraded` is a warning. The time is when the trouble of the first component that is not healthy began. A component that
+   goes up and down (a health check that fails every other minute) does not restart the count: the alert is raised once,
+   after the 5 minutes, and stays open through the healthy moments with the same time. It ends only when the application
+   has been healthy for 2 minutes (`SITE_RESTART_QUIET_MS`, the quiet period of a site's container). A blip shorter than the
+   5 minutes raises nothing.
 2. **What to do about `failed` or `degraded`.** Open the application from the alert (**Open the application**), read the
    health of each component and its log (procedure 1, and procedure 13 for the administrator's view), and if it does not
    recover ask the customer to restart it: **Riavvia** on its page. A server administrator has no start or stop on a
@@ -1569,8 +1573,8 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    Critical, with the time at which that backup or restore ended.
 4. **What does not raise it.** An application being deployed, updated, stopped, started or queued, one whose components
    have not been read for 5 minutes (`unknown`), one that was never installed (no version applied) and a deleted one.
-   An alert that is already open stays open through such a moment and ends when a reading says the application is
-   healthy.
+   An alert that is already open stays open through such a moment and ends when the application has been healthy for
+   the quiet period (point 1).
 5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
    `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The
    alert names the address and the application; the message gives the cause when there is one. Check that the address
@@ -1578,14 +1582,20 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    correct.
 6. **Read-only checks.**
    ```bash
-   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, s.status, c.component_key, c.health, c.updated_at from app_stacks s join app_stack_components c on c.stack_id = s.id where s.deleted_at is null and s.status <> 'stopped' and c.health <> 'healthy' order by s.id, c.component_key"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, s.status, c.component_key, c.health, c.updated_at, c.unhealthy_since from app_stacks s join app_stack_components c on c.stack_id = s.id where s.deleted_at is null and s.status <> 'stopped' and (c.health <> 'healthy' or c.unhealthy_since is not null) order by s.id, c.component_key"
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select d.hostname, d.cert_status, d.cert_problem, d.cert_attempts, d.cert_expires_at from app_stack_domains d where d.removal_requested_at is null and d.cert_status <> 'active' order by d.hostname"
    ```
    In `app_stack_components`, `updated_at` is the time of the last change of health (the observer writes it only when the
-   health changes, and a deployment writes it when it settles), so it dates the first unhealthy component.
+   health changes, and a deployment writes it when it settles). `unhealthy_since` is the start of the trouble the alert
+   counts from: the first reading of `unhealthy`, `missing` or `stopped` sets it, a component that goes up and down keeps
+   it, and the first healthy reading after 2 minutes of health clears it. So the alert's time is the oldest
+   `coalesce(unhealthy_since, updated_at)` among the components that are not healthy, or that were and have been healthy
+   for less than 2 minutes; a row from before the column has no `unhealthy_since` and is dated by `updated_at`.
 7. **Downgrade.** An older release does not know these three kinds, and nothing needs a gate or an exit code: it does not
    stop. A row of an announced alert of one of them (`notification_channel_alerts`) is forgotten by the older release
    without a message and without an error, because it has no group for the kind. A queued message that holds only such
    events is dropped. One that mixes them with known events goes out on the webhook and Telegram channels with the word
    `undefined` as the title of the unknown event, and the mail relay refuses it (`mail_refused`); it ends `failed` after
-   the retry window (60 minutes). The stored `kind` is plain text, so nothing refuses the row.
+   the retry window (60 minutes). The stored `kind` is plain text, so nothing refuses the row. Migration `0040` adds one
+   nullable column, `app_stack_components.unhealthy_since`: it is additive and the older release ignores it (its
+   inserts and updates do not name it), so it needs no gate and the automatic rollback of a failed update stays ungated.

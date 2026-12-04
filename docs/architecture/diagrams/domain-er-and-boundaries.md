@@ -580,6 +580,7 @@ erDiagram
         text organization_id FK "con stack_id"
         text health "unknown, starting, healthy, unhealthy, stopped, missing"
         boolean body_current "nullo = non noto; falso = container di un rilascio precedente (0036)"
+        timestamptz unhealthy_since "inizio del guaio, tenuto mentre la parte va e viene (0040, issue 361); nullo = nessun guaio di recente"
         text applied_revision_id FK "composita con stack_id"
         timestamptz updated_at "ultimo cambio di salute (issue 356), non ogni lettura"
     }
@@ -926,3 +927,6 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0039 (`0039_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
   - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
   - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.
+- **Versione 0040 (`0040_app_stack_component_unhealthy_since.sql`, `ADR-0026`, issue #361, additiva)**:
+  - Colonna nulla `app_stack_components.unhealthy_since TIMESTAMPTZ`: da quando una parte di un'applicazione è nei guai, tenuta mentre la parte va e viene fra sana e non sana, così l'avviso `app_stack_down` conta i 5 minuti dal primo guaio e non dall'ultimo cambio di salute. La imposta una lettura `unhealthy`, `missing` o `stopped` (se la parte era sana da almeno `SITE_RESTART_QUIET_MS`, 2 minuti, o non l'aveva), la azzera una lettura sana dopo quella quiete; `starting` e `unknown` non la toccano.
+  - Nessun backfill e nessun cancello del downgrade: le righe esistenti restano `NULL` (allora `updated_at` data il guaio, come prima) e la release precedente, dopo un rollback automatico, inserisce e aggiorna righe senza nominare la colonna.
