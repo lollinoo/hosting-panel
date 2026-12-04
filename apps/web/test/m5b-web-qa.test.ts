@@ -171,7 +171,7 @@ const UNITS = new Set([
 const LOCALES = [["en", en], ["it", itMsgs]] as const;
 
 describe("1. every alert reads clearly", () => {
-  it("15 kinds x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
+  it("every kind x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
     const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start|ask the customer/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia|chiedi al cliente/ };
     expect(Object.keys(F).sort()).toEqual([...ALERT_KINDS].sort());
     for (const [lc, m] of LOCALES)
