@@ -368,6 +368,35 @@ describe("components", () => {
     expect([...appStackEssentialKeys(plan([cache, web]))]).toEqual(["cache", "web"]);
   });
 
+  it("appStackEssentialKeys: what an ingress target depends on, through any number of components, is essential too (#356)", () => {
+    const database = component("database");
+    const queue = component("queue");
+    const search = component("search", ["database"]);
+    const wordpress = component("wordpress", ["database", "queue"]);
+    const proxy = component("proxy", ["wordpress"]);
+    const cache = component("cache");
+    const keys = (ingress: string) =>
+      [...appStackEssentialKeys(plan([cache, database, queue, search, wordpress, proxy], [{ componentKey: ingress, port: 8080 }]))].sort();
+    // The database is behind WordPress: with it stopped every visitor gets an error although port 80 still answers.
+    expect(keys("wordpress")).toEqual(["database", "queue", "wordpress"]);
+    expect(keys("proxy")).toEqual(["database", "proxy", "queue", "wordpress"]);
+    // #300: a component no ingress target depends on stays non-essential, whatever depends on the same things it does.
+    expect(keys("wordpress")).not.toContain("cache");
+    expect(keys("wordpress")).not.toContain("search");
+    expect(keys("database")).toEqual(["database"]);
+  });
+
+  it("appStackEssentialKeys: a plan with two ingress targets keeps both and what each depends on", () => {
+    const database = component("database");
+    const wordpress = component("wordpress", ["database"]);
+    const admin = component("admin", ["database"]);
+    const cache = component("cache");
+    const essential = appStackEssentialKeys(
+      plan([cache, database, wordpress, admin], [{ componentKey: "wordpress", port: 8080 }, { componentKey: "admin", port: 9000 }]),
+    );
+    expect([...essential].sort()).toEqual(["admin", "database", "wordpress"]);
+  });
+
   it.each([
     [undefined, "waiting", "missing"],
     [seen("web", "running", "healthy"), "final", "healthy"],
@@ -409,13 +438,15 @@ describe("components", () => {
   });
 
   it("appStackAggregate: essential, accessory, routes", () => {
-    const p = plan([component("cache"), component("web", ["cache"])], [{ componentKey: "web", port: 8080 }]);
-    const health = (web: AppStackComponentHealth, cache: AppStackComponentHealth) =>
-      new Map([["web", web], ["cache", cache]]);
+    const p = plan([component("cache"), component("database"), component("web", ["database"])], [{ componentKey: "web", port: 8080 }]);
+    const health = (web: AppStackComponentHealth, cache: AppStackComponentHealth, database: AppStackComponentHealth = "healthy") =>
+      new Map([["web", web], ["cache", cache], ["database", database]]);
     expect(appStackAggregate({ plan: p, health: health("unhealthy", "healthy"), domainCount: 1, routesPublished: true })).toBe("failed");
     expect(appStackAggregate({ plan: p, health: health("healthy", "unhealthy"), domainCount: 1, routesPublished: true })).toBe("degraded");
     expect(appStackAggregate({ plan: p, health: health("healthy", "healthy"), domainCount: 1, routesPublished: false })).toBe("degraded");
     expect(appStackAggregate({ plan: p, health: health("healthy", "healthy"), domainCount: 0, routesPublished: false })).toBe("running");
+    // #356: the web component still answers, but the database behind it is stopped: the application does not work.
+    expect(appStackAggregate({ plan: p, health: health("healthy", "healthy", "stopped"), domainCount: 1, routesPublished: true })).toBe("failed");
   });
 });
 
@@ -705,7 +736,8 @@ describe("appStackRoutesRefresh", () => {
 });
 
 describe("appStackDisplayStatus", () => {
-  const p = plan([component("cache"), component("web", ["cache"])], [{ componentKey: "web", port: 8080 }]);
+  // `cache` is an accessory: no ingress target depends on it (what a target depends on is essential, #356).
+  const p = plan([component("cache"), component("web")], [{ componentKey: "web", port: 8080 }]);
   const fresh = new Date(NOW.getTime() - 60_000);
   const stale = new Date(NOW.getTime() - 6 * 60_000);
   const view = (status: AppStackStatus, cacheAt: Date | null, cacheHealth: "healthy" | "unhealthy" = "healthy") =>
@@ -737,7 +769,8 @@ describe("appStackDisplayStatus", () => {
 });
 
 describe("appStackRecoveryVerdict", () => {
-  const p = plan([component("cache"), component("web", ["cache"])], [{ componentKey: "web", port: 8080 }]);
+  // `cache` is an accessory: no ingress target depends on it (what a target depends on is essential, #356).
+  const p = plan([component("cache"), component("web")], [{ componentKey: "web", port: 8080 }]);
   const hash = (key: string) => computeAppStackComponentHash(p, key);
   const matching = (cacheHealth: AppStackComponentObservation["health"] = "healthy") => [
     seen("cache", "running", cacheHealth, hash("cache")),
@@ -787,7 +820,7 @@ describe("appStackRecoveryVerdict", () => {
 
   it("a new revision that never ran while the applied one still serves settles like a pre-flight failure", () => {
     const v2 = { environment: [{ name: "MODE", value: "v2" }] };
-    const next = plan([component("cache", [], v2), component("web", ["cache"], v2)], p.ingress);
+    const next = plan([component("cache", [], v2), component("web", [], v2)], p.ingress);
     const input = { kind: "stack.upgrade", plan: next, previous: p, domainCount: 1, destroyVolumes: false } as const;
     expect(appStackRecoveryVerdict({ ...input, observed: observed(matching()) })).toEqual({
       outcome: "failed",

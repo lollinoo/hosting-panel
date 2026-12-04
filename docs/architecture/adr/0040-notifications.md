@@ -33,7 +33,7 @@ Gli avvisi della pagina **Stato**, quando si aprono e quando si chiudono. Nient'
 Due ambiti, ognuno con impostazioni sue:
 
 - **Server**, dell'amministratore: tutti i 20 tipi.
-- **Cliente**: sette tipi, e solo per i siti di quel cliente — il sito non è in funzione, un backup è fallito o è incompleto, un ripristino ha lasciato il sito non ripristinato, un certificato sta per scadere o non è stato emesso, un certificato caricato a mano sta per scadere. Gli altri tredici (disco, componenti del pannello, destinazioni dei backup, operazioni bloccate…) sono lavoro dell'amministratore e il cliente non li riceve.
+- **Cliente**: dieci tipi, solo per i siti e le applicazioni di quel cliente — il sito non è in funzione, un backup è fallito o è incompleto, un ripristino ha lasciato il sito non ripristinato, un certificato sta per scadere o non è stato emesso, un certificato caricato a mano sta per scadere; e, dall'issue #356, un'applicazione non funziona o è rimasta ferma senza che nessuno l'abbia chiesto (`app_stack_down`, gruppo disponibilità), il certificato di un suo indirizzo sta per scadere o non è stato emesso (`app_certificate_expiring`, `app_certificate_not_issued`, gruppo certificati). Un avviso di applicazione arriva alla sola organizzazione dell'applicazione (il dettaglio porta `stackId`, e il pannello cerca la sua organizzazione come per i siti) e l'amministratore del server lo sente comunque. Il collegamento del messaggio al cliente è `/apps` quando tutti gli eventi sono di applicazioni, altrimenti `/sites`; quello dell'amministratore resta `/admin/health`. Gli altri tredici (disco, componenti del pannello, destinazioni dei backup, operazioni bloccate…) sono lavoro dell'amministratore e il cliente non li riceve.
 
 Gli avvisi sono divisi in quattro **gruppi**, e ogni canale sceglie quali vuole: *disponibilità*, *backup*, *certificati*, *server*. L'ultimo esiste solo nell'ambito server.
 
@@ -146,7 +146,7 @@ Fuori ambito, ognuno un'issue futura: messaggi per ciò che è andato bene; even
 
 Scostamenti dalla proposta scritta prima del codice:
 
-- **Ciò che lo sguardo non vede ha un nome preciso.** `observe` elenca le chiavi intere degli avvisi che non può dire chiusi (`site_container_down:<sito>`, `component_down:<componente>`) e il solo tipo `disk_high` quando i dischi non sono stati letti. È «non visto» anche un sito in installazione o in manutenzione, e uno il cui container nessuno ha guardato di recente.
+- **Ciò che lo sguardo non vede ha un nome preciso.** `observe` elenca le chiavi intere degli avvisi che non può dire chiusi (`site_container_down:<sito>`, `component_down:<componente>`, `app_stack_down:<applicazione>`) e il solo tipo `disk_high` quando i dischi non sono stati letti. È «non visto» anche un sito in installazione o in manutenzione, e uno il cui container nessuno ha guardato di recente.
 - **«Non si trova» e «non ammesso» sono due cose.** Un resolver che non risponde o un nome senza indirizzi è `unreachable`; `address_not_allowed` resta a un indirizzo scritto in una forma rifiutata, o che porta a un indirizzo non pubblico o di questo server. Il salvataggio rifiuta l'uno e l'altro, con due frasi diverse.
 - **Qualsiasi porta, un solo indirizzo.** L'indirizzo di un webhook può indicare una porta diversa dalla 443. Di un nome con più indirizzi tutti devono essere pubblici, e se ne prova uno solo, IPv4 per primo.
 - **Ogni invio fallito si riprova allo stesso modo**, anche un rifiuto di chi riceve e la posta non impostata: entro l'ora qualcuno può correggere.

@@ -1550,6 +1550,11 @@ export const en: Messages = {
         no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
         no_destination: "on the night of {date} the application was not saved because none of the backup destinations chosen for it can be used (switched off or archived), and it was not stopped. Choose other destinations on its page, or switch the chosen ones on.",
       },
+      appStackDownWhy: {
+        failed: "the application is not working. Open it, check its parts and its log, and if it does not recover ask the customer to restart it.",
+        degraded: "the application works only in part. Open it and check its parts and its log; if it does not recover, ask the customer to restart it.",
+        stopped: "the application is stopped and nobody asked for it: the server stopped it for a backup or a restore and did not start it again. Open the application, check its backups and ask the customer to start it.",
+      },
       operationOn: "{kind} on {site}",
       unknownAlert: "An alert of a kind this page does not know yet: the web panel is probably older than the API. Reload the page; if it stays, update the panel so hp-web and hp-api run the same version.",
       components: {
@@ -1606,6 +1611,9 @@ export const en: Messages = {
         operation_stuck: "Operation {id} ({what}) has not moved since {date}. Check that hp-api runs on the server (systemctl status hp-api), then use sudo systemctl restart hp-api: at start the panel picks it up; if it then shows here as undetermined, follow that alert.",
         app_writable_layer_large: "{app}: the writable layer of its {component} container is {size}. That is space taken by files written inside the container instead of its data folders, and it is lost when the container is recreated. Check what the application writes there; if it keeps growing, ask the customer to stop it. The panel does not stop it by itself.",
         app_backup_failed: "{app} ({customer}): {why} Open Backups, check the destinations and use Test connection, and free up space if needed: the next night the application is saved again by itself.",
+        app_stack_down: "{app} ({customer}): {why}",
+        app_certificate_expiring: "{host} ({app}): the certificate expires on {date} and has not been renewed yet. Check that {host} still points to this server and that port 80 is open; if the record is at the customer's domain provider, ask the customer to fix it.",
+        app_certificate_not_issued: "{host} ({app}) has no certificate: {problem}. Check that {host} points to this server and that port 80 is open; if the record is at the customer's domain provider, ask the customer to fix it.",
       },
       services: {
         title: "Server services",

@@ -79,6 +79,17 @@ export function alertText(m: Messages, a: AdminAlertDto): string {
         customer: a.details.organizationName ?? t.unassigned,
         why: format(t.appBackupWhy[a.details.reason], { date: date(a.details.at) }),
       });
+    case "app_stack_down":
+      return format(t.alerts.app_stack_down, {
+        app: a.details.stackName,
+        customer: a.details.organizationName ?? t.unassigned,
+        why: t.appStackDownWhy[a.details.status],
+      });
+    case "app_certificate_expiring":
+      return format(t.alerts.app_certificate_expiring, { host: a.details.hostname, app: a.details.stackName, date: date(a.details.expiresAt) })
+        + (a.details.problem ? format(t.certificateProblem, { problem: problem(a.details.problem) }) : "");
+    case "app_certificate_not_issued":
+      return format(t.alerts.app_certificate_not_issued, { host: a.details.hostname, app: a.details.stackName, problem: problem(a.details.problem) });
     default:
       return t.unknownAlert; // a kind newer than this page
   }
@@ -100,6 +111,9 @@ export function alertLink(a: AdminAlertDto): AlertLink | null {
     case "manual_certificate_expiring":
       return { href: "/admin/certificates?filter=expiring", label: "openCertificates" };
     case "app_writable_layer_large":
+    case "app_stack_down":
+    case "app_certificate_expiring":
+    case "app_certificate_not_issued":
       return { href: `/admin/apps/${a.details.stackId}`, label: "openApp" };
     case "backup_failed":
     case "panel_backup_failed":

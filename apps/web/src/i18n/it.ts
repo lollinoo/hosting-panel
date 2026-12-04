@@ -1575,6 +1575,11 @@ export const it = {
         no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
         no_destination: "la notte del {date} l'applicazione non è stata salvata perché nessuna delle destinazioni di backup scelte per lei si può usare (spenta o archiviata), e non è stata fermata. Scegli altre destinazioni nella sua pagina, o riaccendi quelle scelte.",
       },
+      appStackDownWhy: {
+        failed: "l'applicazione non funziona. Aprila, controlla le sue parti e il suo log, e se non si riprende chiedi al cliente di riavviarla.",
+        degraded: "l'applicazione funziona solo in parte. Aprila e controlla le sue parti e il suo log; se non si riprende, chiedi al cliente di riavviarla.",
+        stopped: "l'applicazione è arrestata e nessuno l'ha chiesto: il server l'ha arrestata per un backup o un ripristino e non l'ha riavviata. Apri l'applicazione, controlla i suoi backup e chiedi al cliente di avviarla.",
+      },
       operationOn: "{kind} su {site}",
       unknownAlert: "Un avviso di un tipo che questa pagina non conosce ancora: probabilmente il pannello web è più vecchio dell'API. Ricarica la pagina; se resta, aggiorna il pannello perché hp-web e hp-api usino la stessa versione.",
       components: {
@@ -1631,6 +1636,9 @@ export const it = {
         operation_stuck: "L'operazione {id} ({what}) è ferma dal {date}. Controlla che hp-api sia attivo sul server (systemctl status hp-api), poi usa sudo systemctl restart hp-api: all'avvio il pannello la riprende; se poi qui compare come indeterminata, segui quell'avviso.",
         app_writable_layer_large: "{app}: il livello scrivibile del container {component} è di {size}. È spazio occupato da file scritti dentro il container invece che nelle sue cartelle dati, e si perde quando il container viene ricreato. Controlla cosa scrive lì l'applicazione; se continua a crescere, chiedi al cliente di arrestarla. Il pannello non la ferma da solo.",
         app_backup_failed: "{app} ({customer}): {why} Apri Backup, controlla le destinazioni e usa Prova la connessione, libera spazio se serve: la notte successiva l'applicazione viene salvata di nuovo da sola.",
+        app_stack_down: "{app} ({customer}): {why}",
+        app_certificate_expiring: "{host} ({app}): il certificato scade il {date} e non è ancora stato rinnovato. Controlla che {host} punti ancora a questo server e che la porta 80 sia aperta; se il record è presso il fornitore di dominio del cliente, chiedi al cliente di correggerlo.",
+        app_certificate_not_issued: "{host} ({app}) non ha un certificato: {problem}. Controlla che {host} punti a questo server e che la porta 80 sia aperta; se il record è presso il fornitore di dominio del cliente, chiedi al cliente di correggerlo.",
       },
       services: {
         title: "Servizi del server",

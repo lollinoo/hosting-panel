@@ -581,6 +581,7 @@ erDiagram
         text health "unknown, starting, healthy, unhealthy, stopped, missing"
         boolean body_current "nullo = non noto; falso = container di un rilascio precedente (0036)"
         text applied_revision_id FK "composita con stack_id"
+        timestamptz updated_at "ultimo cambio di salute (issue 356), non ogni lettura"
     }
 
     app_stack_volumes {

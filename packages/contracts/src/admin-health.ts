@@ -91,7 +91,7 @@ export const ALERT_KINDS = [
   "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
   "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
   "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
-  "app_writable_layer_large",
+  "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ["warning", "critical"] as const;
@@ -106,12 +106,14 @@ export const ALERT_SEVERITY: Readonly<Record<AlertKind, AlertSeverity>> = {
   restore_stuck: "warning", operation_unknown: "warning", operation_stuck: "warning", app_backup_failed: "warning",
   // Default only: the emitter overrides it per tier (critical above APP_WRITABLE_CRITICAL_BYTES).
   app_writable_layer_large: "warning",
+  app_stack_down: "critical", app_certificate_expiring: "warning", app_certificate_not_issued: "warning",
 };
 
 const base = { severity: z.enum(ALERT_SEVERITIES), subject: z.string().min(1), since: IsoDateTimeSchema.nullable() };
 const alert = <K extends AlertKind, D extends z.ZodRawShape>(kind: K, details: D) =>
   z.object({ ...base, kind: z.literal(kind), details: z.object(details).strict() }).strict();
 const site = { siteId: z.string(), siteName: z.string() };
+const app = { stackId: z.string(), stackName: z.string() };
 const op = { operationId: z.string(), kind: z.enum(OPERATION_KINDS), siteId: z.string().nullable(), siteName: z.string().nullable() };
 
 export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
@@ -166,5 +168,10 @@ export const AdminAlertDtoSchema = z.discriminatedUnion("kind", [
     writableBytes: z.number().int().nonnegative(),
     observedAt: IsoDateTimeSchema,
   }),
+  // The status the application shows (`failed`, `degraded`) for longer than a site's grace, or `stopped` when the panel left it so.
+  alert("app_stack_down", { ...app, organizationName: z.string().nullable(), status: z.enum(["failed", "degraded", "stopped"]) }),
+  // The same rule as a site's addresses, read from the addresses of an application.
+  alert("app_certificate_expiring", { ...app, hostname: z.string(), expiresAt: IsoDateTimeSchema.nullable(), problem: z.enum(CERT_PROBLEMS).nullable() }),
+  alert("app_certificate_not_issued", { ...app, hostname: z.string(), problem: z.enum(CERT_PROBLEMS).nullable() }),
 ]);
 export type AdminAlertDto = z.infer<typeof AdminAlertDtoSchema>;
