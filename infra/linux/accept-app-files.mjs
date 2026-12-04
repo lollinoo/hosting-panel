@@ -1452,7 +1452,11 @@ async function main() {
       const labels = c.Config?.Labels ?? {};
       check(labels[MANAGED_LABEL] === "true" && labels[ROLE_KEY] === APP_STACK_FILES_ROLE && labels[APP_STACK_FILES_OF_LABEL] === A, "the labels are managed, role=app_files and app_files_of=<the application>");
       check(labels[STACK_LABEL] === undefined && labels[APP_STACK_LABELS.component] === undefined, "no stack_id and no component label");
-      check(c.HostConfig?.NetworkMode === "none" && Object.keys(c.NetworkSettings?.Networks ?? {}).join() === "none", "network none");
+      // NetworkDisabled gives the container no endpoint at all: the Engine lists either the `none` network or nothing.
+      const nets = Object.keys(c.NetworkSettings?.Networks ?? {});
+      const ips = Object.values(c.NetworkSettings?.Networks ?? {}).map((n) => n?.IPAddress ?? "").filter(Boolean);
+      check(c.HostConfig?.NetworkMode === "none" && c.Config?.NetworkDisabled === true && nets.every((n) => n === "none") && ips.length === 0,
+        `network none (mode ${String(c.HostConfig?.NetworkMode)}, disabled ${String(c.Config?.NetworkDisabled)}, networks [${nets.join(",")}], ${String(ips.length)} address(es))`);
       check(same(c.HostConfig?.CapDrop, ["ALL"]) && (c.HostConfig?.CapAdd ?? null) === null, "every capability dropped, none added");
       check(c.HostConfig?.ReadonlyRootfs === true && c.HostConfig?.Privileged === false, "read-only root, not privileged");
       check(c.HostConfig?.SecurityOpt?.includes("no-new-privileges:true") === true, "no new privileges");
