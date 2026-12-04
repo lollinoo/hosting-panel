@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1175,6 +1175,19 @@ describe("DockerEngineSocketAdapter.runSiteJob", () => {
       code: "DOCKER_ENGINE_UNAVAILABLE",
       message: expect.stringContaining("site files helper"),
     });
+    expect(mockDaemon.deletedVolumes).toEqual([staging]);
+  });
+
+  it("cleanupOrphanJobs goes on after a secrets directory that cannot be purged, then reports it", async () => {
+    const { adapter, mockDaemon, secretsRootDir } = await setup();
+    const { writeServiceSecrets } = await import("../src/index.js");
+    await writeServiceSecrets(secretsRootDir, "job_old", { HP_DB_PASSWORD: DB_PW });
+    // A name `purgeServiceSecrets` refuses (not a safe identifier), whichever order the directories are read in.
+    await mkdir(path.join(secretsRootDir, "job_not safe"), { recursive: true });
+    const staging = `hp_bk_${"b".repeat(32)}`;
+    mockDaemon.volumeLabels.set(staging, { "io.hostingpanel.role": "backup_staging" });
+    await expect(adapter.cleanupOrphanJobs()).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    expect(await readdir(secretsRootDir)).toEqual(["job_not safe"]);
     expect(mockDaemon.deletedVolumes).toEqual([staging]);
   });
 

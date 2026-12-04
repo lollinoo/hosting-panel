@@ -3385,8 +3385,12 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
         "DOCKER_ENGINE_UNAVAILABLE",
       );
     }
-    // One container that cannot be removed does not keep the others: the first failure is reported at the end.
+    // One step that fails does not keep the others: the first failure is reported at the end.
     let failure: unknown = null;
+    const sweep = (run: () => Promise<void>): Promise<void> =>
+      run().catch((err: unknown) => {
+        failure ??= err;
+      });
     for (const job of JSON.parse(res.body.toString("utf8")) as DockerContainerListSummary[]) {
       await this.stopAndRemoveContainer(job.Id).catch((err: unknown) => {
         failure ??= err;
@@ -3395,14 +3399,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     const entries = await readdir(this.secretsRootDir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (entry.isDirectory() && entry.name.startsWith("job_")) {
-        await purgeServiceSecrets(this.secretsRootDir, entry.name);
+        await sweep(() => purgeServiceSecrets(this.secretsRootDir, entry.name));
       }
     }
-    // The same rule for the sweeps: one that fails does not skip the next, and the first failure is the one reported.
-    const sweep = (run: () => Promise<void>): Promise<void> =>
-      run().catch((err: unknown) => {
-        failure ??= err;
-      });
     await sweep(() => this.siteFilesHelpers.removeAll());
     // No file operation survives a restart either: every helper of an application's volume is stale.
     await sweep(() => this.appStackFilesHelpers.removeAll());
