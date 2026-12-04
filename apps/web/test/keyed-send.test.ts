@@ -114,6 +114,14 @@ describe("keyedSend after a refusal that names fields", () => {
     expect(sent).toMatchObject({ ok: false, code: "VALIDATION_ERROR", field: "adminUser", fields: ["adminUser", "name"] });
   });
 
+  it("carries the first detail's message, for a refusal that has no reason", async () => {
+    answers({
+      status: 422,
+      body: { error: { code: "VALIDATION_ERROR", message: "x", details: [{ field: "targetIds", message: "target_unavailable" }] } },
+    });
+    expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", field: "targetIds", message: "target_unavailable" });
+  });
+
   it("has no fields when the refusal names none", async () => {
     answers(refusal("VALIDATION_ERROR", []), { status: 500, body: null });
     expect(await send()).toMatchObject({ ok: false, code: "VALIDATION_ERROR", fields: [] });

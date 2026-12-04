@@ -8,7 +8,7 @@ import {
   type BackupPolicyDto,
   type BackupSettingsDto,
 } from "@hosting-panel/contracts";
-import { format, type Messages } from "@/i18n";
+import { errorMessage, format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
@@ -35,7 +35,7 @@ vi.mock("next/navigation", () => ({
 
 import AdminBackupsPage from "@/app/admin/backups/page";
 import { BackupTargets, canDeleteTarget, isLowSpace, targetErrorText, targetStateText } from "@/components/admin/backup-targets";
-import { BackupPolicyForm, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
+import { BackupPolicyForm, policyErrorText, policyPatch, toggleTarget } from "@/components/admin/backup-policy";
 import { BackupDisasterRecovery } from "@/components/admin/backup-disaster-recovery";
 
 const SPEC_WARNING_IT =
@@ -333,6 +333,39 @@ describe("BackupPolicyForm (policy tab)", () => {
   it("tells the administrator there is nothing to choose without a live destination", () => {
     const out = mount({ targets: [S3_ARCHIVED] });
     expect(out).toContain(en.admin.backups.policy.noTargets);
+  });
+
+  it("marks a disabled destination the policy still uses, in its label, and leaves an enabled one as it was (#386)", () => {
+    const disabledLocal = { ...LOCAL, enabled: false };
+    const unusedDisabled = target({ id: "bkt_dddddddddddddddddddddddddddddddd", kind: "s3", name: "Spare", enabled: false });
+    const usesLocal = policy({ targets: [{ targetId: LOCAL.id, kind: "local", priority: 1, required: true }] });
+    for (const [m, locale] of [[en, "en"], [itMsgs, "it"]] as const) {
+      const out = html(m, createElement(BackupPolicyForm, { csrfToken: "csrf", siteDefault: usesLocal, panel, targets: [S3, disabledLocal, unusedDisabled] }), locale);
+      const t = m.admin.backups;
+      expect(out).toContain(format(t.policy.optionDisabled, { name: "This server", kind: t.targets.kind.local }));
+      expect(out).toContain(format(t.policy.option, { name: "Offsite", kind: t.targets.kind.s3 }));
+      // A disabled destination nobody uses is still not offered.
+      expect(out).not.toContain("Spare");
+    }
+    expect(en.admin.backups.policy.optionDisabled).toContain("disabled");
+    expect(itMsgs.admin.backups.policy.optionDisabled).toContain("disattivata");
+  });
+
+  it("gives a refusal for an unusable ticked destination its own sentence, and reads every other refusal by its code (#386)", () => {
+    expect(en.admin.backups.policy.targetUnavailable).toBe(
+      "A ticked destination is disabled or archived: untick it, or enable it on the Destinations tab.",
+    );
+    expect(itMsgs.admin.backups.policy.targetUnavailable).toBe(
+      "Una destinazione selezionata è disattivata o archiviata: deselezionala oppure riattivala nella scheda Destinazioni.",
+    );
+    for (const m of [en, itMsgs]) {
+      const unusable = { code: "VALIDATION_ERROR", field: "targetIds", message: "target_unavailable" };
+      expect(policyErrorText(m, unusable)).toBe(m.admin.backups.policy.targetUnavailable);
+      expect(policyErrorText(m, { code: "VALIDATION_ERROR", field: "targetIds", message: "too_many_targets" })).toBe(errorMessage(m, "VALIDATION_ERROR"));
+      expect(policyErrorText(m, { code: "VALIDATION_ERROR" })).toBe(errorMessage(m, "VALIDATION_ERROR"));
+      expect(policyErrorText(m, { code: "csrfStale" })).toBe(errorMessage(m, "csrfStale"));
+      expect(policyErrorText(m, { code: "" })).toBe(m.errors.generic);
+    }
   });
 
   it("builds a PATCH body with only the changed fields, valid for the contract schemas", () => {

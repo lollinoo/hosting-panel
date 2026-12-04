@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { errorMessage, format } from "@/i18n";
+import { errorMessage, format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { keyedSend } from "@/lib/keyed-send";
 
@@ -34,6 +34,14 @@ export function policyPatch(saved: BackupPolicyDto, draft: PolicyDraft): PolicyP
   const savedIds = saved.targets.map((x) => x.targetId);
   if (draft.targetIds.join() !== savedIds.join()) patch.targetIds = draft.targetIds;
   return patch;
+}
+
+/** The text of a refused save: a ticked destination that is no longer usable gets its own sentence, any other refusal reads by its code. */
+export function policyErrorText(m: Messages, sent: { code: string; message?: string; field?: string }): string {
+  if (sent.code === "VALIDATION_ERROR" && sent.field === "targetIds" && sent.message === "target_unavailable") {
+    return m.admin.backups.policy.targetUnavailable;
+  }
+  return sent.code ? errorMessage(m, sent.code) : m.errors.generic;
 }
 
 /** Ticks or clears a destination; a third one is refused. The order is the order they were ticked. */
@@ -90,7 +98,7 @@ function PolicyCard(p: {
     setNotice(null);
     const sent = await keyedSend(keys.current, p.csrfToken, id, "PATCH", `${BASE}/${p.scope}`, patch);
     setBusy(false);
-    if (!sent.ok) return setNotice({ ok: false, text: sent.code ? errorMessage(m, sent.code) : m.errors.generic });
+    if (!sent.ok) return setNotice({ ok: false, text: policyErrorText(m, sent) });
     const next = (sent.data as { data?: BackupPolicyDto } | null)?.data;
     if (next) setSaved(next);
     setNotice({ ok: true, text: t.policy.saved });
@@ -144,7 +152,7 @@ function PolicyCard(p: {
                     disabled={!checked && targetIds.length >= MAX_BACKUP_POLICY_TARGETS}
                     onChange={() => setTargetIds((ids) => toggleTarget(ids, x.id))}
                   />
-                  <span>{format(t.policy.option, { name: x.name, kind: t.targets.kind[x.kind] })}</span>
+                  <span>{format(x.enabled ? t.policy.option : t.policy.optionDisabled, { name: x.name, kind: t.targets.kind[x.kind] })}</span>
                 </label>
               );
             })}

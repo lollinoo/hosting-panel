@@ -2584,6 +2584,9 @@ export const it = {
           destination: "Destinazione",
         },
         option: "{name} ({kind})",
+        optionDisabled: "{name} ({kind}, disattivata)",
+        targetUnavailable:
+          "Una destinazione selezionata è disattivata o archiviata: deselezionala oppure riattivala nella scheda Destinazioni.",
         destinations: "Destinazioni",
         destinationsHint:
           "Scegli una destinazione, oppure due per conservare ogni backup in due posti. Ogni copia viene segnalata a parte: Parziale significa che una copia non è riuscita e l'altra sì.",

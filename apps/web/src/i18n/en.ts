@@ -2559,6 +2559,8 @@ export const en: Messages = {
           destination: "Destination",
         },
         option: "{name} ({kind})",
+        optionDisabled: "{name} ({kind}, disabled)",
+        targetUnavailable: "A ticked destination is disabled or archived: untick it, or enable it on the Destinations tab.",
         destinations: "Destinations",
         destinationsHint:
           "Choose one destination, or two to keep each backup in two places. Each copy is reported on its own: Partial means one copy failed and the other succeeded.",
