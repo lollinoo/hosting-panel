@@ -12,13 +12,17 @@ export function FileBreadcrumb({
   path,
   onOpen,
   headingRef,
+  rootLabel,
 }: {
   path: string;
   onOpen: (nextPath: string) => void;
   headingRef?: RefObject<HTMLSpanElement | null>;
+  /** What the root folder is called; the site's own by default. */
+  rootLabel?: string;
 }) {
   const t = useMessages().site.files;
   const list = crumbs(path);
+  const root = rootLabel ?? t.rootLabel;
 
   return (
     <nav aria-label={t.breadcrumb}>
@@ -31,7 +35,7 @@ export function FileBreadcrumb({
               aria-current="page"
               className="font-medium text-foreground focus:outline-none"
             >
-              {t.rootLabel}
+              {root}
             </span>
           ) : (
             <button
@@ -39,7 +43,7 @@ export function FileBreadcrumb({
               onClick={() => onOpen("")}
               className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm"
             >
-              {t.rootLabel}
+              {root}
             </button>
           )}
         </li>

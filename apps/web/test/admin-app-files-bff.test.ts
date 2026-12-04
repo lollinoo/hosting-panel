@@ -92,7 +92,8 @@ describe("application files BFF (ADR-0045)", () => {
       (headers) => deleteFiles(makeReq("POST", { headers, body: { paths: ["a"] } }), ctx()),
     ];
     for (const call of calls) {
-      for (const headers of [{ "X-CSRF-Token": "wrong" }, { Origin: "https://evil.example" }]) {
+      const refused: Array<Record<string, string>> = [{ "X-CSRF-Token": "wrong" }, { Origin: "https://evil.example" }];
+      for (const headers of refused) {
         const res = await call(headers);
         expect(res.status).toBe(403);
         expect(ApiErrorEnvelopeSchema.parse(await res.json()).error.code).toBe("PERMISSION_DENIED");
