@@ -1046,7 +1046,7 @@ describe("admin health and alerts", () => {
     async function backedUp(
       stack: Seeded,
       o: { resumeAfter: boolean; completedAgo: number; resumed?: boolean; running?: boolean; kind?: "stack.backup" | "stack.restore" },
-    ): Promise<{ completedAt: Date }> {
+    ): Promise<{ completedAt: Date; operationId: string }> {
       const operationId = `op_dn_${randomUUID()}`;
       const completedAt = ago(o.completedAgo);
       await dbClient.db.insert(operations).values({
@@ -1064,7 +1064,21 @@ describe("admin health and alerts", () => {
           idempotencyKey: `resume:${operationId}`, submittedAt: completedAt, completedAt: new Date(completedAt.getTime() + MIN),
         });
       }
-      return { completedAt };
+      return { completedAt, operationId };
+    }
+
+    /** The end of a backup that was running: its operation and its row settle, and `resumed` queues what follows it. */
+    async function ended(stack: Seeded, backup: { operationId: string }, o: { endedAgo: number; resumed?: boolean }): Promise<Date> {
+      const completedAt = ago(o.endedAgo);
+      await dbClient.db.update(operations).set({ status: "succeeded", completedAt }).where(eq(operations.id, backup.operationId));
+      await dbClient.db.update(appStackBackups).set({ status: "succeeded", finishedAt: completedAt }).where(eq(appStackBackups.operationId, backup.operationId));
+      if (o.resumed === true) {
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: stack.orgId, kind: "stack.start", status: "succeeded", resourceType: "stack", resourceId: stack.stackId,
+          idempotencyKey: `resume:${backup.operationId}`, submittedAt: completedAt, completedAt,
+        });
+      }
+      return completedAt;
     }
 
     async function address(
@@ -1210,6 +1224,33 @@ describe("admin health and alerts", () => {
         await backedUp(already, { resumeAfter: false, completedAgo: HOUR });
         const running = await application({ status: "stopped" });
         await backedUp(running, { resumeAfter: true, completedAgo: 2 * MIN, running: true });
+
+        expect(await down()).toEqual([]);
+      });
+
+      it("a backup running now answers for the stop, not the finished one before it that nobody resumed", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        // A ended without a resume, the customer started the application, and backup B stopped it again while it copies.
+        await backedUp(blog, { resumeAfter: true, completedAgo: 5 * HOUR });
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: blog.orgId, kind: "stack.start", status: "succeeded", resourceType: "stack", resourceId: blog.stackId,
+          requestedByUserId: await person(), submittedAt: ago(4 * HOUR + MIN), completedAt: ago(4 * HOUR),
+        });
+        const running = await backedUp(blog, { resumeAfter: true, completedAgo: 2 * MIN, running: true });
+        expect(await down()).toEqual([]);
+
+        // B ends without a resume: now the application is left stopped, since B ended.
+        const since = await ended(blog, running, { endedAgo: MIN });
+        expect(await down()).toEqual([expect.objectContaining({ subject: blog.stackId, since: since.toISOString(), details: expect.objectContaining({ status: "stopped" }) })]);
+      });
+
+      it("a backup whose resume is queued clears the stop of the one before it", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        await backedUp(blog, { resumeAfter: true, completedAgo: 5 * HOUR });
+        const second = await backedUp(blog, { resumeAfter: true, completedAgo: 2 * MIN, running: true });
+        await ended(blog, second, { endedAgo: MIN, resumed: true });
 
         expect(await down()).toEqual([]);
       });

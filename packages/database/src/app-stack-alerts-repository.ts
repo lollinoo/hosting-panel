@@ -81,8 +81,10 @@ export interface AppStackLeftStoppedRow {
  * The applications that are stopped because the panel stopped them and did not start them again, not because a person
  * asked (issue #356). Only a person's `stack.stop` stops an application on request; a backup or a restore of a running
  * one stops it too (its row says so: `resume_after`) and queues the start in the transaction that settles it, under the
- * key `resume:<operation id>`. So an application is left stopped when the newest such action that ended has no resume
- * queued and no `stack.stop` ended after it. An action still running says nothing yet.
+ * key `resume:<operation id>`. So an application is left stopped when its newest such action (whatever its status)
+ * has ended with no resume queued and no `stack.stop` ended after it. While that newest action has not ended (queued,
+ * running, unknown) it says nothing yet, even if an older one ended without a resume: a person may have started the
+ * application since, and the new action may be what stopped it.
  */
 export async function listAppStacksLeftStopped(db: DatabaseExecutor): Promise<AppStackLeftStoppedRow[]> {
   const stopped = await db
@@ -111,29 +113,27 @@ export async function listAppStacksLeftStopped(db: DatabaseExecutor): Promise<Ap
     asked.set(stop.stackId, Math.max(asked.get(stop.stackId) ?? 0, (stop.completedAt ?? stop.submittedAt).getTime()));
   }
 
-  // The newest backup or restore that ended on an application it had stopped.
+  // The newest backup or restore asked on an application that was running (its row is written when it is queued, so
+  // the order of `started_at` is the order the actions run in).
   const actions = await db
     .select({
       stackId: appStackBackups.stackId,
       operationId: appStackBackups.operationId,
+      operationStatus: operations.status,
       completedAt: operations.completedAt,
       finishedAt: appStackBackups.finishedAt,
       startedAt: appStackBackups.startedAt,
     })
     .from(appStackBackups)
     .innerJoin(operations, eq(operations.id, appStackBackups.operationId))
-    .where(
-      and(
-        inArray(appStackBackups.stackId, ids),
-        eq(appStackBackups.resumeAfter, true),
-        inArray(operations.status, [...OPERATION_TERMINAL_STATUSES]),
-      ),
-    );
-  const newest = new Map<string, { operationId: string; at: Date }>();
+    .where(and(inArray(appStackBackups.stackId, ids), eq(appStackBackups.resumeAfter, true)));
+  const terminal: readonly string[] = OPERATION_TERMINAL_STATUSES;
+  const newest = new Map<string, { operationId: string; startedAt: Date; ended: Date | null }>();
   for (const action of actions) {
-    const at = action.completedAt ?? action.finishedAt ?? action.startedAt;
     const known = newest.get(action.stackId);
-    if (known === undefined || at.getTime() > known.at.getTime()) newest.set(action.stackId, { operationId: action.operationId, at });
+    if (known !== undefined && action.startedAt.getTime() <= known.startedAt.getTime()) continue;
+    const ended = terminal.includes(action.operationStatus) ? (action.completedAt ?? action.finishedAt ?? action.startedAt) : null;
+    newest.set(action.stackId, { operationId: action.operationId, startedAt: action.startedAt, ended });
   }
   if (newest.size === 0) return [];
 
@@ -157,9 +157,9 @@ export async function listAppStacksLeftStopped(db: DatabaseExecutor): Promise<Ap
   const left: AppStackLeftStoppedRow[] = [];
   for (const stack of stopped) {
     const action = newest.get(stack.id);
-    if (action === undefined || resumes.has(`resume:${action.operationId}`)) continue;
-    if (action.at.getTime() <= (asked.get(stack.id) ?? 0)) continue;
-    left.push({ stackId: stack.id, stackName: stack.name, organizationName: stack.organizationName, since: action.at });
+    if (action === undefined || action.ended === null || resumes.has(`resume:${action.operationId}`)) continue;
+    if (action.ended.getTime() <= (asked.get(stack.id) ?? 0)) continue;
+    left.push({ stackId: stack.id, stackName: stack.name, organizationName: stack.organizationName, since: action.ended });
   }
   return left;
 }
