@@ -6,6 +6,8 @@ Operator procedures for application stacks (`ADR-0035`). Design record:
 `docs/architecture/adr/0037-application-routing-options.md`) are procedure 10. Backup and restore of an application
 (`ADR-0038`): `docs/architecture/adr/0038-application-backups.md`. Databases and the private links between a database
 and an application (`ADR-0039`, `docs/architecture/adr/0039-application-databases.md`) are in procedure 12.
+The files of an application's volume, for a server administrator (`ADR-0045`,
+`docs/architecture/adr/0045-application-file-manager.md`), are procedure 25, with its check on a real Docker.
 
 `<stackId>` is the id in the address of the application page (`/apps/<stackId>`, it starts with `stk_`);
 `<componentKey>` and `<volumeKey>` are the names the template gives a component and a volume. The database commands
@@ -1542,3 +1544,87 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 25. Administrator: open the files of an application's volume
+
+A file manager on one volume of a customer's application, for a server administrator only (`ADR-0045`). It is the file
+manager of the sites (`ADR-0019`) on a different place: the volume of an application, opened **only while every
+container of the application is at rest**, reads included. A customer, an organisation owner, an API key and a support
+visit get nothing here.
+
+1. **Open it.** On the application's page (procedure 13), the **File** section, between the logs and the backups. The
+   application has to be stopped first: **Ferma** on the customer's page (a server administrator has no Stop of their
+   own; procedure 19 step 2). While it is anything else (running, degraded, starting, stopping, deploying, updating,
+   failed, unknown, draft) the section only says so and offers nothing; reload the page after the stop. With several
+   volumes a choice appears, with one it does not.
+2. **What it does.** List, download, upload (in chunks), new folder, move (rename) and delete, with the limits of the
+   sites: 2 GiB a file, 1 GiB left free on the disk, 5,000 entries in a list, 100 paths in one delete. There is no zip,
+   no unzip and no SFTP link. Every file belongs to whoever owns the volume's top folder, whatever user the
+   application's image runs as.
+3. **What it never has.** The helper container (`hp_appfiles_<stackId>_<volumeKey>`) mounts the one volume at `/files`
+   and nothing of the host, has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
+   root and no label `io.hostingpanel.stack_id`: the panel never counts it as a component. It lives until it has been
+   idle for two minutes, and the executor removes every one at its start.
+4. **When it is refused** (the section and the API say it in words):
+
+   | The page says | Reason | What to do |
+   | :--- | :--- | :--- |
+   | open its files only while it is stopped | `app_not_stopped` | The stored status is not `stopped`, `unknown` included. Ask the customer to stop it. |
+   | another operation is changing it | `app_changing` | An operation or a task holds the application, or the executor found a container not at rest, a backup job or a file operation of it. Wait, then try again. |
+   | the files are not available | `503` | The executor is stopped, older than the API, or Docker is unreachable: `systemctl status hp-docker-executor`. |
+   | no such application or volume | `404` | An unknown, removed or another application's volume look the same. |
+
+5. **What it blocks.** While a file operation of an application runs, its **Avvia**, **Riavvia**, deploy, removal and
+   every backup or restore are refused (`STACK_BUSY`, `RESOURCE_LOCKED`), and the other way round. An idle helper blocks
+   nothing: the first of those removes it and goes on.
+6. **What is recorded.** `admin.app_stack.files.read` (at the first chunk), `.upload` (at the last), `.folder.create`,
+   `.move` and `.delete`, on the application, with the volume's key and the relative paths cut to 256 characters,
+   never a Docker name, a host path or a byte of a file:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, actor_id, target_id, details from audit_events where target_type = 'app_stack' and action like 'admin.app_stack.files.%' order by timestamp desc limit 20"
+   ```
+7. **The first operation on a server that has never made a site** takes the helper's image from the registry (the
+   site image, the same code a site create uses). The first request may time out after 60 seconds; the next finds the
+   image.
+
+### Check it on a real Docker
+
+Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server, with a built-in
+application (WordPress) that has a customer and some data. `<vol>` is `hp_appvol_<stackId>_<volumeKey>`.
+
+1. **Stop it.** **Ferma** on the customer's page. `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>
+   --format '{{.Names}}\t{{.Status}}'` shows every container `Exited` (or `Created`).
+2. **Refused while running.** Start it again, open the **File** section: it only says the application must be stopped.
+   Call the list route with the page's session: `409`, reason `app_not_stopped`. Stop it again.
+3. **Upload, read, move, delete.** In the section: make a folder `probe`, upload a text file and a file of about
+   2 MiB (more than one chunk), download both (the sizes and `sha256sum` are the ones uploaded), open the text file in
+   the editor and save it, rename it, move it into `probe`, delete both. Each step appears in the audit query of
+   step 6, with the key of the volume and no path of the host.
+4. **The owner.** `sudo stat -c '%u:%g' $(sudo docker volume inspect -f '{{.Mountpoint}}' <vol>)` and the same on a file
+   just uploaded: the same `uid:gid`.
+5. **A planted link.** Plant it from the server: `sudo ln -s /etc <mountpoint>/outward` in the volume's folder. In the
+   section the link is listed as a link and cannot be opened, read, written into or deleted through; `/etc` is not
+   listed and nothing in it changes. Remove the link by hand afterwards.
+6. **The helper.** While the section is open (inside two minutes of the last click):
+   `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_<volumeKey>`;
+   `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' <name>`
+   shows **one** mount (the volume `<vol>` at `/files`, read-write), the labels `managed`, `role=app_files` and
+   `app_files_of=<stackId>` with **no** `io.hostingpanel.stack_id`, network `none`, `["ALL"]` and `true`.
+   `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>` does not list it.
+7. **A start with an idle helper.** With the helper still there, the customer presses **Avvia**: the application
+   starts, and the helper is gone (`sudo docker ps -a --filter label=io.hostingpanel.role=app_files` is empty).
+   Stop it again for the next steps.
+8. **A start during an upload.** Begin an upload of a file of a few hundred MiB over a slow link (a file of more than
+   2 GiB is refused before it starts). While a chunk is being written the customer presses **Avvia**: it is refused
+   (`STACK_BUSY`) and nothing starts; once the upload has ended a new **Avvia** works. Between two chunks the helper
+   is only idle, so a press in that gap removes it and starts the application: that is the intended behaviour, and
+   the upload then fails on its next chunk.
+9. **A backup with an idle helper.** Open the section, list a folder, and within two minutes create a backup of the
+   application (procedure 11): it succeeds, and the helper is removed first. A backup created while an upload runs is
+   refused with `RESOURCE_LOCKED`.
+10. **Restart of the executor.** Open the section, then `sudo systemctl restart hp-docker-executor`: no `role=app_files`
+    container is left, and the next click makes a new helper.
+11. **The program under `php -r`.** The steps 3 and 5 are also the proof that the program (about 70 KB, no open tag,
+    in the exec's argv) runs under `php -r` with `declare(strict_types=1)`: if the section answers `500` or the executor
+    logs `app_stack_files_helper_failed` with a non-zero `exitCode`, stop and report it with that line
+    (`journalctl -u hp-docker-executor`).

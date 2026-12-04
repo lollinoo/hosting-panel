@@ -88,7 +88,7 @@ hosting-panel/
 │   └── database/                 # Schema Drizzle, migrazioni 0001..0039 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
 ├── docs/
 │   ├── architecture/             # Specifica HCP-SPEC-003 Fase 2, audit Fase 1, diagrammi ER e confini di fiducia
-│   │   ├── adr/                  # Registro delle 44 Architectural Decision Records (ADR 0001..0044; ADR-011 OPEN)
+│   │   ├── adr/                  # Registro delle 45 Architectural Decision Records (ADR 0001..0045; ADR-011 OPEN)
 │   │   └── diagrams/             # Diagramma di flusso trust boundaries e schema ER
 │   ├── runbooks/                 # Procedure operative in inglese: certificati caricati a mano e destinazioni di backup, notifiche
 │   ├── security/                 # Matrice delle minacce, outage Control Plane (AC-F1-08), report di collaudo e di audit
@@ -516,6 +516,17 @@ Dove le applicazioni multi-servizio sono attive (il flag `applicationStacksAvail
 
 Dettagli e limiti: [ADR 0041](docs/architecture/adr/0041-application-terminal-and-logs.md). Procedure per l'operatore: [runbook](docs/runbooks/application-stacks.md), procedure 13 e 14.
 
+#### File di un'applicazione
+
+Sulla stessa pagina (**Amministrazione › Applicazioni › Apri**), la sezione **File** apre una cartella di dati dell'applicazione con lo stesso gestore di file dei siti: elenco, scaricamento, caricamento a pezzi, nuova cartella, rinomina, spostamento, modifica di un file di testo e cancellazione. Non c'è compressione né estrazione di archivi, né un collegamento SFTP.
+
+- **Solo l'amministratore del server**, e solo mentre **tutti i container dell'applicazione sono fermi**, anche per leggere: il cliente la ferma dalla sua pagina, e mentre è in qualunque altro stato la sezione lo dice e non offre nulla. L'esecutore ricontrolla i container da sé; il controllo dell'API è solo un avviso. Con più cartelle di dati se ne sceglie una, con una sola si apre quella.
+- Ogni operazione gira in un container di servizio **che monta quella sola cartella**, senza rete, senza capacità e senza l'etichetta dello stack, **come il proprietario della cartella** (una cartella di `root` gira come `0:0` senza alcuna capacità): i file nuovi hanno quel proprietario, e un collegamento che punta fuori dalla cartella non si segue. Il container si toglie dopo due minuti di inattività, a ogni avvio dell'esecutore e prima di un avvio, un riavvio, una creazione, una rimozione o un backup dell'applicazione, che a loro volta sono rifiutati mentre un'operazione sui file è in corso.
+- Ogni lettura, caricamento, nuova cartella, spostamento e cancellazione è nel **Registro attività** (`admin.app_stack.files.*`) con la chiave della cartella e i percorsi relativi, mai il contenuto di un file né un nome di Docker.
+- Nessuna migrazione e nessun interruttore: segue `applicationStacksAvailable`.
+
+Dettagli e limiti: [ADR 0045](docs/architecture/adr/0045-application-file-manager.md). Procedura per l'operatore, con la prova su un Docker reale: [runbook](docs/runbooks/application-stacks.md), procedura 25.
+
 #### Firewall
 
 **Amministrazione › Firewall** gestisce il firewall `nftables` del server (tabella `inet hp_dedicated_filter`).
@@ -580,7 +591,7 @@ corepack pnpm run test
 
 - [Specifica Normativa Fase 2 (`HCP-SPEC-003`)](docs/architecture/hcp-spec-003-phase-2.md): Topologia Split Agents, IPC firmato, Traefik zero-sock, Outbox/Reconciler, segreti `AES-256-GCM` e protocollo `AC-F1-08`.
 - [Audit Architetturale Fase 1](docs/architecture/phase-1-repository-audit.md): Analisi baseline del repository e demarcazione dei confini.
-- [Registro delle ADR (`ADR 0001..0044`)](docs/architecture/adr/): Decisioni architetturali formali (inclusi `ADR-010` approvato, `ADR-011` `OPEN — prima di Shared`, `ADR-013..0015` `ADR-0016` MariaDB condiviso e job dei siti, `ADR-0017` domini e TLS, `ADR-0018` email in uscita, `ADR-0019` file manager dei siti, `ADR-0020` accesso SFTP per sito, `ADR-0021` database per sito e phpMyAdmin, `ADR-0022` backup dei siti su S3, `ADR-0023` strumenti WordPress, `ADR-0024` importazione WordPress, `ADR-0025` amministratori, password per email e accesso di assistenza, `ADR-0026` stato, avvisi e log, `ADR-0027` riavvio e terminale, [`ADR-0028`](docs/architecture/adr/0028-host-firewall-and-updates.md) firewall, aggiornamenti, pacchetti e giornali del server, [`ADR-0029`](docs/architecture/adr/0029-site-types.md) tipi di sito, `ADR-0030` certificati DNS-01, [`ADR-0031`](docs/architecture/adr/0031-manual-tls-certificates.md) certificati TLS caricati a mano, [`ADR-0032`](docs/architecture/adr/0032-backup-targets.md) destinazioni dei backup, [`ADR-0044`](docs/architecture/adr/0044-network-subnets-of-sites-and-applications.md) reti di siti e applicazioni).
+- [Registro delle ADR (`ADR 0001..0045`)](docs/architecture/adr/): Decisioni architetturali formali (inclusi `ADR-010` approvato, `ADR-011` `OPEN — prima di Shared`, `ADR-013..0015` `ADR-0016` MariaDB condiviso e job dei siti, `ADR-0017` domini e TLS, `ADR-0018` email in uscita, `ADR-0019` file manager dei siti, `ADR-0020` accesso SFTP per sito, `ADR-0021` database per sito e phpMyAdmin, `ADR-0022` backup dei siti su S3, `ADR-0023` strumenti WordPress, `ADR-0024` importazione WordPress, `ADR-0025` amministratori, password per email e accesso di assistenza, `ADR-0026` stato, avvisi e log, `ADR-0027` riavvio e terminale, [`ADR-0028`](docs/architecture/adr/0028-host-firewall-and-updates.md) firewall, aggiornamenti, pacchetti e giornali del server, [`ADR-0029`](docs/architecture/adr/0029-site-types.md) tipi di sito, `ADR-0030` certificati DNS-01, [`ADR-0031`](docs/architecture/adr/0031-manual-tls-certificates.md) certificati TLS caricati a mano, [`ADR-0032`](docs/architecture/adr/0032-backup-targets.md) destinazioni dei backup, [`ADR-0044`](docs/architecture/adr/0044-network-subnets-of-sites-and-applications.md) reti di siti e applicazioni, [`ADR-0045`](docs/architecture/adr/0045-application-file-manager.md) file manager dei volumi di un'applicazione).
 - [Procedure operative: certificati e destinazioni di backup](docs/runbooks/tls-and-backup-targets.md): le dieci procedure della specifica `HCP-SPEC-004` §15.2 in inglese, con i comandi.
 - [Report di collaudo `HCP-SPEC-004`](docs/security/hcp-spec-004-acceptance-report.md): esito di ogni prova `TLS-01..14` e `BKP-01..20`, con i punti ancora in attesa del titolare.
 - [Diagrammi di Confine e Modello ER](docs/architecture/diagrams/domain-er-and-boundaries.md): Confini di fiducia e schema relazionale PostgreSQL.
@@ -589,8 +600,9 @@ corepack pnpm run test
 - [ADR 0035 — Stack applicativi](docs/architecture/adr/0035-application-stacks.md): modello delle risorse, confini di fiducia, minacce, compatibilità e downgrade, catalogo iniziale (stato `APPROVATO`).
 - [ADR 0038 — Backup e ripristino delle applicazioni](docs/architecture/adr/0038-application-backups.md): che cosa si copia, il fermo durante la copia, il ripristino con la copia di sicurezza, la conservazione (stato `PROPOSTO`).
 - [ADR 0039 — Database autonomi e collegamento privato tra applicazioni](docs/architecture/adr/0039-application-databases.md): i tre database integrati, il collegamento fra un database e un'applicazione dello stesso cliente, limiti e downgrade (stato `PROPOSTO`).
-- [Procedure operative: stack applicativi](docs/runbooks/application-stacks.md): stato reale, `unknown`, cancellazione con o senza dati, downgrade, ripristino su un nuovo server, incidenti, backup e ripristino di un'applicazione, database e collegamenti, log e terminale per l'amministratore (in inglese).
+- [Procedure operative: stack applicativi](docs/runbooks/application-stacks.md): stato reale, `unknown`, cancellazione con o senza dati, downgrade, ripristino su un nuovo server, incidenti, backup e ripristino di un'applicazione, database e collegamenti, log, terminale e file di un volume per l'amministratore (in inglese).
 - [ADR 0041 — Terminale e log di un'applicazione per l'amministratore del server](docs/architecture/adr/0041-application-terminal-and-logs.md): chi, dove gira la shell e con quali poteri, limiti in comune con i siti, che cosa resta dopo una sessione (stato `PROPOSTO`).
+- [ADR 0045 — File manager dei volumi di un'applicazione per l'amministratore del server](docs/architecture/adr/0045-application-file-manager.md): chi, solo ad applicazione ferma, il container di servizio con un solo montaggio, il proprietario dei file, l'esclusione di backup e avvii, che cosa non è provato (stato `PROPOSTO`).
 - [Report di collaudo degli stack applicativi](docs/security/hcp-spec-005-acceptance-report.md): esito di ogni prova `A1..A20` e `B1..B6`, con i punti in attesa del titolare.
 - [ADR 0040 — Notifiche](docs/architecture/adr/0040-notifications.md): che cosa viene detto e a chi, i tre canali, la regola sugli indirizzi, la coda e gli esiti, il downgrade (stato `PROPOSTO`).
 - [Procedure operative: notifiche](docs/runbooks/notifications.md): accendere un canale e provarlo, leggere perché un messaggio non è stato consegnato, controllare la firma di un webhook, downgrade e ripristino su un nuovo server (in inglese).
