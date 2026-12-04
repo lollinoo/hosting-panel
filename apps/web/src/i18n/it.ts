@@ -4192,6 +4192,7 @@ x-hp-ingress:
       database_as_application: "Un database non si collega a un altro database.",
       not_a_database: "Questa applicazione non è un database.",
       database_not_linkable: "Questo database non può essere collegato alle applicazioni.",
+      database_busy: "Il database è in installazione o in modifica: collegalo quando è pronto.",
       link_exists: "L'applicazione è già collegata a questo database.",
       database_in_use: "Ci sono applicazioni che usano ancora questo database: scollegale prima. Se una si sta scollegando o eliminando, riprova tra un minuto.",
       PARAM_VALUE_NOT_CUSTOMER: "Questa impostazione la decide l'applicazione: non si può cambiare.",

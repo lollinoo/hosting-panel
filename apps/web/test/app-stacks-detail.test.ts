@@ -2129,6 +2129,21 @@ describe("databases", () => {
     expect(keyedSend.mock.calls.map((c) => c[5])).toEqual([{ databaseStackId: "stk_db2" }, { databaseStackId: "stk_db2" }]);
   });
 
+  it("a database that is being installed or changed has its own sentence in both languages, and does not refresh the page (issue #382)", async () => {
+    keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "database_busy" });
+    for (const [msgs, text] of [
+      [en, "The database is being installed or changed: connect it when it is ready."],
+      [itMsgs, "Il database è in installazione o in modifica: collegalo quando è pronto."],
+    ] as const) {
+      expect(msgs.apps.reasons.database_busy).toBe(text);
+      const { out, sets } = callHooks(AppStackLinks, props(), msgs);
+      await submit(out);
+      expect(sets).toContainEqual([3, text]);
+      expect(sets.filter(([slot]) => slot === 0)).toEqual([]);
+    }
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
   it("an answer that is not the section is not shown, and nothing is sent while a call is running", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: { data: { ...LINKS, role: "proxy" } } });
     const odd = callHooks(AppStackLinks, props());
