@@ -85,6 +85,18 @@ describe("mapAppStackError", () => {
       ...one(409, "RESOURCE_LOCKED", "This action is not possible while the application is updating.", { field: "status", reason: "updating" }),
       retryable: false,
     });
+    // The application's own status is the reason when the application refused (issue #382), the database's when it did.
+    expect(mapped(new AppStackLinkError("STACK_BUSY", "repository text", "updating", "application"))).toEqual({
+      ...one(409, "RESOURCE_LOCKED", "This action is not possible while the application is updating.", { field: "status", reason: "updating" }),
+      retryable: false,
+    });
+    expect(mapped(new AppStackLinkError("STACK_BUSY", "repository text", "updating", "database"))).toEqual({
+      ...one(409, "RESOURCE_LOCKED", "The database is being installed or changed: connect it when it is ready.", {
+        field: "databaseStackId",
+        reason: "database_busy",
+      }),
+      retryable: false,
+    });
     expect(mapped(new AppStackLinkError("LINK_EXISTS", "repository text"))).toMatchObject(
       one(409, "ALREADY_EXISTS", "The application is already connected to this database.", { field: "databaseStackId", reason: "link_exists" }),
     );
