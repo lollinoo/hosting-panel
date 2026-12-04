@@ -1188,9 +1188,8 @@ approval.
       application's choice under the same root (the steps `second-destination-init`,
       `chosen-second-destination-takes-the-backup` and `cleared-choice-lands-in-the-default-destination`): a backup told
       to use it writes only in its own `stacks/<stackId>` folder, and the next one, with no choice, only in the default
-      destination's. Those steps are written and wait for a run (the run of 2026-12-04 was made on the script before they
-      were added). Which destination the panel names (the choice itself)
-      is the API's decision and is covered by its tests; an S3 destination cannot run there.
+      destination's. Those steps passed on real Docker on 2026-12-04 (procedure 9). Which destination the panel names
+      (the choice itself) is the API's decision and is covered by its tests; an S3 destination cannot run there.
 13. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping,
     and a destination per application only for the server administrator (step 12, `ADR-0038` K14). A restore does not bring back a
     device file or a file capability (the `security.capability` attribute): the restore job holds the four capabilities of
@@ -1201,11 +1200,14 @@ approval.
     image is not on the machine, and a real bucket is for the owner to try (checklist #101). Those steps ran on real Docker
     on 2026-12-04, on a test machine, together with the panel restore after `hp-restore-panel` with an application, its
     backups and its links in the data (`infra/linux/accept-m3-panel.mjs`) and the databases script (a client application
-    that logs in, and the simulated reboot): they passed. The device file and the file capability are the limit above: the
+    that logs in, and the simulated reboot): they passed. Run again on 2026-12-04 on the code of the batch,
+    before #75 was added: the backups script passed 50 steps and skipped 2 (the device file and the file capability),
+    the choice steps of step 12 among them; the panel restore passed 13 (with the batch's `hp-restore-panel.sql`); the databases
+    script passed 32 and skipped 1 (the firewall step). The device file and the file capability are the limit above: the
     script prints what it observed for each and counts neither. The firewall step of the databases script needs root and
-    stays on the owner's checklist (#101). Not tried on real Docker: the nightly phase and the choice of step 12 (its
-    three steps are written and wait for a run). The download of step 11 ran on 2026-12-03 (`ADR-0038` §5). A copy is
-    taken with the application stopped, so a database inside it is saved as its files on disk.
+    stays on the owner's checklist (#101). Not tried on real Docker: the nightly phase. The download of step 11 ran on
+    2026-12-03 (`ADR-0038` §5). A copy is taken with the application stopped, so a database inside it is saved as its
+    files on disk.
 
 ## 12. Databases and private links
 
