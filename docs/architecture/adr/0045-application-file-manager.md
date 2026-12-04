@@ -122,7 +122,7 @@ Niente di nuovo è memorizzato: i permessi sono nel codice e le righe di audit s
 
 ## 6. Non provato
 
-- **Un Docker reale.** Tutte le prove dell'API e dell'esecutore usano il simulatore o un demone finto. La procedura 25 di `docs/runbooks/application-stacks.md` dice che cosa controllare su un server vero (un volume, un proprietario, un link piantato, `inspect` dell'helper, un avvio con un helper fermo, un avvio durante un caricamento, un backup con un helper fermo): **nessuno l'ha eseguita**.
+- **Un Docker reale.** Tutte le prove dell'API e dell'esecutore usano il simulatore o un demone finto. La procedura 25 di `docs/runbooks/application-stacks.md` dice che cosa controllare su un server vero (un volume, un proprietario, un link piantato, `inspect` dell'helper, un avvio con un helper fermo, un avvio durante un caricamento, un backup con un helper fermo): **nessuno l'ha eseguita**. Lo script `infra/linux/accept-app-files.mjs` esegue le parti principali su un Docker reale, fuori dalle prove, su un'applicazione usa e getta e senza scaricare immagini.
 - **PHP.** Su questa macchina PHP non c'è: le prove che eseguono il programma restano saltate, e che `php -r` regga `declare(strict_types=1)` e il nucleo intero non è verificato qui. Lo copre la procedura 25 e il collaudo dei siti, che esegue lo stesso nucleo.
 - **Il pull dell'immagine** su un server senza siti (§3).
 

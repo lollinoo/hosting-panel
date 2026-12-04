@@ -634,12 +634,15 @@ names only the key of a task, and the command is read from the template version 
    template of the extended format: it installs a real WordPress with two throw-away passwords, about 40 seconds when
    the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
    administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
-   links, and the move of an application from version 1 of a database template to the newest) and
+   links, and the move of an application from version 1 of a database template to the newest),
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
    «Lavoro periodico con archivio» template on the machine: its `preflight` step fails and names the image when it is
-   missing). They import the built packages: build first (`corepack pnpm run build`), then run one at a time, never
-   next to a test run (memory):
+   missing) and `infra/linux/accept-app-files.mjs` (the files of an application's volume, `ADR-0045`, procedure 25 by
+   script; its prefix is `hp_swarmtest_files_<hex>`, it pulls nothing and creates no proxy and no edge network, and it
+   needs two images on the machine, the one the product gives the files helper (today the site image) and the one of
+   the same template: its `preflight` step fails and says "not local" for the one that is missing). They import the
+   built packages: build first (`corepack pnpm run build`), then run one at a time, never next to a test run (memory):
    ```bash
    node infra/linux/accept-app-stack-engine.mjs
    ```
@@ -1589,7 +1592,11 @@ visit get nothing here.
 
 ### Check it on a real Docker
 
-Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server. Use a **stopped
+Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server. The script
+`infra/linux/accept-app-files.mjs` makes the main of them on a throw-away application of its own (the owner of the top
+folder, the six operations in several chunks, `..`, an absolute path and a planted link refused, the helper's isolation,
+the count that refuses a start, the removal of the helpers; it pulls nothing, see section 9); the steps below stay for
+a look by hand. Use a **stopped
 application that has a data volume and no web address**: with no address it has no edge network and no routing, so the
 check touches nothing outside the application. The built-in «Database MariaDB» (`atpl_mariadb`: one component `db`,
 one volume `data`, no address; procedure 12) is the one meant here, installed by a test customer after the server
