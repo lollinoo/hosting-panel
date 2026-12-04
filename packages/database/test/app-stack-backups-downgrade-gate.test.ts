@@ -200,6 +200,21 @@ describe("hp-update downgrade gate app-backup-targets", () => {
     expect(await targets()).toEqual([]);
   });
 
+  it("holds while the last night of an application that exists was skipped for no_destination, also once its choice is dropped", async () => {
+    // an older release does not know the reason: the page of the application would name it as undefined
+    await stack("stk_skip");
+    await pg.exec(
+      `INSERT INTO app_stack_backup_schedules (stack_id, organization_id, enabled, last_run_on, last_skip)
+         VALUES ('stk_skip','o',true,current_date,'no_destination')`,
+    );
+    expect(await targets()).toEqual([["app-backup-targets"]]);
+    await pg.exec("UPDATE app_stack_backup_schedules SET last_skip = 'no_space' WHERE stack_id = 'stk_skip'");
+    expect(await targets()).toEqual([]);
+    await pg.exec("UPDATE app_stack_backup_schedules SET last_skip = 'no_destination' WHERE stack_id = 'stk_skip'");
+    await pg.exec("UPDATE app_stacks SET status = 'deleted', deleted_at = now() WHERE id = 'stk_skip'");
+    expect(await targets()).toEqual([]);
+  });
+
   it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {
     expect(TARGETS_SQL).toContain("public.");
     expect(TARGETS_SQL).not.toContain("schema_migrations");

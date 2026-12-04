@@ -1137,15 +1137,17 @@ approval.
       read the choice and would save that application to the default destinations, the ones the administrator left out,
       without saying so. The choice counts whatever the destinations are, archived ones included (the application keeps
       its choice, and an older release would ignore it all the same); the choice left in a deleted application does
-      not count, because nothing reads it. See what blocks, and the nights skipped for `no_destination`:
+      not count, because nothing reads it. A last night skipped for `no_destination` blocks too, even after the choice
+      is dropped: an older release does not know the reason and shows its text as `undefined`. See what blocks, and the
+      nights skipped for `no_destination`:
       ```bash
       cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, t.target_id, t.priority from app_stack_backup_targets t join app_stacks s on s.id = t.stack_id where s.deleted_at is null order by s.id, t.priority"
       ```
       To go back without forcing, open each application in **Amministrazione › Applicazioni** and press **Usa le
-      destinazioni predefinite**, then run the downgrade again (an application whose last night is `no_destination` may
-      still not be read by the older release, which does not know the reason: wait for a night to pass without the
-      skip). The other way out is `--allow-feature-loss`, which leaves those applications saved to the default
-      destinations; an older release also cannot delete a destination an application chose (the foreign key refuses
+      destinazioni predefinite**, then wait for a night that saves each application whose last night is
+      `no_destination` (its switch on), and run the downgrade again. The other way out is `--allow-feature-loss`, which
+      leaves those applications saved to the default destinations and the skipped night named `undefined` until a later
+      night; an older release also cannot delete a destination an application chose (the foreign key refuses
       it). The migration `0040` is additive, so the automatic rollback of a failed update stays ungated.
     - **The real-Docker check** (procedure 9) ends with a second local destination under the same root (the steps
       `second-destination-init`, `chosen-second-destination-takes-the-backup` and

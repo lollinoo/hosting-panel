@@ -103,8 +103,10 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
   if grep -qx '0040_app_stack_backup_targets.sql' <<<"${applied}"; then
     # the backup destinations chosen for an application that is not deleted (ADR-0038 K14): an older release does not
     # read the table and would save that application to the default destinations, the ones the administrator left out
-    # on purpose, with nothing to say so. The choice of a deleted application is not counted: nothing reads it
-    out="$(_hp_features_psql "${pw}" "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)")" || return 1
+    # on purpose, with nothing to say so. The choice of a deleted application is not counted: nothing reads it. A last
+    # night skipped for no_destination counts too, even once the choice is dropped: an older release does not know the
+    # reason and shows its text as undefined until a later night replaces it
+    out="$(_hp_features_psql "${pw}" "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null) or exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.last_skip = 'no_destination' and s.deleted_at is null)")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0025_app_stacks.sql' <<<"${applied}"; then

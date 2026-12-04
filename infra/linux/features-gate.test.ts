@@ -125,7 +125,8 @@ describe("panel_features_in_use", () => {
     );
     // ADR-0038 K14: the destinations chosen for an application that is not deleted.
     expect(calls).toContain(
-      "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)",
+      "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)" +
+        " or exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.last_skip = 'no_destination' and s.deleted_at is null)",
     );
   });
 
