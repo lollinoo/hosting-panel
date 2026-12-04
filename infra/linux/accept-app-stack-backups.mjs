@@ -417,12 +417,13 @@ let treeWhy = ""; // why the last treeNodes call fell back to the listing ("" wh
  * each tree down the path (restic 0.19 reads `cat tree` as `snapshot[:subfolder]`, so a tree id is a blob id for it;
  * `cat tree <id>` is tried only for an older restic). A restic that does not answer that is asked for the listing, which
  * has no link count and no extended attributes (then xattrs is null, treeWhy says why). null when neither answers.
+ * `--no-lock`: a local repository is mounted read-only here, where restic could not write its lock.
  */
 async function treeNodes(snapshotId, folder, target = TARGET, stackId = C) {
   treeWhy = "";
   try {
     const json = async (args) => {
-      const out = await resticRead("cat", ["--quiet", "cat", ...args], target, stackId);
+      const out = await resticRead("cat", ["--quiet", "--no-lock", "cat", ...args], target, stackId);
       return JSON.parse(out.slice(out.indexOf("{")));
     };
     const treeOf = async (id) => json(["blob", id]).catch(() => json(["tree", id]));
