@@ -355,6 +355,15 @@ describe("ADR-0038 docs and the application backups check", () => {
     expect(t13).toContain("procedura 4, passo 13");
   });
 
+  it("issue #377: the runbook and ADR-0036 say that the address of a component whose check has not finished its first run stays published", () => {
+    const runbook = read("docs/runbooks/application-stacks.md");
+    const step = between(runbook, "## 1. See a stack's real state", "## 2. ");
+    expect(step).toMatch(/has not finished its first\s+run reads `unknown` too/);
+    expect(step).toMatch(/address that points to it\s+stays published meanwhile \(issue #377\)/);
+    const adr = read("docs/architecture/adr/0036-extended-application-format.md");
+    expect(between(adr, "- **Cadenza.**", "\n- ")).toContain("resta pubblicato com'è");
+  });
+
   it("issue #269: the runbook and the ADR say that the data of a linked database are not in an application's backup", () => {
     const adr = read("docs/architecture/adr/0038-application-backups.md");
     const k1 = adr.slice(adr.indexOf("### K1"), adr.indexOf("### K2"));
