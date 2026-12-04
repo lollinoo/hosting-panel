@@ -1781,7 +1781,11 @@ command prints is read and thrown away, never stored, logged or shown.
 
 An image of a private repository (on `ghcr.io`, on a company registry, or a private repository of Docker Hub) is
 downloaded only with a login. **Amministrazione › Accessi ai registri** keeps one login per registry host (`ADR-0036`
-§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`). A template, a plan, a
+§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`), and only where
+application templates are on (`applicationTemplatesAvailable`, see "Scope and limits"). Where it is `false` the menu has
+no **Accessi ai registri** entry, the page opened by its address shows only the notice that application templates are not
+enabled on this server, and every route answers `NOT_SUPPORTED` (`STACK_UNSUPPORTED_FEATURE`) to a server administrator
+and writes nothing, no login and no audit row; a customer gets the usual `403`. A template, a plan, a
 revision or a customer never names a login: the server picks the one whose host starts the image name, and sends it
 only on the two calls that need it, the download of the image and the lookup of its digest (the Compose import and the
 test below). The token is stored encrypted with the secrets key and is never shown again, not even to an administrator;
