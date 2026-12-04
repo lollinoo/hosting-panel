@@ -2129,11 +2129,11 @@ describe("databases", () => {
     expect(keyedSend.mock.calls.map((c) => c[5])).toEqual([{ databaseStackId: "stk_db2" }, { databaseStackId: "stk_db2" }]);
   });
 
-  it("a database that is being installed or changed has its own sentence in both languages, and does not refresh the page (issue #382)", async () => {
+  it("a database that cannot be connected right now has its own sentence in both languages, and does not refresh the page (issue #382)", async () => {
     keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "database_busy" });
     for (const [msgs, text] of [
-      [en, "The database is being installed or changed: connect it when it is ready."],
-      [itMsgs, "Il database è in installazione o in modifica: collegalo quando è pronto."],
+      [en, "This database cannot be connected right now: it is being installed, changed or removed."],
+      [itMsgs, "Questo database ora non può essere collegato: è in installazione, in modifica o in rimozione."],
     ] as const) {
       expect(msgs.apps.reasons.database_busy).toBe(text);
       const { out, sets } = callHooks(AppStackLinks, props(), msgs);

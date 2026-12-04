@@ -4163,7 +4163,7 @@ x-hp-ingress:
       database_as_application: "A database is not connected to another database.",
       not_a_database: "This application is not a database.",
       database_not_linkable: "This database cannot be connected to applications.",
-      database_busy: "The database is being installed or changed: connect it when it is ready.",
+      database_busy: "This database cannot be connected right now: it is being installed, changed or removed.",
       link_exists: "The application is already connected to this database.",
       database_in_use: "Applications still use this database: disconnect them first. If one is being disconnected or deleted, try again in a minute.",
       PARAM_VALUE_NOT_CUSTOMER: "The application decides this setting: it cannot be changed.",

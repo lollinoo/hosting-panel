@@ -90,13 +90,16 @@ describe("mapAppStackError", () => {
       ...one(409, "RESOURCE_LOCKED", "This action is not possible while the application is updating.", { field: "status", reason: "updating" }),
       retryable: false,
     });
-    expect(mapped(new AppStackLinkError("STACK_BUSY", "repository text", "updating", "database"))).toEqual({
-      ...one(409, "RESOURCE_LOCKED", "The database is being installed or changed: connect it when it is ready.", {
-        field: "databaseStackId",
-        reason: "database_busy",
-      }),
-      retryable: false,
-    });
+    // One reason and one sentence for every status that refuses on the database side, a deletion that stopped half way included.
+    for (const status of ["updating", "deleting", "delete_failed"] as const) {
+      expect(mapped(new AppStackLinkError("STACK_BUSY", "repository text", status, "database")), status).toEqual({
+        ...one(409, "RESOURCE_LOCKED", "This database cannot be connected right now: it is being installed, changed or removed.", {
+          field: "databaseStackId",
+          reason: "database_busy",
+        }),
+        retryable: false,
+      });
+    }
     expect(mapped(new AppStackLinkError("LINK_EXISTS", "repository text"))).toMatchObject(
       one(409, "ALREADY_EXISTS", "The application is already connected to this database.", { field: "databaseStackId", reason: "link_exists" }),
     );

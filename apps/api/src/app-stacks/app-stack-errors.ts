@@ -115,7 +115,7 @@ function mapLinkError(err: AppStackLinkError): ControlPlaneError {
     case "STACK_BUSY": {
       // The database started changing after the connect form listed it (issue #382): its status is not the application's.
       if (err.side === "database") {
-        const message = "The database is being installed or changed: connect it when it is ready.";
+        const message = "This database cannot be connected right now: it is being installed, changed or removed.";
         return appRefusal("RESOURCE_LOCKED", message, { field: "databaseStackId", message, reason: "database_busy" }, false);
       }
       const status = err.status ?? "unknown";
