@@ -36,7 +36,7 @@
  * (needs the two images below locally: this script never pulls). Steps print PASS/FAIL/SKIP <step>; final line
  * RESULT n/m passed (a skipped step is never a pass and is not counted in n/m).
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -78,9 +78,13 @@ const jobMarker = `hp_bk_op_${hex}`;
 const runPrefix = `hp_swarmtest_${hex}`;
 const secretsRoot = `/dev/shm/${runPrefix}-secrets`;
 const ORG = `org_swarmtest_${hex}`;
-const [A, B] = ["a", "b"].map((s) => `stk_swarmtest_${hex}_${s}`);
-const STACKS = [A, B];
+const [A, B, C] = ["a", "b", "c"].map((s) => `stk_swarmtest_${hex}_${s}`);
+const STACKS = [A, B, C];
 const VOLUME_KEYS = ["data", "media"];
+// Stack C (#63) holds the special files: `special` what a restore must bring back, `limits` what it is documented not to.
+// Two volumes, so a restore of `limits` that fails cannot stop the restore of `special`.
+const C_KEYS = ["special", "limits"];
+const keysOf = (stackId) => (stackId === C ? C_KEYS : VOLUME_KEYS);
 const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp_ token
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
 const TARGET = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
@@ -110,6 +114,13 @@ const app = {
   healthcheck: null,
 };
 const rehash = (plan) => ({ ...plan, planHash: computeAppStackPlanHash(plan) });
+const appC = {
+  ...app,
+  volumes: [
+    { volumeKey: "special", containerPath: "/special", readOnly: false },
+    { volumeKey: "limits", containerPath: "/limits", readOnly: false },
+  ],
+};
 const planA = rehash({
   schemaVersion: 1,
   stackId: A,
@@ -122,8 +133,21 @@ const planA = rehash({
   volumes: VOLUME_KEYS.map((key) => ({ key })),
   ingress: [],
 });
+const planC = rehash({
+  schemaVersion: 1,
+  stackId: C,
+  organizationId: ORG,
+  hostAllocationId: `alloc_swarmtest_${hex}`,
+  templateVersionId: `atv_swarmtest_${hex}`,
+  revisionId: `srev_swarmtest_${hex}_2`,
+  planHash: "0".repeat(64),
+  components: [appC],
+  volumes: C_KEYS.map((key) => ({ key })),
+  ingress: [],
+});
 const cName = appStackContainerName;
 const APP = cName(A, "app");
+const APP_C = cName(C, "app");
 
 // ---- the files this script puts in the volumes, and how it reads them back ----
 // Owners the application does not have, a closed file, a link, an empty directory, a setuid file and a setgid directory.
@@ -176,6 +200,98 @@ find . -mindepth 1 | sort | while IFS= read -r f; do
   else printf 'O %s %s\n' "$f" "$(stat -c '%u:%g %a %F' "$f")"
   fi
 done`;
+
+// ---- the special files of stack C (#63): a hard link, a fifo and a user xattr must come back; the device file and the file capability are the documented limit (ADR-0038 §5) ----
+const XATTR_NAME = "user.hp_note";
+const XATTR_VALUE = `hp-${hex}`;
+// A file capability: version 2, effective, permitted CAP_NET_BIND_SERVICE (bit 10), the rest empty.
+const CAPABILITY = Buffer.from("01000002" + "00040000" + "00000000" + "00000000" + "00000000", "hex");
+// What a busybox container with the restore's four capabilities can make: a file with two names and a fifo.
+const SPECIAL_SEED_SCRIPT = String.raw`set -eu
+cd /special
+printf '%s\n' "$1" > base.txt
+ln base.txt hardlink.txt
+mkfifo fifo
+printf 'plain\n' > /limits/plain.txt
+chown -R 65534:65534 /special /limits
+chmod 640 base.txt
+chmod 600 fifo
+chmod 750 /special`;
+const SPECIAL_DAMAGE_SCRIPT = String.raw`set -eu
+cd /special
+rm hardlink.txt fifo
+rm -f xattr.txt
+printf 'rewritten\n' > base.txt
+printf 'added after the backup\n' > extra.txt
+chown 0:0 base.txt
+chmod 777 /special`;
+// The device file and the capability are removed, so a restore has to make them again.
+const LIMITS_DAMAGE_SCRIPT = String.raw`set -eu
+cd /limits
+rm -f dev-null cap.bin plain.txt
+printf 'added after the backup\n' > extra.txt`;
+// One line per entry, the kind from stat (a fifo, a device, a regular file), owner, mode, number of names and the hash of a regular file; H says whether the two names are one file.
+const SPECIAL_FINGERPRINT_SCRIPT = String.raw`set -eu
+cd /v
+printf 'R %s\n' "$(stat -c '%u:%g %a' .)"
+find . -mindepth 1 | sort | while IFS= read -r f; do
+  h=-
+  if [ -f "$f" ] && [ ! -L "$f" ]; then h=$(sha256sum "$f" | cut -c1-64); fi
+  printf 'S %s %s %s %s links=%s %s\n' "$f" "$(stat -c '%F' "$f" | tr ' ' '_')" "$(stat -c '%u:%g' "$f")" "$(stat -c '%a' "$f")" "$(stat -c '%h' "$f")" "$h"
+done
+if [ -e base.txt ] && [ -e hardlink.txt ]; then
+  if [ base.txt -ef hardlink.txt ]; then echo 'H same'; else echo 'H apart'; fi
+fi`;
+
+// A tar written by this script, so that docker cp (the engine's own extraction, as root) can make what a container without the capability cannot: a user xattr, a file capability, a device node.
+const tarOctalField = (h, n, at, len) => h.write(`${n.toString(8).padStart(len - 1, "0")}\0`, at, len, "latin1");
+function tarHeaderOf({ name, type = "0", mode, uid, gid, size = 0, mtime, major = 0, minor = 0 }) {
+  const h = Buffer.alloc(512);
+  h.write(name, 0, 100, "utf8");
+  tarOctalField(h, mode, 100, 8);
+  tarOctalField(h, uid, 108, 8);
+  tarOctalField(h, gid, 116, 8);
+  tarOctalField(h, size, 124, 12);
+  tarOctalField(h, mtime, 136, 12);
+  h.fill(0x20, 148, 156);
+  h.write(type, 156, 1, "latin1");
+  h.write("ustar\0", 257, 6, "latin1");
+  h.write("00", 263, 2, "latin1");
+  tarOctalField(h, major, 329, 8);
+  tarOctalField(h, minor, 337, 8);
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "latin1");
+  return h;
+}
+const tarPadded = (body) => Buffer.concat([body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+/** pax records "<length> <key>=<value>\n", the length counting the whole record. */
+function paxRecordsOf(pairs) {
+  return Buffer.concat(
+    pairs.map(([key, value]) => {
+      const rest = Buffer.concat([Buffer.from(` ${key}=`), Buffer.from(value), Buffer.from("\n")]);
+      let len = 0;
+      for (let digits = 1; digits <= 6; digits++) {
+        len = rest.length + digits;
+        if (String(len).length === digits) break;
+      }
+      return Buffer.concat([Buffer.from(String(len)), rest]);
+    }),
+  );
+}
+/** One tar entry; xattrs [[name, value]] go in a pax header as SCHILY.xattr.<name>, which the engine sets on the file it makes. */
+function tarEntryOf({ xattrs = [], content = "", ...header }) {
+  const mtime = Math.floor(Date.now() / 1000);
+  const body = Buffer.from(content);
+  const parts = [];
+  if (xattrs.length > 0) {
+    const pax = paxRecordsOf(xattrs.map(([key, value]) => [`SCHILY.xattr.${key}`, value]));
+    parts.push(tarHeaderOf({ name: `PaxHeader/${header.name}`, type: "x", mode: 0o644, uid: 0, gid: 0, size: pax.length, mtime }), tarPadded(pax));
+  }
+  parts.push(tarHeaderOf({ ...header, mtime, size: (header.type ?? "0") === "0" ? body.length : 0 }), tarPadded(body));
+  return Buffer.concat(parts);
+}
+const tarOf = (...entries) => Buffer.concat([...entries.map((e) => tarEntryOf(e)), Buffer.alloc(1024)]);
 
 // ---- helpers ----
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -254,21 +370,68 @@ function observe(what, { caps = [], mounts, script, args = [] }) {
     ...caps.flatMap((c) => ["--cap-add", c]), ...mounts.flatMap((m) => ["-v", m]), IMAGE, "sh", "-c", script, "sh", ...args,
   ]);
 }
-/** restic run by this script as this user, reading the application's repository through a read-only mount. */
-function resticRead(what, args, target = TARGET) {
+/** restic run by this script as this user, reading the repository of an application (A unless named) through a read-only mount. */
+function resticRead(what, args, target = TARGET, stackId = A) {
   observers += 1;
   return docker([
     "run", "--rm", "--name", `${runPrefix}_${String(observers)}_${what}`, ...HARDENED, "--user", `${String(UID)}:${String(GID)}`,
     "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
-    "-v", `${repoDirOf(A, target)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
+    "-v", `${repoDirOf(stackId, target)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
     "-e", "RESTIC_PASSWORD_FILE=/run/secrets/backup.key", "-e", "RESTIC_CACHE_DIR=/tmp/cache", "-e", "RESTIC_REPOSITORY=/repo",
     "--entrypoint", "/usr/bin/restic", RESTIC_IMAGE, ...args,
   ]);
 }
-async function fingerprint(volumeKey) {
-  const out = await observe(`fp_${volumeKey}`, { caps: COPY_CAPS, mounts: [`${appStackVolumeName(A, volumeKey)}:/v:ro`], script: FINGERPRINT_SCRIPT });
+async function fingerprint(volumeKey, stackId = A, script = FINGERPRINT_SCRIPT) {
+  const out = await observe(`fp_${volumeKey}`, { caps: COPY_CAPS, mounts: [`${appStackVolumeName(stackId, volumeKey)}:/v:ro`], script });
   const all = out.split("\n").filter(Boolean);
   return { root: all.find((l) => l.startsWith("R ")) ?? "", entries: all.filter((l) => !l.startsWith("R ")) };
+}
+const specialFingerprint = (volumeKey) => fingerprint(volumeKey, C, SPECIAL_FINGERPRINT_SCRIPT);
+/**
+ * The nodes of one folder of a snapshot as restic itself records them (type, owner, mode, number of names, inode,
+ * extended attributes), read by restic run apart from the adapter. `cat tree` is asked first; a restic that does not
+ * answer it is asked for the listing, which has no extended attributes (then xattrs is null). null when neither answers.
+ */
+async function treeNodes(snapshotId, folder, target = TARGET, stackId = C) {
+  try {
+    const out = await resticRead("tree", ["--quiet", "cat", "tree", "--no-lock", `${snapshotId}:${folder}`], target, stackId);
+    const nodes = JSON.parse(out.slice(out.indexOf("{"))).nodes;
+    if (Array.isArray(nodes)) return nodes.map((n) => ({ ...n, xattrs: (n.extended_attributes ?? []).map((x) => ({ name: x.name, value: Buffer.from(x.value ?? "", "base64") })) }));
+  } catch {
+    // fall through to the listing
+  }
+  try {
+    const out = await resticRead("lsjson", ["--quiet", "ls", "--json", "--no-lock", snapshotId, folder], target, stackId);
+    const nodes = out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.struct_type === "node" && n.path !== folder);
+    return nodes.map((n) => ({ ...n, mode: n.mode ?? 0, xattrs: null }));
+  } catch {
+    return null;
+  }
+}
+const nodeLine = (n) =>
+  [n.name, n.type, n.uid, n.gid, ((n.mode ?? 0) & 0o777).toString(8), n.links ?? 1, n.linktarget ?? "", n.xattrs === null ? "no-xattr-info" : n.xattrs.map((x) => `${x.name}=${x.value.toString("hex")}`).join(",")].join(" ");
+/** docker cp -a - <container>:<dir>: the tar on stdin is extracted by the engine, as root, into a directory of a container of this run. */
+function dockerCpIn(container, dir, tar) {
+  if (!isOwn(container)) return Promise.reject(new Error(`refusing docker cp into ${container}`));
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", ["cp", "-a", "-", `${container}:${dir}`], { stdio: ["pipe", "ignore", "pipe"] });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    let err = "";
+    child.stderr.on("data", (c) => {
+      err += String(c);
+    });
+    child.stdin.on("error", () => {});
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`docker cp: ${err.trim() || `exit ${String(code)}`}`));
+    });
+    child.stdin.end(tar);
+  });
 }
 const withoutDirTimes = (entries) => entries.map((l) => l.replace(/ m=\d+$/, ""));
 
@@ -466,9 +629,9 @@ function jobBodyProblem(name, body) {
   const copyBind = (k) => `${appStackVolumeName(stackId, k)}:/data/${k}:ro`;
   const bindsOk =
     kind === "up"
-      ? volumeBinds.length > 0 && volumeBinds.every((b) => VOLUME_KEYS.some((k) => b === copyBind(k)))
+      ? volumeBinds.length > 0 && volumeBinds.every((b) => keysOf(stackId).some((k) => b === copyBind(k)))
       : kind === "rs"
-        ? VOLUME_KEYS.includes(key) && same(volumeBinds, [`${appStackVolumeName(stackId, key)}:/data/${key}`])
+        ? keysOf(stackId).includes(key) && same(volumeBinds, [`${appStackVolumeName(stackId, key)}:/data/${key}`])
         : kind === "tar"
           ? same(volumeBinds, [`${archivesDir()}:/a`])
           : volumeBinds.length === 0;
@@ -639,9 +802,11 @@ let swept = false;
 function cleanup() {
   cleanupPromise ??= (async () => {
     if (adapter) {
-      await adapter
-        .removeAppStack({ stackId: A, organizationId: ORG, removeVolumes: true })
-        .catch((err) => console.log(`INFO cleanup ${A}: ${reasonOf(err)}`));
+      for (const stackId of [A, C]) {
+        await adapter
+          .removeAppStack({ stackId, organizationId: ORG, removeVolumes: true })
+          .catch((err) => console.log(`INFO cleanup ${stackId}: ${reasonOf(err)}`));
+      }
     }
     const leftContainers = [
       ...(await lines(["ps", "-a", "--filter", `name=${marker}`, "--format", "{{.Names}}"]).catch(() => [])),
@@ -698,6 +863,11 @@ async function main() {
   let passed = 0;
   let total = 0;
   let skipped = 0;
+  /** A check this machine cannot make (a tool or an image it lacks, a limit the design documents): reported, never a pass, not counted in n/m. */
+  const skip = (name, why) => {
+    skipped += 1;
+    console.log(`SKIP ${name}: ${why}`);
+  };
   const step = async (name, fn) => {
     total += 1;
     try {
@@ -748,8 +918,8 @@ async function main() {
     return r;
   };
   const bk = (req) => call("backups", req);
-  const startReq = (jobId) => ({ action: "stackStart", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET });
-  const restoreReq = (jobId, snapshotId) => ({ action: "stackRestore", jobId, stackId: A, organizationId: ORG, volumeKeys: VOLUME_KEYS, target: TARGET, snapshotId });
+  const startReq = (jobId, stackId = A, target = TARGET, volumeKeys = keysOf(stackId)) => ({ action: "stackStart", jobId, stackId, organizationId: ORG, volumeKeys, target });
+  const restoreReq = (jobId, snapshotId, stackId = A, target = TARGET, volumeKeys = keysOf(stackId)) => ({ action: "stackRestore", jobId, stackId, organizationId: ORG, volumeKeys, target, snapshotId });
   const archiveReq = (jobId, snapshotId) => ({ action: "stackArchive", jobId, stackId: A, target: TARGET, snapshotId });
   const forgetReq = (jobId, stackId, snapshotIds, jobIds) => ({
     action: "stackForget",
@@ -821,6 +991,17 @@ async function main() {
       };
       const jobName = (kind, id = jobId) => `/v1.45/containers/create?name=hp_bk_${kind.startsWith("rs_") ? `${id}-apply` : id}_${kind}`;
       const repoMount = (over) => [{ Type: "bind", Source: repoDirOf(A), Target: `/backup/repository/stacks/${A}`, ReadOnly: false, ...over }];
+      // The copy of stack C: its own volumes, its own repository folder, and the label of C.
+      const jobOfC = (key) =>
+        job(
+          "up",
+          {
+            Binds: [`${appStackVolumeName(C, key)}:/data/${key}:ro`, `${secretsRoot}/job_bk_${jobId}/RESTIC_PASSWORD:/run/secrets/RESTIC_PASSWORD:ro`],
+            Mounts: repoMount({ Source: repoDirOf(C), Target: `/backup/repository/stacks/${C}` }),
+          },
+          {},
+          { [BACKUP_OF_LABEL]: C },
+        );
       const testName = `hp_bk_test_${randomBytes(8).toString("hex")}`;
       const test = (hostConfig = {}, extra = {}) =>
         JSON.stringify({
@@ -842,6 +1023,7 @@ async function main() {
       const good = [
         ["POST", `/v1.45/containers/create?name=${APP}`, component()],
         ...["repo", "up", "drop", "forget", "ls_0", "rs_data", "rs_media"].map((kind) => ["POST", jobName(kind), job(kind)]),
+        ...["special", "limits"].map((key) => ["POST", jobName("up"), jobOfC(key)]),
       ].filter(([method, url, body]) => judge(method, url, body).kind !== "forward");
       assert(good.length === 0, "judge() forwards the well-formed creates of this run", good.map(([, url]) => url).join(" | "));
       assert(judge("POST", createTest, test()).kind === "deny", "a destination test nobody asked for is denied", "forwarded");
@@ -909,6 +1091,9 @@ async function main() {
         ["POST", jobName("up"), job("up", {}, {}, { [STACK_ID_LABEL]: A })],
         ["POST", jobName("up"), job("up", {}, {}, { "io.hostingpanel.role": "app_component" })],
         ["POST", jobName("up"), job("up", {}, {}, { [BACKUP_OF_LABEL]: "stk_other" })],
+        // a volume key the other application has, on the application that does not
+        ["POST", jobName("up"), jobOfC("data")],
+        ["POST", jobName("up"), job("up", {}, {}, { [BACKUP_OF_LABEL]: C })],
         ["POST", jobName("repo"), job("repo", { CapAdd: COPY_CAPS })],
         ["POST", jobName("repo"), job("up", { CapAdd: undefined })],
         ["POST", jobName("forget"), job("rs_data")],
@@ -1356,6 +1541,189 @@ async function main() {
       const jobs = createdOf(jobId).map((c) => c.name);
       assert(same(jobs, [`hp_bk_${jobId}_repo`]), "only the repository step ran", jobs.join(","));
       assert(!(await exists(path.join(repoDirOf(B), "config"))), "and no repository was made for it", "config exists");
+    });
+
+    // ---- stack C (#63): the special files. Never started: a backup needs its application at rest, and nothing here needs it running. ----
+    const kindsC = { xattr: false, capability: false, device: false }; // what the engine's docker cp took when asked
+    let FPC = null; // the fingerprints of C's two volumes as seeded
+    let backupC = null; // { jobId, snapshotId } of the first copy of C
+    let treeSpecial = null; // the nodes of /data/special in that snapshot
+    let xattrKept = false; // the snapshot holds the xattr set at seed time
+    const lineDiff = (before, after) => [...after.filter((l) => !before.includes(l)).map((l) => `+${l}`), ...before.filter((l) => !after.includes(l)).map((l) => `-${l}`)];
+    /** A safety copy of C as it is, under a new operation, then the write-back of some volumes of one snapshot: the product's own order. */
+    const restoreC = async (volumeKeys, snapshotId) => {
+      const op = newJobId();
+      await bk(startReq(op, C));
+      const safety = await settled(op);
+      assert(safety.state === "succeeded" && safety.snapshot !== null, "the safety copy of the data as they are succeeded", JSON.stringify(safety));
+      const jobId = `${op}-apply`;
+      const accepted = await bk(restoreReq(jobId, snapshotId, C, TARGET, volumeKeys));
+      assert(accepted.jobId === jobId, "the restore is accepted", JSON.stringify(accepted));
+      return { jobId, done: await settled(jobId) };
+    };
+    /** A copy of the asked volumes of C, then restic's own record of one folder of it. */
+    const treeAfterCopy = async (volumeKeys, folder) => {
+      const jobId = newJobId();
+      await bk(startReq(jobId, C, TARGET, volumeKeys));
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.snapshot !== null, "a copy to read back what the volume holds succeeded", JSON.stringify(done));
+      return treeNodes(done.snapshot.snapshotId, folder);
+    };
+
+    await step("special-files-seeded", async () => {
+      const pull = await call("pullAppStackImage", { plan: planC, image: IMAGE });
+      const prep = await call("prepareAppStack", { plan: planC });
+      const made = await call("createAppStackComponents", { plan: planC });
+      assert(pull.pulled === false, "image present: pulled false", JSON.stringify(pull));
+      assert(
+        prep.networks.length === 1 && prep.networks[0].created && same(prep.volumes.map((v) => `${v.volumeKey}:${String(v.created)}`), C_KEYS.map((k) => `${k}:true`)),
+        "one private network and two volumes created, no edge network",
+        JSON.stringify(prep),
+      );
+      assert(made.components.length === 1 && made.components[0].outcome === "created", "one component created, and never started", JSON.stringify(made));
+      await observe("seedc", {
+        caps: RESTORE_CAPS,
+        mounts: [`${appStackVolumeName(C, "special")}:/special`, `${appStackVolumeName(C, "limits")}:/limits`],
+        script: SPECIAL_SEED_SCRIPT,
+        args: [NEEDLE],
+      });
+      // What a container with the restore's four capabilities cannot make, the engine makes as root from a tar of this script.
+      const owner = { uid: 65534, gid: 65534 };
+      const extra = [
+        ["xattr", "/special", tarOf({ name: "xattr.txt", content: `xattr ${NEEDLE}\n`, mode: 0o644, ...owner, xattrs: [[XATTR_NAME, XATTR_VALUE]] })],
+        ["capability", "/limits", tarOf({ name: "cap.bin", content: "#!/bin/sh\nexit 0\n", mode: 0o755, ...owner, xattrs: [["security.capability", CAPABILITY]] })],
+        ["device", "/limits", tarOf({ name: "dev-null", type: "3", mode: 0o666, uid: 0, gid: 0, major: 1, minor: 3 })],
+      ];
+      for (const [kind, dir, tar] of extra) {
+        try {
+          await dockerCpIn(APP_C, dir, tar);
+          kindsC[kind] = true;
+        } catch (err) {
+          info(`${kind}: the engine did not take it at seed time (${String(err?.message ?? err).slice(0, 200)})`);
+        }
+      }
+      FPC = { special: await specialFingerprint("special"), limits: await specialFingerprint("limits") };
+      const sp = FPC.special.entries;
+      const has = (prefix) => sp.some((l) => l.startsWith(prefix));
+      const shape = {
+        root: FPC.special.root === "R 65534:65534 750",
+        hardLink: has("S ./base.txt regular_file 65534:65534 640 links=2 ") && has("S ./hardlink.txt regular_file 65534:65534 640 links=2 ") && sp.includes("H same"),
+        fifo: has("S ./fifo fifo 65534:65534 600 links=1 "),
+        xattrFile: !kindsC.xattr || has("S ./xattr.txt regular_file "),
+      };
+      const bad = Object.keys(shape).filter((k) => !shape[k]);
+      assert(bad.length === 0, "the special volume holds a file with two names, a fifo and the file the xattr was set on", `${bad.join(",")} | ${FPC.special.root} | ${sp.join(" | ")}`);
+      info(`seeded: hard link, fifo${kindsC.xattr ? ", user xattr" : ""} in special; ${["device", "capability"].filter((k) => kindsC[k]).join(", ") || "nothing"} in limits`);
+    });
+
+    await step("special-files-backed-up", async () => {
+      const jobId = newJobId();
+      const accepted = await bk(startReq(jobId, C));
+      assert(accepted.jobId === jobId && ["running", "succeeded"].includes(accepted.state), "the job is accepted", JSON.stringify(accepted));
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.failure === null, "the copy of both volumes succeeded: special files do not stop it", JSON.stringify(done));
+      assert(/^[0-9a-f]{64}$/.test(String(done.snapshot?.snapshotId)), "the job answers the snapshot id", JSON.stringify(done.snapshot));
+      backupC = { jobId, snapshotId: done.snapshot.snapshotId };
+      const jobs = createdOf(jobId);
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_up`]), "two job containers: the repository step, then one copy of both volumes", jobs.map((c) => c.name).join(","));
+      const h = jobs[1].body.HostConfig;
+      assert(same(h.CapAdd, COPY_CAPS) && same(h.CapDrop, ["ALL"]), "the copy holds DAC_READ_SEARCH and nothing more, whatever files the volumes hold", JSON.stringify(h.CapAdd));
+      assert(same(h.Binds.filter((b) => !isSecretBind(b)), C_KEYS.map((k) => `${appStackVolumeName(C, k)}:/data/${k}:ro`)), "both volumes are mounted read-only", h.Binds.join(","));
+    });
+
+    await step("snapshot-records-special-files", async () => {
+      assert(backupC !== null, "a backup of C exists", "none");
+      const nodes = await treeNodes(backupC.snapshotId, "/data/special");
+      assert(nodes !== null, "restic, run apart from the adapter, reads the folder of the snapshot", "neither `cat tree` nor `ls` answered");
+      treeSpecial = nodes;
+      const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
+      assert(
+        by["base.txt"]?.links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
+        "the two names of one file are recorded as one file: two links, one inode",
+        nodes.map(nodeLine).join(" | "),
+      );
+      assert(by.fifo?.type === "fifo", "the fifo is recorded as a fifo", String(by.fifo?.type));
+      if (kindsC.xattr) {
+        if (nodes.some((n) => n.xattrs === null)) {
+          skip("snapshot-records-xattr", "restic answered the listing and not `cat tree`: the listing shows no extended attributes");
+        } else {
+          xattrKept = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
+          if (!xattrKept) skip("snapshot-records-xattr", "the snapshot holds no user xattr on xattr.txt: the engine or its filesystem dropped it at seed time, or restic did not read it");
+        }
+      } else {
+        skip("snapshot-records-xattr", "the engine's docker cp did not set a user xattr here");
+      }
+      const limits = await treeNodes(backupC.snapshotId, "/data/limits");
+      info(`in the snapshot, limits: ${limits === null ? "not readable" : limits.map(nodeLine).join(" | ")}`);
+    });
+
+    await step("special-files-damaged", async () => {
+      assert(FPC !== null, "the volume was seeded", "none");
+      await observe("damages", {
+        caps: ["CHOWN", "DAC_OVERRIDE", "FOWNER"],
+        mounts: [`${appStackVolumeName(C, "special")}:/special`],
+        script: SPECIAL_DAMAGE_SCRIPT,
+      });
+      const now = await specialFingerprint("special");
+      assert(!same(now.entries, FPC.special.entries) && !now.entries.includes("H same"), "the volume no longer holds what was backed up: the second name and the fifo are gone", now.entries.join(" | "));
+    });
+
+    await step("restore-special-controls", async () => {
+      assert(backupC !== null && FPC !== null && treeSpecial !== null, "a backup of C exists", "none");
+      const { jobId, done } = await restoreC(["special"], backupC.snapshotId);
+      assert(done.state === "succeeded" && done.failure === null, "the restore of the special volume succeeded", JSON.stringify(done));
+      const jobs = createdOf(jobId);
+      assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_rs_special`]), "one container for the one volume asked", jobs.map((c) => c.name).join(","));
+      const h = jobs[0].body.HostConfig;
+      assert(same(h.CapAdd, RESTORE_CAPS) && same(h.CapDrop, ["ALL"]), "the restore holds CHOWN, DAC_OVERRIDE, FOWNER and FSETID and nothing more", JSON.stringify(h.CapAdd));
+      const after = await specialFingerprint("special");
+      const diff = lineDiff(FPC.special.entries, after.entries);
+      assert(diff.length === 0, "the volume holds what the backup held: one file with two names again, a fifo again, and what was added is gone", diff.join(" | "));
+      assert(after.root === FPC.special.root, "the volume's own folder has the owner and mode of the backup again", `${after.root}, was ${FPC.special.root}`);
+      // restic's own record of the restored folder, read from a copy taken after the restore
+      const nodes = await treeAfterCopy(["special"], "/data/special");
+      assert(nodes !== null, "restic, run apart from the adapter, reads the copy taken after the restore", "no answer");
+      const treeDiff = lineDiff(treeSpecial.map(nodeLine), nodes.map(nodeLine));
+      assert(treeDiff.length === 0, "restic records the restored folder as it recorded the backup: types, owners, modes, links and extended attributes", treeDiff.join(" | "));
+      const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
+      assert(by["base.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
+      if (xattrKept) {
+        const back = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
+        assert(back, "the user xattr is back on the restored file", nodes.map(nodeLine).join(" | "));
+      } else {
+        skip("restore-brings-xattr-back", "no user xattr was recorded at backup time, so none can come back");
+      }
+    });
+
+    await step("special-limits-measured", async () => {
+      assert(backupC !== null, "a backup of C exists", "none");
+      await observe("damagel", { caps: ["CHOWN", "DAC_OVERRIDE", "FOWNER"], mounts: [`${appStackVolumeName(C, "limits")}:/limits`], script: LIMITS_DAMAGE_SCRIPT });
+      const { jobId, done } = await restoreC(["limits"], backupC.snapshotId);
+      assert(["succeeded", "failed"].includes(done.state), "the restore of the limits volume ended", JSON.stringify(done));
+      const jobs = createdOf(jobId);
+      assert(
+        jobs.length === 1 && same(jobs[0].body.HostConfig.CapAdd, RESTORE_CAPS) && same(jobs[0].body.HostConfig.CapDrop, ["ALL"]),
+        "the restore holds the same four capabilities as every restore: nothing was added for a device file or a file capability",
+        jobs.map((c) => JSON.stringify(c.body.HostConfig.CapAdd)).join(","),
+      );
+      const after = await specialFingerprint("limits");
+      const nodes = await treeAfterCopy(["limits"], "/data/limits");
+      const device = after.entries.some((l) => l.startsWith("S ./dev-null character_special_file "));
+      const capability = nodes?.find((n) => n.name === "cap.bin")?.xattrs?.some((x) => x.name === "security.capability") ?? null;
+      info(`limits restore: ${done.state}${done.failure === null ? "" : ` (${String(done.failure)})`}; the volume now holds: ${after.entries.join(" | ")}`);
+      const limit = "ADR-0038 documents it: a restore holds no MKNOD and no SETFCAP, and is never widened for it";
+      skip("special-device-file", kindsC.device ? `${limit}; observed: ${device ? "the device file is back" : "the device file did not come back"}` : "no device file could be seeded here");
+      skip(
+        "special-file-capability",
+        kindsC.capability ? `${limit}; observed: ${capability === null ? "not readable" : capability ? "the capability is back" : "the capability did not come back"}` : "no file capability could be seeded here",
+      );
+    });
+
+    await step("special-stack-removed", async () => {
+      await call("removeAppStack", { stackId: C, organizationId: ORG, removeVolumes: true });
+      const own = ownNames(await snapshot());
+      const left = [...own.containers, ...own.networks, ...own.volumes].filter((n) => n.includes(C));
+      assert(left.length === 0, "nothing of the application is left: no container, no network, no volume", left.join(","));
     });
 
     await step("no-secret-anywhere", async () => {
