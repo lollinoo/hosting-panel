@@ -1016,6 +1016,61 @@ describe("recoverAppStackOperation (RT4)", () => {
     expect(reads.size).toBe(0);
   });
 
+  it("(22) #365: a running component whose check has not finished its first run is waited for, and the operation settles from the check once it has", async () => {
+    // Everything was done (only the routes' answer was lost). The executor restarted: the check of web is on its first run,
+    // which takes longer than a status read waits, so the read says not run and a read cannot judge it yet.
+    const { stackId, rev, write } = await create();
+    fake.failNext("publishAppStackRoutes", "ambiguous");
+    await parked(write);
+    fake.holdNotRun("web", 3);
+    const reads = new RecoveryReadBound(() => clock.now());
+    const before = { deployment: await deploymentOf(write), stack: await stackOf(stackId), operation: await opOf(write), health: await healthOf(stackId) };
+
+    for (let pass = 0; pass < 3; pass += 1) {
+      expect(await recoverBounded(write, fake, reads), `pass ${String(pass)}`).toBe("pending");
+      await clock.sleep(MINUTE);
+    }
+
+    // Nothing was written while it waited: the lock is kept and the application is not called failed.
+    expect({ deployment: await deploymentOf(write), stack: await stackOf(stackId), operation: await opOf(write), health: await healthOf(stackId) }).toEqual(before);
+    expect(before.operation.status).toBe("unknown");
+    await expect(enqueue(stackId, "stack.start")).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
+    expect(await unconfirmedAudits(write)).toHaveLength(0);
+
+    // The check passes: judged from it, as if it had been read at once.
+    expect(await recoverBounded(write, fake, reads)).toBe("settled");
+
+    expect(trace()).toEqual(["getAppStackStatus", "getAppStackStatus", "getAppStackStatus", "getAppStackStatus"]);
+    expect(await opOf(write)).toMatchObject({ status: "succeeded", errorCode: null });
+    expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+    expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+    expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+    expect(reads.size).toBe(0);
+  });
+
+  it("(23) #365: a check that never finishes its first run is waited for no longer than a status read that fails, then judged as before", async () => {
+    const { stackId, write } = await create();
+    fake.failNext("publishAppStackRoutes", "ambiguous");
+    await parked(write);
+    fake.holdNotRun("web");
+    const reads = new RecoveryReadBound(() => clock.now());
+
+    for (let minute = 0; minute < RECOVERY_READ_GIVE_UP_MS / MINUTE; minute += 1) {
+      expect(await recoverBounded(write, fake, reads), `minute ${String(minute)}`).toBe("pending");
+      await clock.sleep(MINUTE);
+    }
+    expect((await opOf(write)).status).toBe("unknown");
+    expect(await unconfirmedAudits(write)).toHaveLength(0);
+
+    // The bound is reached: the one read it has is judged, which does not call the check passed.
+    expect(await recoverBounded(write, fake, reads)).toBe("settled");
+
+    await expectInterrupted(write);
+    expect((await stackOf(stackId)).status).toBe("failed");
+    expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "unknown" });
+    expect(await unconfirmedAudits(write)).toHaveLength(0);
+  });
+
   describe("a recreation in doubt (#352)", () => {
     /** A running application with its recreation of `web` asked for and applied until the executor's answer is lost at `method`. */
     async function recreationParkedAt(method: "createAppStackComponents" | "startAppStackComponent") {

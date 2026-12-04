@@ -18,6 +18,7 @@ import {
   APP_STACK_FAILURE,
   appStackAggregate,
   appStackHealthRows,
+  appStackRecoveryAwaitsCheck,
   appStackRecoveryVerdict,
   appStackRoutePlan,
   appStackRoutesHash,
@@ -34,6 +35,8 @@ import { parkAppStackOperationUnknown, settleAppStackOperation, writeAppStackUnc
 const INTERRUPTED = APP_STACK_FAILURE.OPERATION_INTERRUPTED;
 // No route set hashes to this (an empty one is null): the observer's next pass rewrites routes of unconfirmed content.
 const ROUTES_UNCONFIRMED = appStackRoutesHash([]);
+/** What a read that found a command check on its first run counts as towards the bound (never shown: only its class counts). */
+const CHECK_NOT_FINISHED = new Error("a command check has not finished its first run");
 
 /** The application an operation changes and the deployment it carries, as stored (either may be missing). */
 export async function readAppStackOfOperation(db: DatabaseExecutor, op: typeof operations.$inferSelect) {
@@ -109,7 +112,16 @@ export async function recoverAppStackOperation(
     const closed = await closeUnconfirmedOperation(db, op.id, giveUp, (tx) => writeAppStackUnconfirmed(tx, op, deployment.id));
     return closed ? "unconfirmed" : "pending";
   }
-  reads?.answered(op.id);
+  // A running component whose command check has not finished its first run (an executor that restarted starts every check
+  // again) cannot be judged by this read, and judging it would call a passing application failed (issue #365). It is a wait
+  // like the one below, but it counts towards the bound as a read that could not be made does: a check that never finishes
+  // is judged as it reads once the bound is reached (the executor ends a run that does not answer in 40 seconds, so a
+  // later read gives the check's own answer long before that).
+  if (observed.changing !== true && appStackRecoveryAwaitsCheck({ kind, plan, observed })) {
+    if (reads === undefined || reads.failed(op.id, CHECK_NOT_FINISHED) === null) return "pending";
+  } else {
+    reads?.answered(op.id);
+  }
   // The executor is still changing this stack, so what was read may be half done: it stays parked, an honest wait,
   // and a later pass judges what the change left.
   if (observed.changing === true) return "pending";

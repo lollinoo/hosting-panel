@@ -295,6 +295,21 @@ export function appStackRecordedHealth(observed: ObservedAppStackComponent | und
   return "stopped";
 }
 
+/**
+ * True when a status read cannot judge an interrupted operation yet, because a running component's command check has not
+ * finished its first run (issue #365: an executor that restarted starts every check again, and a read does not wait for
+ * one past a few seconds). The verdict of a stop and of a delete does not read health, so for them a read always can.
+ */
+export function appStackRecoveryAwaitsCheck(input: {
+  readonly kind: AppStackOperationKind;
+  readonly plan: Pick<ApprovedStackPlan, "components"> | null;
+  readonly observed: ObservedAppStack;
+}): boolean {
+  const { kind, plan, observed } = input;
+  if (plan === null || kind === "stack.stop" || kind === "stack.delete") return false;
+  return plan.components.some((c) => appStackRecordedHealth(appStackObservedComponent(observed, c.key), "final") === "unknown");
+}
+
 /** One entry per plan component, in plan order, for recordAppStackComponentHealthTransactional. */
 export function appStackHealthRows(
   plan: Pick<ApprovedStackPlan, "components">,

@@ -33,6 +33,7 @@ import {
   appStackHealthRows,
   appStackProblemOf,
   appStackRecordedHealth,
+  appStackRecoveryAwaitsCheck,
   appStackRecoveryVerdict,
   appStackReplacedComponents,
   appStackRestartSet,
@@ -814,6 +815,21 @@ describe("appStackRecoveryVerdict", () => {
     ["start: no readable plan", "stack.start", null, observed(matching()), false, { outcome: "failed", stackStatus: "failed", applied: false, health: [], problem: "OPERATION_INTERRUPTED" }],
   ] as const)("%s", (_name, kind, stackPlan, observation, destroyVolumes, verdict) => {
     expect(appStackRecoveryVerdict({ kind, plan: stackPlan, observed: observation, domainCount: 1, destroyVolumes })).toEqual(verdict);
+  });
+
+  it.each([
+    ["deploy: a check on its first run", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), { ...notRun("web"), componentHash: hash("web") }], true],
+    ["start: the accessory's check on its first run", "stack.start", p, [{ ...notRun("cache"), componentHash: hash("cache") }, seen("web", "running", "healthy", hash("web"))], true],
+    ["restart: a check on its first run", "stack.restart", p, [seen("cache", "running", "healthy", hash("cache")), { ...notRun("web"), componentHash: hash("web") }], true],
+    ["deploy: a check that failed", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "running", "unhealthy", hash("web"))], false],
+    ["deploy: all ready", "stack.deploy", p, matching(), false],
+    ["deploy: a container that is not running has no check run", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "exited", "stopped", hash("web"))], false],
+    ["deploy: a restarting container", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "restarting", "unhealthy", hash("web"))], false],
+    ["deploy: no readable plan", "stack.deploy", null, [{ ...notRun("web"), componentHash: hash("web") }], false],
+    ["stop: its verdict reads no health", "stack.stop", p, [seen("cache", "exited", "stopped"), notRun("web")], false],
+    ["delete: its verdict reads no health", "stack.delete", p, [notRun("web")], false],
+  ] as const)("a read waits for a command check only when it could change the verdict: %s (#365)", (_name, kind, stackPlan, components, awaits) => {
+    expect(appStackRecoveryAwaitsCheck({ kind, plan: stackPlan, observed: observed([...components]) })).toBe(awaits);
   });
 
   it("a hash mismatch on one component of three fails", () => {
