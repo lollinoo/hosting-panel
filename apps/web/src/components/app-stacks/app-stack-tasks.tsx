@@ -126,6 +126,8 @@ export function AppStackTasks({
   const [shown, setShown] = useState<string | null>(null);
   const [runs, setRuns] = useState<AppStackTaskRunDto[] | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
+  // The panel keeps one list for every task: an answer is stored only when no task was opened or closed since it was asked for.
+  const newestRead = useRef(0);
   // router.refresh() keeps client state: take the fresh server rows (a run that ended, a time that passed).
   useEffect(() => {
     setTasks(initial);
@@ -173,6 +175,8 @@ export function AppStackTasks({
   }
 
   async function toggleRuns(taskKey: string) {
+    // Closing the runs counts too: an answer still on its way belongs to a task that is no longer shown.
+    const read = ++newestRead.current;
     if (shown === taskKey) {
       setShown(null);
       return;
@@ -183,10 +187,11 @@ export function AppStackTasks({
     try {
       const res = await fetch(`${base}/${encodeURIComponent(taskKey)}/runs`, { cache: "no-store" });
       const body = await res.json().catch(() => null);
+      if (newestRead.current !== read) return;
       if (res.ok && Array.isArray(body?.data?.runs)) setRuns(body.data.runs as AppStackTaskRunDto[]);
       else setRunsError(appStackReadRefusalText(m, res.status, body) ?? t.runs.error);
     } catch {
-      setRunsError(t.runs.error);
+      if (newestRead.current === read) setRunsError(t.runs.error);
     }
   }
 

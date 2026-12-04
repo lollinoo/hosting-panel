@@ -3318,6 +3318,111 @@ describe("scheduled tasks", () => {
     expect(failed.sets).toContainEqual([8, en.apps.tasks.runs.error]);
   });
 
+  describe("the runs of a task read while another task's runs are asked for (issue #383)", () => {
+    const COUNTED: AppStackTaskRunDto[] = [
+      { ...RUNS[0]!, id: "srun_bbbbbbbbbbbbbbbbbbbbbbbb", taskKey: "count", status: "succeeded", output: "3 notes", outputTruncated: false },
+    ];
+    const slow = () => {
+      let resolve!: (answer: unknown) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const click = (out: unknown, label: string) => (buttons(out, label)[0]!.props.onClick as () => Promise<void>)();
+    /** The runs of "save" are asked for, and before they come those of "count": two reads are out, each answered when the test says. Each render has its own `sets`; the refs are the page's. */
+    function openTwo() {
+      const save = slow();
+      const count = slow();
+      const fetchMock = vi.fn((url: string) => (url === `${BASE}/tasks/save/runs` ? save.promise : count.promise));
+      vi.stubGlobal("fetch", fetchMock);
+      const refs: Array<{ current: unknown }> = [];
+      const first = callHooks(AppStackTasks, props, en, {}, refs);
+      const readSave = click(first.out, en.apps.tasks.runs.show);
+      const second = callHooks(AppStackTasks, props, en, { 6: "save" }, refs);
+      const readCount = click(second.out, en.apps.tasks.runs.show);
+      expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([`${BASE}/tasks/save/runs`, `${BASE}/tasks/count/runs`]);
+      expect(second.sets).toContainEqual([6, "count"]);
+      return { first, second, save, count, readSave, readCount };
+    }
+    /** What a render stored of a read's answer: the runs and the error, not the reset a click makes. */
+    const stored = (sets: Array<[number, unknown]>) => sets.filter(([slot, value]) => (slot === 7 || slot === 8) && value !== null);
+
+    it("the second task's runs are the ones shown when the first task's answer comes last", async () => {
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      count.resolve(respond(200, { data: { runs: COUNTED } }));
+      await readCount;
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      expect(stored(second.sets)).toEqual([[7, COUNTED]]);
+      expect(stored(first.sets)).toEqual([]);
+    });
+
+    it("the first task's answer is not stored when it comes before the second's either", async () => {
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      expect(stored(first.sets)).toEqual([]);
+      count.resolve(respond(200, { data: { runs: COUNTED } }));
+      await readCount;
+      expect(stored(second.sets)).toEqual([[7, COUNTED]]);
+    });
+
+    it("a failed read of a task that is no longer shown shows no error, and a failed read of the shown one does", async () => {
+      for (const failure of ["refused", "lost"] as const) {
+        const { first, second, save, count, readSave, readCount } = openTwo();
+        count.resolve(respond(200, { data: { runs: COUNTED } }));
+        await readCount;
+        if (failure === "refused") save.resolve(respond(500, { error: { code: "INTERNAL_ERROR" } }));
+        else save.reject(new TypeError("fetch failed"));
+        await readSave;
+        expect(stored(first.sets), failure).toEqual([]);
+        expect(stored(second.sets), failure).toEqual([[7, COUNTED]]);
+      }
+      const { first, second, save, count, readSave, readCount } = openTwo();
+      save.resolve(respond(200, { data: { runs: RUNS } }));
+      await readSave;
+      count.resolve(respond(500, { error: { code: "INTERNAL_ERROR" } }));
+      await readCount;
+      expect(stored(first.sets)).toEqual([]);
+      expect(stored(second.sets)).toEqual([[8, en.apps.tasks.runs.error]]);
+    });
+
+    it("closing the runs makes the answer on its way stale, also when the same task is opened again before it comes", async () => {
+      const older = slow();
+      const newer = slow();
+      const answers = [older, newer];
+      vi.stubGlobal("fetch", vi.fn(() => answers.shift()!.promise));
+      const refs: Array<{ current: unknown }> = [];
+      const opened = callHooks(AppStackTasks, props, en, {}, refs);
+      const readOlder = click(opened.out, en.apps.tasks.runs.show);
+      const closed = callHooks(AppStackTasks, props, en, { 6: "save" }, refs);
+      await click(closed.out, en.apps.tasks.runs.hide);
+      expect(closed.sets).toContainEqual([6, null]);
+      const again = callHooks(AppStackTasks, props, en, {}, refs);
+      const readNewer = click(again.out, en.apps.tasks.runs.show);
+      older.resolve(respond(200, { data: { runs: [RUNS[1]!] } }));
+      await readOlder;
+      expect(stored(opened.sets)).toEqual([]);
+      newer.resolve(respond(200, { data: { runs: RUNS } }));
+      await readNewer;
+      expect(stored(again.sets)).toEqual([[7, RUNS]]);
+
+      // A task closed for good takes no answer either.
+      const last = slow();
+      vi.stubGlobal("fetch", vi.fn(() => last.promise));
+      const lastRefs: Array<{ current: unknown }> = [];
+      const shown = callHooks(AppStackTasks, props, en, {}, lastRefs);
+      const read = click(shown.out, en.apps.tasks.runs.show);
+      await click(callHooks(AppStackTasks, props, en, { 6: "save" }, lastRefs).out, en.apps.tasks.runs.hide);
+      last.resolve(respond(200, { data: { runs: RUNS } }));
+      await read;
+      expect(stored(shown.sets)).toEqual([]);
+    });
+  });
+
   it("a run whose output was not kept does not say it printed nothing, and a run that printed nothing does (issue #188)", () => {
     const run = (status: AppStackTaskRunDto["status"], output: string, outputTruncated: boolean): AppStackTaskRunDto => ({ ...RUNS[0]!, status, output, outputTruncated });
     for (const m of [en, itMsgs]) {
