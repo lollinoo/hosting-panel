@@ -41,6 +41,7 @@ const compileInput = (parameters: { key: string; value: string | number | boolea
   parameters,
   secretVersions,
   ids: IDS,
+  platform: { applicationHost: null },
 });
 const thrown = (work: () => unknown): ControlPlaneError => {
   try {
@@ -178,6 +179,7 @@ describe("onlyPrivateValuesDiffer (issue #299)", () => {
         parameters: [{ key: "worker_count", value: input.workers ?? 2 }],
         secretVersions: new Map(input.secrets),
         ids: { ...IDS, templateVersionId: input.templateVersionId ?? IDS.templateVersionId, revisionId: `srev_${(input.workers ?? 2).toString().padStart(24, "0")}` },
+        platform: { applicationHost: null },
       },
       options,
     ).plan;
@@ -203,6 +205,45 @@ describe("onlyPrivateValuesDiffer (issue #299)", () => {
     expect(onlyPrivateValuesDiffer(desired, planOf({ secrets: [["app_secret", 2]], workers: 3 }))).toBe(false);
     expect(onlyPrivateValuesDiffer(desired, planOf({ source: OPTIONAL.replace("memory: 512M", "memory: 640M"), secrets: [["app_secret", 2]] }))).toBe(false);
     expect(onlyPrivateValuesDiffer(desired, planOf({ secrets: [["app_secret", 2]], templateVersionId: "atv_fedcba987654321012345678" }))).toBe(false);
+  });
+});
+
+describe("onlyPrivateValuesDiffer and the application's own address (#46)", () => {
+  /** notes-demo as a v2 source whose app reads the address of the application in one environment value. */
+  const READER = SOURCE.replace("schemaVersion: 1", "schemaVersion: 2").replace(
+    "      - name: CACHE_HOST\n        value: cache\n",
+    '      - name: CACHE_HOST\n        value: cache\n      - name: SITE_URL\n        value: "${HP_APP_URL}"\n',
+  );
+  const compiled = (host: string | null, source = READER, secretVersion = 3) =>
+    compileRevision(
+      { source, parameters: [{ key: "worker_count", value: 2 }], secretVersions: new Map([["app_secret", secretVersion]]), ids: IDS, platform: { applicationHost: host } },
+      options,
+    );
+
+  it("lists the value that holds the address, and a template that does not read it lists none", () => {
+    expect(compiled("a.example").platformEnvironment).toEqual([{ componentKey: "app", envName: "SITE_URL" }]);
+    expect(compiled(null).platformEnvironment).toEqual([{ componentKey: "app", envName: "SITE_URL" }]);
+    expect(compileRevision(compileInput([{ key: "worker_count", value: 2 }]), options).platformEnvironment).toEqual([]);
+  });
+
+  it("is true for plans that differ only by the address, and only when the value is named", () => {
+    const first = compiled("a.example");
+    const second = compiled("b.example");
+    expect(first.plan.planHash).not.toBe(second.plan.planHash);
+    expect(onlyPrivateValuesDiffer(first.plan, second.plan)).toBe(false);
+    expect(onlyPrivateValuesDiffer(first.plan, second.plan, first.platformEnvironment)).toBe(true);
+    // No address at all is one more address.
+    expect(onlyPrivateValuesDiffer(compiled(null).plan, second.plan, second.platformEnvironment)).toBe(true);
+  });
+
+  it("is true for a new address together with a new version of a private value, false for any other difference", () => {
+    const first = compiled("a.example");
+    expect(onlyPrivateValuesDiffer(first.plan, compiled("b.example", READER, 4).plan, first.platformEnvironment)).toBe(true);
+    const bigger = READER.replace("memory: 512M", "memory: 640M");
+    expect(onlyPrivateValuesDiffer(first.plan, compiled("b.example", bigger).plan, first.platformEnvironment)).toBe(false);
+    // A public value of the same name that is not an address is no address.
+    const elsewhere = READER.replace("value: cache\n", "value: cache2\n");
+    expect(onlyPrivateValuesDiffer(first.plan, compiled("a.example", elsewhere).plan, first.platformEnvironment)).toBe(false);
   });
 });
 

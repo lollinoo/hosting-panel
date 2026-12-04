@@ -186,7 +186,7 @@ export const AppStackSummaryDtoSchema = z.object({
   installed: z.object({ revisionNumber: z.number().int().positive(), templateVersionNumber: z.number().int().positive() }).nullable(),
   componentCount: z.number().int().nonnegative(),
   unhealthyCount: z.number().int().nonnegative(), // effective health unhealthy or missing (stale reads as unknown)
-  primaryHostname: z.string().nullable(), // first active domain by hostname, else first domain, else null
+  primaryHostname: z.string().nullable(), // the primary address the page marks (ADR-0037 R14), whatever its DNS state; null when none
   updatedAt: IsoDateTimeSchema,
 });
 export type AppStackSummaryDto = z.infer<typeof AppStackSummaryDtoSchema>;
@@ -207,6 +207,9 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   // a Reinstall replaces it. False when no reading said so, and for a draft (#172)
   olderSettings: z.boolean(),
   isDatabase: z.boolean(), // the template is a database: what the links of this application call its role (ADR-0039)
+  // the template reads the application's own address (HP_APP_HOST, HP_APP_URL; ADR-0036 section 8.13): changing the primary
+  // address restarts it with the new one, and the page says so where the address is changed
+  readsAddress: z.boolean(),
   // what this caller may change on this application, decided as the routes' guards decide it (a grant or a denial on this one
   // application counts): `update` the private values, the links and the addresses (`app.update`), `control` the tasks
   // (`app.control`). The page offers no button its caller is refused; the routes stay the authority.
@@ -282,6 +285,7 @@ export const AppStackDomainDtoSchema = z.object({
   checkedAt: IsoDateTimeSchema.nullable(), // dns_checked_at
   ...AppStackDomainRoutingDtoShape, // ADR-0037
   removing: z.boolean(), // being removed: it keeps its name until its route is withdrawn, and takes no change (issue #112)
+  isPrimary: z.boolean(), // the address a template reads as its own (ADR-0037 R14): at most one, never a redirect, never one being removed
 });
 export type AppStackDomainDto = z.infer<typeof AppStackDomainDtoSchema>;
 export const APP_STACK_DIFF_CHANGES = ["added", "updated", "removed", "unchanged"] as const;

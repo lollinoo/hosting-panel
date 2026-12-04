@@ -147,9 +147,10 @@ export interface EnqueueAppStackOperationInput {
    */
   readonly routesOnly?: boolean;
   /**
-   * stack.deploy with a revision: its plan differs from the desired one only in its private values (the caller checked
-   * the two plans), so it keeps the installed version of the template, published or not, as a rollback does (ADR-0035
-   * AP5). Refused for any other version. Ignored for the other kinds.
+   * stack.deploy with a revision: its plan differs from the desired one only in its private values and in the values that
+   * hold the application's own address (the caller checked the two plans), so it keeps the installed version of the
+   * template, published or not, as a rollback does (ADR-0035 AP5, ADR-0036 section 8.13). Refused for any other version.
+   * Ignored for the other kinds.
    */
   readonly privateValuesOnly?: boolean;
   /** stack.delete: sets retention_policy of every volume of the stack (true → 'destroy', false → 'retain'); ignored otherwise. */

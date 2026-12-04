@@ -199,7 +199,7 @@ refused with the positioned error. Template source is still read by `parseTempla
 | `image: name[:tag]` | pinned with the resolved digest; `latest` or no tag → the tag is dropped (`changed`); unresolved → `refused` |
 | `environment` (map or list form) | value entries; a value that looks like a secret under a secret-looking name becomes a generated secret (`changed`) |
 | `${SERVICE_PASSWORD_X}`, `${SERVICE_PASSWORD_64_X}`, `${SERVICE_USER_X}`, `${SERVICE_BASE64_X}`, `${SERVICE_BASE64_64_X}`, `${SERVICE_HEX_32_X}` … | one generated secret parameter per distinct name |
-| `${SERVICE_FQDN_X}`, `${SERVICE_URL_X}`, with optional `_<PORT>` | an ingress entry on the service that carries it (port from the suffix, else `expose`, else the container side of `ports`, else 80 with a note); the variable itself is dropped with a note (platform URL variables are a follow-up) |
+| `${SERVICE_FQDN_X}`, `${SERVICE_URL_X}`, with optional `_<PORT>` | an ingress entry on the service its `<NAME>` names, else on the service that carries it with an `info` note (port from the suffix, else `expose`, else the container side of `ports`, else 80 with a note); the variable itself is dropped with a note (platform URL variables are a follow-up) |
 | `${VAR:-default}`, `${VAR-default}` | a `string` parameter with that default, `customer: false` |
 | `${VAR}`, `${VAR:?msg}` | a `string` parameter, `customer: true`, empty default (`changed`) |
 | `volumes: name:/path[:ro]` | a named volume; top-level volume options are dropped |

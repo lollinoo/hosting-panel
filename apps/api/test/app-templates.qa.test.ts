@@ -67,7 +67,7 @@ function padded(source: string, size: number, filler = "a"): string {
 }
 
 function expectedPreview(source: string, allowlist = APP_TEST_ALLOWLIST) {
-  const compiled = compileAppStackPlan({ source, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids: IDS }, { allowlist });
+  const compiled = compileAppStackPlan({ source, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids: IDS, platform: { applicationHost: null } }, { allowlist });
   if (!compiled.ok) throw new Error(`fixture does not compile: ${JSON.stringify(compiled)}`);
   return toAppStackPreview(compiled.plan);
 }

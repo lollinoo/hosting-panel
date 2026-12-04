@@ -150,6 +150,11 @@ function mapDomainError(err: AppStackDomainError): ControlPlaneError {
       const message = "A web address that redirects cannot be the destination of another one.";
       return appRefusal("VALIDATION_ERROR", message, { field: "redirectToDomainId", message, reason: "redirect_chain" });
     }
+    case "PRIMARY_REDIRECT": {
+      // ADR-0037 R14: a template reads the primary address as its own, so it cannot send its visitors elsewhere.
+      const message = "The primary web address cannot redirect. Choose another primary address first.";
+      return appRefusal("VALIDATION_ERROR", message, { field: "redirectToDomainId", message, reason: "primary_redirect" });
+    }
     case "PASSWORD_REQUIRED": {
       const message = "Choose a password for this web address.";
       return appRefusal("VALIDATION_ERROR", message, { field: "protection.password", message, reason: "password_required" });

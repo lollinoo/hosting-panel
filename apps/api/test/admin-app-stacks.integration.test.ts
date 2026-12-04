@@ -53,10 +53,13 @@ async function stacks(
   );
 }
 
-async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: string, list: readonly [string, "pending" | "active"][]) {
+/** `primary` flags the row as the primary address; `createdAt` fixes its age (every row of one insert shares the instant otherwise). */
+type DomainRow = readonly [hostname: string, status: "pending" | "active", options?: { readonly primary?: boolean; readonly createdAt?: Date }];
+
+async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: string, list: readonly DomainRow[]) {
   await h.dbClient.db.insert(appStackComponents).values({ stackId, organizationId: customer.orgId, componentKey: "web" });
   await h.dbClient.db.insert(appStackDomains).values(
-    list.map(([hostname, status], i) => ({
+    list.map(([hostname, status, options], i) => ({
       id: `sdom_${stackId}_${String(i)}`,
       stackId,
       organizationId: customer.orgId,
@@ -64,6 +67,8 @@ async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: s
       internalPort: 8080,
       hostname,
       status,
+      isPrimary: options?.primary ?? false,
+      ...(options?.createdAt ? { createdAt: options.createdAt } : {}),
     })),
   );
 }
@@ -199,29 +204,64 @@ describe("GET /v1/admin/app-stacks", () => {
     expect((usage.body.data.stacks as Json[])[0]!.status).toBe("failed");
   });
 
-  it("shows the first active address by hostname, else the first address, else null", async () => {
+  // Issue #46: an application has one primary address, the one its page marks and its template reads, whatever the state of
+  // its DNS. Every list and page that names an address names that one.
+  it("names the primary address, as the page of the application marks it: in both lists and on the administrator's page", async () => {
     const ids = await h.publish();
     await stacks(h, ids, h.a, [
-      { id: "stk_active", name: "One" },
-      { id: "stk_pending", name: "Two" },
+      { id: "stk_waiting", name: "One" },
+      { id: "stk_oldest", name: "Two" },
       { id: "stk_none", name: "Three" },
     ]);
-    await domains(h, h.a, "stk_active", [
-      ["a.example.test", "pending"],
-      ["b.example.test", "active"],
+    // The primary still waits for its DNS, and another live address is active: the list used to name the active one.
+    await domains(h, h.a, "stk_waiting", [
+      ["z-primary.example.test", "pending", { primary: true }],
+      ["a-active.example.test", "active"],
     ]);
-    await domains(h, h.a, "stk_pending", [
-      ["d.example.test", "pending"],
-      ["c.example.test", "pending"],
+    // No address is marked: the oldest one is the primary, whatever its name or its state.
+    await domains(h, h.a, "stk_oldest", [
+      ["a-new.example.test", "active", { createdAt: new Date("2026-02-01T00:00:00Z") }],
+      ["z-old.example.test", "pending", { createdAt: new Date("2026-01-01T00:00:00Z") }],
     ]);
+    const expected = { stk_waiting: "z-primary.example.test", stk_oldest: "z-old.example.test", stk_none: null };
 
-    const res = await h.call(h.adminToken, "GET", ROUTE);
-    expect(res.status, res.raw).toBe(200);
-    expect(Object.fromEntries((res.body.data.stacks as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual({
-      stk_active: "b.example.test",
-      stk_pending: "c.example.test",
-      stk_none: null,
-    });
+    const admin = await h.call(h.adminToken, "GET", ROUTE);
+    expect(admin.status, admin.raw).toBe(200);
+    expect(Object.fromEntries((admin.body.data.stacks as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual(expected);
+
+    const customer = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks`);
+    expect(customer.status, customer.raw).toBe(200);
+    expect(Object.fromEntries((customer.body.data as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual(expected);
+
+    for (const [id, hostname] of Object.entries(expected)) {
+      const page = await h.call(h.adminToken, "GET", `${ROUTE}/${id}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.primaryHostname, id).toBe(hostname);
+    }
+    // What the page marks is what the lists name.
+    const marked = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks/stk_waiting/domains`);
+    expect(marked.status, marked.raw).toBe(200);
+    expect((marked.body.data as Json[]).filter((d) => d.isPrimary).map((d) => d.hostname)).toEqual(["z-primary.example.test"]);
+  });
+
+  it("names no address that redirects or is being removed, even one flagged as the primary", async () => {
+    const ids = await h.publish();
+    await stacks(h, ids, h.a, [{ id: "stk_leaving", name: "One" }]);
+    await domains(h, h.a, "stk_leaving", [
+      ["a-leaving.example.test", "active", { primary: true }],
+      ["b-redirects.example.test", "active"],
+      ["c-kept.example.test", "pending"],
+    ]);
+    await h.dbClient.db.update(appStackDomains).set({ removalRequestedAt: new Date() }).where(eq(appStackDomains.hostname, "a-leaving.example.test"));
+    await h.dbClient.db
+      .update(appStackDomains)
+      .set({ redirectToDomainId: "sdom_stk_leaving_2" })
+      .where(eq(appStackDomains.hostname, "b-redirects.example.test"));
+    const customer = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks`);
+    expect(customer.status, customer.raw).toBe(200);
+    expect((customer.body.data as Json[]).map((s) => s.primaryHostname)).toEqual(["c-kept.example.test"]);
+    const admin = await h.call(h.adminToken, "GET", ROUTE);
+    expect((admin.body.data.stacks as Json[]).map((s) => s.primaryHostname)).toEqual(["c-kept.example.test"]);
   });
 
   it("returns at most 200 stacks and says more exist", async () => {

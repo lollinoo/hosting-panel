@@ -408,6 +408,7 @@ const inputOf = (c: Case, change: Partial<AppStackCompileInput> = {}): AppStackC
   parameters: c.entries,
   secretVersions: c.versions,
   ids: IDS,
+  platform: { applicationHost: null },
   ...change,
 });
 function planOf(c: Case, change: Partial<AppStackCompileInput> = {}): ApprovedStackPlan {
@@ -684,7 +685,7 @@ describe("A7: hostile customer values are refused with a stable code or land lit
       `services:\n  app:\n    image: ${REPOS[0]}@sha256:${"a".repeat(64)}\n    command: ["serve", "\${text}"]\n    environment:\n      - name: LABEL\n        value: "pre-\${text}-post"\n    deploy:\n      resources:\n        limits:\n          cpus: "0.5"\n          memory: 256M`,
     ].join("\n");
     const value = "$$ ; rm -rf / $(id) `id` | * ~ \\ 'x' \"y\" && -z";
-    const result = compileAppStackPlan({ source, parameters: [{ key: "text", value }], secretVersions: new Map(), ids: IDS }, options);
+    const result = compileAppStackPlan({ source, parameters: [{ key: "text", value }], secretVersions: new Map(), ids: IDS, platform: { applicationHost: null } }, options);
     if (!result.ok) throw new Error(json(result.issues));
     expect(result.plan.components[0]?.argv).toEqual(["serve", value]);
     expect(result.plan.components[0]?.environment).toEqual([{ name: "LABEL", value: `pre-${value}-post` }]);
@@ -794,7 +795,7 @@ describe("A8: a secret never reaches the plan, the preview, an issue or the hash
     ];
     for (const source of sources) {
       const validation = validateAppTemplateSource(source, options);
-      const compiled = compileAppStackPlan({ source, parameters: [], secretVersions: new Map(), ids: IDS }, options);
+      const compiled = compileAppStackPlan({ source, parameters: [], secretVersions: new Map(), ids: IDS, platform: { applicationHost: null } }, options);
       const preview = previewAppTemplateSource(source, options);
       expect(validation.ok, source).toBe(false);
       expect(compiled.ok, source).toBe(false);

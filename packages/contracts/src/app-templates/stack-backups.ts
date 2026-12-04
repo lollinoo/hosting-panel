@@ -113,7 +113,8 @@ export const APP_STACK_NIGHTLY_BACKUP_KEY_PREFIX = "app-backup:";
  * - `panel-backup:<day>`: the night's copy of the panel itself.
  * - `resume:<operation>`: the start of an application after the backup or restore that stopped it.
  *
- * A key with a random part the server alone knows (the routes the observer writes) is not guessable and is not listed.
+ * A key with a random part the server alone knows (the routes the observer writes, the deploy a change of the primary
+ * address queues) is not guessable and is not listed.
  * A test lists every key the server builds in the api and the database package and asserts its prefix is here.
  */
 export const RESERVED_IDEMPOTENCY_KEY_PREFIXES: readonly string[] = [

@@ -49,6 +49,12 @@ export const APP_STACK_ROUTE_REFRESH_BACKOFF_MS = 10 * 60_000;
 export const APP_STACK_ROUTE_REFRESH_INTERVAL_MS = 5 * 60_000;
 /** Idempotency key prefix of the observer's route refresh, a stack.deploy that only changes routes (spec §3.9). */
 export const APP_STACK_ROUTES_KEY_PREFIX = "sys_routes_";
+/**
+ * Idempotency key prefix of the deploy a change of the primary address queues for an application that reads its address
+ * (ADR-0036 section 8.13). The domain routes carry no Idempotency-Key, and the key has a random part, so it is never
+ * replayed: each change of the address is its own deploy.
+ */
+export const APP_STACK_ADDRESS_KEY_PREFIX = "addr_";
 /** Customer log reads. */
 export const APP_STACK_LOG_TAIL_DEFAULT = 200;
 export const APP_STACK_LOG_TAIL_MAX = 500;
@@ -515,6 +521,25 @@ export function appStackRoutesFollowAddresses(
   if (stack.appliedRevisionId === null) return false;
   // The routes of a stack the customer last asked to stop stay withdrawn.
   if (last?.kind === "stack.stop") return false;
+  return last === undefined || isTerminalOperationStatus(last.status);
+}
+
+/**
+ * ADR-0036 section 8.13: whether a change of the primary address of an application that reads it is taken, with the deploy
+ * of the new value queued in the same transaction. The application runs (its routes follow the addresses), or it failed or
+ * is unknown with nothing in progress on it: a template that was installed without an address exits on the empty URL and
+ * settles failed, and the address is what repairs it, so a deploy queued as for a running one gives it the value. A stopped
+ * application is not taken: its start compiles the new plan, and the customer starts it first. Nor is one whose last action
+ * was a stop, whatever it left (a stop that failed, or whose answer was lost, leaves it failed or unknown): the deploy would
+ * start what was stopped.
+ */
+export function appStackTakesAddressDeploy(
+  stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
+  last: { readonly kind: string; readonly status: OperationStatus } | undefined,
+): boolean {
+  if (appStackRoutesFollowAddresses(stack, last)) return true;
+  if (last?.kind === "stack.stop") return false;
+  if (stack.status !== "failed" && stack.status !== "unknown") return false;
   return last === undefined || isTerminalOperationStatus(last.status);
 }
 

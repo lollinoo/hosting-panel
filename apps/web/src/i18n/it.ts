@@ -3977,6 +3977,20 @@ x-hp-ingress:
         afterSetup: "Finché la password c'è, i visitatori non vedono il sito. Quando la configurazione è finita, apri {options} dell'indirizzo e togli la spunta a «{protect}».",
       },
       limitReached: "Un'applicazione può avere al massimo {max} indirizzi web.",
+      // L'indirizzo principale, per un'applicazione che legge il proprio indirizzo (HP_APP_HOST, HP_APP_URL; ADR-0036 sezione 8.13).
+      primary: {
+        badge: "Indirizzo principale",
+        make: "Rendi principale",
+        makeNamed: "Rendi {hostname} l'indirizzo principale",
+        hint: "Questa applicazione legge il suo indirizzo principale: quando cambia, si riavvia per usare quello nuovo.",
+        addFirst: "Sarà l'indirizzo principale, quello che l'applicazione legge: l'applicazione si riavvia per usarlo.",
+        makeTitle: "Rendere principale questo indirizzo?",
+        makeBody:
+          "{hostname} diventa l'indirizzo principale, quello che l'applicazione legge. L'applicazione si riavvia per usarlo e per un momento non è disponibile.",
+        removeWarning:
+          "Questo è l'indirizzo principale, quello che l'applicazione legge. Il più vecchio tra gli altri diventa il principale, oppure l'applicazione resta senza se non ce ne sono altri, e si riavvia per usarlo.",
+        saved: "{hostname} è ora l'indirizzo principale. L'applicazione si riavvia per usarlo.",
+      },
       status: { pending: "In attesa", active: "Attivo", failed: "Non riuscito" },
       certificate: {
         none: "Nessun certificato",

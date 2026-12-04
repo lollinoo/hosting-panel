@@ -170,6 +170,7 @@ const input = (change: Partial<AppStackCompileInput> = {}): AppStackCompileInput
     ["api_token", 3],
   ]),
   ids: IDS,
+  platform: { applicationHost: null },
   ...change,
 });
 const planOf = (change?: Partial<AppStackCompileInput>): ApprovedStackPlan => {
@@ -538,6 +539,62 @@ describe("a declared plain value under a name that looks like a secret", () => {
   });
 });
 
+describe("the application's own address in a value (ADR-0036 §8.13)", () => {
+  const NAMES = ["HP_APP_HOST", "HP_APP_URL"] as const;
+  const MAX = { HP_APP_HOST: 253, HP_APP_URL: 261 } as const;
+  const placeholder = (name: string): string => "${" + name + "}";
+  const entryOf = (spec: AppTemplateSpec, index: number) => spec.services.find((service) => service.key === "web")?.environment[index];
+
+  it.each(NAMES)("accepts %s in a v2 environment value, with the text around it kept as written", (name) => {
+    const value = `callback=${placeholder(name)}/done?title=\${site_title}`;
+    expect(entryOf(specOf(build([env(0, "value"), value])), 0)).toEqual({ name: "BLOG_TITLE", value });
+  });
+
+  it.each(NAMES)("accepts %s beside a secret reference, and the value stays an environment secret", (name) => {
+    const value = `mysql://app:\${db_password}@db:3306/app?origin=${placeholder(name)}`;
+    const spec = specOf(build([env(1, "value"), value]));
+    expect(entryOf(spec, 1)).toEqual({ name: "DATABASE_URL", value });
+    expect([...appTemplateEnvironmentSecretKeys(spec)].sort()).toEqual(["api_token", "db_password"]);
+  });
+
+  it.each(NAMES)("counts the longest %s towards the length of the value, and holds the value to it", (name) => {
+    const value = (literal: number): string => `${"x".repeat(literal)}${placeholder(name)}`;
+    const room = 4_096 - MAX[name];
+    expect(validateAppTemplate(build([env(0, "value"), value(room)])).ok).toBe(true);
+    refused(build([env(0, "value"), value(room + 1)]), "ENV_VALUE_TOO_LONG", "services.web.environment[0].value");
+  });
+
+  it("adds both values and any other parameter to the worst case of one value", () => {
+    const both = placeholder("HP_APP_HOST") + placeholder("HP_APP_URL");
+    const rest = 4_096 - MAX.HP_APP_HOST - MAX.HP_APP_URL;
+    expect(validateAppTemplate(build([env(0, "value"), "x".repeat(rest) + both])).ok).toBe(true);
+    refused(build([env(0, "value"), "x".repeat(rest + 1) + both]), "ENV_VALUE_TOO_LONG", "services.web.environment[0].value");
+  });
+
+  it.each<Row>([
+    ["the host in a command item", build([web("command"), ["serve", "--host", "${HP_APP_HOST}"]]), "INTERP_UNKNOWN_VARIABLE", "services.web.command[2]"],
+    ["the address as a whole command item", build([web("command"), ["serve", "${HP_APP_URL}"]]), "INTERP_UNKNOWN_VARIABLE", "services.web.command[1]"],
+    [
+      "the address in a task command",
+      build([["x-hp-tasks"], [{ key: "tidy", label: "Tidy up", service: "web", command: ["/app/bin/tidy", "${HP_APP_URL}"] }]]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "x-hp-tasks[0].command[1]",
+    ],
+    ["a name of the family that is not one", build([env(0, "value"), "${HP_APP_FOO}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a site's variable", build([env(0, "value"), "${HP_SITE_URL}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["the name in lower case", build([env(0, "value"), "${hp_app_host}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a name that continues the host's", build([env(0, "value"), "${HP_APP_HOST_NAME}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a default for the host", build([env(0, "value"), "${HP_APP_HOST:-localhost}"]), "INTERP_SYNTAX", "services.web.environment[0].value"],
+    ["an unknown name beside a secret reference", build([env(1, "value"), "${db_password}${HP_APP_FOO}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[1].value"],
+  ])("refuses %s", (_name, document, code, path) => {
+    refused(document, code, path);
+  });
+
+  it("is no parameter's key: a parameter key is lower case, so it can never shadow the address", () => {
+    refused(build([param(3), { key: "HP_APP_HOST", label: "Host", type: "string", default: "x", customer: true }]), "PARAM_KEY_INVALID", "x-hp-parameters[3].key");
+  });
+});
+
 describe("a v1 source never gains a v2 power", () => {
   const asV1 = (...edits: Edit[]): unknown =>
     build(
@@ -592,6 +649,8 @@ describe("a v1 source never gains a v2 power", () => {
       "KEY_UNKNOWN",
       "services.web.healthcheck.command",
     ],
+    ["the address of the application", [[web("environment"), [{ name: "SITE_URL", value: "${HP_APP_URL}" }]]], "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["the host of the application", [[web("environment"), [{ name: "SITE_HOST", value: "${HP_APP_HOST}" }]]], "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
   ])("refuses %s", (_name, edits, code, path) => {
     expect(v1Errors(asV1(...edits))).toContainEqual(expect.objectContaining({ path, code, reason: APP_TEMPLATE_ISSUE_REASON[code] }));
   });

@@ -63,6 +63,7 @@ import {
   getAppStack,
   getAppStackDeployment,
   getAppStackLockHolder,
+  getAppStackPrimaryDomain,
   getAppStackRevision,
   getAppTemplateVersion,
   getPublishedAppTemplateVersion,
@@ -96,7 +97,7 @@ import {
 } from "@hosting-panel/database";
 import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { verifyAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { appTemplateEnvironmentSecretKeys, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { appTemplateEnvironmentSecretKeys, appTemplateUsesPlatformValues, validateAppTemplateSource, type AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
 import { appNotFound, appRefusal, guardedApp } from "../app-templates/app-template-errors.js";
 import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { ControlPlaneError, type PaginationParams } from "../common/control-plane.error.js";
@@ -118,6 +119,7 @@ import {
   secretVersionsOf,
   validatedSpec,
 } from "./app-stack-compile.js";
+import { addressWayBack } from "./app-stack-address-values.js";
 import { diffAppStackPlans } from "./app-stack-diff.js";
 import { appStackDeploymentDto, appStackDetailDto, appStackSummaryDto, assignedAddressDetails } from "./app-stack-dto.js";
 import { isDatabaseCategory } from "./app-stack-links-applier.js";
@@ -305,6 +307,9 @@ export class AppStacksService {
           parameters: input.parameters,
           secretVersions: new Map(generate.map(({ parameterKey }) => [parameterKey, 1])),
           ids: { ...ids, revisionId: newAppEntityId("srev") },
+          // The address the application is installed with, when it comes with one: the first of the request is the primary
+          // address (ADR-0037 R14). Without one, a template that reads its address gets the empty string until it has one.
+          platform: { applicationHost: input.domains[0]?.hostname ?? null },
         },
         this.validation,
       ).revision;
@@ -827,6 +832,7 @@ export class AppStacksService {
         parameters: parameters ?? stored,
         secretVersions: secretVersionsOf(await listAppStackSecretMetadata(db, scope)),
         ids: this.#ids(stack, stack.templateVersionId),
+        platform: { applicationHost: await this.#applicationHost(stack) },
       },
       this.validation,
     );
@@ -834,8 +840,10 @@ export class AppStacksService {
     const publicChanged = parameters !== undefined && !sameEntries(c.entries, stored);
     const newRevision = desired === null || desired.revision.planHash !== c.plan.planHash || publicChanged;
     // A replaced private value is the one change that never depends on the catalog (ADR-0035 AP5, issue #299): the plan
-    // equals the desired one but for its private values, checked from the two plans, never from the request.
-    const privateValuesOnly = newRevision && desired !== null && !publicChanged && onlyPrivateValuesDiffer(desired.plan, c.plan);
+    // equals the desired one but for its private values, checked from the two plans, never from the request. The
+    // application's own address is no choice of the customer either: it follows the primary address, so a plan that moves
+    // only that is as independent of the catalog (a deploy that follows a change of the address of an unpublished version).
+    const privateValuesOnly = newRevision && desired !== null && !publicChanged && onlyPrivateValuesDiffer(desired.plan, c.plan, c.platformEnvironment);
     if (
       newRevision &&
       !privateValuesOnly &&
@@ -881,6 +889,7 @@ export class AppStacksService {
         parameters: parameters ?? carryOverParameters(spec, entriesOf(await listAppStackParameters(db, scope))),
         secretVersions,
         ids: this.#ids(stack, version.id),
+        platform: { applicationHost: await this.#applicationHost(stack) },
       },
       this.validation,
     );
@@ -921,7 +930,7 @@ export class AppStacksService {
     if (!revision) throw refusal("revisionId", "unknown_revision", "Choose an earlier version of this application.");
     if (revision.id === stack.desiredRevisionId) throw refusal("revisionId", "already_current", "This is the current version.");
     const version = await this.#version(stack, revision.templateVersionId);
-    validatedSpec(version.source, this.validation);
+    const spec = validatedSpec(version.source, this.validation);
     // The stored reading tells a damaged revision from one that today's rule refuses (issue #135, ADR-0041): a way back
     // runs the plan, so a revision that holds the mark of a platform feature is named as unusable, not reported as damaged.
     const old = StoredStackPlanSchema.safeParse(revision.plan);
@@ -931,6 +940,13 @@ export class AppStacksService {
     }
     if (appStackPlanImageProblems(old.data, this.validation.allowlist ?? APP_IMAGE_ALLOWLIST).length > 0) {
       throw refusal("revisionId", "STACK_IMAGE_NOT_ALLOWED", "A component of that revision uses software that is no longer allowed.");
+    }
+    // A plan of a template that reads the address of the application holds the address of its own time, which may be gone
+    // (removed, and free for another organisation to take): it is built as the address deploy builds it, with today's primary.
+    if (appTemplateUsesPlatformValues(spec)) {
+      const host = await this.#applicationHost(stack);
+      const compiled = addressWayBack(this.validation, { source: version.source, old: old.data, parameters: revision.parameters, host });
+      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true };
     }
     const plan = { ...old.data, revisionId: newAppEntityId("srev") };
     return { version, plan, revision: revisionFromPlan(plan, revision.parameters), entries: revision.parameters, newRevision: true };
@@ -958,6 +974,11 @@ export class AppStacksService {
       .where(and(eq(operations.organizationId, ctx.organizationId), eq(operations.idempotencyKey, ctx.idempotencyKey)))
       .limit(1);
     return prior !== undefined;
+  }
+
+  /** What a template reads as HP_APP_HOST: the primary address of the stack as it is now, whatever its DNS or certificate state. */
+  async #applicationHost(stack: AppStackRow): Promise<string | null> {
+    return (await getAppStackPrimaryDomain(this.dbClient.db, { organizationId: stack.organizationId, stackId: stack.id }))?.hostname ?? null;
   }
 
   #ids(stack: AppStackRow, templateVersionId: string) {

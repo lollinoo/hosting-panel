@@ -367,6 +367,32 @@ describe("update.sh downgrade gate (features in use)", () => {
     expect(update(["--archive", old(), "--allow-downgrade"], unused.env).code).toBe(0);
   });
 
+  it("refuses a downgrade while an application template reads the address of its application (exit 8), unless forced (ADR-0036 8.13)", () => {
+    const known = "manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec";
+    const f = gated("echo app-address-values", `${known} app-address-values`);
+    // the target knows everything but the address values
+    const r = update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade"], f.env);
+    expect(r.code, r.err).toBe(8);
+    expect(r.err).toMatch(/0\.1\.0 does not know app-address-values, which this panel uses/);
+    for (const t of ["HP_APP_HOST", "HP_APP_URL", "--allow-feature-loss"]) expect(r.err).toContain(t);
+    for (const t of ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec"]) {
+      expect(r.err).not.toContain(t);
+    }
+    expect(cur(f.root)).toBe("releases/0.2.0");
+    expect(readFileSync(f.log, "utf8")).toBe("");
+
+    const forced = gated("echo app-address-values", `${known} app-address-values`);
+    const done = update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade", "--allow-feature-loss"], forced.env);
+    expect(done.code, done.err).toBe(0);
+    expect(done.err).toContain("app-address-values stays unreachable");
+    expect(cur(forced.root)).toBe("releases/0.1.0");
+    // A target that knows the values is not held back; nothing in use lets any older release through.
+    const knows = gated("echo app-address-values", `${known} app-address-values`);
+    expect(update(["--archive", makeArchive("0.1.0", "0.1.0", "", `${known} app-address-values`), "--allow-downgrade"], knows.env).code).toBe(0);
+    const unused = gated("true", `${known} app-address-values`);
+    expect(update(["--archive", makeArchive("0.1.0", "0.1.0", "", known), "--allow-downgrade"], unused.env).code).toBe(0);
+  });
+
   it("--allow-feature-loss lets the downgrade through", () => {
     const f = gated("echo manual-tls");
     const r = update(["--archive", old(), "--allow-downgrade", "--allow-feature-loss"], f.env);

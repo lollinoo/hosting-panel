@@ -54,7 +54,10 @@ describe("POST /v1/admin/app-templates/import-compose: a Compose file read into 
     expect(lookups().slice(asked)).toEqual(WORDPRESS_COMPOSE_IMAGES);
     expect(notes(dto, "refused")).toEqual([]);
     expect(notes(dto, "changed").filter((code) => code === "IMAGE_PINNED")).toHaveLength(2);
-    expect(notes(dto, "dropped")).toEqual(expect.arrayContaining(["PORTS_DROPPED", "ENV_URL_VARIABLE_DROPPED"]));
+    expect(notes(dto, "dropped")).toEqual(expect.arrayContaining(["PORTS_DROPPED"]));
+    // The address the file passes to the container is the platform value, not a dropped variable.
+    expect(notes(dto, "changed")).toContain("ENV_URL_VARIABLE_MAPPED");
+    expect(dto.source).toContain("value: \"${HP_APP_HOST}\"");
     expect(dto.source).toContain("schemaVersion: 2");
     expect(dto.source).toContain('name: "WordPress"');
     expect(dto.source).toContain('category: "cms"');
@@ -139,6 +142,9 @@ describe("POST /v1/admin/app-templates/import-compose: a Compose file read into 
     expect(payloadOf("mariadb").Image).toBe(`mariadb@${digestOf(mariadbImage)}`);
     expect([...payloadOf("wordpress").Env].sort()).toEqual(
       [
+        // The value of the address line, which the import maps to the platform value HP_APP_HOST: the address the
+        // application was installed with, its primary address.
+        `SITE_ADDRESS=${hostname}`,
         "WORDPRESS_DB_HOST=mariadb",
         "WORDPRESS_DB_NAME=wordpress",
         "WORDPRESS_TABLE_PREFIX=wp_",

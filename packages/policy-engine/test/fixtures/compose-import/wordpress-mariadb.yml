@@ -16,7 +16,7 @@ services:
       WORDPRESS_DB_PASSWORD: ${SERVICE_PASSWORD_WORDPRESS}
       WORDPRESS_DB_NAME: ${WORDPRESS_DB_NAME:-wordpress}
       WORDPRESS_TABLE_PREFIX: wp_
-      # No variable of the image takes the address: this line only asks for the route.
+      # No variable of the image takes the address: this line asks for the route, and its value is the host of the application.
       SITE_ADDRESS: ${SERVICE_FQDN_WORDPRESS_80}
     volumes:
       - wordpress-data:/var/www/html

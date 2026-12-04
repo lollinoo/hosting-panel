@@ -598,6 +598,7 @@ erDiagram
         text status "pending, active, failed"
         text cert_status "none, requested, active, failed (solo ACME)"
         timestamptz removal_requested_at "in rimozione: tiene il nome finché un file di route senza di esso non è pubblicato, o NULL (0033)"
+        boolean is_primary "l'indirizzo primario dell'applicazione, uno solo (indice unico parziale): quello che un template legge come HP_APP_HOST (0042)"
     }
 
     app_stack_deployments {
@@ -933,3 +934,7 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0041 (`0041_registry_logins.sql`, `ADR-0036` §8.12, issue #48, additiva)**:
   - Tabella `registry_logins`, una riga per registro: `registry_host` (unico, minuscolo, con la porta se c'è; `docker.io` per Docker Hub), `username` in chiaro e il token cifrato con la chiave dei segreti (`token_ciphertext_base64`, `token_iv_base64`, `token_auth_tag_base64`, `token_key_version`; AAD legata all'id della riga). Nessuna tabella la nomina con una chiave esterna: un modello, un piano, una revisione o un cliente non nominano mai un login, lo sceglie l'host del nome dell'immagine.
   - Nessun backfill e nessun cancello del downgrade: la release precedente, dopo un rollback automatico, non nomina la tabella e scarica le immagini senza login, come prima.
+- **Versione 0042 (`0042_app_stack_primary_address.sql`, `ADR-0037` R14, `ADR-0036` §8.13, issue #46, additiva)**:
+  - Colonna `app_stack_domains.is_primary BOOLEAN NOT NULL DEFAULT false` e indice unico parziale `uq_app_stack_domains_one_primary ON (stack_id) WHERE is_primary`: l'indirizzo primario dell'applicazione, quello che un template legge come `HP_APP_HOST` e `HP_APP_URL`. Un solo indirizzo per applicazione, come `uq_domains_one_primary_per_site` per i siti.
+  - Backfill: per ogni applicazione che non ne ha già uno segnato, il più vecchio indirizzo che non reindirizza e non è in rimozione (a parità di istante decide il nome). Rieseguire la migrazione non disfa la scelta del cliente.
+  - Nessun `CHECK` che vieti un primario che reindirizza o è in rimozione: la release precedente, dopo un rollback automatico, non nomina la colonna, scrive reindirizzamenti e rimozioni anche sull'indirizzo segnato e non segna i nuovi. Il repository tiene la regola e riassesta il segno alla modifica successiva; chi legge (`appStackPrimaryDomain`) ignora un segno che non vale più. Il downgrade ha un cancello, ma non per la colonna: la funzione di rilascio `app-address-values` (`infra/linux/lib/common.sh`, chiave `0042`) lo rifiuta finché esiste una versione di modello che legge `HP_APP_HOST` o `HP_APP_URL`, perché la release precedente li rifiuta quando compila.

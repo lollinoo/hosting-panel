@@ -150,7 +150,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
     AppStackDetailDtoSchema,
     {
       ...STACK_SUMMARY, templateVersionId: "atv_demo_1", createdAt: AT, activeOperationId: OP, platformWork: "backups_cleanup", revisionNumber: 1,
-      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, olderSettings: false, isDatabase: false, can: { update: true, control: false },
+      allowedActions: ["stack.stop", "stack.restart"], outcomeUnknown: false, olderSettings: false, isDatabase: false, readsAddress: false, can: { update: true, control: false },
       installed: null,
       components: [{ key: "app", health: "healthy", healthObservedAt: AT, dependsOn: ["cache"], ingress: true, cpuMilli: 1000, memoryBytes: "536870912" }],
       parameters: [{ key: "workers", label: "Workers", value: 2 }],
@@ -180,7 +180,7 @@ const SAMPLES: [string, z.ZodType, unknown][] = [
       id: "asd_1", hostname: "notes.example.com", componentKey: "app", port: 8080, status: "active", certificateStatus: "active",
       certificateProblem: null, certificateExpiresAt: AT, checkedAt: AT, redirectToDomainId: null, compression: true,
       protection: { username: "team" }, pathRoutes: [{ pathPrefix: "/api", componentKey: "api", port: 3000, stripPrefix: true }],
-      removing: false,
+      removing: false, isPrimary: true,
     },
   ],
   [
@@ -206,10 +206,10 @@ defaultVersionNumber installations componentCount hasIngress hasVolumes updatedA
 versionId created templateId source stacks organizationId organizationName status truncated cpuMilli memoryBytes volumeCount templates
 categories ingress components key componentKey port hostname templateVersionId domains deploy revisionId planHash confirmName
 destroyData parameterKey value limit cursor tail stackId operationId deploymentId links stack operation templateName
-templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown olderSettings isDatabase revisionNumber health healthObservedAt dependsOn label
+templateVersionNumber unhealthyCount primaryHostname activeOperationId platformWork allowedActions outcomeUnknown olderSettings isDatabase readsAddress revisionNumber health healthObservedAt dependsOn label
 secretParameters required isSet version setAt forUpgradeVersion volumes retentionPolicy upgrade rollback kind problem startedAt endedAt certificateStatus
 certificateProblem certificateExpiresAt checkedAt fromRevisionId fromVersionNumber toTemplateVersionId toVersionNumber newRevision
-change restart newImageOnData downtime dataRisk lines at stream text observedAt stale removing newSecrets secrets`.split(/\s+/);
+change restart newImageOnData downtime dataRisk lines at stream text observedAt stale removing isPrimary newSecrets secrets`.split(/\s+/);
 
 describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () => {
   it.each(SAMPLES)("%s: a full sample parses and has no forbidden key", (_name, schema, sample) => {
@@ -245,6 +245,15 @@ describe("app API DTO keys pass the public-DTO and plaintext-secret guards", () 
     const { isDatabase: _gone, ...bare } = detail;
     expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
     expect(AppStackDetailDtoSchema.safeParse({ ...detail, isDatabase: "yes" }).success).toBe(false);
+  });
+
+  it("a detail says whether the template reads the application's own address, a boolean: one that does not say, or says it otherwise, does not parse (#46)", () => {
+    const detail = SAMPLES.find(([name]) => name === "stack detail")![2] as Record<string, unknown>;
+    expect(AppStackDetailDtoSchema.parse(detail)).toMatchObject({ readsAddress: false });
+    expect(AppStackDetailDtoSchema.parse({ ...detail, readsAddress: true })).toMatchObject({ readsAddress: true });
+    const { readsAddress: _gone, ...bare } = detail;
+    expect(AppStackDetailDtoSchema.safeParse(bare).success).toBe(false);
+    expect(AppStackDetailDtoSchema.safeParse({ ...detail, readsAddress: "yes" }).success).toBe(false);
   });
 
   it("a detail says what the caller may change, two booleans: one that does not say, or says it otherwise, does not parse (#217)", () => {

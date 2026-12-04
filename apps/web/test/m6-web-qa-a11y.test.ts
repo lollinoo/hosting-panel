@@ -224,6 +224,7 @@ const DETAIL: AppStackDetailDto = {
   outcomeUnknown: false,
   olderSettings: false,
   isDatabase: false,
+  readsAddress: false,
   can: { update: true, control: true },
   revisionNumber: 3,
   components: [
@@ -272,8 +273,12 @@ const DOMAIN: AppStackDomainDto = {
   protection: null,
   pathRoutes: [],
   removing: false,
+  isPrimary: true,
 };
-const DOMAINS: AppStackDomainDto[] = [DOMAIN, { ...DOMAIN, id: "sdom_2", hostname: "wiki.example.test", status: "pending", certificateStatus: "requested", certificateExpiresAt: null }];
+const DOMAINS: AppStackDomainDto[] = [
+  DOMAIN,
+  { ...DOMAIN, id: "sdom_2", hostname: "wiki.example.test", status: "pending", certificateStatus: "requested", certificateExpiresAt: null, isPrimary: false },
+];
 const BACKUP: AppStackBackupsDto["backups"][number] = {
   id: "sbak_4",
   kind: "manual",

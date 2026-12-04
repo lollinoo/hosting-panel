@@ -128,8 +128,8 @@ describe("the keys the server builds for its own work are reserved (#354)", () =
     }
     // None of the four is dead: each one is what a builder starts with.
     expect([...new Set(guessable.map((key) => reservedOf(key.prefix)))].sort()).toEqual([...RESERVED_IDEMPOTENCY_KEY_PREFIXES].sort());
-    // The one key with a random part, so the scan is known to have read the observer.
-    expect(keys.filter((key) => key.random).map((key) => key.constant)).toEqual(["APP_STACK_ROUTES_KEY_PREFIX"]);
+    // The keys with a random part, so the scan is known to have read the observer and the domains service.
+    expect(keys.filter((key) => key.random).map((key) => key.constant).sort()).toEqual(["APP_STACK_ADDRESS_KEY_PREFIX", "APP_STACK_ROUTES_KEY_PREFIX"]);
   });
 
   it("the scan finds a key built in each shape, and a prefix nobody reserved is not reserved", () => {

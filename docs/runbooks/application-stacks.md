@@ -6,7 +6,8 @@ Operator procedures for application stacks (`ADR-0035`). Design record:
 `docs/architecture/adr/0037-application-routing-options.md`) are procedure 10. Backup and restore of an application
 (`ADR-0038`): `docs/architecture/adr/0038-application-backups.md`. Databases and the private links between a database
 and an application (`ADR-0039`, `docs/architecture/adr/0039-application-databases.md`) are in procedure 12.
-Images from a registry that asks for a login (`ADR-0036` §8.12) are procedure 21.
+Images from a registry that asks for a login (`ADR-0036` §8.12) are procedure 22.
+The application's own address, which a template reads as `HP_APP_HOST` and `HP_APP_URL` (`ADR-0036` §8.13, `ADR-0037` R14), is procedure 23.
 
 `<stackId>` is the id in the address of the application page (`/apps/<stackId>`, it starts with `stk_`);
 `<componentKey>` and `<volumeKey>` are the names the template gives a component and a volume. The database commands
@@ -423,6 +424,23 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     release lists `app-format-v2` and would pass that gate, but it refuses the `exec` kind: the application would lose its
     observed health, its actions would fail on a plan that release cannot read, and the template version would turn
     invalid. Procedure 21 step 6 says what blocks and the ways out.
+12. **The primary address (issue #46, procedure 23).** Migration `0042` adds one column
+    (`app_stack_domains.is_primary`) and one partial unique index, nothing else, so an older release keeps running on
+    that schema: it never names the column, its new addresses are not marked primary, and nothing in the table
+    refuses what it writes. After the older release has written addresses, the next change of the addresses by this
+    release settles the mark again; until then the readers choose the primary by rule (the oldest address that does not
+    redirect and is not being removed).
+    **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+    `app-address-values` and a template version with an environment value that reads `HP_APP_HOST` or `HP_APP_URL`
+    exists: an older release refuses those variables when it compiles, so every deploy, upgrade or new address of an
+    application installed from such a version would be refused. Template versions are never deleted, so the only way
+    back is `--allow-feature-loss`. The check reads the stored spec, where a value is decoded, not the template text,
+    which may spell a name with an escape. See them:
+    ```bash
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select distinct v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0)"
+    ```
+    A name outside an environment value (a description, a label) is not counted; a value that holds a longer name
+    starting with one of the two is, which errs on the side of refusing.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -1807,3 +1825,55 @@ she owns and a read-only token, and writes the result in `docs/security/hcp-spec
    cannot be read on the server.
 8. **Write the result.** In the acceptance report and in the «Non provato» line of `ADR-0036` §8.12, with the date, the
    Engine version (`docker version`) and what was seen at each step. Until then the line stays.
+
+## 23. The application's own address in a template
+
+A template reads the address of its application in an environment value with `${HP_APP_HOST}` (the host, `shop.example.org`)
+and `${HP_APP_URL}` (`https://` and the host). Only a v2 template can, and only in the environment of a component: a
+command, a task command and a v1 template refuse them as unknown variables. A Compose file imported by an administrator
+(procedure 17) gets them from `SERVICE_FQDN_<name>` (the host) and `SERVICE_URL_<name>` (the URL). The value is the
+**primary address** of the application, one per application, not the address of one component. Design record:
+`docs/architecture/adr/0036-extended-application-format.md` §8.13 and `docs/architecture/adr/0037-application-routing-options.md` R14.
+
+1. **Which address is the primary.** The first address that does not redirect; of several added in one request, the first of
+   the request. A customer owner or a hosting administrator of the organisation (`app.update`) chooses another one on the
+   application page, **Rendi principale** next to an address (the `PATCH` of the address with `primary: true`); an address that
+   redirects cannot be chosen, and the primary cannot be made to redirect. When the primary is removed, the oldest address left
+   that does not redirect and is not being removed takes its place; with none left, the application has no primary. The page
+   marks the primary and offers the choice only for an application whose installed template reads the address
+   (`readsAddress` in its detail); for any other the mark is kept all the same. The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, hostname, is_primary, redirect_to_domain_id is not null as redirects, removal_requested_at is not null as removing from app_stack_domains order by stack_id, created_at"
+   ```
+   More than one marked address for a stack cannot exist (a unique index refuses it).
+2. **What the value is.** The host of the primary, whatever the state of its DNS or its certificate: the application is told
+   its address as soon as the customer has it, not when the address answers. With no primary both values are the empty string.
+   The list of the applications, the administrator's list and the administrator's page of an application name the same
+   primary as the page of the application marks, whatever the state of its DNS.
+3. **A change of the primary restarts the application.** Adding the first address, choosing another one and removing the
+   primary of an application that reads the address queue a `stack.deploy` of a new revision in the same transaction as the
+   change (idempotency key `addr_<uuid>`, audit row `app.stack.deploy` with `trigger: "address"`). The components whose
+   environment holds the value are recreated with the new one; the others are not touched. The page says so where the address
+   is added, chosen or removed. Adding a second address, removing an address that is not the primary and changing the
+   options of an address queue nothing of this kind (the routes follow as in procedure 10).
+4. **When the change is refused.** The value cannot wait for a start that reads the plan as it is, so the change is refused,
+   and nothing is written, when no deploy can carry it: `409 RESOURCE_LOCKED` while another action or a run of a task is in
+   progress on the application (the customer tries again when it ends), and a refusal that names the status when the
+   application is stopped (start it first). An application that failed or is of unknown state, with no action in progress,
+   takes the change and its deploy is queued as for a running one: a template that was installed without an address exits on
+   the empty URL and settles failed, and its first address is what repairs it. Not when its last action was a stop (one
+   that failed, or whose answer was lost): the deploy would start what was stopped, so the change is refused with the
+   status. An application that was never installed takes
+   the address and queues nothing, its first deploy reads it. An installed version that no longer compiles keeps the earlier
+   behaviour: the address is changed and no revision is queued.
+5. **Install, redeploy, upgrade, way back.** Each of them reads the primary when it compiles, so a new revision always has the current
+   address. A version that was unpublished since can still be redeployed when the new plan differs from the running one
+   only in private values or in the address.
+   A return to a previous version (rollback) of an application whose template reads the address is built again with the
+   primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
+   an address the application has since removed. Every other part of the revision, the private values it pinned
+   included, is restored as it was. A template that does not read the address queues the stored plan as it is.
+6. **Known limits.**
+   - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
+     It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
+     other case, and an upgrade is protected by its reviewed plan hash.

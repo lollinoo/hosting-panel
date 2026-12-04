@@ -1,0 +1,38 @@
+# name: Ledger
+# category: finance
+#
+# Written for the importer tests of this repository: an invented application that builds links to itself.
+# SERVICE_FQDN_* stands for the host of the application (no scheme), SERVICE_URL_* for its address with the scheme.
+
+services:
+  ledger:
+    image: registry.example.invalid/acme/ledger:3.1.0
+    environment:
+      # The convention's declaration: it only marks the service the address belongs to, and is not a value.
+      - SERVICE_FQDN_LEDGER_8080
+      - LEDGER_COOKIE_DOMAIN=${SERVICE_FQDN_LEDGER}
+      - LEDGER_PUBLIC_URL=${SERVICE_URL_LEDGER}
+      - LEDGER_OAUTH_CALLBACK=${SERVICE_URL_LEDGER}/auth/callback
+      - LEDGER_ALLOWED_ORIGINS=https://${SERVICE_FQDN_LEDGER_8080},http://localhost:8080
+      - LEDGER_MAIL_FROM=ledger@${SERVICE_FQDN_LEDGER:-localhost}
+      - LEDGER_DATABASE_URL=postgres://ledger:${SERVICE_PASSWORD_DB}@db:5432/ledger
+    expose:
+      - 8080
+    depends_on:
+      - db
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_DB}
+      POSTGRES_DB: ledger
+    volumes:
+      - ledger-db:/var/lib/postgresql/data
+
+volumes:
+  ledger-db:

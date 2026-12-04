@@ -3949,6 +3949,20 @@ x-hp-ingress:
         afterSetup: "While the password is on, visitors cannot see the site. When the setup is finished, open {options} of the address and uncheck «{protect}».",
       },
       limitReached: "An application can have at most {max} web addresses.",
+      // The main address, for an application that reads its own address (HP_APP_HOST, HP_APP_URL; ADR-0036 section 8.13).
+      primary: {
+        badge: "Main address",
+        make: "Make main",
+        makeNamed: "Make {hostname} the main address",
+        hint: "This application reads its main address: when it changes, the application restarts to use the new one.",
+        addFirst: "This will be the main address, the one the application reads: the application restarts to use it.",
+        makeTitle: "Make this the main address?",
+        makeBody:
+          "{hostname} becomes the main address, the one the application reads. The application restarts to use it and is briefly unavailable.",
+        removeWarning:
+          "This is the main address, the one the application reads. The oldest other address becomes the main one, or the application has none when there is no other, and it restarts to use that.",
+        saved: "{hostname} is now the main address. The application restarts to use it.",
+      },
       status: { pending: "Pending", active: "Active", failed: "Failed" },
       certificate: {
         none: "No certificate",

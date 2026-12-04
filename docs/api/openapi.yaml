@@ -7601,7 +7601,15 @@ paths:
         `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
         for each new address, so a customer who removes every address is asked again. Once an address is open to
         everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
-        affected. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        affected. The first address of an application is its primary address (`isPrimary`, ADR-0037 R14); a later one
+        is not. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the change moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7634,7 +7642,13 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`)
+          description: >-
+            The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an
+            address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail
+            reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the
+            site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`), or the
+            application reads its own address and the deploy that carries the new one cannot be queued now
+            (`RESOURCE_LOCKED`, `details[0].reason` is `operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7657,7 +7671,10 @@ paths:
         `redirect_chain`), and an address that redirects takes no password and no path. Each path points at an entry
         point of both the revision that runs and the desired one (`unknown_ingress`, `details[0].field:
         pathRoutes.<n>.componentKey`); an address being removed is no destination (`redirect_target`) and takes no
-        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). A change
+        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). The primary
+        address of the application cannot redirect (`VALIDATION_ERROR`, `details[0].field: redirectToDomainId`,
+        `details[0].reason: primary_redirect`): choose another primary address first, with `primary: true` on that
+        address. The reply lists the addresses with `isPrimary` as settled by the change. A change
         either reaches every route file of the application that may be
         published or is refused: on a running application the route refresh is queued in the same request; while a
         route file may be in place that the panel cannot rewrite now (an action in progress other than the panel's own
@@ -7667,8 +7684,15 @@ paths:
         written. While a run of a task of the application executes (ADR-0042, at most its time limit) the refresh
         cannot be queued: a change that must reach the published route file is refused with the same 409, retryable,
         `details[0].field: status` and `details[0].reason: task_running`, and nothing is written; it goes through once
-        the run has ended. The audit row holds the user name and whether a password was sent, never the password. No
-        Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        the run has ended. The audit row holds the user name and whether a password was sent, never the password.
+        Choosing another primary address (`primary: true`) moves the address that an application whose template reads
+        its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given: a deploy of a new revision carries it,
+        queued in the same transaction (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7712,7 +7736,9 @@ paths:
           description: >-
             The application is being deleted, or a route file of it may be in place that the panel cannot rewrite now
             (`RESOURCE_LOCKED`, `details[0].reason` is the status, or `task_running` while a run of a task executes), or
-            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`), or a change of the
+            primary address of an application that reads its own address cannot be carried by a deploy now
+            (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7734,8 +7760,16 @@ paths:
         status` and `details[0].reason` the status (`stop_unfinished` after a stop that did not finish), and the
         address is kept. While a run of a task of the application executes (ADR-0042, at most its time limit) the
         refresh cannot be queued: a removal that has to withdraw a published route is refused with the same 409,
-        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. No
-        Idempotency-Key.
+        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. Removing the
+        primary address promotes the oldest address left that does not redirect and is not being removed (ADR-0037
+        R14), and an application with none left has no primary. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the removal moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -7773,7 +7807,9 @@ paths:
           description: >-
             A route file of the application may be in place that the panel cannot rewrite now (`RESOURCE_LOCKED`,
             `details[0].reason` is the status, or `task_running` while a run of a task executes); the address is kept. Or
-            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`). Or the
+            address is the primary one of an application that reads its own address and the deploy that carries the
+            next one cannot be queued now (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -15759,7 +15795,7 @@ components:
               primaryHostname:
                 type: string
                 nullable: true
-                description: The first active web address by hostname, else the first one
+                description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
               olderSettings:
                 type: boolean
                 description: >-
@@ -15824,7 +15860,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         olderSettings:
           type: boolean
           description: The same as on the application's own page (see `AppStackDetailDto`)
@@ -16192,13 +16228,25 @@ components:
       type: object
       additionalProperties: false
       required: [redirectToDomainId, compression, protection, pathRoutes]
-      description: The four routing options of a web address (ADR-0037), always sent together
+      description: >-
+        The four routing options of a web address (ADR-0037), always sent together, and optionally the choice of the
+        primary address
       properties:
         redirectToDomainId:
           nullable: true
-          description: Another web address of the same application; visitors are sent there, path and query kept
+          description: >-
+            Another web address of the same application; visitors are sent there, path and query kept. The primary
+            address cannot redirect
           allOf:
             - $ref: "#/components/schemas/AppEntityId"
+        primary:
+          type: boolean
+          enum: [true]
+          description: >-
+            Makes this address the primary one of the application (ADR-0037 R14): the address that a template reads as
+            its own (`HP_APP_HOST`, `HP_APP_URL`). Only `true` is accepted; the previous primary stops being it. Leave it
+            out to keep the primary as it is. An address that redirects cannot be chosen, so `primary: true` together with
+            a `redirectToDomainId` is refused (`VALIDATION_ERROR`, `details[0].field: primary`)
         compression:
           type: boolean
         protection:
@@ -16314,7 +16362,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         updatedAt:
           type: string
           format: date-time
@@ -16323,7 +16371,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, readsAddress, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -16385,6 +16433,14 @@ components:
                 The application is a database (its template is of the database category). It is the role the links of
                 the application report (`database`, otherwise `application`), answered with the application itself so
                 that the page names its sections after it even when the links could not be read
+            readsAddress:
+              type: boolean
+              description: >-
+                The template of the application reads its own address in an environment value (`HP_APP_HOST`,
+                `HP_APP_URL`; ADR-0036 section 8.13). A change of the primary address (adding the first address,
+                choosing another one, removing the primary) then redeploys the application with the new address, which
+                restarts the components that use it, and the page warns about it where the address is changed. `false`
+                for a template that does not read it
             can:
               type: object
               required: [update, control]
@@ -16917,7 +16973,7 @@ components:
 
     AppStackDomainDto:
       type: object
-      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing]
+      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing, isPrimary]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -16970,6 +17026,13 @@ components:
             The address was removed and still answers until the application's route file without it is published. It
             keeps its hostname until then, takes no change, is no redirect destination and counts in no limit; it then
             leaves the list.
+        isPrimary:
+          type: boolean
+          description: >-
+            The primary address of the application (ADR-0037 R14): at most one in the list. The first address of an
+            application is the primary; the customer can choose another one; removing it promotes the oldest address
+            that does not redirect. It never redirects and is never an address being removed. An application whose
+            addresses all redirect or are being removed has none.
 
     CreateAppStackLinkInput:
       type: object

@@ -20,7 +20,8 @@ const M29 = "0029_notifications.sql";
 const M31 = "0031_app_stack_tasks.sql";
 const M37 = "0037_app_stack_backup_schedule.sql";
 const M40 = "0040_app_stack_backup_targets.sql";
-const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec"];
+const M42 = "0042_app_stack_primary_address.sql";
+const ALL = ["manual-tls", "backup-targets", "site-templates", "app-stacks", "app-format-v2", "app-routing-options", "app-stack-backups", "app-stack-links", "notifications", "app-tasks", "app-backup-schedule", "app-backup-targets", "app-health-exec", "app-address-values"];
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -53,7 +54,7 @@ exit 0
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
       D: d,
-      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M40]).join("\n"),
+      APPLIED: (opts.applied ?? [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M40, M42]).join("\n"),
       IN_USE: (opts.inUse ?? []).join(" "),
       FAIL_ON: opts.failOn ?? ""
     }
@@ -66,8 +67,8 @@ describe("panel_features_in_use", () => {
   it("prints the in-use features; the password only in PGPASSWORD and ON_ERROR_STOP set", () => {
     const r = run({ inUse: ALL });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\n");
-    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(14);
+    expect(r.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\napp-address-values\n");
+    expect(r.calls.split("\n").filter(Boolean)).toHaveLength(15);
     for (const c of r.calls.split("\n").filter(Boolean)) {
       expect(c).toMatch(/^-X -qtA -v ON_ERROR_STOP=1 -h 127\.0\.0\.1 -U hosting_panel -d hosting_panel -c /);
     }
@@ -91,6 +92,7 @@ describe("panel_features_in_use", () => {
     // "app-backup-schedule" and "app-backup-targets" share a prefix, and "app-backup-targets" ends like "backup-targets"
     expect(run({ inUse: ["app-backup-targets"] }).out).toBe("app-backup-targets\n");
     expect(run({ inUse: ["app-health-exec"] }).out).toBe("app-health-exec\n");
+    expect(run({ inUse: ["app-address-values"] }).out).toBe("app-address-values\n");
     expect(run({ inUse: [] }).out).toBe("");
   });
 
@@ -127,6 +129,14 @@ describe("panel_features_in_use", () => {
     expect(calls).toContain(
       "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null)" +
         " or exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.last_skip = 'no_destination' and s.deleted_at is null)",
+    );
+    // ADR-0036 section 8.13: a template version with an environment value, in its stored spec, that reads the host or the URL
+    // of the application.
+    expect(calls).toContain(
+      "select 'app-address-values' where exists (select 1 from public.app_template_versions v" +
+        " cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service)" +
+        " cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry)" +
+        " where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0))",
     );
   });
 
@@ -236,6 +246,15 @@ describe("panel_features_in_use", () => {
     const only40 = run({ applied: [M40], inUse: all });
     expect(only40.out).toBe("app-backup-targets\n");
     expect(only40.calls.split("\n").filter(Boolean)).toHaveLength(2);
+    // The previous release's database has no 0042: the template versions are not asked about the address.
+    const before42 = run({ applied: [M21, M22, M24, M25, M26, M27, M28, M29, M31, M37, M40], inUse: all, failOn: "e.entry ->> 'value'" });
+    expect(before42.code, before42.err).toBe(0);
+    expect(before42.out).toBe("manual-tls\nbackup-targets\nsite-templates\napp-stacks\napp-format-v2\napp-routing-options\napp-stack-backups\napp-stack-links\nnotifications\napp-tasks\napp-backup-schedule\napp-backup-targets\napp-health-exec\n");
+    expect(before42.calls).not.toContain("'app-address-values'");
+    expect(before42.calls.split("\n").filter(Boolean)).toHaveLength(14);
+    const only42 = run({ applied: [M42], inUse: all });
+    expect(only42.out).toBe("app-address-values\n");
+    expect(only42.calls.split("\n").filter(Boolean)).toHaveLength(2);
   });
 
   it("fails closed: a psql error or a URL that is not the local panel database is non-zero", () => {
@@ -256,6 +275,7 @@ describe("panel_features_in_use", () => {
     expect(run({ failOn: "jsonb_build_object", inUse: ["app-health-exec"] }).code).not.toBe(0);
     expect(run({ failOn: "compiled_schema @>", inUse: ["app-health-exec"] }).code).not.toBe(0);
     expect(run({ failOn: "r.plan @>", inUse: ["app-health-exec"] }).code).not.toBe(0);
+    expect(run({ failOn: "e.entry ->> 'value'", inUse: ["app-address-values"] }).code).not.toBe(0);
     const bad = run({ url: `postgresql://hosting_panel:${PW}@db.example.com:5432/hosting_panel` });
     expect(bad.code).not.toBe(0);
     expect(bad.calls).toBe("");
@@ -476,7 +496,7 @@ describe("release_features", () => {
   };
   it("reads the features line build-release.mjs writes", () => {
     const json = JSON.stringify({ version: "1.0.0", node: "26.13.1", features: RELEASE_FEATURES.join(" ") }, null, 2);
-    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec");
+    expect(parse(`${json}\n`).trim()).toBe("manual-tls backup-targets site-templates app-stacks app-format-v2 app-routing-options app-stack-backups app-stack-links notifications app-tasks app-backup-schedule app-backup-targets app-health-exec app-address-values");
   });
   it("is empty when the key is absent or empty", () => {
     expect(parse(`${JSON.stringify({ version: "1.0.0" }, null, 2)}\n`)).toBe("");

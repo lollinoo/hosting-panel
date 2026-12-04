@@ -3,7 +3,7 @@
 - **Stato:** `PROPOSTO` — scelte R1–R12 prese dall'agente su direttiva del proprietario del 2026-11-22 («vorrei funzionasse come funziona Coolify»); R13 decisa dal proprietario (issue #55); in attesa di approvazione
 - **Data:** 2026-11-22
 - **Riferimento:** `ADR-0035` (stack applicativi), `ADR-0014` (Traefik a file), `ADR-0017` (domini e HTTPS); issue #53, PR #54
-- **Migrazioni:** `0026` (additiva; file `packages/database/migrations/0026_app_routing_options.sql`)
+- **Migrazioni:** `0026` (additiva; file `packages/database/migrations/0026_app_routing_options.sql`); `0042` per R14 (additiva; `packages/database/migrations/0042_app_stack_primary_address.sql`)
 
 Questo ADR aggiunge quattro opzioni a ogni indirizzo web di un'applicazione: reindirizzamento a un altro indirizzo, protezione con password, compressione e regole di percorso. Sono le funzioni di instradamento che un PaaS self-hosted offre con le etichette del proxy; qui restano dati tipizzati, scelti dal cliente e scritti dall'esecutore nel file di route dell'applicazione.
 
@@ -89,6 +89,15 @@ Limiti noti, scritti perché chi gestisce il server non li scopra da un cliente:
 - I visitatori dietro lo stesso NAT, o dietro una rete di distribuzione dei contenuti (CDN) che fa da proxy, hanno lo stesso indirizzo di provenienza e dividono il limite.
 - Chi prova poche password da molti indirizzi diversi non è fermato: il limite rallenta, non impedisce.
 - La robustezza della password non cambia: è l'argomento dell'issue #347.
+
+### R14 — L'indirizzo principale (issue #46)
+
+Ogni applicazione che ha un indirizzo che non reindirizza ha **un solo indirizzo principale**, scelto fra quelli. È il nome che `${HP_APP_HOST}` e `${HP_APP_URL}` portano dentro un modello (`ADR-0036` §8.13). Decisione del proprietario del 2026-12-03: una colonna esplicita, come per i siti, e non una regola derivata, che farebbe cambiare il valore in silenzio quando un indirizzo più vecchio è tolto o diventa un reindirizzamento.
+
+- **Dati.** La migrazione `0042` aggiunge `app_stack_domains.is_primary BOOLEAN NOT NULL DEFAULT FALSE` e l'indice univoco parziale `uq_app_stack_domains_one_primary` su `(stack_id) WHERE is_primary`, come `uq_domains_one_primary_per_site`. È additiva: la release precedente ignora la colonna. Riempimento: il più vecchio degli indirizzi che non reindirizzano e non sono in rimozione di ogni applicazione diventa principale. Nessuna distribuzione parte, perché nessun modello pubblicato usa i valori.
+- **Regole.** Il primo indirizzo che non reindirizza è il principale. Togliere il principale promuove il più vecchio degli altri che non reindirizzano e non sono in rimozione, o non lascia nessun principale se non ne restano; un indirizzo in rimozione non è mai principale. Il principale non può diventare un reindirizzamento: il cliente sceglie prima un altro principale. Il cliente sceglie il principale dall'elenco, con la stessa `PATCH` delle opzioni (`primary: true`); scegliere un reindirizzamento è rifiutato.
+- **Quando cambia il principale** e la versione installata usa i due valori, la revisione si accoda nella stessa transazione (`ADR-0036` §8.13). Con il rifiuto di un'operazione che tiene l'applicazione, la modifica non è scritta.
+- **Downgrade.** Il cancello c'è, ma non per la colonna: una release precedente non la conosce e continua a pubblicare gli indirizzi come prima, e non conosce nemmeno il principale, quindi non lo sposta. Rifiuta invece `${HP_APP_HOST}` e `${HP_APP_URL}` quando compila, perciò ogni modifica di un'applicazione il cui modello li legge sarebbe rifiutata. La funzione di rilascio `app-address-values` (migrazione `0042`) fa rifiutare a `hp-update` il ritorno a una release che non la dichiara finché esiste una versione di modello che legge uno dei due nomi (`--allow-feature-loss` la supera).
 
 ## 3. Conseguenze
 
