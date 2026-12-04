@@ -103,6 +103,11 @@ UPDATE app_stack_backups s SET left_incomplete = (s.status IN ('succeeded','part
  WHERE src.restore_status = 'running' AND src.restore_operation_id = s.operation_id AND s.kind = 'pre_restore';
 UPDATE app_stack_backups SET restore_status = 'failed', restore_problem = 'interrupted', restored_at = COALESCE(restored_at, now())
  WHERE restore_status = 'running';
+-- The archive being prepared for a download (issue #376) lived on the executor of the old host, as for a site backup above:
+-- its operation was closed here, so a mark left behind would read "being prepared" for good.
+UPDATE app_stack_backups SET archive_operation_id = NULL, archive_target_id = NULL, archive_status = NULL, archive_problem = NULL,
+       archive_ready_until = NULL
+ WHERE archive_status IS NOT NULL;
 -- Notifications (ADR-0040): the alerts a channel was told belong to the host the copy was made on. Forgetting them
 -- makes the first passes tell what is open here as new, and tell no alert of the old host as closed. A message that
 -- was still waiting when the copy was made is old news: it is not sent. The channels and their secrets stay.

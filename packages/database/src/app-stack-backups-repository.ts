@@ -18,7 +18,7 @@ import {
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notExists, notInArray, or, sql } from "drizzle-orm";
-import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
+import { appStackHasOpenAddress, deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
 import { AppStackRepositoryError, getAppStackLockHolder, newAppEntityId, type AppStackRow } from "./app-stacks-repository.js";
 import { resolveAppStackBackupTargets } from "./backup-targets-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
@@ -43,6 +43,7 @@ export type AppStackBackupRepositoryErrorCode =
   | "NO_DESTINATION" // the server has no usable backup destination
   | "BACKUP_NOT_FOUND"
   | "NOT_RESTORABLE" // no good copy, or none of its data belongs to the application any more
+  | "PROTECTION_REQUIRED" // the backup predates the first-time setup and an address is open to everyone (#374)
   | "TOO_MANY"; // hourly limit; `retryAt` says when
 
 export class AppStackBackupRepositoryError extends Error {
@@ -85,6 +86,13 @@ export interface EnqueueAppStackBackupInput extends StackScope {
    * stopped, and has no user, so no customer's hourly limit counts it. Only a backup can be scheduled.
    */
   readonly backupKind?: "scheduled";
+  /**
+   * Set for an application that opens its first-time setup in the browser (#51, ADR-0036 section 8.11). A restore of a
+   * backup taken while no address of the application was open to everyone (or taken before the panel recorded it) is then
+   * refused, PROTECTION_REQUIRED, while one is open now: the data come back without the setup, and the page would offer it
+   * again to whoever arrives first. Every address behind a password lets it through. Read only by a restore.
+   */
+  readonly protectFirstAddress?: boolean | undefined;
 }
 
 export interface AppStackBackupWriteResult {
@@ -211,6 +219,14 @@ export async function enqueueAppStackBackupTransactional(
       if (!usable || !row.volumeKeys.some((key) => present.includes(key))) {
         throw new AppStackBackupRepositoryError("NOT_RESTORABLE", "This backup cannot be restored.");
       }
+      // A backup taken before the first-time setup holds no account, and the address that serves the setup must not be open
+      // when it comes back. The rows are read under the stack lock the address changes take too.
+      if (input.protectFirstAddress === true && row.hadOpenAddress !== true && (await appStackHasOpenAddress(tx, stack.id))) {
+        throw new AppStackBackupRepositoryError(
+          "PROTECTION_REQUIRED",
+          "This backup was made before the application was set up: put a password on every web address of the application, then restore it.",
+        );
+      }
       source = row;
     }
 
@@ -222,6 +238,9 @@ export async function enqueueAppStackBackupTransactional(
     // A backup, by hand or a safety one, copies incomplete data while a restore that failed has left them so: writing
     // it back leaves them so again (ADR-0038 K5).
     const incompleteData = (await getAppStackIncompleteDataMark(tx, stack.id)) !== null;
+
+    // Read under the stack lock, for every backup (by hand, nightly or the safety one of a restore): a restore reads it later.
+    const hadOpenAddress = await appStackHasOpenAddress(tx, stack.id);
 
     const backupId = newAppEntityId("sbak");
     const { operation } = await enqueueOperationTransactional(tx as unknown as HostingPanelDatabase, {
@@ -257,6 +276,7 @@ export async function enqueueAppStackBackupTransactional(
         volumeKeys: present,
         resumeAfter: stack.status !== "stopped",
         incompleteData,
+        hadOpenAddress,
         startedAt: now,
       })
       .returning();

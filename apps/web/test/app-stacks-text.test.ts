@@ -24,6 +24,7 @@ import {
   appStackChangeRefusalText,
   appStackProblemText,
   appStackRefusalText,
+  appStackRestoreRefusalText,
   formatCpu,
   formatMemory,
 } from "@/components/app-stacks/app-stack-view";
@@ -376,6 +377,23 @@ describe("application backup texts", () => {
     expect(text).toBe(m.apps.reasons.address_removing);
     expect(text).not.toBe(m.apps.codes.RESOURCE_LOCKED);
     for (const t of [text, m.apps.domains.removing, m.apps.domains.removingHint]) expect(t).not.toMatch(/proxy|caddy|traefik|docker|route/i);
+  });
+
+  it.each(locales)("%s: a restore refused for the password of an address says to put one on every address first; other refusals read as usual (issue #374)", (_n, m) => {
+    const text = appStackRestoreRefusalText(m, "RESOURCE_LOCKED", "protection_required");
+    expect(text).toBe(m.apps.backups.restoreNeedsPassword);
+    // Not the sentence of an address that is added without one, nor the one of the code.
+    expect(text).not.toBe(m.apps.reasons.protection_required);
+    expect(text).not.toBe(m.apps.codes.RESOURCE_LOCKED);
+    expect(text).not.toMatch(/proxy|caddy|traefik|docker|route|apr1|\{|\}/i);
+    expect(text).toMatch(/password/i);
+    // The restored site is before its setup again: the password comes off only after it (ADR-0036 §8.11).
+    expect(text).toMatch(_n === "en" ? /setup again before you remove the password/ : /rifai la configurazione prima di togliere la password/);
+    expect(appStackRestoreRefusalText(m, "VALIDATION_ERROR", "not_restorable")).toBe(m.apps.reasons.not_restorable);
+    expect(appStackRestoreRefusalText(m, "RESOURCE_LOCKED", "updating", "running")).toBe(appStackRefusalText(m, "RESOURCE_LOCKED", "updating", "running"));
+    expect(appStackRestoreRefusalText(m, "NOT_FOUND")).toBe(m.apps.codes.NOT_FOUND);
+    // The address form keeps its own sentence for the same reason.
+    expect(appStackRefusalText(m, "VALIDATION_ERROR", "protection_required")).toBe(m.apps.reasons.protection_required);
   });
 
   it.each(locales)("%s: a name a site is still withdrawing has its own refusal, which names no site (issue #293)", (_n, m) => {

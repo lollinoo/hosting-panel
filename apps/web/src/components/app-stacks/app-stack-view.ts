@@ -74,6 +74,15 @@ export function appStackChangeRefusalText(m: Messages, code: string, reason?: st
   return reason === "address_removing" ? m.apps.reasons.versionAddressRemoving : appStackRefusalText(m, code, reason, status);
 }
 
+/**
+ * A refused restore: a backup made before the first-time setup of an application is not put back while an address is open
+ * to all (issue #374). The sentence of the same reason on an address says how that address is added, which is not what a
+ * restore asks of the customer: this one says to put a password on the addresses first. Any other refusal reads as usual.
+ */
+export function appStackRestoreRefusalText(m: Messages, code: string, reason?: string, status?: AppStackStatus): string {
+  return reason === "protection_required" ? m.apps.backups.restoreNeedsPassword : appStackRefusalText(m, code, reason, status);
+}
+
 /** A refused private value: too long names a number of characters only for a value the application reads from its
  *  environment (`limit: "environment"`); for any other bound, or none named, the sentence names no number. */
 export function appStackSecretRefusalText(m: Messages, sent: { readonly code: string; readonly reason?: string; readonly limit?: string }): string {

@@ -28,7 +28,7 @@ import {
   type ErrorCode,
 } from "@hosting-panel/contracts";
 import { and, asc, count, desc, eq, exists, gt, inArray, isNull, lt, lte, max, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
-import { deleteRemovedAppStackDomains } from "./app-stack-domains-repository.js";
+import { deleteRemovedAppStackDomains, getAppStackPrimaryDomain } from "./app-stack-domains-repository.js";
 import { AppStackQuotaError, chargeAppStackQuota, lockAppStackLimitUsage } from "./app-stack-limit.js";
 import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-templates-repository.js";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
@@ -64,7 +64,9 @@ export type AppStackRepositoryErrorCode =
   | "COMPONENT_IN_USE"
   | "PATH_IN_USE"
   | "ADDRESS_REMOVING"
-  | "DATABASE_IN_USE";
+  | "DATABASE_IN_USE"
+  /** The plan was compiled with a primary address the application no longer has (issue #366): review it again. */
+  | "PLAN_CHANGED";
 
 export class AppStackRepositoryError extends Error {
   constructor(
@@ -154,6 +156,13 @@ export interface EnqueueAppStackOperationInput {
    * Ignored for the other kinds.
    */
   readonly privateValuesOnly?: boolean;
+  /**
+   * The primary address `revision` was compiled with (null: the application had none). It is read again under the lock of
+   * the stack row and a difference is refused as PLAN_CHANGED, because the address of an application never installed is
+   * changed with no lock held and no deploy queued, so the lock is where the two meet (issue #366). Left out: the plan
+   * holds no address read by the caller, and nothing is compared.
+   */
+  readonly applicationHost?: string | null;
   /** stack.delete: sets retention_policy of every volume of the stack (true → 'destroy', false → 'retain'); ignored otherwise. */
   readonly destroyData: boolean;
   /** stack.recreate_component: the one component to replace; carried in the outbox payload, ignored for the other kinds. */
@@ -615,6 +624,13 @@ export async function enqueueAppStackOperationTransactional(
     const now = new Date();
     let revision: AppStackRevisionRow | null = null;
     if (next) {
+      // Under the lock of the stack row, so that an address committed since the plan was compiled is seen here.
+      if (input.applicationHost !== undefined) {
+        const primary = await getAppStackPrimaryDomain(tx, scope);
+        if ((primary?.hostname ?? null) !== input.applicationHost) {
+          throw new AppStackRepositoryError("PLAN_CHANGED", "The primary address changed while the changes were being prepared.");
+        }
+      }
       if (input.kind === "stack.rollback" || keepsVersion) {
         if (!(await getAppTemplateVersion(tx, { templateId: stack.templateId, versionId: next.templateVersionId }))) {
           throw new AppStackRepositoryError("TEMPLATE_MISMATCH", "That version belongs to another application.");

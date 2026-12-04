@@ -62,6 +62,11 @@ export function addressRemovingInTheWay(): ControlPlaneError {
   return appRefusal("RESOURCE_LOCKED", message, { field: "domains", message, reason: "address_removing" }, false);
 }
 
+const PLAN_CHANGED_MESSAGE = "The changes are not the ones you reviewed. Review them again.";
+/** A review the request does not match any more: its plan, or the address it was compiled with (issue #366). */
+export const planChanged = () =>
+  appRefusal("VALIDATION_ERROR", PLAN_CHANGED_MESSAGE, { field: "planHash", message: PLAN_CHANGED_MESSAGE, reason: "plan_changed" });
+
 function mapRepositoryError(err: AppStackRepositoryError): ControlPlaneError {
   switch (err.code) {
     case "NOT_FOUND":
@@ -98,6 +103,8 @@ function mapRepositoryError(err: AppStackRepositoryError): ControlPlaneError {
       const message = "Applications still use this database. Disconnect them first.";
       return appRefusal("VALIDATION_ERROR", message, { field: "links", message, reason: "database_in_use" });
     }
+    case "PLAN_CHANGED":
+      return planChanged();
   }
 }
 
@@ -210,6 +217,12 @@ function mapBackupError(err: AppStackBackupRepositoryError): ControlPlaneError {
     case "NOT_RESTORABLE": {
       const message = "This backup cannot be restored.";
       return appRefusal("VALIDATION_ERROR", message, { field: "backupId", message, reason: "not_restorable" });
+    }
+    case "PROTECTION_REQUIRED": {
+      // The restore would bring back the data of an application that was not set up yet (#374): a state conflict that ends
+      // when a password is put on its addresses, not a mistake in the request.
+      const message = "Put a password on every web address of this application, then restore this backup.";
+      return appRefusal("RESOURCE_LOCKED", message, { field: "backupId", message, reason: "protection_required" }, false);
     }
     case "TOO_MANY": {
       const retryAt = err.retryAt ?? new Date();

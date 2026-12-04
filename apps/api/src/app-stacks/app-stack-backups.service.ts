@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
+  appFirstRunInBrowser,
   type AppStackBackupUnavailableReason,
   type AppStackBackupsDto,
   type RestoreAppStackBackupInput,
@@ -118,6 +119,8 @@ export class AppStackBackupsService {
           idempotencyKey: ctx.idempotencyKey,
           requestHash,
           limited: requester.limited,
+          // A restore of data from before the first-time setup is refused while an address is open to everyone (#374).
+          protectFirstAddress: appFirstRunInBrowser(stack.templateId),
         });
         if (!r.idempotentReplay) {
           // Ids of the panel's own rows only: no destination, path or snapshot.

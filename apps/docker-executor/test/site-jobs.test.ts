@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1157,6 +1157,38 @@ describe("DockerEngineSocketAdapter.runSiteJob", () => {
     // Only the container whose removal failed is left; the rest of the clean-up ran.
     expect(jobContainers().map((c) => c.name)).toEqual(["job_stuck"]);
     expect(await readdir(secretsRootDir)).toEqual([]);
+  });
+
+  it("cleanupOrphanJobs sweeps the backup staging volumes after a files helper that cannot be removed, then reports the first failure", async () => {
+    const { adapter, mockDaemon } = await setup();
+    for (const [name, role] of [["site_helper", "site_files"], ["app_helper", "app_files"]] as const) {
+      mockDaemon.containers.set(name, {
+        id: name, name, image: "registry.test/files:1", env: [], labels: { "io.hostingpanel.role": role },
+        running: true, status: "running", restartCount: 0, hostConfig: {}, networks: {},
+      });
+    }
+    const staging = `hp_bk_${"a".repeat(32)}`;
+    mockDaemon.volumeLabels.set(staging, { "io.hostingpanel.role": "backup_staging" });
+    // The site's helper fails first, the application's after it: the site's is the one reported.
+    mockDaemon.failDeletes.remaining = 2;
+    await expect(adapter.cleanupOrphanJobs()).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+      message: expect.stringContaining("site files helper"),
+    });
+    expect(mockDaemon.deletedVolumes).toEqual([staging]);
+  });
+
+  it("cleanupOrphanJobs goes on after a secrets directory that cannot be purged, then reports it", async () => {
+    const { adapter, mockDaemon, secretsRootDir } = await setup();
+    const { writeServiceSecrets } = await import("../src/index.js");
+    await writeServiceSecrets(secretsRootDir, "job_old", { HP_DB_PASSWORD: DB_PW });
+    // A name `purgeServiceSecrets` refuses (not a safe identifier), whichever order the directories are read in.
+    await mkdir(path.join(secretsRootDir, "job_not safe"), { recursive: true });
+    const staging = `hp_bk_${"b".repeat(32)}`;
+    mockDaemon.volumeLabels.set(staging, { "io.hostingpanel.role": "backup_staging" });
+    await expect(adapter.cleanupOrphanJobs()).rejects.toMatchObject({ code: "HOST_POLICY_DENIED" });
+    expect(await readdir(secretsRootDir)).toEqual(["job_not safe"]);
+    expect(mockDaemon.deletedVolumes).toEqual([staging]);
   });
 
   describe("WordPress tools kinds", () => {

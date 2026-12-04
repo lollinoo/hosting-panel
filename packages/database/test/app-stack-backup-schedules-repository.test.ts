@@ -54,6 +54,7 @@ const ORG_B = "org_ss_b";
 const ALLOC: Record<string, string> = { [ORG]: "alloc_ss_a", [ORG_B]: "alloc_ss_b" };
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 const LOCAL = `bkt_${"3".repeat(32)}`;
+const SECOND = `bkt_${"4".repeat(32)}`; // a remote destination, next to the local one
 const CUSTOMER = "usr_ss_customer";
 const ADMIN = "usr_ss_admin";
 const DAY = "2026-12-03";
@@ -140,24 +141,32 @@ describe("@hosting-panel/database — application backups every night", () => {
 
   const scheduled = (stack: AppStackRow, over: Partial<EnqueueAppStackBackupInput> = {}) => request(stack, { backupKind: "scheduled", ...over });
 
-  /** Ends the backup and its operation, as a finished worker would, and leaves the application as it was. */
-  async function finish(written: AppStackBackupWriteResult, outcome: "succeeded" | "failed", stack: AppStackRow): Promise<void> {
-    for (const copy of await listAppStackBackupCopies(db(), [written.backup.id]).then((m) => m.get(written.backup.id) ?? [])) {
+  /**
+   * Ends the backup and its operation, as a finished worker would, and leaves the application as it was. `partial` saves
+   * the first destination and fails the other one, so the backup needs two destinations (`twoDestinations`).
+   */
+  async function finish(written: AppStackBackupWriteResult, outcome: "succeeded" | "failed" | "partial", stack: AppStackRow): Promise<void> {
+    const copies = await listAppStackBackupCopies(db(), [written.backup.id]).then((m) => m.get(written.backup.id) ?? []);
+    if (outcome === "partial") expect(copies).toHaveLength(2);
+    for (const [index, copy] of copies.entries()) {
       await settleAppStackBackupCopy(
         db(),
         copy.id,
-        outcome === "succeeded"
+        outcome === "succeeded" || (outcome === "partial" && index === 0)
           ? { status: "succeeded", snapshotId: hex(copy.id), sizeBytes: 2048 }
           : { status: "failed", problem: "no_space" },
       );
     }
     await settleAppStackBackupAggregate(db(), written.backup.id);
-    await db().update(operations).set({ status: outcome }).where(eq(operations.id, written.operation.id));
+    if (outcome === "partial") expect((await backupsOf(stack.id)).find((b) => b.id === written.backup.id)?.status).toBe("partial");
+    await db().update(operations).set({ status: outcome === "failed" ? "failed" : "succeeded" }).where(eq(operations.id, written.operation.id));
     await db().update(appStacks).set({ status: stack.status }).where(eq(appStacks.id, stack.id));
   }
 
   const setRunDay = (day: string | null) =>
     db().update(backupPolicies).set({ lastNightlyRunOn: day }).where(eq(backupPolicies.id, policyId));
+  /** The application's next backups go to two destinations, as an administrator's choice of two does. */
+  const twoDestinations = () => setPolicyTargets(db(), policyId, [LOCAL, SECOND]);
   const enable = (stack: AppStackRow, enabled = true) =>
     setAppStackBackupSchedule(db(), { organizationId: stack.organizationId, stackId: stack.id, enabled, updatedBy: ADMIN });
   const backupsOf = async (stackId: string) => db().select().from(appStackBackups).where(eq(appStackBackups.stackId, stackId));
@@ -195,6 +204,11 @@ describe("@hosting-panel/database — application backups every night", () => {
     await updateAppTemplate(db(), { templateId: template.template.id, enabled: true });
     versionId = template.version.id;
     await db().insert(backupTargets).values({ id: LOCAL, kind: "local", name: "Local" });
+    await db().execute(sql`INSERT INTO backup_targets (id, kind, name, config_json, s3_location_key, s3_secret_ciphertext_base64,
+        s3_secret_iv_base64, s3_secret_auth_tag_base64, s3_secret_key_version)
+      SELECT ${SECOND}, 's3', 'Remote', c.cfg, hp_s3_location_key(c.cfg->>'endpoint', c.cfg->>'bucket', c.cfg->>'prefix'), 'c', 'i', 't', 'v1'
+      FROM (SELECT jsonb_build_object('endpoint', 'https://s3.ss.example', 'region', 'r', 'bucket', 'b', 'prefix', 'p',
+        'accessKeyId', 'A') AS cfg) c`);
     policyId = (await getPolicy(db(), "default_site")).id;
   }, 120_000);
 
@@ -452,6 +466,85 @@ describe("@hosting-panel/database — application backups every night", () => {
       expect(await alertFor(stack.id)).toMatchObject({ reason: "failed" });
       await finish(better, "succeeded", stack);
       expect(await alertFor(stack.id)).toBeUndefined();
+    });
+
+    it("raises, with the reason partial, for a newest scheduled backup that reached one destination and not the other, and clears at the next one that succeeded", async () => {
+      await twoDestinations();
+      const stack = await installed({ name: "Meta" });
+      await enable(stack);
+      expect(await alertFor(stack.id)).toBeUndefined();
+
+      const half = await scheduled(stack);
+      // A backup that has not ended yet says nothing.
+      expect(await alertFor(stack.id)).toBeUndefined();
+      await finish(half, "partial", stack);
+      const raised = await alertFor(stack.id);
+      expect(raised).toMatchObject({ stackId: stack.id, stackName: "Meta", organizationName: ORG, reason: "partial" });
+      expect(raised?.at).toBeInstanceOf(Date);
+
+      const better = await scheduled(stack);
+      // The night that follows has not ended: the alert stays as it was.
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
+      await finish(better, "succeeded", stack);
+      expect(await alertFor(stack.id)).toBeUndefined();
+    });
+
+    it("keeps the alert across a failed night and a partial one, and only a night that succeeded clears it", async () => {
+      await twoDestinations();
+      const stack = await installed({ name: "Alternata" });
+      await enable(stack);
+      await finish(await scheduled(stack), "failed", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "failed" });
+
+      // A night that saved to one destination is better than none, and still not a good night: the alert stays.
+      await finish(await scheduled(stack), "partial", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
+
+      await finish(await scheduled(stack), "failed", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "failed" });
+      await finish(await scheduled(stack), "partial", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
+      await finish(await scheduled(stack), "succeeded", stack);
+      expect(await alertFor(stack.id)).toBeUndefined();
+    });
+
+    it("lets the later of a partial night and a skipped one name the reason", async () => {
+      await twoDestinations();
+      const stack = await installed({ name: "Contesa" });
+      await enable(stack);
+      await finish(await scheduled(stack), "partial", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: NEXT_DAY, skip: "no_space" });
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "no_space" });
+      // A night that saves the application ends both.
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: "2026-12-05", skip: null });
+      await finish(await scheduled(stack), "succeeded", stack);
+      expect(await alertFor(stack.id)).toBeUndefined();
+    });
+
+    it("ignores a partial backup that started before the switch was turned on, and one made by hand", async () => {
+      await twoDestinations();
+      const stack = await installed({ name: "Riacceso mezzo" });
+      await enable(stack);
+      await finish(await scheduled(stack), "partial", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
+
+      await enable(stack, false);
+      expect(await alertFor(stack.id)).toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await enable(stack);
+      // The half night is older than the switch: it is not a night of this life of the switch.
+      expect(await alertFor(stack.id)).toBeUndefined();
+
+      const manual = await installed();
+      await enable(manual);
+      await finish(await request(manual), "partial", manual);
+      expect(await alertFor(manual.id)).toBeUndefined();
+
+      // A partial night of the switch's new life raises it.
+      await finish(await scheduled(stack), "partial", stack);
+      expect(await alertFor(stack.id)).toMatchObject({ reason: "partial" });
     });
 
     it("raises for a night skipped for lack of space or of a destination, and for no other skip", async () => {

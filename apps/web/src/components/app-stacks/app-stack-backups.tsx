@@ -24,7 +24,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
-import { appStackBackupProblemText, appStackRefusalText, type Tone } from "./app-stack-view";
+import { appStackBackupProblemText, appStackRefusalText, appStackRestoreRefusalText, type Tone } from "./app-stack-view";
 
 export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["status"], Tone>> = {
   running: "secondary",
@@ -173,7 +173,7 @@ export function AppStackBackups({
     const sent = await keyedSend(keys.current, csrfToken, name, "POST", url, body);
     setBusy(false);
     if (!sent.ok) {
-      setError(appStackRefusalText(m, sent.code, sent.reason));
+      setError((restoring === null ? appStackRefusalText : appStackRestoreRefusalText)(m, sent.code, sent.reason));
       return;
     }
     setCreating(false);

@@ -13,6 +13,7 @@ import {
   baseName,
   bytesToBase64,
   EDITOR_MAX_BYTES,
+  type FileErrorOverride,
   fromBase64,
   mutationErrorFromResponse,
   parentPath,
@@ -78,6 +79,7 @@ export async function saveEditorFile(opts: {
   openedMeta: OpenedFileMeta | null;
   force?: boolean;
   messages: Messages;
+  errorText?: FileErrorOverride;
   fetchFn?: typeof fetch;
 }): Promise<
   | { status: "conflict" }
@@ -124,7 +126,7 @@ export async function saveEditorFile(opts: {
     if (!res.ok) {
       return {
         status: "error",
-        message: mutationErrorFromResponse(opts.messages, res.status, json, "files"),
+        message: mutationErrorFromResponse(opts.messages, res.status, json, "files", opts.errorText),
       };
     }
 
@@ -295,6 +297,8 @@ interface FileEditorDialogProps {
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
   onDownload?: (path: string) => Promise<string | null>;
+  /** The page's own words for some refusals, in place of the site's (see `FileErrorOverride`). */
+  errorText?: FileErrorOverride;
 }
 
 export function FileEditorDialog({
@@ -306,6 +310,7 @@ export function FileEditorDialog({
   onOpenChange,
   onSaved,
   onDownload,
+  errorText,
 }: FileEditorDialogProps) {
   const m = useMessages();
   const [loading, setLoading] = useState(false);
@@ -324,6 +329,8 @@ export function FileEditorDialog({
 
   const messagesRef = useRef(m);
   messagesRef.current = m;
+  const errorTextRef = useRef(errorText);
+  errorTextRef.current = errorText;
   const prevReloadTickRef = useRef(0);
 
   const dirty = !loading && !loadError && text !== savedText;
@@ -376,7 +383,7 @@ export function FileEditorDialog({
         if (ctrl.signal.aborted) return;
 
         if (!res.ok) {
-          setLoadError(mutationErrorFromResponse(messagesRef.current, res.status, json, "files"));
+          setLoadError(mutationErrorFromResponse(messagesRef.current, res.status, json, "files", errorTextRef.current));
           setLoading(false);
           return;
         }
@@ -465,6 +472,7 @@ export function FileEditorDialog({
         openedMeta,
         force,
         messages: m,
+        errorText,
       });
       if (outcome.status === "conflict") {
         setConfirmChanged(true);
@@ -489,7 +497,7 @@ export function FileEditorDialog({
   async function handleDownload() {
     const err = onDownload
       ? await onDownload(path)
-      : await precheckDownload({ apiBase, path, messages: m });
+      : await precheckDownload({ apiBase, path, messages: m, errorText });
     if (err) {
       setLoadError(err);
     }

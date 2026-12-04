@@ -19,6 +19,7 @@ import {
   appStackBackups,
   appStackComponents,
   appStackDeployments,
+  appStackDomains,
   appStacks,
   backupPolicyTargets,
   backupTargets,
@@ -764,6 +765,161 @@ describe("@hosting-panel/database — application backups", () => {
       await db().update(appStacks).set({ status: "running" }).where(eq(appStacks.id, stack.id));
       const restore = await request(stack, { kind: "stack.restore", sourceBackupId: written.backup.id });
       expect(restore.backup.kind).toBe("pre_restore");
+    });
+  });
+
+  // Issue #374: a backup taken before the first-time setup of an application must not be restored while an address is open
+  // to everyone, or the data come back without their account and the setup page is offered again to whoever arrives first.
+  describe("the addresses an application had when a backup was taken, and a restore that would open its setup (#374)", () => {
+    const VERIFIER = "$apr1$r31.....$HqJZimcKQFAMYayBlzkrA/";
+    let hostCounter = 0;
+    /** An address of the application: open to everyone, or behind a password. */
+    async function address(stack: AppStackRow, protectedBy: "password" | "none" = "none") {
+      hostCounter += 1;
+      const [row] = await addAppStackDomainsTransactional(db(), {
+        organizationId: stack.organizationId,
+        stackId: stack.id,
+        entries: [{ hostname: `a${String(hostCounter)}.first-run.example`, componentKey: "web", internalPort: 8080 }],
+        ...(protectedBy === "password" ? { protection: { username: "team", passwordHash: VERIFIER } } : {}),
+      });
+      return row!;
+    }
+    /** A password on every address, as the customer does before a restore. */
+    const protectEvery = (stack: AppStackRow) =>
+      db().update(appStackDomains).set({ accessUsername: "team", accessPasswordHash: VERIFIER }).where(eq(appStackDomains.stackId, stack.id));
+    /** The application is running again after a request that has ended. */
+    async function idle(stack: AppStackRow, written: AppStackBackupWriteResult) {
+      await finish(written);
+      await db().update(appStacks).set({ status: stack.status }).where(eq(appStacks.id, stack.id));
+    }
+    const restoreOf = (stack: AppStackRow, sourceBackupId: string, over: Partial<EnqueueAppStackBackupInput> = {}) =>
+      request(stack, { kind: "stack.restore", sourceBackupId, protectFirstAddress: true, ...over });
+    /** A good backup taken when the application had the addresses it has now; `recorded` overrides what the row says. */
+    async function backupWith(stack: AppStackRow, recorded?: boolean | null) {
+      const written = await goodBackup(stack);
+      if (recorded !== undefined) await db().update(appStackBackups).set({ hadOpenAddress: recorded }).where(eq(appStackBackups.id, written.backup.id));
+      return written;
+    }
+
+    it("a backup records an address open to everyone, and none for a password, a redirect, a removal or no address at all", async () => {
+      const stack = await installed();
+      const recorded = async () => (await backupOf((await goodBackup(stack)).backup.id)).hadOpenAddress;
+      expect(await recorded()).toBe(false);
+
+      const protectedOne = await address(stack, "password");
+      expect(await recorded()).toBe(false);
+
+      const open = await address(stack);
+      expect(await recorded()).toBe(true);
+
+      await db().update(appStackDomains).set({ redirectToDomainId: protectedOne.id }).where(eq(appStackDomains.id, open.id));
+      expect(await recorded()).toBe(false);
+
+      await db().update(appStackDomains).set({ redirectToDomainId: null, removalRequestedAt: new Date() }).where(eq(appStackDomains.id, open.id));
+      expect(await recorded()).toBe(false);
+
+      await db().update(appStackDomains).set({ removalRequestedAt: null }).where(eq(appStackDomains.id, open.id));
+      expect(await recorded()).toBe(true);
+    });
+
+    it("a nightly backup and the safety backup of a restore record it too", async () => {
+      const stack = await installed();
+      await address(stack);
+      const night = await request(stack, { backupKind: "scheduled" });
+      expect(night.backup).toMatchObject({ kind: "scheduled", hadOpenAddress: true });
+      await idle(stack, night);
+
+      // The safety backup is the data as they are now, with the addresses as they are now.
+      const source = await backupWith(stack, true);
+      const safeOpen = await restoreOf(stack, source.backup.id);
+      expect(safeOpen.backup).toMatchObject({ kind: "pre_restore", hadOpenAddress: true });
+      await idle(stack, safeOpen);
+      await protectEvery(stack);
+      const safeProtected = await restoreOf(stack, source.backup.id);
+      expect(safeProtected.backup).toMatchObject({ kind: "pre_restore", hadOpenAddress: false });
+      // What was recorded stays what it was: the row of the source is not touched.
+      expect((await backupOf(source.backup.id)).hadOpenAddress).toBe(true);
+    });
+
+    it("an application that opens its setup in the browser: a backup that saw no open address is not restored while one is open", async () => {
+      const stack = await installed();
+      const protectedOne = await address(stack, "password");
+      const source = await goodBackup(stack);
+      expect((await backupOf(source.backup.id)).hadOpenAddress).toBe(false);
+      // The customer opened the address, as the setup is done: the backup is older than that.
+      await db().update(appStackDomains).set({ accessUsername: null, accessPasswordHash: null }).where(eq(appStackDomains.id, protectedOne.id));
+      const before = (await operationsOf(stack.id)).length;
+
+      expect(await refusal(restoreOf(stack, source.backup.id))).toMatchObject({ name: "AppStackBackupRepositoryError", code: "PROTECTION_REQUIRED" });
+      // Refused before anything was written: no operation, the application as it was, the backup not marked.
+      expect(await operationsOf(stack.id)).toHaveLength(before);
+      expect((await stackOf(stack.id)).status).toBe("running");
+      expect(await backupOf(source.backup.id)).toMatchObject({ restoreOperationId: null, restoreStatus: null });
+      expect(await db().select().from(appStackBackups).where(eq(appStackBackups.stackId, stack.id))).toHaveLength(1);
+    });
+
+    it("goes ahead once every live address has a password, or when none is open: a redirect or an address being removed is not", async () => {
+      const stack = await installed();
+      const first = await address(stack, "password");
+      const source = await goodBackup(stack);
+      const open = await address(stack);
+      expect(await refusal(restoreOf(stack, source.backup.id))).toMatchObject({ code: "PROTECTION_REQUIRED" });
+
+      // A redirect sends its visitors to a protected address: it serves nothing itself.
+      await db().update(appStackDomains).set({ redirectToDomainId: first.id }).where(eq(appStackDomains.id, open.id));
+      const viaRedirect = await restoreOf(stack, source.backup.id);
+      expect(viaRedirect.backup.kind).toBe("pre_restore");
+      await idle(stack, viaRedirect);
+
+      await db().update(appStackDomains).set({ redirectToDomainId: null }).where(eq(appStackDomains.id, open.id));
+      expect(await refusal(restoreOf(stack, source.backup.id))).toMatchObject({ code: "PROTECTION_REQUIRED" });
+      await db().update(appStackDomains).set({ removalRequestedAt: new Date() }).where(eq(appStackDomains.id, open.id));
+      await idle(stack, await restoreOf(stack, source.backup.id));
+
+      await db().update(appStackDomains).set({ removalRequestedAt: null }).where(eq(appStackDomains.id, open.id));
+      await protectEvery(stack);
+      expect((await restoreOf(stack, source.backup.id)).operation.kind).toBe("stack.restore");
+    });
+
+    it("an application with no address restores a backup that saw none", async () => {
+      const stack = await installed();
+      const source = await goodBackup(stack);
+      expect((await restoreOf(stack, source.backup.id)).backup.kind).toBe("pre_restore");
+    });
+
+    it("a backup that saw an open address is restored while one is open", async () => {
+      const stack = await installed();
+      await address(stack);
+      const source = await goodBackup(stack);
+      expect((await backupOf(source.backup.id)).hadOpenAddress).toBe(true);
+      expect((await restoreOf(stack, source.backup.id)).backup.kind).toBe("pre_restore");
+    });
+
+    it("a backup made before the column existed counts as seeing none", async () => {
+      const stack = await installed();
+      await address(stack);
+      const source = await backupWith(stack, null);
+      expect((await backupOf(source.backup.id)).hadOpenAddress).toBeNull();
+      expect(await refusal(restoreOf(stack, source.backup.id))).toMatchObject({ code: "PROTECTION_REQUIRED" });
+      await protectEvery(stack);
+      expect((await restoreOf(stack, source.backup.id)).backup.kind).toBe("pre_restore");
+    });
+
+    it("any other application restores as before, an open address or not", async () => {
+      const stack = await installed();
+      await address(stack);
+      const source = await backupWith(stack, false);
+      const plain = await request(stack, { kind: "stack.restore", sourceBackupId: source.backup.id });
+      expect(plain.backup.kind).toBe("pre_restore");
+      await idle(stack, plain);
+      expect((await restoreOf(stack, source.backup.id, { protectFirstAddress: false })).backup.kind).toBe("pre_restore");
+    });
+
+    it("an address of another application changes nothing", async () => {
+      const stack = await installed();
+      const source = await goodBackup(stack);
+      await address(await installed());
+      expect((await restoreOf(stack, source.backup.id)).backup.kind).toBe("pre_restore");
     });
   });
 

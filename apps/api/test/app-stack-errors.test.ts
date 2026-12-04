@@ -1,5 +1,6 @@
 import { ERROR_CODE_HTTP_STATUS, IPC_NONCE_REFUSED_REASON, type AppTemplateIssue } from "@hosting-panel/contracts";
 import {
+  AppStackBackupRepositoryError,
   AppStackDomainError,
   AppStackLinkError,
   AppStackQuotaError,
@@ -178,6 +179,20 @@ describe("mapAppStackError", () => {
       ...one(409, "RESOURCE_LOCKED", message, { field: "domains", reason: "address_removing" }),
       retryable: false,
     });
+  });
+
+  it("a backup made before the first-time setup is not restored while an address is open to all, and the customer is told what to do (issue #374)", () => {
+    const message = "Put a password on every web address of this application, then restore this backup.";
+    expect(mapped(new AppStackBackupRepositoryError("PROTECTION_REQUIRED", "x"))).toMatchObject({
+      ...one(409, "RESOURCE_LOCKED", message, { field: "backupId", reason: "protection_required" }),
+      retryable: false,
+    });
+  });
+
+  it("a plan compiled with an address the application no longer has is the refusal of a review that is out of date (issue #366)", () => {
+    expect(mapped(new AppStackRepositoryError("PLAN_CHANGED", "x"))).toMatchObject(
+      one(400, "VALIDATION_ERROR", "The changes are not the ones you reviewed. Review them again.", { field: "planHash", reason: "plan_changed" }),
+    );
   });
 
   it("maps a TLS coverage refusal like a site domain add", () => {

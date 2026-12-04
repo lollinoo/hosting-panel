@@ -412,14 +412,23 @@ export async function uploadFile(
   }
 }
 
+/**
+ * The words of a page for some refusals of a file browser, in place of `fileErrorText`'s (which speak to a site's
+ * customer): the application's files page speaks to the administrator. null leaves the refusal to `fileErrorText`.
+ */
+export type FileErrorOverride = (m: Messages, failure: { code: string; reason?: string }) => string | null;
+
 export function fileErrorText(
   m: Messages,
   code: string,
   scope: "files" | "upload" | "zip" = "files",
   details?: ReadonlyArray<{ field?: string; reason?: string }>,
+  override?: FileErrorOverride,
 ): string {
   // First of all: a page kept open across a new sign-in only needs a reload, whatever the scope would say of a refusal.
   if (refusalCode(code, details?.[0]?.reason) === CSRF_STALE_CODE) return errorMessage(m, CSRF_STALE_CODE);
+  const own = override?.(m, { code, reason: details?.[0]?.reason });
+  if (own != null) return own;
   if (code === "FILE_UNREADABLE") {
     return m.site.files.errors.uploadRead;
   }
@@ -490,6 +499,7 @@ export async function precheckDownload(opts: {
   apiBase: string;
   path: string;
   messages: Messages;
+  errorText?: FileErrorOverride;
   fetchFn?: typeof fetch;
   triggerLink?: (href: string) => void;
 }): Promise<string | null> {
@@ -504,7 +514,7 @@ export async function precheckDownload(opts: {
       const json = (await res.json().catch(() => null)) as {
         error?: { code?: string; details?: Array<{ field?: string; reason?: string }> };
       } | null;
-      return mutationErrorFromResponse(opts.messages, res.status, json, "files");
+      return mutationErrorFromResponse(opts.messages, res.status, json, "files", opts.errorText);
     }
     trigger(`${opts.apiBase}/files/download?path=${encodeURIComponent(opts.path)}`);
     return null;
@@ -518,7 +528,8 @@ export function mutationErrorFromResponse(
   status: number,
   json: { error?: { code?: string; details?: Array<{ field?: string; reason?: string }> } } | null,
   scope: "files" | "upload" | "zip" = "files",
+  override?: FileErrorOverride,
 ): string {
   const code = status === 502 || status === 504 ? "OPERATION_AMBIGUOUS" : (json?.error?.code ?? "");
-  return fileErrorText(m, code, scope, json?.error?.details);
+  return fileErrorText(m, code, scope, json?.error?.details, override);
 }

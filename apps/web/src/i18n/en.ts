@@ -1547,6 +1547,7 @@ export const en: Messages = {
       certificateProblem: " Last attempt: {problem}.",
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",
+        partial: "the nightly backup of {date} succeeded on one destination and failed on the other, so the application has a copy in one place only.",
         no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
         no_destination: "on the night of {date} the application was not saved because none of the backup destinations chosen for it can be used (switched off or archived), and it was not stopped. Choose other destinations on its page, or switch the chosen ones on.",
       },
@@ -2926,6 +2927,12 @@ export const en: Messages = {
         volume: "Data folder",
         volumeName: "Data folder {volume}",
         gone: "This data folder is not there any more. Reload the page.",
+        // The refusals of the API that the site's file browser words for a site's customer; here the reader is the administrator.
+        errors: {
+          DOCKER_ENGINE_UNAVAILABLE: "The server cannot reach this application's files right now. Check the Health page, then try again.",
+          NOT_SUPPORTED: "Applications are not available on this server, so their files cannot be opened.",
+          PERMISSION_DENIED: "The server refused this action on this file or folder: it is protected, or the permissions inside the data folder do not allow it.",
+        },
       },
       backups: {
         title: "Backups",
@@ -2971,6 +2978,7 @@ export const en: Messages = {
         unusableSome: "A chosen destination is archived or switched off: backups go only to the other one.",
         required: "Choose a destination.",
         distinct: "Choose two different destinations.",
+        archivedChosen: "{name} is archived. Choose another destination, or the default ones, to save.",
         saved: "Destinations saved.",
         retention: "How long backups are kept does not change here: it is always the retention of the default policy.",
       },
@@ -3279,7 +3287,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifications",
     intro:
-      "We write to you when one of your sites has a problem and when the problem is solved. Choose where to receive the messages and what for.",
+      "We write to you when one of your sites or applications has a problem and when the problem is solved. Choose where to receive the messages and what for.",
     back: "Back to your account",
     notAllowed: "Only an account owner can set up notifications.",
     mailNotReady: {
@@ -3293,15 +3301,15 @@ x-hp-ingress:
     groupsLegend: "Tell me about",
     group: {
       server: {
-        availability: "Parts of the panel or sites that are down",
+        availability: "Parts of the panel, sites or applications that are down",
         backups: "Backups and restores that failed or are incomplete, a destination that is full or missing",
         certificates: "Certificates about to expire or not issued",
         server: "Disk almost full, operations stuck or with an uncertain outcome",
       },
       customer: {
-        availability: "A site is down",
+        availability: "A site or an application is down",
         backups: "A backup or a restore failed",
-        certificates: "The certificate of a site (the https padlock) is about to expire or was not issued",
+        certificates: "The certificate of a site or of an application's address (the https padlock) is about to expire or was not issued",
       },
     },
     email: {
@@ -3751,6 +3759,8 @@ x-hp-ingress:
         "This backup was made before some of the application's data existed: that data is not in the backup and stays as it is now.",
       restoreLacksDataDatabase:
         "This backup was made before some of the database's data existed: that data is not in the backup and stays as it is now.",
+      restoreNeedsPassword:
+        "This backup was made before the application was set up, and a web address of the application is open to everyone: the setup page would be open to whoever arrives first. Put a password on every web address of the application, then restore the backup. After the restore, go through the setup again before you remove the password.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",

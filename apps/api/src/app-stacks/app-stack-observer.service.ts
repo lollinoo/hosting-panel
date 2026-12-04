@@ -63,6 +63,7 @@ import { discardAppStackArchives } from "./app-stack-archive-discard.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { lastAppStackAction } from "./app-stack-last-action.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
+import { AppStackRestartMemory } from "./app-stack-restart-memory.js";
 import {
   APP_STACK_MEASURE_BATCH,
   APP_STACK_MEASURE_EVERY_MS,
@@ -131,6 +132,8 @@ export class AppStackObserverService {
   readonly #certSeenAt = new Map<string, number>();
   /** Stack id → when its last route refresh was queued, and the fingerprint of its saved addresses and options then. */
   readonly #routesQueuedAt = new Map<string, { readonly at: number; readonly addresses: string }>();
+  /** The restart counts of the containers at the passes before, to tell a container that loops from one that is slow (#367). */
+  readonly #restarts = new AppStackRestartMemory();
 
   public constructor(
     @Inject(DATABASE_CLIENT_TOKEN) private readonly dbClient: DatabaseClient,
@@ -361,7 +364,7 @@ export class AppStackObserverService {
             components:
               observed === null
                 ? plan.components.map((c) => ({ componentKey: c.key, health: "unknown" as const }))
-                : appStackHealthRows(plan, observed, "observer"),
+                : appStackHealthRows(plan, observed, "observer", this.#restarts.looping(stack.stackId, observed, readAt.getTime())),
           });
         });
       };

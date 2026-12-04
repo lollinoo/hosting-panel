@@ -31,7 +31,7 @@ export type LoginAction =
   | { kind: "test"; id: string; image: string };
 
 export interface LoginRequest {
-  /** One Idempotency-Key is kept per name (see keyedSend). The API asks for it but keeps no answer: an add retried after a lost reply is refused as already there (409), and the list then shows the login. */
+  /** One Idempotency-Key is kept per name (see keyedSend). The API asks for it but keeps no answer: an add retried after a lost reply is refused as already there (409) and a removal retried after a lost reply as not found (404), so the page reads the list again after either and treats the removal as done. */
   name: string;
   method: "POST" | "PUT" | "DELETE";
   url: string;
@@ -143,6 +143,8 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
     if (sent === null) return false;
     if (!sent.ok) {
       setAddError(failed(sent));
+      // A retry after a lost answer finds the login already stored: the list shows it.
+      if (sent.code === "ALREADY_EXISTS") await reload();
       return false;
     }
     setNotice(t.add.done);
@@ -185,7 +187,8 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
     setDialogError(null);
     const sent = await run({ kind: "remove", id: dialog.login.id });
     if (sent === null) return;
-    if (!sent.ok) return setDialogError(failed(sent));
+    // Not found after a retry whose first answer was lost: the login is gone, which is what was asked.
+    if (!sent.ok && sent.code !== "NOT_FOUND") return setDialogError(failed(sent));
     setDialog(null);
     setNotice(t.remove.done);
     await reload();

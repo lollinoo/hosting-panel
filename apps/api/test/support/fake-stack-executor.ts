@@ -87,6 +87,7 @@ export class FakeStackExecutor implements StackExecutorPort {
   readonly #faults: { method: FakeStackMethod; mode: "definite" | "ambiguous"; reason?: string; beforeChange: boolean; code?: ErrorCode }[] = [];
   readonly #health = new Map<string, "healthy" | "unhealthy">();
   readonly #unhealthyReads = new Map<string, number>();
+  readonly #notRunReads = new Map<string, number>();
   readonly #writable = new Map<string, number>();
 
   private constructor() {}
@@ -137,6 +138,21 @@ export class FakeStackExecutor implements StackExecutorPort {
   /** A running component with a health check probes unhealthy for the next `reads` status reads (default: always). */
   public holdUnhealthy(componentKey: string, reads = Number.POSITIVE_INFINITY): void {
     this.#unhealthyReads.set(componentKey, reads);
+  }
+
+  /**
+   * A running component with a health check reads as its command check that has not finished its first run (unhealthy,
+   * probe `not_run`, issue #365) for the next `reads` status reads (default: always).
+   */
+  public holdNotRun(componentKey: string, reads = Number.POSITIVE_INFINITY): void {
+    this.#notRunReads.set(componentKey, reads);
+  }
+
+  #notRun(componentKey: string): boolean {
+    const reads = this.#notRunReads.get(componentKey) ?? 0;
+    if (reads <= 0) return false;
+    this.#notRunReads.set(componentKey, reads - 1);
+    return true;
   }
 
   /** The container of a component looks built by an earlier release of the builder, as one made before an update of the panel (#172). */
@@ -331,12 +347,13 @@ export class FakeStackExecutor implements StackExecutorPort {
         .sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([componentKey, c]): AppStackComponentObservation => {
           const running = c.state === "running";
-          const health = !running ? "stopped" : c.healthcheck && this.#unhealthy(componentKey) ? "unhealthy" : "healthy";
+          const notRun = running && c.healthcheck && this.#notRun(componentKey);
+          const health = !running ? "stopped" : notRun || (c.healthcheck && this.#unhealthy(componentKey)) ? "unhealthy" : "healthy";
           return {
             componentKey,
             state: c.state,
             health,
-            probe: !running ? "not_run" : !c.healthcheck ? "none" : health === "healthy" ? "passed" : "failed",
+            probe: !running || notRun ? "not_run" : !c.healthcheck ? "none" : health === "healthy" ? "passed" : "failed",
             componentHash: c.componentHash,
             revisionId: c.revisionId,
             startedAt: running ? new Date(0).toISOString() : null,

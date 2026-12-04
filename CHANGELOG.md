@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### A pre-setup backup waits for a password, a status read never hangs and more fixes (2026-12-04)
+*hosting-panel v0.20.1*
+
+**Bug Fixes & Stability**
+- **apps**: A pre-setup backup waits for a password, a status read never hangs and more fixes
+
+---
+
 ### An application chooses its backup destinations, an administrator opens its files and more (2026-12-04)
 *hosting-panel v0.20.0*
 

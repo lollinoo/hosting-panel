@@ -150,6 +150,14 @@ const SEED = `
     ('sbc_old_ok','sbak_old','t_local',1,TRUE,'succeeded','${SNAP}',60,NULL,'2026-11-01T03:00:00Z'),
     ('sbc_old_bad','sbak_old','t_s3',2,TRUE,'failed',NULL,NULL,'unreachable','2026-11-01T03:00:00Z'),
     ('sbc_done','sbak_done','t_s3',1,TRUE,'succeeded','${SNAP_2}',50,NULL,'2026-11-01T03:00:00Z');
+  -- Issue #376: the archive of an application backup (0039) in each state it can hold, the backup of a deleted
+  -- application among them; sbak_src_b has none.
+  UPDATE app_stack_backups SET archive_status = 'preparing', archive_operation_id = 'op_arch_prep', archive_target_id = 't_local'
+   WHERE id = 'sbak_src';
+  UPDATE app_stack_backups SET archive_status = 'ready', archive_operation_id = 'op_arch_ready', archive_target_id = 't_s3',
+         archive_ready_until = '2099-01-01T00:00:00Z' WHERE id = 'sbak_old';
+  UPDATE app_stack_backups SET archive_status = 'failed', archive_operation_id = 'op_arch_failed', archive_problem = 'unreachable',
+         archive_target_id = 't_s3' WHERE id = 'sbak_done';
 
   INSERT INTO notification_channels (id, organization_id, kind, groups, recipients, last_tested_at)
     VALUES ('nch_mail',NULL,'email','["availability","server"]','["ops@example.com"]','2026-11-01T00:00:00Z');
@@ -197,6 +205,8 @@ const LEDGER = `
   UNION ALL SELECT 'am', id, status, cert_status, concat_ws('|', cert_expires_at, dns_next_check_at <= now()) FROM app_stack_domains
   UNION ALL SELECT 'ab', id, status, problem, concat_ws('|', COALESCE(size_bytes::text, '-'), COALESCE(finished_at::text, '-'),
     COALESCE(restore_status, '-'), COALESCE(restore_problem, '-'), COALESCE(restored_at::text, '-'), left_incomplete::text) FROM app_stack_backups
+  UNION ALL SELECT 'aa', id, archive_status, archive_operation_id, concat_ws('|', archive_problem, archive_ready_until, archive_target_id)
+    FROM app_stack_backups
   UNION ALL SELECT 'ax', id, status, problem, concat_ws('|', COALESCE(snapshot_id, '-'), COALESCE(size_bytes::text, '-'),
     COALESCE(finished_at::text, '-')) FROM app_stack_backup_copies
   UNION ALL SELECT 'nc', id, kind, enabled::text, concat_ws('|', groups, recipients, last_tested_at) FROM notification_channels
@@ -378,6 +388,18 @@ describe.each([
     }
     expect(first.filter((r) => (r.t === "ab" || r.t === "ax") && r.status === "running")).toEqual([]);
     expect(first.filter((r) => r.t === "ab" && String(r.x).split("|")[2] === "running")).toEqual([]);
+  });
+
+  it("forgets the archive of every application backup, whatever its state, as for a site backup (issue #376)", () => {
+    // preparing, ready and failed, each with its operation; the executor of the new host has none of them.
+    expect(before.filter((r) => r.t === "aa" && r.status !== null).map((r) => [r.id, r.status, r.problem])).toEqual([
+      ["sbak_done", "failed", "op_arch_failed"],
+      ["sbak_old", "ready", "op_arch_ready"],
+      ["sbak_src", "preparing", "op_arch_prep"],
+    ]);
+    expect(first.filter((r) => r.t === "aa" && (r.status !== null || r.problem !== null || r.x !== ""))).toEqual([]);
+    // Only the archive goes: the backup, its copies and its place in the list stay as they were.
+    for (const id of ["sbak_old", "sbak_done"]) expect(byId("ab", id), id).toEqual(before.find((r) => r.t === "ab" && r.id === id));
   });
 
   it("forgets what the notification channels were told and gives up the messages still waiting (ADR-0040)", () => {

@@ -13,6 +13,7 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import {
   fileErrorText,
+  type FileErrorOverride,
   isValidName,
   isValidRelativePath,
   joinPath,
@@ -126,6 +127,7 @@ export function createFolderLoader(opts: {
   apiBase: string;
   locale: string;
   messages: Messages;
+  errorText?: FileErrorOverride;
   fetchFn?: typeof fetch;
   onLoading: (loading: boolean) => void;
   onFolders: (dirs: SiteFileEntryDto[]) => void;
@@ -159,7 +161,7 @@ export function createFolderLoader(opts: {
         const dirs = (json.data.entries as SiteFileEntryDto[]).filter((e) => e.kind === "dir");
         opts.onFolders(sortEntries(dirs, opts.locale));
       } else {
-        opts.onError(fileErrorText(opts.messages, json?.error?.code ?? "", "files", json?.error?.details));
+        opts.onError(fileErrorText(opts.messages, json?.error?.code ?? "", "files", json?.error?.details, opts.errorText));
       }
     } catch {
       if (id !== latestId || ctrl.signal.aborted) return;
@@ -219,12 +221,14 @@ export function MoveDialogForm({
   from,
   onMove,
   onCancel,
+  errorText,
 }: {
   apiBase: string;
   items: readonly SiteFileEntryDto[];
   from: string;
   onMove: (dest: string) => Promise<string | null>;
   onCancel: () => void;
+  errorText?: FileErrorOverride;
 }) {
   const m = useMessages();
   const t = m.site.files;
@@ -242,11 +246,12 @@ export function MoveDialogForm({
         apiBase,
         locale,
         messages: m,
+        errorText,
         onLoading: setLoading,
         onFolders: setFolders,
         onError: setLoadError,
       }),
-    [apiBase, locale, m],
+    [apiBase, locale, m, errorText],
   );
 
   useEffect(() => {
@@ -345,6 +350,7 @@ export function MoveDialog({
   onMove,
   open,
   onOpenChange,
+  errorText,
 }: {
   apiBase: string;
   items: readonly SiteFileEntryDto[];
@@ -352,6 +358,7 @@ export function MoveDialog({
   onMove: (dest: string) => Promise<string | null>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  errorText?: FileErrorOverride;
 }) {
   const busyRef = useRef(false);
 
@@ -363,6 +370,7 @@ export function MoveDialog({
             apiBase={apiBase}
             items={items}
             from={from}
+            errorText={errorText}
             onMove={async (dest) => {
               busyRef.current = true;
               try {

@@ -85,7 +85,7 @@ hosting-panel/
 │   ├── policy-engine/            # Ammissione Dedicated/Shared, gate dedicated->shared, validatore sicurezza stack, quote
 │   ├── executor-contracts/       # Contratti tipizzati ApprovedServiceSpec, resolvedSecrets IPC e DockerExecutorPort
 │   ├── host-agent-contracts/     # Contratti tipizzati HostAgentPort, enum manutenzione e profili sicurezza nftables
-│   └── database/                 # Schema Drizzle, migrazioni 0001..0043 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
+│   └── database/                 # Schema Drizzle, migrazioni 0001..0044 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
 ├── docs/
 │   ├── architecture/             # Specifica HCP-SPEC-003 Fase 2, audit Fase 1, diagrammi ER e confini di fiducia
 │   │   ├── adr/                  # Registro delle 45 Architectural Decision Records (ADR 0001..0045; ADR-011 OPEN)
@@ -150,7 +150,7 @@ Il bootstrap genera anche la chiave di firma JWT (`/etc/hosting-panel/jwt-signin
 Requisiti: **minimo 2 GB di RAM** (l'installer avvisa sotto circa 1,8 GB e prosegue). Sistemi supportati: Ubuntu 24.04/26.04 e Debian 12/13 (Node 26, PostgreSQL 18 da PGDG, Traefik 3.7, Docker CE). Scaricare e verificare la release, poi lanciare l'installer:
 
 ```bash
-V=0.20.0
+V=0.20.1
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz
 curl -fsSLO https://github.com/lollinoo/hosting-panel/releases/download/v$V/hosting-panel-$V-linux-x64.tar.gz.sha256
 sha256sum -c hosting-panel-$V-linux-x64.tar.gz.sha256
@@ -363,7 +363,7 @@ Cosa sapere prima:
 
 ```bash
 sudo hp-update                    # ultima release
-sudo hp-update --version 0.20.0    # oppure --archive <file>
+sudo hp-update --version 0.20.1    # oppure --archive <file>
 ```
 
 `hp-update` (wrapper dello `update.sh` della release corrente) accetta `--version` | `--archive`, `--allow-downgrade`, `--allow-feature-loss`, `--dry-run`, `--allow-other-linux`. Riavvia **solo** `hp-host-agent`, `hp-docker-executor`, `hp-api` e `hp-web`; non tocca mai direttamente container Docker, proxy o firewall (**il proxy non viene ricreato** per i certificati caricati a mano e le destinazioni di backup, che non richiedono nessuna interruzione; lo ricrea solo un aggiornamento che cambia la sua configurazione di avvio, come quello col limite di 300 s per leggere una richiesta, una volta e di nuovo se l'aggiornamento torna indietro, con qualche secondo senza risposta). Dopo l'aggiornamento esegue il health check e, se fallisce, esegue il rollback automatico; conserva le ultime 3 release. Codici di uscita: `0` aggiornato o già aggiornato, `1` errore generico (un passo è fallito o un altro aggiornamento è in corso), `2` downgrade rifiutato, argomenti errati o archivio il cui `VERSION` non corrisponde al nome del file, `4` checksum (della release o del suo Node.js), `6` rollback eseguito, `7` rollback fallito, `8` downgrade rifiutato perché la release di destinazione perderebbe una funzione già in uso.
@@ -471,7 +471,7 @@ Il pannello scrive quando un avviso della pagina **Stato** si apre e quando si c
 
 - **Due pagine.** **Amministrazione › Notifiche** per il server (tutti i 23 tipi di avviso) e **Notifiche** nel menu dell'account per il cliente (dieci tipi, solo sui propri siti e sulle proprie applicazioni: un sito fermo, un backup o un ripristino non riuscito, un certificato in scadenza o non emesso; un'applicazione che non funziona, o che è rimasta ferma senza che nessuno l'abbia chiesto, e il certificato in scadenza o non emesso di un suo indirizzo). I canali di un cliente li imposta solo un proprietario di quell'account: l'amministratore del server non li legge e non li cambia, nemmeno in visita di assistenza.
 - **Tre canali**, al più uno per tipo in ogni ambito: **Email** (per il server da uno a cinque indirizzi; per il cliente i proprietari dell'account, all'indirizzo con cui accedono), **Webhook** (una `POST` HTTPS con i dati dell'avviso, firmata se si imposta una chiave) e **Telegram** (un bot creato con BotFather e una chat).
-- **Gruppi.** Ogni canale sceglie per che cosa essere avvisato: parti del pannello o siti fermi, backup, certificati e, solo per il server, disco e operazioni.
+- **Gruppi.** Ogni canale sceglie per che cosa essere avvisato: parti del pannello, siti o applicazioni fermi, backup, certificati e, solo per il server, disco e operazioni.
 - **Tempi.** Un controllo ogni due minuti. Un avviso è detto al secondo controllo di fila che lo vede: il messaggio parte da due a quattro minuti dopo che la pagina **Stato** lo mostrerebbe. Più avvisi insieme sono un solo messaggio; ciò che si apre e si chiude tra due controlli non produce nulla.
 - **Prova ed esito.** **Invia un messaggio di prova** parte subito e dice com'è andata. **Ultimi messaggi** mostra gli ultimi venti con il loro esito. Un invio fallito si riprova dopo 2, 10 e 30 minuti; dopo un'ora il messaggio è «Non consegnato», con il motivo.
 - **Quali indirizzi.** Un webhook deve iniziare con `https://`, avere un nome di dominio e portare a un indirizzo pubblico che non sia di questo server: un ricevitore sullo stesso server o su una rete privata è rifiutato, al salvataggio e a ogni invio. Il pannello non segue reindirizzamenti e non legge la risposta.

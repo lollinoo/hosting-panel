@@ -17,11 +17,31 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 
 - **Nothing is sent until someone turns a channel on.** There is no capability flag and no environment variable.
   With no channel on, the pass reads one row every two minutes and stops there.
-- **What is told:** the alerts of the **Stato** page, when they open and when they close. Nothing else: no message
-  for what went well (a finished backup, a finished install) and no event of an application.
-- **Two scopes.** The server's channels hear all 20 kinds of alert. A customer's channels hear seven kinds, and only
-  about that customer's sites: a site is not running, a backup failed or is incomplete, a restore left the site not
-  restored, a certificate is about to expire or was not issued, an uploaded certificate is about to expire.
+- **What is told:** the alerts of the **Stato** page, when they open and when they close, those of applications
+  included. Nothing else: no message for what went well (a finished backup, a finished install).
+- **Two scopes.** The server's channels hear all 23 kinds of alert. A customer's channels hear ten kinds, and only
+  about that customer's sites and applications:
+  - seven kinds for sites: a site is not running, a backup failed or is incomplete, a restore left the site not
+    restored, a certificate is about to expire or was not issued, an uploaded certificate is about to expire;
+  - three kinds for applications: an application is down (`app_stack_down`), and the certificate of one of its
+    addresses is about to expire (`app_certificate_expiring`) or was not issued (`app_certificate_not_issued`).
+
+  The other thirteen kinds are the administrator's work and never reach a customer, among them two about
+  applications: `app_backup_failed` and `app_writable_layer_large`.
+- **Alerts of applications.** All five are made from rows the panel already stores, with no extra check:
+  - `app_stack_down` (group *availability*): the status the customer sees for the application is `failed` or
+    `degraded` for more than five minutes, counted from the first part in trouble. A part that goes unhealthy, healthy
+    and unhealthy again does not restart the count, and an alert that is open ends only when every part has been
+    healthy for two minutes. The alert is also raised, as critical, for an application the panel left stopped: a
+    backup or a restore stopped it and the start that follows was never queued, and no stop asked by a person came
+    after it. A stop a person asked for raises nothing, and neither does a deleted application.
+  - `app_certificate_expiring` and `app_certificate_not_issued` (group *certificates*): the rule of a site's
+    addresses, over the addresses of applications that are not deleted.
+  - `app_backup_failed` (group *backups*, administrator only): the newest nightly backup of an application whose
+    switch is on failed, was saved on one destination and failed on the other (`partial`), or was skipped. A partial
+    night does not clear a failed one: only a later backup that succeeds does.
+  - `app_writable_layer_large` (group *server*, administrator only): see procedure 19 of
+    `docs/runbooks/application-stacks.md`.
 - **Who sets them.** The server's channels: a server administrator. A customer's channels: an owner of that customer
   (`notification.read`, `notification.manage`). A collaborator has no access, and a support visit does not carry
   these permissions: a server administrator cannot read or change a customer's channels from the panel.

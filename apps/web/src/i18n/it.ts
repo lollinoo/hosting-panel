@@ -1572,6 +1572,7 @@ export const it = {
       certificateProblem: " Ultimo tentativo: {problem}.",
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",
+        partial: "il backup notturno del {date} è riuscito su una destinazione e non sull'altra, quindi l'applicazione ha una copia in un solo posto.",
         no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
         no_destination: "la notte del {date} l'applicazione non è stata salvata perché nessuna delle destinazioni di backup scelte per lei si può usare (spenta o archiviata), e non è stata fermata. Scegli altre destinazioni nella sua pagina, o riaccendi quelle scelte.",
       },
@@ -2953,6 +2954,12 @@ export const it = {
         volume: "Cartella di dati",
         volumeName: "Cartella di dati {volume}",
         gone: "Questa cartella di dati non c'è più. Ricarica la pagina.",
+        // I rifiuti dell'API che il file manager dei siti dice al cliente di un sito; qui chi legge è l'amministratore.
+        errors: {
+          DOCKER_ENGINE_UNAVAILABLE: "Il server ora non riesce a raggiungere i file di questa applicazione. Controlla la pagina Stato, poi riprova.",
+          NOT_SUPPORTED: "Le applicazioni non sono disponibili su questo server, quindi i loro file non si possono aprire.",
+          PERMISSION_DENIED: "Il server ha rifiutato questa azione su questo file o cartella: è protetto, o i permessi dentro la cartella di dati non la consentono.",
+        },
       },
       backups: {
         title: "Backup",
@@ -2998,6 +3005,7 @@ export const it = {
         unusableSome: "Una destinazione scelta è archiviata o disattivata: i backup vanno solo all'altra.",
         required: "Scegli una destinazione.",
         distinct: "Scegli due destinazioni diverse.",
+        archivedChosen: "{name} è archiviata. Per salvare, scegli un'altra destinazione oppure quelle predefinite.",
         saved: "Destinazioni salvate.",
         retention: "Per quanto tempo si conservano i backup non cambia qui: è sempre quello delle regole predefinite.",
       },
@@ -3306,7 +3314,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifiche",
     intro:
-      "Ti scriviamo quando uno dei tuoi siti ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
+      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
     back: "Torna al tuo account",
     notAllowed: "Solo un proprietario dell'account può impostare le notifiche.",
     mailNotReady: {
@@ -3320,15 +3328,15 @@ x-hp-ingress:
     groupsLegend: "Avvisami per",
     group: {
       server: {
-        availability: "Parti del pannello o siti fermi",
+        availability: "Parti del pannello, siti o applicazioni fermi",
         backups: "Backup e ripristini non riusciti o incompleti, destinazione piena o mancante",
         certificates: "Certificati in scadenza o non emessi",
         server: "Disco quasi pieno, operazioni bloccate o dall'esito incerto",
       },
       customer: {
-        availability: "Un sito è fermo",
+        availability: "Un sito o un'applicazione non funziona",
         backups: "Un backup o un ripristino non è riuscito",
-        certificates: "Il certificato di un sito (il lucchetto https) sta per scadere o non è stato emesso",
+        certificates: "Il certificato di un sito o dell'indirizzo di un'applicazione (il lucchetto https) sta per scadere o non è stato emesso",
       },
     },
     email: {
@@ -3778,6 +3786,8 @@ x-hp-ingress:
         "Questo backup è stato fatto prima che esistessero alcuni dati dell'applicazione: quei dati non sono nel backup e restano come sono ora.",
       restoreLacksDataDatabase:
         "Questo backup è stato fatto prima che esistessero alcuni dati del database: quei dati non sono nel backup e restano come sono ora.",
+      restoreNeedsPassword:
+        "Questo backup è stato fatto prima della configurazione dell'applicazione e un indirizzo web dell'applicazione è aperto a tutti: la pagina di configurazione sarebbe aperta a chiunque arrivi per primo. Metti una password su ogni indirizzo web dell'applicazione, poi ripristina il backup. Dopo il ripristino, rifai la configurazione prima di togliere la password.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",

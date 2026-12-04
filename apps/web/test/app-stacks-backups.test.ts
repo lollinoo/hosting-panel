@@ -671,6 +671,7 @@ describe("backups of an application: restoring one", () => {
         [
           ["VALIDATION_ERROR", "not_restorable", m.apps.reasons.not_restorable],
           ["VALIDATION_ERROR", "confirmation_mismatch", m.apps.reasons.confirmation_mismatch],
+          ["RESOURCE_LOCKED", "protection_required", m.apps.backups.restoreNeedsPassword],
           ["VALIDATION_ERROR", "no_destination", m.apps.reasons.no_destination],
           ["QUOTA_EXCEEDED", "too_many_requests", m.apps.reasons.too_many_requests],
           ["RESOURCE_LOCKED", "updating", format(m.apps.reasons.status, { status: m.apps.status.updating })],
@@ -689,6 +690,14 @@ describe("backups of an application: restoring one", () => {
       [4, text],
     ]);
     expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each(locales)("%s: a restore refused for the password of an address says to put one on the addresses first, not how an address is added (issue #374)", async (_n, m) => {
+    keyedSend.mockResolvedValue({ ok: false, code: "RESOURCE_LOCKED", reason: "protection_required" });
+    const { out, sets } = run({}, m, { 1: GOOD.id, 2: NAME });
+    await submit(forms(out)[1]);
+    expect(sets.at(-1)).toEqual([4, m.apps.backups.restoreNeedsPassword]);
+    expect(m.apps.backups.restoreNeedsPassword).not.toBe(m.apps.reasons.protection_required);
   });
 
   it.each(locales)("%s: while it is being sent the name cannot be changed, and nothing can be sent again or closed", async (_n, m) => {

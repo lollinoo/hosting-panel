@@ -33,6 +33,7 @@ import {
   appStackHealthRows,
   appStackProblemOf,
   appStackRecordedHealth,
+  appStackRecoveryAwaitsCheck,
   appStackRecoveryVerdict,
   appStackReplacedComponents,
   appStackRestartSet,
@@ -97,6 +98,11 @@ function seen(
     exitCode: null,
     oomKilled: false,
   };
+}
+
+/** A running component whose command check has not finished its first run: not healthy, and the probe not run (#365). */
+function notRun(componentKey: string): AppStackComponentObservation {
+  return { ...seen(componentKey, "running", "unhealthy"), probe: "not_run" };
 }
 
 function observed(components: AppStackComponentObservation[], patch: Partial<AppStackStatusIpcResult> = {}): AppStackStatusIpcResult {
@@ -408,8 +414,44 @@ describe("components", () => {
     [seen("web", "created", "stopped"), "waiting", "stopped"],
     [seen("web", "exited", "stopped"), "final", "stopped"],
     [seen("web", "dead", "stopped"), "observer", "stopped"],
+    // #365: a command check that has not finished its first run is not a failed one. A wait reads it as starting, as for
+    // any component that is not ready; a read between operations records that nothing is known, which starts no trouble.
+    [notRun("web"), "waiting", "starting"],
+    [notRun("web"), "final", "unknown"],
+    [notRun("web"), "observer", "unknown"],
+    // A restarting container has not run a check either, and it is trouble.
+    [{ ...seen("web", "restarting", "unhealthy"), probe: "not_run" }, "observer", "unhealthy"],
+    // A check that ran and failed is still a failed one.
+    [{ ...notRun("web"), probe: "failed" }, "observer", "unhealthy"],
   ] as const)("appStackRecordedHealth(%o, %s) = %s", (observation, phase, health) => {
     expect(appStackRecordedHealth(observation, phase)).toBe(health);
+  });
+
+  it.each([
+    // #367: a check that has not run, in a container that keeps restarting, is trouble at a read between operations...
+    [notRun("web"), "observer", true, "unhealthy"],
+    [notRun("web"), "final", true, "unhealthy"],
+    // ...but never in a wait, which reads any component that is not ready as starting, nor when it is not looping.
+    [notRun("web"), "waiting", true, "starting"],
+    [notRun("web"), "observer", false, "unknown"],
+    // Looping changes nothing for a component that is not waiting for its first check.
+    [seen("web", "running", "healthy"), "observer", true, "healthy"],
+    [seen("web", "exited", "stopped"), "observer", true, "stopped"],
+  ] as const)("appStackRecordedHealth(%o, %s, looping %s) = %s", (observation, phase, looping, health) => {
+    expect(appStackRecordedHealth(observation, phase, looping)).toBe(health);
+  });
+
+  it("appStackHealthRows: only the components named as looping record a check that has not run as unhealthy (#367)", () => {
+    const p = plan([component("db"), component("web", ["db"])]);
+    const both = observed([notRun("db"), notRun("web")]);
+    expect(appStackHealthRows(p, both, "observer", new Set(["web"]))).toEqual([
+      { componentKey: "db", health: "unknown" },
+      { componentKey: "web", health: "unhealthy" },
+    ]);
+    expect(appStackHealthRows(p, both, "observer")).toEqual([
+      { componentKey: "db", health: "unknown" },
+      { componentKey: "web", health: "unknown" },
+    ]);
   });
 
   it("appStackHealthRows: one row per plan component in plan order, absent ones missing", () => {
@@ -800,6 +842,21 @@ describe("appStackRecoveryVerdict", () => {
     ["start: no readable plan", "stack.start", null, observed(matching()), false, { outcome: "failed", stackStatus: "failed", applied: false, health: [], problem: "OPERATION_INTERRUPTED" }],
   ] as const)("%s", (_name, kind, stackPlan, observation, destroyVolumes, verdict) => {
     expect(appStackRecoveryVerdict({ kind, plan: stackPlan, observed: observation, domainCount: 1, destroyVolumes })).toEqual(verdict);
+  });
+
+  it.each([
+    ["deploy: a check on its first run", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), { ...notRun("web"), componentHash: hash("web") }], true],
+    ["start: the accessory's check on its first run", "stack.start", p, [{ ...notRun("cache"), componentHash: hash("cache") }, seen("web", "running", "healthy", hash("web"))], true],
+    ["restart: a check on its first run", "stack.restart", p, [seen("cache", "running", "healthy", hash("cache")), { ...notRun("web"), componentHash: hash("web") }], true],
+    ["deploy: a check that failed", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "running", "unhealthy", hash("web"))], false],
+    ["deploy: all ready", "stack.deploy", p, matching(), false],
+    ["deploy: a container that is not running has no check run", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "exited", "stopped", hash("web"))], false],
+    ["deploy: a restarting container", "stack.deploy", p, [seen("cache", "running", "healthy", hash("cache")), seen("web", "restarting", "unhealthy", hash("web"))], false],
+    ["deploy: no readable plan", "stack.deploy", null, [{ ...notRun("web"), componentHash: hash("web") }], false],
+    ["stop: its verdict reads no health", "stack.stop", p, [seen("cache", "exited", "stopped"), notRun("web")], false],
+    ["delete: its verdict reads no health", "stack.delete", p, [notRun("web")], false],
+  ] as const)("a read waits for a command check only when it could change the verdict: %s (#365)", (_name, kind, stackPlan, components, awaits) => {
+    expect(appStackRecoveryAwaitsCheck({ kind, plan: stackPlan, observed: observed([...components]) })).toBe(awaits);
   });
 
   it("a hash mismatch on one component of three fails", () => {

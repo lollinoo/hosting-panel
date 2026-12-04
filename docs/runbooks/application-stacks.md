@@ -444,6 +444,17 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     ```
     A name outside an environment value (a description, a label) is not counted; a value that holds a longer name
     starting with one of the two is, which errs on the side of refusing.
+13. **A component being recreated (issue #352, procedure 13a).** Before installing an older release, wait until no
+    recreation is open. No gate checks it. Release `0.19.0` does not know the kind of operation
+    `stack.recreate_component`: it cancels one that is still queued, fails one it finds interrupted, and its emergency
+    unlock cannot close one that stays open. The application, which the recreation had set to `updating`, is then
+    repaired to `failed`, and its customer sees it failed until it is started again; if the old container had already
+    been removed, the component stays down until then. See what is open (an operation is open until it is
+    `succeeded`, `failed` or `cancelled`, so `unknown` counts):
+    ```bash
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, resource_id as stack_id, status, submitted_at from operations where kind = 'stack.recreate_component' and status not in ('succeeded', 'failed', 'cancelled') order by submitted_at"
+    ```
+    Install the older release when the query lists nothing. A row in `unknown` is settled by procedure 2 first.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -979,7 +990,10 @@ approval.
    the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
    disabled or archived, so what lets the other copy be used is that the first one fails to open. When the first
    destination is down and the other copy is not enough, restore again once the first destination answers again: a new
-   restore reads the first copy again, since a failed restore does not change the status of a copy.
+   restore reads the first copy again, since a failed restore does not change the status of a copy. For an application that opens its
+   first-time setup in the browser (the built-in WordPress), a backup made before that setup, or by a release before this check, is not restored
+   while a web address of the application is open to everyone (`409`, reason `protection_required`, nothing written): put a password on every
+   address (procedure 10), then restore (issue #374; the rule and its limits are in `ADR-0036` §8.11).
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest
@@ -1074,10 +1088,12 @@ approval.
       `backups.nightly_run` is not changed.
     - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
       link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
-      the night was skipped for lack of space. **A failed backup clears only when a later backup of the application
-      succeeds**: a night that queues the application does not clear it. A skipped night (`no_space`) clears when a later
+      reached only some of its destinations (`partial`: it was saved on one and failed on the other, so the application
+      has a copy in one place only), or the night was skipped for lack of space. **A failed or partial backup clears only
+      when a later backup of the application succeeds**: a night that queues the application does not clear it, and a
+      partial night after a failed one keeps it. A skipped night (`no_space`) clears when a later
       night queues the application or skips it for another reason. Both clear when the switch is turned off, and a failed
-      backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
+      or partial backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
       backup left as «Da verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one.
       Open the application, check the destinations in **Backup** with **Prova la connessione** and free space. See the
       nights and the last skip, and the nights that could not be queued:
@@ -1151,16 +1167,18 @@ approval.
       (`PUT /v1/admin/app-stacks/<stackId>/backup-targets`, body `{ "targetIds": null }` or
       `{ "targetIds": ["bkt_…", "bkt_…"] }`).
     - **A chosen destination is archived or switched off.** The choice is kept and the page marks that destination
-      («archiviata» or «disattivata») with a warning. When none of the chosen destinations can be used, the application is
-      **not saved anywhere**, and never on the default destinations: a backup by hand is refused (the customer reads that
-      backups are not active yet and to contact the hosting provider), and the nightly run (switch on) does not stop the
-      application, closes the night with the skip `no_destination` and raises the alert `app_backup_failed` with the
-      reason `no_destination` (step 10, **The alert**). It clears when a later night queues the application or
-      skips it for another reason, or when the switch is turned off. The way out is to open the application and choose
-      other destinations, or to switch the chosen ones on again (**Amministrazione › Backup**). A destination an
-      application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps the choice. An application
-      with no choice, while the default policy has no usable destination, waits for one and records nothing; the other
-      applications are saved.
+      («archiviata» or «disattivata») with a warning. An archived one stays in its list, greyed out: it cannot be picked
+      again, and a save that still names it is refused on the page, with its name, until it is replaced or the default
+      destinations are chosen. A switched-off one can be saved as it is. When none of the chosen destinations can be
+      used, the application is **not saved anywhere**, and never on the default destinations: a backup by hand is
+      refused (the customer reads that backups are not active yet and to contact the hosting provider), and the nightly
+      run (switch on) does not stop the application, closes the night with the skip `no_destination` and raises the
+      alert `app_backup_failed` with the reason `no_destination` (step 10, **The alert**). It clears when a later night
+      queues the application or skips it for another reason, or when the switch is turned off. The way out is to open
+      the application and choose other destinations, or to switch the chosen ones on again (**Amministrazione ›
+      Backup**). A destination an application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps
+      the choice. An application with no choice, while the default policy has no usable destination, waits for one and
+      records nothing; the other applications are saved.
     - **Read it.**
       ```bash
       cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, target_id, priority from app_stack_backup_targets order by stack_id, priority"
@@ -1390,6 +1408,8 @@ application is touched: the other components are not replaced or removed, and th
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, actor_id, organization_id, target_id, details from audit_events where action in ('admin.app_stack.component.recreate', 'app.stack.recreate_component') order by timestamp desc limit 20"
    ```
+7. **Going back to an older release.** Wait until no recreation is open (procedure 4, step 13): `0.19.0` does not
+   know the operation and would leave the application `failed`.
 
 ## 14. Administrator: a terminal in a component
 
@@ -1902,10 +1922,11 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
    an address the application has since removed. Every other part of the revision, the private values it pinned
    included, is restored as it was. A template that does not read the address queues the stored plan as it is.
-6. **Known limits.**
-   - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
-     It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
-     other case, and an upgrade is protected by its reviewed plan hash.
+6. **An install racing a change of the address.** A template that reads the address, when an install, redeploy, upgrade or
+   way back queues a new revision, reads the primary again under the lock of the application; when it is no longer the one
+   the plan was compiled with, the request is refused with "review them again" (`plan_changed`), nothing is queued, and the
+   next try builds the plan with the address of today. A template that does not read the address, and a redeploy that
+   queues no new revision, are never refused for this.
 
 ## 24. Administrator: an application is down, or the certificate of its address fails
 
