@@ -6,7 +6,7 @@ import {
   SITE_FILE_PATH_MAX,
   SITE_FILE_SEGMENT_MAX_BYTES,
 } from "@hosting-panel/contracts";
-import { validateCsrfAndOrigin, validatePathSegments } from "./bff-guard";
+import { isValidPathSegment, validateCsrfAndOrigin, validatePathSegments } from "./bff-guard";
 import { bffUpstreamResponse, readBoundedJsonBody } from "./bff-proxy";
 import { bffBodyRefusal, bffErrorResponse, type BodyCheck } from "./bff-response";
 import { getSessionFromRequest } from "./server-session";
@@ -81,17 +81,111 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${rfc5987}`;
 }
 
-export async function forwardSiteCall(
+/** Where a forwarded files call goes: the path segments the route must carry, and the API path they make. */
+interface FilesTarget {
+  segments: readonly string[];
+  upstream: (segments: Record<string, string>, sub: string) => string;
+}
+
+const SITE_FILES_TARGET: FilesTarget = {
+  segments: ["orgId", "siteId"],
+  upstream: (s, sub) => `v1/organizations/${s.orgId}/managed-sites/${s.siteId}/${sub}`,
+};
+
+/** The files of one volume of one application, for a server administrator (ADR-0045). */
+const APP_FILES_TARGET: FilesTarget = {
+  segments: ["stackId", "volumeKey"],
+  upstream: (s, sub) => `v1/admin/app-stacks/${s.stackId}/volumes/${s.volumeKey}/${sub}`,
+};
+
+type FilesMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export const forwardSiteCall = (
   req: Request,
   context: SiteCtx,
   sub: string,
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  method: FilesMethod,
+  opts: ForwardSiteCallOptions,
+): Promise<Response> => forwardFilesCall(SITE_FILES_TARGET, req, context, sub, method, opts);
+
+/** The same call for the files of an application's volume: `sub` is `files`, `files/content` and so on. */
+export const forwardAppFilesCall = (
+  req: Request,
+  context: SiteCtx,
+  sub: string,
+  method: FilesMethod,
+  opts: ForwardSiteCallOptions,
+): Promise<Response> => forwardFilesCall(APP_FILES_TARGET, req, context, sub, method, opts);
+
+/** The API path of the content read of one file in an application's volume, from the already checked parts. */
+export function appFileContentPath(
+  stackId: string,
+  volumeKey: string,
+  filePath: string,
+  offset: number,
+  length: number,
+): string {
+  return `${APP_FILES_TARGET.upstream({ stackId, volumeKey }, "files/content")}?path=${encodeURIComponent(filePath)}&offset=${offset}&length=${length}`;
+}
+
+/** The query of a content read, checked the same way for a site and for an application volume. */
+export function fileContentQuery(u: URLSearchParams): string | null {
+  const path = u.get("path") ?? "";
+  if (!isSafeFilePath(path, false)) return null;
+
+  const rawOffset = u.get("offset");
+  let offset = 0;
+  if (rawOffset !== null) {
+    if (!/^\d+$/.test(rawOffset)) return null;
+    offset = Number(rawOffset);
+    if (!Number.isSafeInteger(offset)) return null;
+  }
+
+  const rawLength = u.get("length");
+  let length = FILE_CHUNK_BYTES;
+  if (rawLength !== null) {
+    if (!/^\d+$/.test(rawLength)) return null;
+    const parsed = Number(rawLength);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) return null;
+    length = Math.min(FILE_CHUNK_BYTES, parsed);
+  }
+
+  return `path=${encodeURIComponent(path)}&offset=${offset}&length=${length}`;
+}
+
+/** The body of a content write chunk, checked the same way for a site and for an application volume. */
+export const fileContentWriteBody = (b: unknown): boolean =>
+  isPlainObject(b) &&
+  isSafeFilePath(b.path, false) &&
+  typeof b.uploadId === "string" &&
+  isValidPathSegment(b.uploadId) &&
+  typeof b.offset === "number" &&
+  Number.isSafeInteger(b.offset) &&
+  b.offset >= 0 &&
+  typeof b.dataBase64 === "string" &&
+  b.dataBase64.length <= MAX_CHUNK_BASE64 &&
+  typeof b.final === "boolean" &&
+  typeof b.overwrite === "boolean";
+
+/** The body of a move: two different paths, the target not inside the source. */
+export const fileMoveBody = (b: unknown): boolean =>
+  isPlainObject(b) &&
+  isSafeFilePath(b.from, false) &&
+  isSafeFilePath(b.to, false) &&
+  b.from !== b.to &&
+  !b.to.startsWith(`${b.from}/`);
+
+async function forwardFilesCall(
+  target: FilesTarget,
+  req: Request,
+  context: SiteCtx,
+  sub: string,
+  method: FilesMethod,
   opts: ForwardSiteCallOptions,
 ): Promise<Response> {
   const params = await context.params;
   const segments: Record<string, string> = {
-    orgId: params.orgId ?? "",
-    siteId: params.siteId ?? "",
+    ...Object.fromEntries(target.segments.map((name) => [name, params[name] ?? ""])),
     ...params,
   };
   const segmentError = validatePathSegments(segments);
@@ -143,7 +237,7 @@ export async function forwardSiteCall(
       : randomUUID()
     : undefined;
 
-  const upstreamPath = `v1/organizations/${segments.orgId}/managed-sites/${segments.siteId}/${sub}${querySuffix}`;
+  const upstreamPath = `${target.upstream(segments, sub)}${querySuffix}`;
   const upstreamRes = await fetchUpstream(upstreamPath, {
     method,
     accessToken: session!.accessToken,
