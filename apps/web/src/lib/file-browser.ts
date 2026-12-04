@@ -435,6 +435,12 @@ export function fileErrorText(
     if (code === "ALREADY_EXISTS") return m.site.files.errors.zipExists;
     if (code === "OPERATION_INTERRUPTED") return m.site.files.errors.zipInterrupted;
   }
+  // The files of an application's volume open only while it is stopped and nothing changes it (ADR-0045).
+  if (code === "RESOURCE_LOCKED") {
+    const reason = details?.[0]?.reason;
+    if (reason === "app_not_stopped") return m.admin.appStack.files.notStopped;
+    if (reason === "app_changing") return m.admin.appStack.files.changing;
+  }
   if (code === "PERMISSION_DENIED") {
     return details?.[0]?.reason === "protected"
       ? m.site.files.errors.PERMISSION_DENIED

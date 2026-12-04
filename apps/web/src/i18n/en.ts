@@ -2917,6 +2917,16 @@ export const en: Messages = {
           mismatch: "The typed key is not the component's.",
         },
       },
+      files: {
+        title: "Files",
+        hint: "The files of one data folder of this application, read and changed as the user that owns the folder, so a change here is a change to the application's data. They open only while the application is stopped, so nothing else writes to them. Each file read, upload, new folder, move and delete is recorded in the activity log with the folder and the path, never the content.",
+        notStopped: "The files of an application open only while it is stopped, so nothing else is writing to them. Its customer stops it from the application's page; then reload this page.",
+        changing: "The application is being changed by another operation. Wait for it to finish, then try again.",
+        noVolumes: "This application has no data folder to open.",
+        volume: "Data folder",
+        volumeName: "Data folder {volume}",
+        gone: "This data folder is not there any more. Reload the page.",
+      },
       backups: {
         title: "Backups",
         hint: "The good backups of this application. A download is one tar archive that holds the raw files of each data folder, as they are in the backup: for a database application, the database's own data files, usable with the same image, not a SQL dump. The archive may hold passwords the application wrote into its own files: keep it as safely as the server itself. This section only reads: it starts no backup and no restore, and the application is neither stopped nor changed. Each download is recorded in the activity log.",

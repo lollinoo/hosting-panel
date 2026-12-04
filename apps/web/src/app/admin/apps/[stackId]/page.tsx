@@ -18,11 +18,12 @@ import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
 import { AdminAppStackRecreate } from "@/components/app-stacks/admin-app-stack-recreate";
+import { AdminAppStackFiles } from "@/components/admin/app-stack-files";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 
 export const dynamic = "force-dynamic";
 
-/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs, a terminal in each and its backups to download (#61). */
+/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs, a terminal in each, the files of its volumes while it is stopped (ADR-0045) and its backups to download (#61). */
 export default async function AdminAppStackPage({
   params,
   searchParams,
@@ -133,6 +134,15 @@ export default async function AdminAppStackPage({
             componentKeys={stack.components.map((c) => c.key)}
             basePath={`/api/admin/app-stacks/${stack.id}`}
           />
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t.files.title}</CardTitle>
+          <CardDescription>{t.files.hint}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <AdminAppStackFiles stackId={stack.id} status={stack.status} volumes={stack.volumes} csrfToken={session.csrfToken} />
         </CardContent>
       </Card>
       <Card>

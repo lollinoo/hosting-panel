@@ -102,6 +102,9 @@ import {
   type SiteJobRequest,
   type SiteJobResult,
   type SiteRoutesRequest,
+  type AppStackFilesPort,
+  type AppStackFilesRequest,
+  type AppStackFilesResult,
   type AppStackTerminalPort,
   type StackExecutorPort,
   type StackTaskExecutorPort,
@@ -129,6 +132,8 @@ import { reapAppStackTerminalShells, reapTerminalShells, startAppStackTerminal, 
 import { type TerminalLimits, TerminalSessions } from "./terminal-sessions.js";
 import { SiteDatabasesRunner, mariadbRootExec } from "./site-databases.js";
 import { SITE_FILES_ROLE, SiteFilesHelpers } from "./site-files-helper.js";
+import { AppStackFileOps } from "./app-stack-file-ops.js";
+import { AppStackFilesHelpers } from "./app-stack-files-helper.js";
 import { resolveExecutorSiteType, type ExecutorSiteType } from "./site-types/index.js";
 import {
   BackupRunner,
@@ -1354,7 +1359,7 @@ interface ManualColdInput {
 const ACME_PLAN_READ_RETRIES = 3;
 const ACME_PLAN_READ_RETRY_MS = 50;
 
-export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, StackTaskExecutorPort {
+export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable = true;
   private readonly dockerClient: DockerSocketHttpClient;
   private readonly secretsRootDir: string;
@@ -1398,6 +1403,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly mailTestWaitMs: number;
   private readonly mailSubmitPort: number;
   private readonly siteFilesHelpers: SiteFilesHelpers;
+  /** The files of the applications' volumes (ADR-0045): the helpers, and how many operations of each application run. */
+  private readonly appStackFilesHelpers: AppStackFilesHelpers;
+  private readonly appStackFileOps = new AppStackFileOps();
   private readonly databases: SiteDatabasesRunner;
   private readonly sharedDbContainerName: string;
   private readonly phpMyAdminPort: number;
@@ -1516,6 +1524,12 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       ...(options?.filesHelperIdleMs !== undefined ? { idleMs: options.filesHelperIdleMs } : {}),
       resolveSiteType: this.resolveSiteType,
     });
+    this.appStackFilesHelpers = new AppStackFilesHelpers({
+      target: execTarget,
+      // The image a site create uses: from the local store, else pulled (the same code, none of its own).
+      ensureImage: (image) => this.ensureImageAvailable(image),
+      ...(options?.filesHelperIdleMs !== undefined ? { idleMs: options.filesHelperIdleMs } : {}),
+    });
     this.databases = new SiteDatabasesRunner({
       runSql: mariadbRootExec(execTarget, this.sharedDbContainerName),
       ensurePhpMyAdmin: () => this.ensurePhpMyAdmin(),
@@ -1565,6 +1579,10 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       backupWorkDir: path.resolve(options?.backupWorkDir ?? DEFAULT_BACKUP_WORK_DIR),
       panelDumpDir: path.resolve(options?.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR),
       localRepoRoot: options?.backupLocalRoot ?? null,
+      appFiles: {
+        active: (stackId) => this.appStackFileOps.active(stackId),
+        removeIdleHelpers: (stackId) => this.appStackFilesHelpers.removeForStack(stackId),
+      },
     });
     // The checks of health by a command (#45): one memory for the whole executor, the same exec path and the same kill as
     // the tasks (the time limits of a test shorten both).
@@ -1597,6 +1615,12 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       backupLanes: this.backupRunner,
       // The engine and the tasks of one application exclude each other (ADR-0042).
       taskRunning: (stackId) => this.appStackTasks.isRunning(stackId),
+      // The files of a volume are open only while every container of the application is at rest (ADR-0045).
+      appFiles: {
+        ops: this.appStackFileOps,
+        run: (req) => this.appStackFilesHelpers.run(req),
+        removeIdleHelpers: (stackId) => this.appStackFilesHelpers.removeForStack(stackId),
+      },
     });
     this.appStackTaskLimits = options?.appStackTaskLimits;
     this.appStackTasks = new AppStackTaskRunner({
@@ -2716,6 +2740,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return this.siteFilesHelpers.run(req);
   }
 
+  /** One operation on a volume of an application, for a server administrator (ADR-0045): the engine decides, the helper does. */
+  public appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    return this.appStackEngine.appStackFiles(req);
+  }
+
   public siteDatabases<R extends SiteDatabasesRequest>(
     req: R,
   ): Promise<SiteDatabasesResult<R["op"]>> {
@@ -3368,6 +3397,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       }
     }
     await this.siteFilesHelpers.removeAll();
+    // No file operation survives a restart either: every helper of an application's volume is stale.
+    await this.appStackFilesHelpers.removeAll();
     await this.backupRunner.removeOrphans();
     if (failure !== null) throw failure;
   }

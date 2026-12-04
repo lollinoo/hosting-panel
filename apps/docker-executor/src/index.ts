@@ -226,6 +226,22 @@ export {
 } from "./site-files-helper.js";
 
 export {
+  APP_STACK_FILES_OF_LABEL,
+  APP_STACK_FILES_ROLE,
+  AppStackFilesHelpers,
+  appStackFilesHelperName,
+  buildAppStackFilesHelperPayload,
+  parseAppStackFilesRequest,
+} from "./app-stack-files-helper.js";
+export { AppStackFileOps } from "./app-stack-file-ops.js";
+export {
+  APP_STACK_FILES_PROGRAM_MAX_BYTES,
+  APP_STACK_FILES_ROOT,
+  buildAppStackFilesProgram,
+  buildAppStackFilesProgramArgv,
+} from "./app-stack-files-program.js";
+
+export {
   DEFAULT_SITE_FILES_DIR,
   buildSiteFilesProgram,
   writeSiteFilesProgram,
@@ -240,6 +256,7 @@ export {
 } from "./site-types/index.js";
 
 export { SimulatedSiteFiles, makeDir, type SimSeedEntry } from "./simulator-files.js";
+export { SimulatedAppStackFiles } from "./simulator-app-stack-files.js";
 export { SimulatedAppStacks, type AppStackSimFault, type AppStackSimStep } from "./simulator-app-stacks.js";
 export {
   SimulatedAppStackTasks,

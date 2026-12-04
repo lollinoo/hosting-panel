@@ -89,11 +89,11 @@ function writeStorage(key: string, value: PendingOp | null) {
   }
 }
 
-export function FilesNotReady() {
+export function FilesNotReady({ text }: { text?: string } = {}) {
   const m = useMessages();
   return (
     <Alert role="status">
-      <AlertDescription>{m.site.files.notReady}</AlertDescription>
+      <AlertDescription>{text ?? m.site.files.notReady}</AlertDescription>
     </Alert>
   );
 }
@@ -117,6 +117,7 @@ export function FilesListBody({
   onOpen,
   onRetry,
   locale,
+  rootLabel,
 }: {
   loading: boolean;
   loadError: string | null;
@@ -130,6 +131,8 @@ export function FilesListBody({
   onOpen: (entry: SiteFileEntryDto) => void;
   onRetry: () => void;
   locale: string;
+  /** What the root folder is called in the table's caption; the site's own by default. */
+  rootLabel?: string;
 }) {
   const m = useMessages();
   const hasLoadedRows = entriesFolder === folder && entries.length > 0;
@@ -183,7 +186,7 @@ export function FilesListBody({
         <CardContent className="p-0">
           <FileTable
             entries={entries}
-            folderName={folder || m.site.files.rootLabel}
+            folderName={folder || (rootLabel ?? m.site.files.rootLabel)}
             selected={selected}
             onToggle={onToggle}
             onToggleAll={onToggleAll}
@@ -196,16 +199,50 @@ export function FilesListBody({
   );
 }
 
+/** What the toolbar offers for the selected entries: an application's volume has no zip and no unzip (ADR-0045). */
+export function fileToolbarFlags({
+  selected,
+  archives,
+  busy,
+}: {
+  selected: readonly SiteFileEntryDto[];
+  archives: boolean;
+  /** A zip or unzip of the site is still running. */
+  busy: boolean;
+}) {
+  const hasProtectedSelected = selected.some((e) => !e.writable);
+  const single = selected.length === 1 ? selected[0]! : null;
+  return {
+    hasProtectedSelected,
+    canDownload: Boolean(single && single.kind === "file"),
+    canEdit: Boolean(single && single.writable && isEditable(single)),
+    canRename: Boolean(single && single.writable),
+    canMove: selected.length >= 1 && !hasProtectedSelected,
+    canCompress: archives && selected.length >= 1 && selected.length <= SITE_FILE_BATCH_MAX && !busy,
+    canExtract: archives && Boolean(single && single.kind === "file" && isZip(single.name) && !busy),
+    canDelete: selected.length >= 1 && selected.length <= SITE_FILE_BATCH_MAX && !hasProtectedSelected,
+  };
+}
+
 export function FilesPanel({
   apiBase,
   orgId,
   siteId,
   csrfToken,
+  archives = true,
+  rootLabel,
+  notReadyText,
 }: {
   apiBase: string;
-  orgId: string;
+  /** The organization of a site: needed for the zip and unzip jobs it follows. */
+  orgId?: string;
   siteId?: string;
   csrfToken: string;
+  /** Zip and unzip, with the job they start. An application's volume has neither (ADR-0045). */
+  archives?: boolean;
+  rootLabel?: string;
+  /** What a root folder that answers 404 says; the site's "still being set up" by default. */
+  notReadyText?: string;
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -355,14 +392,15 @@ export function FilesPanel({
   }, [apiBase, folder, locale, reloadTick]);
 
   useEffect(() => {
+    if (!archives) return;
     const restored = readStorage(storageKey);
     if (restored) {
       setActiveOp(restored);
     }
-  }, [storageKey]);
+  }, [archives, storageKey]);
 
   useEffect(() => {
-    if (!activeOp) return;
+    if (!activeOp || !orgId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const ctrl = new AbortController();
@@ -539,21 +577,9 @@ export function FilesPanel({
     () => entries.filter((e) => selected.has(e.name)),
     [entries, selected],
   );
-  const hasProtectedSelected = selectedEntries.some((e) => !e.writable);
   const singleSelected = selectedEntries.length === 1 ? selectedEntries[0] : null;
-  const canDownload = Boolean(singleSelected && singleSelected.kind === "file");
-  const canEdit = Boolean(singleSelected && singleSelected.writable && isEditable(singleSelected));
-  const canRename = Boolean(singleSelected && singleSelected.writable);
-  const canMove = selectedEntries.length >= 1 && !hasProtectedSelected;
-  const canCompress =
-    selectedEntries.length >= 1 && selectedEntries.length <= SITE_FILE_BATCH_MAX && !activeOp;
-  const canExtract = Boolean(
-    singleSelected && singleSelected.kind === "file" && isZip(singleSelected.name) && !activeOp,
-  );
-  const canDelete =
-    selectedEntries.length >= 1 &&
-    selectedEntries.length <= SITE_FILE_BATCH_MAX &&
-    !hasProtectedSelected;
+  const { hasProtectedSelected, canDownload, canEdit, canRename, canMove, canCompress, canExtract, canDelete } =
+    fileToolbarFlags({ selected: selectedEntries, archives, busy: Boolean(activeOp) });
 
   // With `keys` the action (its subpath) keeps its Idempotency-Key until an answer ends it, so a retry replays.
   async function postJson<T = unknown>(
@@ -623,7 +649,7 @@ export function FilesPanel({
   }
 
   if (notReady) {
-    return <FilesNotReady />;
+    return <FilesNotReady text={notReadyText} />;
   }
 
   return (
@@ -658,7 +684,7 @@ export function FilesPanel({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <FileBreadcrumb path={folder} onOpen={navigateTo} headingRef={breadcrumbRef} />
+        <FileBreadcrumb path={folder} onOpen={navigateTo} headingRef={breadcrumbRef} rootLabel={rootLabel} />
         <Button
           type="button"
           variant="outline"
@@ -859,6 +885,7 @@ export function FilesPanel({
         onOpen={handleOpenEntry}
         onRetry={refresh}
         locale={locale}
+        rootLabel={rootLabel}
       />
 
       {siteId && (
@@ -943,70 +970,74 @@ export function FilesPanel({
         }}
       />
 
-      <NameDialog
-        open={compressOpen}
-        onOpenChange={setCompressOpen}
-        title={m.site.files.compress.title}
-        label={m.site.files.compress.label}
-        hint={m.site.files.compress.hint}
-        initial={m.site.files.compress.defaultName}
-        submitLabel={m.site.files.compress.submit}
-        workingLabel={m.site.files.compress.working}
-        onSubmit={async (rawName) => {
-          const archiveName = rawName.toLowerCase().endsWith(".zip") ? rawName : `${rawName}.zip`;
-          const result = await postJson<{ operationId?: string }>(
-            "files/archive",
-            {
-              paths: selectedEntries.map((e) => joinPath(folder, e.name)),
-              to: joinPath(folder, archiveName),
-            },
-            zipKeysRef.current,
-          );
-          if (!result.ok) return result.error;
-          const opId = result.data?.operationId;
-          if (opId) {
-            const nextOp: PendingOp = { opId, kind: "archive", name: archiveName };
-            writeStorage(storageKey, nextOp);
-            setActiveOp(nextOp);
-          }
-          return null;
-        }}
-      />
+      {archives ? (
+        <>
+          <NameDialog
+            open={compressOpen}
+            onOpenChange={setCompressOpen}
+            title={m.site.files.compress.title}
+            label={m.site.files.compress.label}
+            hint={m.site.files.compress.hint}
+            initial={m.site.files.compress.defaultName}
+            submitLabel={m.site.files.compress.submit}
+            workingLabel={m.site.files.compress.working}
+            onSubmit={async (rawName) => {
+              const archiveName = rawName.toLowerCase().endsWith(".zip") ? rawName : `${rawName}.zip`;
+              const result = await postJson<{ operationId?: string }>(
+                "files/archive",
+                {
+                  paths: selectedEntries.map((e) => joinPath(folder, e.name)),
+                  to: joinPath(folder, archiveName),
+                },
+                zipKeysRef.current,
+              );
+              if (!result.ok) return result.error;
+              const opId = result.data?.operationId;
+              if (opId) {
+                const nextOp: PendingOp = { opId, kind: "archive", name: archiveName };
+                writeStorage(storageKey, nextOp);
+                setActiveOp(nextOp);
+              }
+              return null;
+            }}
+          />
 
-      <NameDialog
-        open={extractTarget !== null}
-        onOpenChange={(o) => {
-          if (!o) setExtractTarget(null);
-        }}
-        title={format(m.site.files.extract.title, { name: extractTarget?.name ?? "" })}
-        label={m.site.files.extract.label}
-        hint={m.site.files.extract.hint}
-        initial={extractTarget?.name.replace(/\.zip$/i, "") ?? ""}
-        submitLabel={m.site.files.extract.submit}
-        workingLabel={m.site.files.extract.working}
-        allowEmpty
-        allowNested
-        onSubmit={async (rawDest) => {
-          if (!extractTarget) return null;
-          const targetDir = rawDest === "" ? folder : joinPath(folder, rawDest);
-          const result = await postJson<{ operationId?: string }>(
-            "files/extract",
-            {
-              path: joinPath(folder, extractTarget.name),
-              to: targetDir,
-            },
-            zipKeysRef.current,
-          );
-          if (!result.ok) return result.error;
-          const opId = result.data?.operationId;
-          if (opId) {
-            const nextOp: PendingOp = { opId, kind: "extract", name: extractTarget.name };
-            writeStorage(storageKey, nextOp);
-            setActiveOp(nextOp);
-          }
-          return null;
-        }}
-      />
+          <NameDialog
+            open={extractTarget !== null}
+            onOpenChange={(o) => {
+              if (!o) setExtractTarget(null);
+            }}
+            title={format(m.site.files.extract.title, { name: extractTarget?.name ?? "" })}
+            label={m.site.files.extract.label}
+            hint={m.site.files.extract.hint}
+            initial={extractTarget?.name.replace(/\.zip$/i, "") ?? ""}
+            submitLabel={m.site.files.extract.submit}
+            workingLabel={m.site.files.extract.working}
+            allowEmpty
+            allowNested
+            onSubmit={async (rawDest) => {
+              if (!extractTarget) return null;
+              const targetDir = rawDest === "" ? folder : joinPath(folder, rawDest);
+              const result = await postJson<{ operationId?: string }>(
+                "files/extract",
+                {
+                  path: joinPath(folder, extractTarget.name),
+                  to: targetDir,
+                },
+                zipKeysRef.current,
+              );
+              if (!result.ok) return result.error;
+              const opId = result.data?.operationId;
+              if (opId) {
+                const nextOp: PendingOp = { opId, kind: "extract", name: extractTarget.name };
+                writeStorage(storageKey, nextOp);
+                setActiveOp(nextOp);
+              }
+              return null;
+            }}
+          />
+        </>
+      ) : null}
 
       <DeleteFilesDialog
         open={deleteOpen}

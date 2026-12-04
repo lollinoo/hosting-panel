@@ -252,6 +252,8 @@ export const AdminAppStackDtoSchema = z.object({
   // the customer's page order (desired plan order; a draft: spec services by key)
   // health effective: stale → unknown; profile: only a standard component can be recreated (its root is writable)
   components: z.array(z.object({ key: AppStackKeySchema, health: AppStackComponentHealthSchema, profile: z.enum(APP_STACK_RUN_PROFILES) })),
+  // the volumes whose files the administrator may open (ADR-0045): the present ones, by key; never a Docker name
+  volumes: z.array(z.object({ key: AppStackKeySchema }).strict()),
 });
 export type AdminAppStackDto = z.infer<typeof AdminAppStackDtoSchema>;
 

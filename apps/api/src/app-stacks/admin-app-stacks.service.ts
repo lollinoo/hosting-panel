@@ -52,7 +52,7 @@ export class AdminAppStacksService {
     return row;
   }
 
-  /** The page of one application: who it belongs to and its components; no parameter, secret, volume or plan. */
+  /** The page of one application: who it belongs to, its components and the keys of its volumes; no parameter, secret, volume name or plan. */
   public async detail(stackId: string): Promise<AdminAppStackDto> {
     const { stack, organizationName } = await this.require(stackId);
     // The administrator's page offers none of the customer's actions: no permission, so no action on offer.
@@ -71,13 +71,16 @@ export class AdminAppStacksService {
       olderSettings: detail.olderSettings,
       // Only a standard component is offered the recreation; one with no plan to read is shown as the strict default.
       components: detail.components.map((c) => ({ key: c.key, health: c.health, profile: profiles.get(c.key) ?? "strict" })),
+      // The volumes the administrator may open (ADR-0045): the ones that exist, by key.
+      volumes: detail.volumes.filter((v) => v.status === "present").map((v) => ({ key: v.key })),
     };
   }
 
   /**
    * Replaces the container of one component of a customer's application (ADR-0041), the only change an administrator
-   * makes to it. The administrator types the component's key again; the rest is the customer's own restart rule: the
-   * application is locked, its dependants restart, nothing is pulled. Returns the customer's organisation for the audit row.
+   * makes to the application itself (its files are another route, ADR-0045). The administrator types the component's
+   * key again; the rest is the customer's own restart rule: the application is locked, its dependants restart,
+   * nothing is pulled. Returns the customer's organisation for the audit row.
    */
   public async recreate(
     stackId: string,

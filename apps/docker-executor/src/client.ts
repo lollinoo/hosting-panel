@@ -60,6 +60,7 @@ import {
   SftpApplyIpcResponseSchema,
   SftpStatusReportWireSchema,
   SITE_DATABASES_RESULT_SCHEMAS,
+  APP_STACK_FILES_RESULT_SCHEMAS,
   SITE_FILES_RESULT_SCHEMAS,
   SITE_JOB_LIMIT_MS,
   signIpcRequest,
@@ -113,6 +114,9 @@ import type {
   SiteJobRequest,
   SiteJobResult,
   SiteRoutesRequest,
+  AppStackFilesPort,
+  AppStackFilesRequest,
+  AppStackFilesResult,
   AppStackTerminalPort,
   StackExecutorPort,
   StackTaskExecutorPort,
@@ -330,6 +334,16 @@ const MANUAL_TLS_ANSWER_CLASS: Readonly<Record<ManualTlsRequest["action"], Unrea
   probe: "read",
 };
 
+/** The application files' ops are the site ones with the same effects: a lost answer of a write is not a read (ADR-0045). */
+const APP_STACK_FILES_ANSWER_CLASS: Readonly<Record<AppStackFilesRequest["op"], UnreadableAnswerClass>> = {
+  list: "read",
+  read: "read",
+  write: "change",
+  mkdir: "change",
+  move: "change",
+  delete: "change",
+};
+
 const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], UnreadableAnswerClass>> = {
   list: "read",
   stat: "read",
@@ -386,7 +400,7 @@ export interface SignedDockerExecutorIpcClientOptions {
 
 const handledIpcSockets = new WeakSet<object>();
 
-export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, StackTaskExecutorPort {
+export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable: boolean;
   private readonly signingKey: IpcSigningKey;
   private readonly transport: IpcTransportMode;
@@ -629,6 +643,17 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     }
     const json = await this.sendSignedJsonRequest("POST", "/v1/sites/files", req, timeoutMs);
     return z.object({ data: schema }).parse(json).data as SiteFilesResult<R["op"]>;
+  }
+
+  /** One operation on a volume of an application (ADR-0045), with the site files' waits and the same answer classes. */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    const timeoutMs = req.op === "delete" ? SITE_FILES_DELETE_TIMEOUT_MS : SITE_FILES_TIMEOUT_MS;
+    const schema = APP_STACK_FILES_RESULT_SCHEMAS[req.op] as z.ZodTypeAny;
+    if (APP_STACK_FILES_ANSWER_CLASS[req.op] === "change") {
+      return (await this.sendChange("/v1/app-stacks/files", req, timeoutMs, schema)) as AppStackFilesResult<R["op"]>;
+    }
+    const json = await this.sendSignedJsonRequest("POST", "/v1/app-stacks/files", req, timeoutMs);
+    return z.object({ data: schema }).parse(json).data as AppStackFilesResult<R["op"]>;
   }
 
   /** Kept as it is (#182), every op: the API answers the same retryable refusal for a lost answer and an unreadable one. */

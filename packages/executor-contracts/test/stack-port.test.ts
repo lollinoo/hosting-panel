@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   APP_STACK_EXECUTOR_METHODS,
   Phase1DisabledDockerExecutor,
+  isAppStackFilesExecutor,
   isAppStackTerminalExecutor,
   isStackExecutor,
   type TerminalSessionRecord,
@@ -70,5 +71,28 @@ describe("@hosting-panel/executor-contracts — AppStackTerminalPort (ADR-0041)"
       },
     ];
     expect(records.map((r) => ("stackId" in r ? `${r.stackId}/${r.componentKey}` : r.siteId))).toEqual(["site_1", "stk_1/web"]);
+  });
+});
+
+describe("@hosting-panel/executor-contracts — AppStackFilesPort (ADR-0045)", () => {
+  it("detects an executor that serves the files of an application's volume", () => {
+    expect(isAppStackFilesExecutor({ appStackFiles: () => Promise.resolve() })).toBe(true);
+    expect(isAppStackFilesExecutor({ ...stub(), appStackFiles: () => Promise.resolve() })).toBe(true);
+  });
+
+  it("is apart from the stack port and from the terminal port", () => {
+    expect((APP_STACK_EXECUTOR_METHODS as readonly string[]).includes("appStackFiles")).toBe(false);
+    expect(isStackExecutor(stub())).toBe(true);
+    expect(isAppStackFilesExecutor(stub())).toBe(false);
+    expect(isAppStackFilesExecutor({ openAppStackTerminal: () => Promise.resolve() })).toBe(false);
+    expect(isAppStackTerminalExecutor({ appStackFiles: () => Promise.resolve() })).toBe(false);
+  });
+
+  it.each([null, undefined, 0, "appStackFiles", true, {}, { appStackFiles: "yes" }])("refuses %s", (value) => {
+    expect(isAppStackFilesExecutor(value)).toBe(false);
+  });
+
+  it("refuses the Phase 1 disabled executor", () => {
+    expect(isAppStackFilesExecutor(new Phase1DisabledDockerExecutor())).toBe(false);
   });
 });

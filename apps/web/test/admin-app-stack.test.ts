@@ -56,6 +56,7 @@ vi.mock("next/navigation", () => ({
   },
   useRouter: () => router,
   usePathname: () => "/admin/sites",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 import AdminAppStackPage from "@/app/admin/apps/[stackId]/page";
@@ -154,6 +155,7 @@ const stack = (over: Partial<AdminAppStackDto> = {}): AdminAppStackDto => ({
     { key: "web", health: "healthy", profile: "standard" },
     { key: "cache", health: "unhealthy", profile: "strict" },
   ],
+  volumes: [{ key: "data" }],
   ...over,
 });
 
@@ -278,6 +280,35 @@ describe("the page of one application", () => {
     expect(out).toContain(`>${m.apps.logs.load}<`);
     expect(out).toContain('<option value="web"');
     expect(out).toContain('<option value="cache"');
+  });
+
+  it.each(locales)("has a Files section between the logs and the backups that opens nothing while the application runs (ADR-0045, %s)", async (_l, m) => {
+    serve(ok(stack()));
+    const out = await page(m);
+    const files = out.split(`>${m.admin.appStack.files.title}<`)[1]!.split(`>${m.admin.appStack.backups.title}<`)[0]!;
+    expect(out.indexOf(`>${m.admin.appStack.logsTitle}<`)).toBeLessThan(out.indexOf(`>${m.admin.appStack.files.title}<`));
+    expect(out.indexOf(`>${m.admin.appStack.files.title}<`)).toBeLessThan(out.indexOf(`>${m.admin.appStack.backups.title}<`));
+    expect(out).toContain(m.admin.appStack.files.hint);
+    expect(files).toContain(m.admin.appStack.files.notStopped);
+    expect(files).not.toContain('role="toolbar"');
+    expect(files).not.toContain('type="file"');
+  });
+
+  it.each(locales)("opens the file browser of a stopped application on its volume, through the administrator's routes (ADR-0045, %s)", async (_l, m) => {
+    serve(ok(stack({ status: "stopped", volumes: [{ key: "data" }, { key: "uploads" }] })));
+    const out = await page(m);
+    const files = out.split(`>${m.admin.appStack.files.title}<`)[1]!.split(`>${m.admin.appStack.backups.title}<`)[0]!;
+    expect(files).not.toContain(m.admin.appStack.files.notStopped);
+    expect(files).toContain('role="toolbar"');
+    expect(files).toContain(`>${m.admin.appStack.files.volume}</label>`);
+    expect(files).toContain('<option value="data"');
+    expect(files).toContain('<option value="uploads"');
+    expect(files).not.toContain(m.site.files.sftpLink);
+  });
+
+  it.each(locales)("says there is no data folder to open for a stopped application without a volume (ADR-0045, %s)", async (_l, m) => {
+    serve(ok(stack({ status: "stopped", volumes: [] })));
+    expect(await page(m)).toContain(m.admin.appStack.files.noVolumes);
   });
 
   it.each(locales)("says, in a neutral line, that its containers have settings of an earlier release, and only then (#172, %s)", async (_l, m) => {

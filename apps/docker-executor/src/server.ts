@@ -65,6 +65,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   createApprovedServiceSpec,
+  isAppStackFilesExecutor,
   isAppStackTerminalExecutor,
   isStackExecutor,
   type DockerExecutionResult,
@@ -74,6 +75,7 @@ import {
 import { z } from "zod";
 import { AppStackExecutorError } from "./app-stacks/errors.js";
 import { appStackTaskIpcRoute } from "./app-stacks/task-ipc.js";
+import { parseAppStackFilesRequest } from "./app-stack-files-helper.js";
 import { parseSiteFilesRequest } from "./site-files-helper.js";
 import { ExecutorCodedError, assertSafeIdentifier } from "./traefik-config.js";
 
@@ -654,6 +656,16 @@ export class DockerExecutorIpcServer {
         }
         const req = this.parseBody(AppStackTerminalOpenIpcRequestSchema, rawBody, "application terminal open");
         writeJson(res, 200, { data: await this.executor.openAppStackTerminal(req) });
+        return;
+      }
+
+      // The files of one volume of an application (ADR-0045): its own optional port, parsed by the helper's own schema.
+      if (method === "POST" && pathname === "/v1/app-stacks/files") {
+        if (!isAppStackFilesExecutor(this.executor)) {
+          throw new ExecutorCodedError("Application files are not supported by the active executor backend", "NOT_SUPPORTED");
+        }
+        const req = parseAppStackFilesRequest(this.parseJsonBody(rawBody));
+        writeJson(res, 200, { data: await this.executor.appStackFiles(req) });
         return;
       }
 

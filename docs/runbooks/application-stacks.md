@@ -9,6 +9,8 @@ and an application (`ADR-0039`, `docs/architecture/adr/0039-application-database
 Images from a registry that asks for a login (`ADR-0036` §8.12) are procedure 22.
 The application's own address, which a template reads as `HP_APP_HOST` and `HP_APP_URL` (`ADR-0036` §8.13, `ADR-0037` R14), is procedure 23.
 An application that is down, left stopped, or whose address's certificate fails raises an alert: procedure 24.
+The files of an application's volume, for a server administrator (`ADR-0045`,
+`docs/architecture/adr/0045-application-file-manager.md`), are procedure 25, with its check on a real Docker.
 
 `<stackId>` is the id in the address of the application page (`/apps/<stackId>`, it starts with `stk_`);
 `<componentKey>` and `<volumeKey>` are the names the template gives a component and a volume. The database commands
@@ -671,12 +673,15 @@ names only the key of a task, and the command is read from the template version 
    the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
    administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
    links, the move of an application from version 1 of a database template to the newest, a client application that
-   logs in to MariaDB and PostgreSQL by the name of the link, and a simulated host reboot) and
+   logs in to MariaDB and PostgreSQL by the name of the link, and a simulated host reboot),
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
    «Lavoro periodico con archivio» template on the machine: its `preflight` step fails and names the image when it is
-   missing). They import the built packages: build first (`corepack pnpm run build`), then run one at a time, never
-   next to a test run (memory):
+   missing) and `infra/linux/accept-app-files.mjs` (the files of an application's volume, `ADR-0045`, procedure 25 by
+   script; its prefix is `hp_swarmtest_files_<hex>`, it pulls nothing and creates no proxy and no edge network, and it
+   needs two images on the machine, the one the product gives the files helper (today the site image) and the one of
+   the same template: its `preflight` step fails and says "not local" for the one that is missing). They import the
+   built packages: build first (`corepack pnpm run build`), then run one at a time, never next to a test run (memory):
    ```bash
    node infra/linux/accept-app-stack-engine.mjs
    ```
@@ -1963,3 +1968,125 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    The older release does not write it either, so after a downgrade and an update again a start stored before can be
    stale: the first `app_stack_down` of such an application can come early, once. The first end of an operation of the
    application, or 2 minutes of health, clears it; nothing is written at startup to correct it.
+
+## 25. Administrator: open the files of an application's volume
+
+A file manager on one volume of a customer's application, for a server administrator only (`ADR-0045`). It is the file
+manager of the sites (`ADR-0019`) on a different place: the volume of an application, opened **only while every
+container of the application is at rest**, reads included. A customer, an organisation owner, an API key and a support
+visit get nothing here.
+
+1. **Open it.** On the application's page (procedure 13), the **File** section, between the logs and the backups. The
+   application has to be stopped first: **Ferma** on the customer's page (a server administrator has no Stop of their
+   own; procedure 19 step 2). While it is anything else (running, degraded, starting, stopping, deploying, updating,
+   failed, unknown, draft) the section only says so and offers nothing; reload the page after the stop. With several
+   volumes a choice appears, with one it does not.
+2. **What it does.** List, download, upload (in chunks), new folder, move (rename) and delete, with the limits of the
+   sites: 2 GiB a file, 1 GiB left free on the disk, 5,000 entries in a list, 100 paths in one delete. There is no zip,
+   no unzip and no SFTP link. Every file belongs to whoever owns the volume's top folder, whatever user the
+   application's image runs as.
+3. **What it never has.** The helper container (`hp_appfiles_<stackId>_<volumeKey>`) mounts the one volume at `/files`
+   and nothing of the host (memory-only folders aside, and no hidden volume), has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
+   root and no label `io.hostingpanel.stack_id`: the panel never counts it as a component. It lives until it has been
+   idle for two minutes, and the executor removes every one at its start.
+4. **When it is refused** (the section and the API say it in words):
+
+   | The page says | Reason | What to do |
+   | :--- | :--- | :--- |
+   | open its files only while it is stopped | `app_not_stopped` | The stored status is not `stopped`, `unknown` included. Ask the customer to stop it. |
+   | another operation is changing it | `app_changing` | An operation or a task holds the application, or the executor found a container not at rest, a backup job or a file operation of it. Wait, then try again. |
+   | the files are not available | `503` | The executor is stopped, older than the API, or Docker is unreachable: `systemctl status hp-docker-executor`. |
+   | no such application or volume | `404` | An unknown, removed or another application's volume look the same. |
+
+5. **What it blocks.** While a file operation of an application runs, its **Avvia**, **Riavvia**, deploy, removal and
+   every backup or restore are refused (`STACK_BUSY`, `RESOURCE_LOCKED`), and the other way round. An idle helper blocks
+   nothing: the first of those removes it and goes on.
+6. **What is recorded.** `admin.app_stack.files.read` (at the first chunk), `.upload` (at the last), `.folder.create`,
+   `.move` and `.delete`, on the application, with the volume's key and the relative paths cut to 256 characters,
+   never a Docker name, a host path or a byte of a file:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, actor_id, target_id, details from audit_events where target_type = 'app_stack' and action like 'admin.app_stack.files.%' order by timestamp desc limit 20"
+   ```
+7. **The first operation on a server that has never made a site** takes the helper's image from the registry (the
+   site image, the same code a site create uses). The first request may time out after 60 seconds; the next finds the
+   image.
+
+### Check it on a real Docker
+
+Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server. The script
+`infra/linux/accept-app-files.mjs` makes the main of them on a throw-away application of its own (the owner of the top
+folder, the six operations in several chunks, `..`, an absolute path and a planted link refused, the helper's isolation,
+the count that refuses a start, the removal of the helpers; it pulls nothing, see section 9); the steps below stay for
+a look by hand. Use a **stopped
+application that has a data volume and no web address**: with no address it has no edge network and no routing, so the
+check touches nothing outside the application. The built-in «Database MariaDB» (`atpl_mariadb`: one component `db`,
+one volume `data`, no address; procedure 12) is the one meant here, installed by a test customer after the server
+administrator has published it. Any other stopped application with a volume and no address, whose images are already
+on the server, does as well (use its own volume key where this text says `data`).
+
+`<vol>` is `hp_appvol_<stackId>_data` and `<mount>` is what `sudo docker volume inspect -f '{{.Mountpoint}}' <vol>`
+prints. Every name the check creates (`hp-files-probe`, `note.txt`, `big.bin`, `hp-files-link`) is removed again by
+step 12.
+
+0. **The images first. Pull nothing.** The panel pulls a missing image on first use, and this check must not be the
+   thing that does it. Run each line; every one prints an id:
+   ```bash
+   # the helper's image (the one a site create uses)
+   sudo docker image inspect --format '{{.Id}}' wordpress:7.1.4-php8.4-apache
+   # the application's own image (the one in the MariaDB template)
+   sudo docker image inspect --format '{{.Id}}' docker.io/library/mariadb:12.3.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
+   # only for step 9 (the backup job's image)
+   sudo docker image inspect --format '{{.Id}}' restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+   ```
+   `Error: No such image` for the first or the second: **stop here** (the server has never made a site, or never run
+   that application); do the check on a server that has. For the third, skip step 9 and say so in the report.
+1. **A stopped application.** As the test customer, install «Database MariaDB» and wait for `running`, then press
+   **Ferma** and wait for `stopped`. `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId> --format
+   '{{.Names}}\t{{.Status}}'` shows `hp_app_<stackId>_db`, `Exited`, and nothing else.
+2. **Refused while running.** Press **Avvia**, and when it is `running` open the **File** section of the application's
+   page (procedure 13): it only says the application must be stopped. Call the list route with the page's session:
+   `409`, reason `app_not_stopped`. Press **Ferma** again.
+3. **Upload, read, move, delete.** Make two files on your own machine: `printf 'hp files check\n' > /tmp/note.txt` and
+   `head -c 2097152 /dev/urandom > /tmp/big.bin`; note `sha256sum /tmp/big.bin`. In the section: make the folder
+   `hp-files-probe`, upload `note.txt` and `big.bin` (the second is more than one chunk), download both (the sizes and
+   the `sha256sum` are the ones uploaded), open `note.txt` in the editor and save it, rename it to `note2.txt`, move it
+   into `hp-files-probe`, and delete `note2.txt`, leaving the folder and `big.bin` in place. Each step appears in the
+   audit query of item 6 of the first list («What is recorded»), with the key `data` and no path of the host.
+4. **The owner.** `sudo stat -c '%u:%g' <mount>` and `sudo stat -c '%u:%g' <mount>/big.bin` print the same
+   `uid:gid` (whoever owns the volume's top folder, the `mysql` user for this image), and so does
+   `<mount>/hp-files-probe`.
+5. **A planted link.** From the server: `sudo ln -s /etc <mount>/hp-files-link`. In the section, entering
+   `hp-files-link`, reading `hp-files-link/hostname` and writing or deleting anything under it are refused, and
+   nothing of `/etc` is listed or changed. Then `sudo rm <mount>/hp-files-link`.
+6. **The helper.** While the section is open (inside two minutes of the last click):
+   `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_data`;
+   `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' hp_appfiles_<stackId>_data`
+   shows **one** volume (`<vol>` at `/files`, read-write) and only memory-only folders besides it (`tmpfs` at `/tmp`
+   and at `/var/www/html`, the folder its image declares as a `VOLUME`; **no** other volume, no hidden one), the labels
+   `managed`, `role=app_files` and
+   `app_files_of=<stackId>` with **no** `io.hostingpanel.stack_id`, network `none`, `["ALL"]` and `true`.
+   `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>` does not list it.
+7. **A start with an idle helper.** With the helper still there, the customer presses **Avvia**: the application
+   starts (its image is on the server, nothing is pulled), and the helper is gone
+   (`sudo docker ps -a --filter label=io.hostingpanel.role=app_files` is empty). Press **Ferma** again for the next
+   steps.
+8. **A start during an upload.** Begin an upload of a file of a few hundred MiB over a slow link (a file of more than
+   2 GiB is refused before it starts). While a chunk is being written the customer presses **Avvia**: it is refused
+   (`STACK_BUSY`) and nothing starts; once the upload has ended a new **Avvia** works, then **Ferma** again. Between
+   two chunks the helper is only idle, so a press in that gap removes it and starts the application: that is the
+   intended behaviour, and the upload then fails on its next chunk.
+9. **A backup with an idle helper.** Needs a backup destination (procedure 11 step 2) and the third image of step 0.
+   Open the section, list a folder, and within two minutes the customer presses **Crea backup**: it succeeds, and the
+   helper is removed first. A backup created while an upload runs is refused with `RESOURCE_LOCKED`. The application
+   stays `stopped`.
+10. **Restart of the executor.** Open the section, then `sudo systemctl restart hp-docker-executor`: no `role=app_files`
+    container is left, and the next click makes a new helper.
+11. **The program under `php -r`.** The steps 3 and 5 are also the proof that the program (about 70 KB, no open tag,
+    in the exec's argv) runs under `php -r` with `declare(strict_types=1)`: if the section answers `500` or the executor
+    logs `app_stack_files_helper_failed` with a non-zero `exitCode`, stop and report it with that line
+    (`journalctl -u hp-docker-executor`).
+12. **Clean up.** In the section delete `hp-files-probe` and `big.bin` (if step 8 left a file, delete it too);
+    `sudo ls -A <mount>/hp-files-link` must print `No such file`; `rm /tmp/note.txt /tmp/big.bin` on your machine.
+    Then delete the test application from the customer's page with its data destroyed (procedure 3). Afterwards
+    `sudo docker ps -a --filter label=io.hostingpanel.role=app_files` and
+    `sudo docker volume ls --filter name=hp_appvol_<stackId>` print nothing.

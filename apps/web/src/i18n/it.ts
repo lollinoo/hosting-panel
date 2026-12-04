@@ -2944,6 +2944,16 @@ export const it = {
           mismatch: "La chiave scritta non è quella del componente.",
         },
       },
+      files: {
+        title: "File",
+        hint: "I file di una cartella di dati di questa applicazione, letti e modificati con l'utente proprietario della cartella: una modifica qui è una modifica ai dati dell'applicazione. Si aprono solo mentre l'applicazione è ferma, così nessun altro ci scrive. Ogni lettura di un file, caricamento, nuova cartella, spostamento ed eliminazione è registrato nel registro attività con la cartella e il percorso, mai il contenuto.",
+        notStopped: "I file di un'applicazione si aprono solo mentre è ferma, così nessun altro ci scrive. La ferma il suo cliente dalla pagina dell'applicazione; poi ricarica questa pagina.",
+        changing: "L'applicazione è in modifica da parte di un'altra operazione. Attendi che finisca, poi riprova.",
+        noVolumes: "Questa applicazione non ha nessuna cartella di dati da aprire.",
+        volume: "Cartella di dati",
+        volumeName: "Cartella di dati {volume}",
+        gone: "Questa cartella di dati non c'è più. Ricarica la pagina.",
+      },
       backups: {
         title: "Backup",
         hint: "I backup buoni di questa applicazione. Un download è un archivio tar che contiene i file grezzi di ogni cartella di dati, così come sono nel backup: per un'applicazione che è un database, i file di dati del database stesso, utilizzabili con la stessa immagine, non un dump SQL. L'archivio può contenere password che l'applicazione ha scritto nei propri file: conservalo con la stessa cura del server. Questa sezione legge soltanto: non avvia nessun backup né ripristino, e l'applicazione non viene fermata né modificata. Ogni download è registrato nel registro attività.",
