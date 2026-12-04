@@ -161,7 +161,7 @@ const calls = () =>
   });
 const accepted = (status: number) => ({ status, body: { data: { stackId: "stk_a1", operationId: status === 202 ? "op_1" : null }, links: {} } });
 const secretSaved = (key: string) => ({ status: 200, body: { data: { key, isSet: true, version: 1, setAt: NOW } } });
-const refusal = (status: number, code: string, details: { field?: string; reason?: string }[] = []) => ({ status, body: { error: { code, message: "x", details } } });
+const refusal = (status: number, code: string, details: { field?: string; reason?: string; limit?: string }[] = []) => ({ status, body: { error: { code, message: "x", details } } });
 /** What the BFF guard answers to a token that is not the session's any more, and the sentence each language gives it. */
 const staleToken = refusal(403, "PERMISSION_DENIED", [{ field: "X-CSRF-Token", reason: "csrf_token_stale" }]);
 const RELOAD = {
@@ -707,7 +707,7 @@ describe("AppWizard after the application is created", () => {
   });
 
   it("a private value refused as too long: its field states the limit, the saved one reads «Saved» and is not sent again, Retry sends the value typed again", async () => {
-    const tooLong = refusal(400, "VALIDATION_ERROR", [{ field: "value", reason: "value_too_long" }]);
+    const tooLong = refusal(400, "VALIDATION_ERROR", [{ field: "value", reason: "value_too_long", limit: "environment" }]);
     answer({ [BASE]: [accepted(201)], [`${AT}/secrets`]: [secretSaved("admin_password"), tooLong] });
     const values = secretsRef({ admin_password: PLANTED, api_token: "x".repeat(5000) });
     const first = wizard(ready, { 0: values });
@@ -745,6 +745,26 @@ describe("AppWizard after the application is created", () => {
     expect(values.current.size).toBe(0);
     expect(retyped.current.size).toBe(0);
     expect(router.push).toHaveBeenCalledWith("/apps/stk_a1");
+  });
+
+  it("a private value too long for what the store keeps names no number, one the application reads from its environment still names 4096 (issue #384)", async () => {
+    for (const m of [en, itMsgs]) {
+      const environment = format(m.apps.reasons.value_too_long, { max: APP_STACK_SECRET_ENV_LIMITS.secretBytes });
+      const stored = m.apps.reasons.value_too_long_store;
+      expect(stored).not.toMatch(/\d/);
+      expect(environment).toContain(String(APP_STACK_SECRET_ENV_LIMITS.secretBytes));
+      // A refusal that names no bound reads as the secrets panel reads it: no number.
+      for (const [limit, text] of [["store", stored], ["environment", environment], [undefined, stored]] as const) {
+        fetchMock.mockReset();
+        answer({ [BASE]: [accepted(201)], [`${AT}/secrets`]: [refusal(400, "VALIDATION_ERROR", [{ field: "value", reason: "value_too_long", limit }])] });
+        const values = secretsRef({ admin_password: "x".repeat(30_000), api_token: PLANTED });
+        const first = wizard(ready, { 0: values }, ENTRY, m);
+        await click(first.tree, m.apps.wizard.install);
+        expect(first.sets, `${m === en ? "en" : "it"} ${String(limit)}`).toContainEqual([5, { "param:admin_password": text }]);
+        expect(first.sets).toContainEqual([6, m.apps.wizard.secretFailed]);
+        expect(calls().map((c) => c.url)).toEqual([BASE, `${AT}/secrets`]);
+      }
+    }
   });
 
   it("a field left empty keeps the value typed before; typing then clearing it goes back to that value", async () => {
