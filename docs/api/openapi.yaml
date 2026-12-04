@@ -18644,7 +18644,7 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space|no_destination}`;
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|partial|no_space|no_destination}`;
             app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`;
             app_stack_down `{stackId, stackName, organizationName|null, status: failed|degraded|stopped}`;
             app_certificate_expiring `{stackId, stackName, hostname, expiresAt|null, problem|null}`;
@@ -18837,19 +18837,20 @@ components:
               additionalProperties: false
               required: [stackId, stackName, organizationName, at, reason]
               description: >-
-                The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
-                skipped because a backup destination had no room (`no_space`) or because none of the destinations chosen
-                for the application can be used (`no_destination`). A failed backup clears only when a later
-                backup of the application succeeds; a skipped night clears when a later night queues the application or
-                skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
-                the switch was last turned on does not count. An outcome that is not known stays the
-                `operation_unknown` alert and adds none of its own
+                The newest nightly backup of an application whose switch is on failed (`failed`) or reached only some
+                of its destinations (`partial`), or its night was skipped because a backup destination had no room
+                (`no_space`) or because none of the destinations chosen for the application can be used
+                (`no_destination`). A failed or partial backup clears only when a later backup of the application
+                succeeds; a skipped night clears when a later night queues the application or skips it for another
+                reason. Both clear when the switch is turned off, and a failed or partial backup from before the switch
+                was last turned on does not count. An outcome that is not known stays the `operation_unknown` alert and
+                adds none of its own
               properties:
                 stackId: { type: string }
                 stackName: { type: string }
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
-                reason: { type: string, enum: [failed, no_space, no_destination] }
+                reason: { type: string, enum: [failed, partial, no_space, no_destination] }
             - title: app_writable_layer_large
               type: object
               description: >-

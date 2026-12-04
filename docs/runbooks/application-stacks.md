@@ -1074,10 +1074,12 @@ approval.
       `backups.nightly_run` is not changed.
     - **The alert.** `app_backup_failed` («Stato» of the server administrator, warning, in English and Italian, with a
       link to the page of the application): the newest nightly backup of an application whose switch is on failed, or
-      the night was skipped for lack of space. **A failed backup clears only when a later backup of the application
-      succeeds**: a night that queues the application does not clear it. A skipped night (`no_space`) clears when a later
+      reached only some of its destinations (`partial`: it was saved on one and failed on the other, so the application
+      has a copy in one place only), or the night was skipped for lack of space. **A failed or partial backup clears only
+      when a later backup of the application succeeds**: a night that queues the application does not clear it, and a
+      partial night after a failed one keeps it. A skipped night (`no_space`) clears when a later
       night queues the application or skips it for another reason. Both clear when the switch is turned off, and a failed
-      backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
+      or partial backup from before the switch was last turned on does not count (the schedule keeps `enabled_at`). A nightly
       backup left as «Da verificare» keeps the alert of an action whose outcome is unknown (procedure 2) and not this one.
       Open the application, check the destinations in **Backup** with **Prova la connessione** and free space. See the
       nights and the last skip, and the nights that could not be queued:
