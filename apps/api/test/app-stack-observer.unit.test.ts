@@ -28,11 +28,13 @@ import {
   outboxEvents,
   platformInstallations,
   recordAppStackComponentHealthTransactional,
+  sql,
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { APP_STACK_EXECUTOR_METHODS, type CertificateStatusReport, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAppStackAlerts } from "../src/app-stacks/app-stack-alerts.js";
 import { APP_STACK_LINK_RETRY_BATCH, AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
 import {
@@ -77,6 +79,9 @@ describe("AppStackObserverService (PGlite)", () => {
   let onStatusRead: () => void | Promise<void>;
   let cache: "running" | "stopped" | "missing";
   let appHealth: "healthy" | "unhealthy";
+  /** The `app` container's command check has not finished its first run (#365), and the restart count of its container (#367). */
+  let appNotRun: boolean;
+  let appRestarts: number;
   /** What a reading says of the settings of each container (#172); a key left out is a reading that says nothing. */
   let settings: Record<string, boolean>;
   let report: CertificateStatusReport;
@@ -102,7 +107,16 @@ describe("AppStackObserverService (PGlite)", () => {
       stackId,
       observedAt: NOW.toISOString(),
       components: [
-        { ...base, componentKey: "app", state: "running", health: appHealth, exitCode: null, ...bodyOf("app") },
+        {
+          ...base,
+          componentKey: "app",
+          state: "running",
+          health: appNotRun ? "unhealthy" : appHealth,
+          exitCode: null,
+          restartCount: appRestarts,
+          ...(appNotRun ? { probe: "not_run" as const } : {}),
+          ...bodyOf("app"),
+        },
         ...(cache === "running" ? [{ ...base, componentKey: "cache", state: "running", health: "healthy", exitCode: null, ...bodyOf("cache") } as const] : []),
         ...(cache === "stopped" ? [{ ...base, componentKey: "cache", state: "exited", health: "stopped", exitCode: 1, ...bodyOf("cache") } as const] : []),
       ],
@@ -388,6 +402,8 @@ describe("AppStackObserverService (PGlite)", () => {
     onStatusRead = () => undefined;
     cache = "stopped";
     appHealth = "healthy";
+    appNotRun = false;
+    appRestarts = 0;
     settings = {};
     report = { acmeEnabled: true, trusted: true, readable: true, certificates: [], failures: [] };
     reportFails = false;
@@ -695,6 +711,90 @@ describe("AppStackObserverService (PGlite)", () => {
       expect((await health(stack.id)).map((c) => c.healthObservedAt)).toEqual([null, null]);
       expect((await domainRow("off.example.com")).dnsStatus).toBe("unchecked");
       expect(await db().select().from(operations)).toEqual([]);
+    });
+
+    describe("a container that restarts between the passes is not a slow one (#367)", () => {
+      /** One pass a minute on an application whose `cache` runs; what each says of `app` and whether the down alert is open. */
+      async function minutes(
+        stackId: string,
+        obs: AppStackObserverService,
+        passes: readonly { readonly restarts: number; readonly notRun: boolean }[],
+        from = 0,
+      ) {
+        const seen: { health: string; alert: boolean }[] = [];
+        for (const [i, pass] of passes.entries()) {
+          appRestarts = pass.restarts;
+          appNotRun = pass.notRun;
+          await obs.reconcileOnce(at(from + i));
+          // The recorder stamps the start of a trouble with the wall clock, as the pass's clock is the test's own: put it on that clock.
+          await db().execute(
+            sql`UPDATE app_stack_components SET unhealthy_since = LEAST(unhealthy_since, ${at(from + i).toISOString()}::timestamptz) WHERE stack_id = ${stackId} AND unhealthy_since IS NOT NULL`,
+          );
+          const app = (await health(stackId)).find((c) => c.componentKey === "app")!;
+          const alerts = (await readAppStackAlerts(db(), at(from + i))).alerts.filter((a) => a.kind === "app_stack_down" && a.subject === stackId);
+          seen.push({ health: app.health, alert: alerts.length > 0 });
+        }
+        return seen;
+      }
+
+      it("a component that restarts between every pass, whatever its check takes, is unhealthy from the second restart seen, and the down alert follows its window", async () => {
+        cache = "running";
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+
+        const seen = await minutes(stack.id, observer(), Array.from({ length: 12 }, (_, i) => ({ restarts: 3 * i, notRun: true })));
+
+        // Nothing is compared with at the first pass, and one restart is not a loop: both are as slow as a first run.
+        expect(seen.slice(0, 3).map((s) => s.health)).toEqual(["unknown", "unknown", "unhealthy"]);
+        expect(seen.slice(2).every((s) => s.health === "unhealthy")).toBe(true);
+        // Five minutes of trouble from minute 2, as for any other component, and no alert before.
+        expect(seen.slice(0, 7).some((s) => s.alert)).toBe(false);
+        expect(seen.slice(8).every((s) => s.alert)).toBe(true);
+        expect(mutatingCalls()).toEqual([]);
+      });
+
+      it("a component that restarted once and then passes is never unhealthy and raises no alert", async () => {
+        cache = "running";
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+
+        const seen = await minutes(stack.id, observer(), [
+          { restarts: 0, notRun: false },
+          { restarts: 1, notRun: true },
+          { restarts: 1, notRun: true },
+          { restarts: 1, notRun: false },
+          ...Array.from({ length: 8 }, () => ({ restarts: 1, notRun: false })),
+        ]);
+
+        expect(seen.slice(0, 4).map((s) => s.health)).toEqual(["healthy", "unknown", "unknown", "healthy"]);
+        expect(seen.some((s) => s.health === "unhealthy" || s.alert)).toBe(false);
+      });
+
+      it("a restart of the executor alone, which starts every check again and leaves the count as it was, stays unknown and raises no alert", async () => {
+        cache = "running";
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+
+        const seen = await minutes(stack.id, observer(), Array.from({ length: 12 }, () => ({ restarts: 4, notRun: true })));
+
+        expect(seen.every((s) => s.health === "unknown" && !s.alert)).toBe(true);
+      });
+
+      it("the first pass after a restart of the API compares with nothing: a count already high is not a loop until it grows at two passes", async () => {
+        cache = "running";
+        const stack = await seedStack({ status: "running", observedAt: at(-1) });
+        await minutes(stack.id, observer(), [{ restarts: 0, notRun: false }]);
+
+        const seen = await minutes(
+          stack.id,
+          observer(),
+          [
+            { restarts: 40, notRun: true },
+            { restarts: 43, notRun: true },
+            { restarts: 46, notRun: true },
+          ],
+          1,
+        );
+
+        expect(seen.map((s) => s.health)).toEqual(["unknown", "unknown", "unhealthy"]);
+      });
     });
   });
 

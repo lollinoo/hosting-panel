@@ -427,6 +427,33 @@ describe("components", () => {
     expect(appStackRecordedHealth(observation, phase)).toBe(health);
   });
 
+  it.each([
+    // #367: a check that has not run, in a container that keeps restarting, is trouble at a read between operations...
+    [notRun("web"), "observer", true, "unhealthy"],
+    [notRun("web"), "final", true, "unhealthy"],
+    // ...but never in a wait, which reads any component that is not ready as starting, nor when it is not looping.
+    [notRun("web"), "waiting", true, "starting"],
+    [notRun("web"), "observer", false, "unknown"],
+    // Looping changes nothing for a component that is not waiting for its first check.
+    [seen("web", "running", "healthy"), "observer", true, "healthy"],
+    [seen("web", "exited", "stopped"), "observer", true, "stopped"],
+  ] as const)("appStackRecordedHealth(%o, %s, looping %s) = %s", (observation, phase, looping, health) => {
+    expect(appStackRecordedHealth(observation, phase, looping)).toBe(health);
+  });
+
+  it("appStackHealthRows: only the components named as looping record a check that has not run as unhealthy (#367)", () => {
+    const p = plan([component("db"), component("web", ["db"])]);
+    const both = observed([notRun("db"), notRun("web")]);
+    expect(appStackHealthRows(p, both, "observer", new Set(["web"]))).toEqual([
+      { componentKey: "db", health: "unknown" },
+      { componentKey: "web", health: "unhealthy" },
+    ]);
+    expect(appStackHealthRows(p, both, "observer")).toEqual([
+      { componentKey: "db", health: "unknown" },
+      { componentKey: "web", health: "unknown" },
+    ]);
+  });
+
   it("appStackHealthRows: one row per plan component in plan order, absent ones missing", () => {
     const p = plan([component("db"), component("web", ["db"])]);
     expect(appStackHealthRows(p, observed([seen("web", "running", "unhealthy")]), "waiting")).toEqual([

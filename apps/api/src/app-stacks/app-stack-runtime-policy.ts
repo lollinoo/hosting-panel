@@ -283,14 +283,20 @@ export function appStackComponentReady(observed: ObservedAppStackComponent | und
  * Health written to app_stack_components; inside the budget ("waiting") a running-but-unhealthy component is "starting".
  * A running component whose command check has not finished its first run (probe `not_run`, which a running component
  * has no other reason to carry) is not a failed one (issue #365): the waits keep reading it as `starting`, and a read
- * made outside them records `unknown`, as for a read that could not be made, so no trouble starts and no alert counts it.
+ * made outside them records `unknown`, as for a read that could not be made, so no trouble starts and no alert counts it,
+ * unless its container is looping (restarted between each of the last passes of the observer, `looping`, issue #367): a
+ * check that never gets to run is a failure then.
  */
-export function appStackRecordedHealth(observed: ObservedAppStackComponent | undefined, phase: HealthPhase): AppStackComponentHealth {
+export function appStackRecordedHealth(
+  observed: ObservedAppStackComponent | undefined,
+  phase: HealthPhase,
+  looping = false,
+): AppStackComponentHealth {
   if (observed === undefined) return "missing";
   if (appStackComponentReady(observed)) return "healthy";
   if (observed.state === "running" || observed.state === "restarting") {
     if (phase === "waiting") return "starting";
-    return observed.state === "running" && observed.probe === "not_run" ? "unknown" : "unhealthy";
+    return observed.state === "running" && observed.probe === "not_run" && !looping ? "unknown" : "unhealthy";
   }
   return "stopped";
 }
@@ -310,17 +316,21 @@ export function appStackRecoveryAwaitsCheck(input: {
   return plan.components.some((c) => appStackRecordedHealth(appStackObservedComponent(observed, c.key), "final") === "unknown");
 }
 
-/** One entry per plan component, in plan order, for recordAppStackComponentHealthTransactional. */
+/**
+ * One entry per plan component, in plan order, for recordAppStackComponentHealthTransactional. `looping` is the keys of the
+ * components whose container restarts between the reads of the observer, which only the observer knows (issue #367).
+ */
 export function appStackHealthRows(
   plan: Pick<ApprovedStackPlan, "components">,
   observed: ObservedAppStack,
   phase: HealthPhase,
+  looping: ReadonlySet<string> = new Set(),
 ): HealthRow[] {
   return plan.components.map((c): HealthRow => {
     const seen = appStackObservedComponent(observed, c.key);
     return {
       componentKey: c.key,
-      health: appStackRecordedHealth(seen, phase),
+      health: appStackRecordedHealth(seen, phase, looping.has(c.key)),
       ...(seen === undefined ? { bodyCurrent: null } : seen.bodyCurrent === undefined ? {} : { bodyCurrent: seen.bodyCurrent }),
     };
   });
