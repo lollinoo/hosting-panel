@@ -120,6 +120,8 @@ describe("per-customer application limit", () => {
       outboxPollIntervalMs: null,
       driftReconcileIntervalMs: null,
       recoverUnknownOnStart: false,
+      // The application limit is a route of the applications: it answers only where they are on.
+      appFeatures: { applicationTemplatesAvailable: true, applicationStacksAvailable: true },
     });
     adminToken = await login("admin@x.it", PW, admin.totpSecretBase32);
     adminId = admin.userId;
@@ -497,5 +499,63 @@ describe("the administrator sets the processor and memory maxima of a customer (
     const none = await setMaxima(h.b.orgId, { maxCpuMilli: 6000, maxMemoryBytes: 12_884_901_888 });
     expect(none.status).toBe(404);
     expect(await h.dbClient.db.select().from(resourceQuotas).where(eq(resourceQuotas.organizationId, h.b.orgId))).toEqual([]);
+  });
+});
+
+// Issue #378: a server without applications has no application to limit. The processor and memory maxima are not
+// applications' alone (the quota reservation route of a server administrator checks demands against them, and the
+// customer's quota shows them), so that route stays open.
+describe("the application limit of a customer on a server without applications (issue #378)", () => {
+  let h: AppStackHarness;
+  const LIMIT = "app-stack-limit";
+  const path = (orgId: string, route: string) => `/v1/admin/organizations/${orgId}/${route}`;
+  // The templates flag stays on: the route reads the stacks flag, and a read of the other one would let it through.
+  const admin = (route: string, body: unknown, headers: Record<string, string> = { "Idempotency-Key": randomUUID() }) =>
+    h.call(h.adminToken, "PATCH", path(h.a.orgId, route), body, headers);
+  const maxAppStacksOf = async () =>
+    (await h.dbClient.db.select().from(organizations).where(eq(organizations.id, h.a.orgId)))[0]!.maxAppStacks;
+  const actions = async (action: string) => (await h.dbClient.db.select().from(auditEvents)).filter((row) => row.action === action);
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ appFeatures: { applicationTemplatesAvailable: true, applicationStacksAvailable: false } });
+  }, 120_000);
+
+  afterAll(async () => {
+    await h?.close();
+  }, 60_000);
+
+  it("answers a server administrator NOT_SUPPORTED, whatever the body, and sets nothing and audits nothing", async () => {
+    const before = await h.counts();
+    for (const [what, body] of [
+      ["a good body", { maxAppStacks: 2 }],
+      ["a body that is not valid", { maxAppStacks: -1 }],
+      ["a body with an unknown field", { maxAppStacks: 1, extra: true }],
+    ] as const) {
+      const res = await admin(LIMIT, body);
+      expect(res.status, what).toBe(422);
+      expect(res.body.error.code, what).toBe("NOT_SUPPORTED");
+      expect(res.body.error.details, what).toEqual([expect.objectContaining({ reason: "STACK_UNSUPPORTED_FEATURE" })]);
+    }
+    expect(await maxAppStacksOf()).toBeNull();
+    expect(await actions("admin.customer.app_stack_limit")).toEqual([]);
+    expect(await h.counts()).toEqual(before);
+  });
+
+  it("still answers 401 without a session and 403 to a customer, with one denied row: the administrator check comes first", async () => {
+    const seen = new Set((await h.dbClient.db.select({ id: auditEvents.id }).from(auditEvents)).map((row) => row.id));
+    const nobody = await h.call(null, "PATCH", path(h.a.orgId, LIMIT), { maxAppStacks: 2 });
+    expect(nobody.status).toBe(401);
+    const owner = await h.call(h.a.token, "PATCH", path(h.a.orgId, LIMIT), { maxAppStacks: 2 });
+    expect(owner.status).toBe(403);
+    const added = (await h.dbClient.db.select().from(auditEvents)).filter((row) => !seen.has(row.id));
+    expect(added.map((row) => (row.details as Json).outcome)).toEqual(["denied"]);
+    expect(await maxAppStacksOf()).toBeNull();
+  });
+
+  it("leaves the processor and memory maxima open: other readers than the applications use them", async () => {
+    const set = await admin("resource-limits", { maxCpuMilli: 3000, maxMemoryBytes: 3_221_225_472 });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.data).toMatchObject({ organizationId: h.a.orgId, maxCpuMilli: 3000, maxMemoryBytes: 3_221_225_472 });
+    expect(await actions("admin.customer.resource_limits")).toHaveLength(1);
   });
 });

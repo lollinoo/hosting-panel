@@ -33,6 +33,7 @@ import {
 } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
+import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { OidcService } from "../auth/oidc.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
@@ -71,6 +72,7 @@ export class AdminUsersController {
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
     @Inject(OidcService) private readonly oidc: OidcService,
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
+    @Inject(APP_FEATURE_GATE_TOKEN) private readonly gate: AppFeatureGate,
   ) {}
 
   #guard(req: FastifyRequest, targetId: string | null) {
@@ -242,6 +244,7 @@ export class AdminUsersController {
     @Body() raw: unknown,
   ): Promise<{ data: OrganizationAppStackLimitDto }> {
     const auth = await requireServerAdmin(this.authz, req, orgId, "organization");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
     const { maxAppStacks } = UpdateOrganizationAppStackLimitInputSchema.parse(raw ?? {});
     if (orgId === PLATFORM_OPS_ORG_ID) throw new ControlPlaneError("NOT_FOUND", "Customer not found.");
     const changed = await this.dbClient.db.transaction(async (tx) => {
@@ -269,7 +272,10 @@ export class AdminUsersController {
     };
   }
 
-  /** Sets the processor and memory maxima of the customer's quota row; a maximum below the use refuses only new charges. */
+  /**
+   * Sets the processor and memory maxima of the customer's quota row; a maximum below the use refuses only new charges.
+   * Not behind the application feature check: the quota reservation route and the customer's quota read them too.
+   */
   @Patch("organizations/:orgId/resource-limits")
   public async updateResourceLimits(
     @Req() req: FastifyRequest,

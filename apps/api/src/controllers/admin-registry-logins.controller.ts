@@ -9,6 +9,7 @@ import {
   type RegistryLoginsDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
+import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
 import { RegistryLoginsService, type RegistryLoginActor } from "../app-stacks/registry-logins.service.js";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
@@ -19,20 +20,23 @@ const headersOf = (req: FastifyRequest) => req.headers as Record<string, string 
 
 /**
  * Server administrator routes for registry logins (ADR-0036 §8.12): the credentials the executor presents to a registry
- * that asks for a login, one per registry host. `requireServerAdmin` runs first, before the key and before any body is
- * parsed, so a customer sending a malformed body still gets 403. The token is write-only: no route answers it, no schema
- * echoes it and no audit row holds it. Each write is audited in its own transaction with the id and the host only.
+ * that asks for a login, one per registry host. `requireServerAdmin` runs first, then the application feature check
+ * (no image is pulled on a server without applications), both before the key and before any body is parsed, so a
+ * customer sending a malformed body still gets 403. The token is write-only: no route answers it, no schema echoes it
+ * and no audit row holds it. Each write is audited in its own transaction with the id and the host only.
  */
 @Controller("v1/admin/registry-logins")
 export class AdminRegistryLoginsController {
   public constructor(
     @Inject(RegistryLoginsService) private readonly logins: RegistryLoginsService,
     @Inject(AuthzContextService) private readonly authz: AuthzContextService,
+    @Inject(APP_FEATURE_GATE_TOKEN) private readonly gate: AppFeatureGate,
   ) {}
 
   @Get()
   public async list(@Req() req: FastifyRequest): Promise<{ data: RegistryLoginsDto }> {
     await requireServerAdmin(this.authz, req, null, TARGET);
+    requireAppFeature(this.gate, "applicationTemplatesAvailable");
     return { data: await this.logins.list() };
   }
 
@@ -75,6 +79,7 @@ export class AdminRegistryLoginsController {
 
   async #writer(req: FastifyRequest, loginId: string | null): Promise<RegistryLoginActor> {
     const auth = await requireServerAdmin(this.authz, req, loginId, TARGET);
+    requireAppFeature(this.gate, "applicationTemplatesAvailable");
     requireIdempotencyKey(headersOf(req));
     return {
       userId: auth.user.id,
