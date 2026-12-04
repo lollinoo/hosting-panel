@@ -243,6 +243,7 @@ export class AppStackFilesHelpers {
   private readonly target: DockerExecTarget;
   private readonly exec: ExecFn;
   private readonly ensureImage: (image: string) => Promise<void>;
+  private readonly pullMissingImages: boolean;
   private readonly idleMs: number;
   private readonly opTimeoutMs?: number;
   private readonly states = new Map<string, HelperState>();
@@ -259,6 +260,8 @@ export class AppStackFilesHelpers {
      * called in the background, for an image the Engine does not have: no request waits for it (#363).
      */
     ensureImage: (image: string) => Promise<void>;
+    /** False when the executor pulls no image: a missing helper image is then refused, not waited for (default true). */
+    pullMissingImages?: boolean;
     exec?: ExecFn;
     idleMs?: number;
     opTimeoutMs?: number;
@@ -266,6 +269,7 @@ export class AppStackFilesHelpers {
     this.target = deps.target;
     this.exec = deps.exec ?? runDockerExec;
     this.ensureImage = deps.ensureImage;
+    this.pullMissingImages = deps.pullMissingImages ?? true;
     this.idleMs = Math.max(1, deps.idleMs ?? DEFAULT_IDLE_MS);
     this.opTimeoutMs = deps.opTimeoutMs;
   }
@@ -538,7 +542,7 @@ export class AppStackFilesHelpers {
       // The image of a site's files helper. One inspect says whether it is on the server and what folders it declares.
       const image = resolveExecutorSiteType(LEGACY_SITE_TYPE).files.helperImage(undefined);
       const imgRes = await this.dockerRequest("GET", `/images/${encodeURIComponent(image)}/json`);
-      if (imgRes.statusCode === 404) {
+      if (imgRes.statusCode === 404 && this.pullMissingImages) {
         // Not on the server: the first opening must not wait for a pull of minutes (the caller gives up at 60 s and the
         // operation would end ambiguous). The pull goes on in the background, and this opening is told to come back.
         this.pullInBackground(image);

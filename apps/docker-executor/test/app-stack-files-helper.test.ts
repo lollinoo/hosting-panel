@@ -396,18 +396,25 @@ describe("running an operation", () => {
     // The pull brought the image: the next opening makes the helper.
     await expect(h.run(LIST)).resolves.toEqual({ entries: [], truncated: false });
     expect(f.state.containers.size).toBe(1);
-
-    // A pull that brought nothing (pulling is off): still not ready, never a helper on a missing image.
-    const g = fake({ images: [] });
-    g.ensureImage.mockImplementation(() => Promise.resolve());
-    await expect(helpers(g).run(LIST)).rejects.toMatchObject({ message: "not_ready" });
-    expect(g.state.containers.size).toBe(0);
   });
 
-  it("answers a volume that is not this application's before it pulls anything", async () => {
+  it("refuses a missing image at once, with no pull, when the executor pulls no images", async () => {
+    const f = fake({ images: [] });
+    const h = helpers(f, { pullMissingImages: false });
+    // As before #363: not a not_ready that would last for ever, since nothing is going to bring the image.
+    await expect(h.run(LIST)).rejects.toMatchObject({ message: "Application files helper image is unavailable", code: "DOCKER_ENGINE_UNAVAILABLE" });
+    await expect(h.run(LIST)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(f.ensureImage).not.toHaveBeenCalled();
+    expect(f.state.containers.size).toBe(0);
+  });
+
+  // A guard of the order, not a test of the pull: the old code also read the volume first, so this passes on it too.
+  // It fails if the image inspect (and so the pull) ever comes before the volume check.
+  it("answers a volume that is not this application's before it looks at the image or pulls anything", async () => {
     const f = fake({ images: [], volumeLabels: null });
     await expect(helpers(f).run(LIST)).rejects.toMatchObject({ message: "not_found" });
     expect(f.ensureImage).not.toHaveBeenCalled();
+    expect(f.state.calls.some((c) => c.startsWith("GET /images/"))).toBe(false);
   });
 
   it("covers the folders the image declares, read from the image inspect it already makes, and adds no call", async () => {
