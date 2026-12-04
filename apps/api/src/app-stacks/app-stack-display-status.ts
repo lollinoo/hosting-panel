@@ -18,11 +18,16 @@ export type ShownAppStack = Pick<AppStackRow, "id" | "status" | "appliedRevision
  * administrator's list and the usage of a template. Only an application whose status follows its health and that has a
  * revision applied is computed, from three queries for all of them; the others, and one whose plan cannot be read, show
  * the stored status. Keyed by stack id.
+ *
+ * `heldUnhealthy` (stack id to component keys) names components that read healthy now but count as not healthy: the
+ * alert of an application that is down keeps one that was in trouble in trouble until it has been healthy for the quiet
+ * period (issue #361). Nothing that shows a customer a status passes it.
  */
 export async function appStackDisplayStatuses(
   db: DatabaseExecutor,
   stacks: readonly ShownAppStack[],
   now: Date,
+  heldUnhealthy: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): Promise<ReadonlyMap<string, AppStackStatus>> {
   const shown = new Map<string, AppStackStatus>(stacks.map((s) => [s.id, s.status]));
   const followed = stacks.filter((s) => s.appliedRevisionId !== null && APP_STACK_STATUSES_SHOWN_FROM_HEALTH.includes(s.status));
@@ -49,7 +54,9 @@ export async function appStackDisplayStatuses(
       appStackDisplayStatus({
         stack,
         plan: parsed?.success ? parsed.data : null,
-        components: components.filter((c) => c.stackId === stack.id),
+        components: components
+          .filter((c) => c.stackId === stack.id)
+          .map((c) => (heldUnhealthy.get(stack.id)?.has(c.componentKey) === true ? { ...c, health: "unhealthy" as const, healthObservedAt: now } : c)),
         domainCount: domains.filter((d) => d.stackId === stack.id).length,
         now,
       }),

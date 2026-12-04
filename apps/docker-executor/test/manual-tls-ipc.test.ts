@@ -296,6 +296,8 @@ interface Rig {
   adapter: DockerEngineSocketAdapter;
   docker: string[];
   serve(host: string, cert: { pem: string; keyPem: string } | null): void;
+  /** The names the TLS server was asked for (the SNI of each connection), in order: a probe that connects shows here. */
+  sniSeen: string[];
   acmePath: string;
   startStatuses: number[];
 }
@@ -303,7 +305,11 @@ interface Rig {
 const isRoot = process.getuid?.() === 0;
 const MANIFEST_NAME = "hp-manual-certificates.yml";
 
-async function rig(options: { panelHostname?: string; proxyName?: string } = {}): Promise<Rig> {
+/**
+ * `probeDeadlineMs`: a publish that must be served gets 3 s, room for the recovery, the reads and the serve on a loaded
+ * runner; a test whose probe must fail passes a short one, since it waits the whole deadline.
+ */
+async function rig(options: { panelHostname?: string; proxyName?: string; probeDeadlineMs?: number } = {}): Promise<Rig> {
   const proxy = options.proxyName ?? "hp_ingress_proxy";
   const root = await mkdtemp(path.join(os.tmpdir(), "manual-tls-ipc-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -333,9 +339,15 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
   cleanup.push(() => new Promise((r) => dockerServer.close(() => r())));
 
   const contexts = new Map<string, SecureContext>();
+  const sniSeen: string[] = [];
   const defaultCert = issueCert({ dns: ["default.test"] });
   const tls: TlsServer = createTlsServer(
-    { SNICallback: (name, cb) => cb(null, contexts.get(name) ?? createSecureContext({ cert: defaultCert.pem, key: defaultCert.keyPem })) },
+    {
+      SNICallback: (name, cb) => {
+        sniSeen.push(name);
+        cb(null, contexts.get(name) ?? createSecureContext({ cert: defaultCert.pem, key: defaultCert.keyPem }));
+      },
+    },
     (socket) => {
       socket.on("error", () => undefined);
       socket.end();
@@ -351,7 +363,7 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
     ingressHttpsPort: httpsPort,
     pullMissingImages: false,
     ...(options.proxyName ? { ingressProxyContainerName: options.proxyName } : {}),
-    manualTlsProbe: { deadlineMs: 1_200, intervalMs: 20 },
+    manualTlsProbe: { deadlineMs: options.probeDeadlineMs ?? 3_000, intervalMs: 20 },
     ...(options.panelHostname
       ? { panel: { hostname: options.panelHostname, ipv4: "192.0.2.1", acmeEmail: null, acmeStaging: false, acmeCaServer: null, acmeCaCertFile: null, upstreamPort: 3000 } }
       : {}),
@@ -362,6 +374,7 @@ async function rig(options: { panelHostname?: string; proxyName?: string } = {})
     adapter,
     docker,
     startStatuses,
+    sniSeen,
     acmePath: path.join(ingress, "acme", "acme.json"),
     serve: (host, cert) => {
       if (cert) contexts.set(host, createSecureContext({ cert: cert.pem, key: cert.keyPem }));
@@ -408,7 +421,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("a certificate that is not served is reverted: manifest removed, state verified with the last good set", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const m = material(["shop.test"]);
     await r.adapter.manualTls(put(m)); // the stand-in proxy keeps serving its default certificate
     const result = await r.adapter.manualTls({
@@ -514,7 +527,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("cold path: a probe that fails after the eviction restores acme.json and restarts the proxy once more", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const acme = issueCert({ dns: ["shop.test"] });
     const original = acmeStore({ main: "shop.test", pem: acme.pem });
     await writeFile(r.acmePath, original, { mode: 0o600 });
@@ -560,7 +573,7 @@ describe("manual TLS on the Docker adapter", () => {
   });
 
   it("cold path: a failed restore after a failed probe still starts the proxy again", async () => {
-    const r = await rig();
+    const r = await rig({ probeDeadlineMs: 1_200 });
     const acme = issueCert({ dns: ["shop.test"] });
     await writeFile(r.acmePath, acmeStore({ main: "shop.test", pem: acme.pem }), { mode: 0o600 });
     const m = material(["shop.test"]);
@@ -576,7 +589,9 @@ describe("manual TLS on the Docker adapter", () => {
     await r.adapter.manualTls(put(m));
     const publish = r.adapter.manualTls({ action: "publish", baseGeneration: 0, entries: entriesOf(m, ["shop.test"]), expect: [{ hostname: "shop.test", fingerprintSha256: m.fingerprintSha256 }] });
     const manifestPath = path.join(r.ingress, "dynamic", MANIFEST_NAME);
-    for (let i = 0; i < 100 && !(await readdir(path.join(r.ingress, "dynamic"))).includes(MANIFEST_NAME); i += 1) await new Promise((res) => setTimeout(res, 10));
+    // The sign the test means: the publish has written its manifest and is asking the proxy for the host (the probe has
+    // started). A deadline in time, and a message of its own when the publish never gets there.
+    await vi.waitFor(() => expect(r.sniSeen, "the publish never reached its probe").toContain("shop.test"), { timeout: 5_000, interval: 10 });
     await (r.adapter as unknown as { recoverManualTlsOnce(): Promise<void> }).recoverManualTlsOnce(); // the first ensure lands during the probe
     expect(await readFile(manifestPath, "utf8")).toContain(m.versionId); // not rewritten to the (empty) last verified set
     expect(JSON.parse(await readFile(path.join(r.ingress, "manual-tls-state.json"), "utf8"))).toMatchObject({ generation: 1, verified: false });

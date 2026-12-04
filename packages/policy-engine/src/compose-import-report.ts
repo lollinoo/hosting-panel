@@ -36,7 +36,8 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "ENV_SETTING_KEPT", // changed: a switch or a whole number under a name the platform keeps for secrets (not one that ends in a secret word), declared 'plain: true'
   "ENV_SETTING_DROPPED", // dropped: any other plain setting under such a name (a path, a unit, a decimal), or a switch under a name that ends in a secret word
   "ENV_VARIABLE_SYNTAX", // dropped
-  "ENV_URL_VARIABLE_DROPPED", // dropped
+  "ENV_URL_VARIABLE_DROPPED", // dropped: the declaration of the convention, or the address of another service
+  "ENV_URL_VARIABLE_MAPPED", // changed: the address of the service itself, inside a value, is a platform value
   "ENV_TOO_MANY", // refused
   "SECRET_GENERATED", // changed
   "SECRET_EXTRACTED", // changed: a part of a value was a secret
@@ -53,6 +54,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "PARAMETERS_TOO_MANY", // refused
   "PARAMETER_OVERRIDE_UNKNOWN", // dropped: the administrator's choice names no parameter of the draft, or one it cannot apply to
   "INGRESS_FROM_VARIABLE", // changed
+  "INGRESS_SERVICE_UNKNOWN", // info: the variable names no service of the file, so the service that carries it is the one published
   "INGRESS_PORT_DEFAULTED", // info
   "INGRESS_PORT_UNKNOWN", // refused
   "INGRESS_TOO_MANY", // refused
@@ -79,6 +81,7 @@ export const COMPOSE_IMPORT_CODES = Object.freeze([
   "DEPENDS_ON_OPTIONAL_KEPT", // changed
   // healthcheck, command, limits
   "HEALTHCHECK_CONVERTED", // changed
+  "HEALTHCHECK_KEPT", // changed: a command check kept as a command, without its retries and its start period
   "HEALTHCHECK_TIMING_ADJUSTED", // changed
   "HEALTHCHECK_ADDED", // info
   "HEALTHCHECK_DROPPED", // dropped

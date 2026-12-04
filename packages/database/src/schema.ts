@@ -526,6 +526,11 @@ export const appStackComponents = pgTable(
     writableObservedAt: timestamp("writable_observed_at", { withTimezone: true }),
     // The last reading of the container: false = built by an earlier release of the builder; null = not known (#172).
     bodyCurrent: boolean("body_current"),
+    /**
+     * Since when the component is in trouble, kept while it flaps: set by the first reading that is not healthy and cleared
+     * by the first healthy one after the quiet period (issue #361). Null = no trouble lately; then `updated_at` dates it.
+     */
+    unhealthySince: timestamp("unhealthy_since", { withTimezone: true }),
     appliedRevisionId: text("applied_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -592,9 +597,13 @@ export const appStackDomains = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     // 0033: set while the published route file may still hold the name; the row is deleted once a file without it is.
     removalRequestedAt: timestamp("removal_requested_at", { withTimezone: true }),
+    // 0042 (ADR-0037 R14): the address a template reads as HP_APP_HOST. At most one per stack, and a live one that does not
+    // redirect; the repository keeps that (no CHECK: the previous release writes both without knowing the flag).
+    isPrimary: boolean("is_primary").notNull().default(false),
   },
   (t) => [
     unique("uq_app_stack_domains_hostname").on(t.hostname),
+    uniqueIndex("uq_app_stack_domains_one_primary").on(t.stackId).where(sql`${t.isPrimary}`),
     unique("uq_app_stack_domains_stack_id").on(t.stackId, t.id),
     stackOrg("fk_app_stack_domains_stack_org", t),
     foreignKey({
@@ -1265,6 +1274,25 @@ export const dnsProviderSettings = pgTable("dns_provider_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** One login per registry host (ADR-0036 §8.12): the token is AES-256-GCM encrypted (AAD tied to the row id) and no view returns it. */
+export const registryLogins = pgTable(
+  "registry_logins",
+  {
+    id: text("id").primaryKey(),
+    registryHost: text("registry_host").notNull(),
+    username: text("username").notNull(),
+    tokenCiphertextBase64: text("token_ciphertext_base64").notNull(),
+    tokenIvBase64: text("token_iv_base64").notNull(),
+    tokenAuthTagBase64: text("token_auth_tag_base64").notNull(),
+    tokenKeyVersion: text("token_key_version").notNull().default("v1"),
+    createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("uq_registry_logins_host").on(t.registryHost)],
+);
+
 export const backupSettings = pgTable("backup_settings", {
   id: text("id").primaryKey(),
   endpoint: text("endpoint").notNull(),
@@ -1488,6 +1516,26 @@ export const appStackBackupSchedules = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [stackOrg("fk_app_stack_backup_schedules_stack_org", t)],
+);
+
+// The destinations an administrator chose for one application (0040, ADR-0038 K14): one or two rows, priority 1 first. No
+// row = the application uses the default policy's. A chosen destination is archived or switched off, never deleted.
+export const appStackBackupTargets = pgTable(
+  "app_stack_backup_targets",
+  {
+    stackId: text("stack_id")
+      .notNull()
+      .references(() => appStacks.id, { onDelete: "cascade" }),
+    targetId: text("target_id")
+      .notNull()
+      .references(() => backupTargets.id, { onDelete: "restrict" }),
+    priority: integer("priority").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.stackId, t.targetId] }),
+    unique("uq_app_stack_backup_targets_priority").on(t.stackId, t.priority),
+    index("idx_app_stack_backup_targets_target").on(t.targetId),
+  ],
 );
 
 export const appStackBackupCopies = pgTable(

@@ -154,13 +154,13 @@ export interface AppStackBackupAlertRow {
   readonly stackId: string;
   readonly stackName: string;
   readonly organizationName: string | null;
-  readonly reason: "failed" | "no_space";
+  readonly reason: "failed" | "no_space" | "no_destination";
   readonly at: Date;
 }
 
 /**
  * The switched-on applications whose last night went wrong: the newest backup the night made ended failed, or the night
- * was skipped for lack of space. A failed backup counts only when it started at or after the moment the switch last went
+ * was skipped for lack of space or because none of the destinations chosen for it can be used. A failed backup counts only when it started at or after the moment the switch last went
  * on, so turning the switch off and on again does not raise what its owner already turned it off for. A failed backup
  * clears only with a backup that succeeds; a skipped night, only with a night that queues the application. When both are
  * true the later of the two names the reason.
@@ -213,14 +213,15 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
       failure !== undefined && (row.enabledAt === null || failure.startedAt.getTime() >= row.enabledAt.getTime())
         ? (failure.finishedAt ?? failure.startedAt)
         : undefined;
-    const skippedAt = row.lastSkip === "no_space" ? row.markedAt : undefined;
+    const skipReason = row.lastSkip === "no_space" || row.lastSkip === "no_destination" ? row.lastSkip : undefined;
+    const skippedAt = skipReason === undefined ? undefined : row.markedAt;
     if (failedAt === undefined && skippedAt === undefined) continue;
     const skipIsLater = skippedAt !== undefined && (failedAt === undefined || skippedAt.getTime() > failedAt.getTime());
     alerts.push({
       stackId: row.stackId,
       stackName: row.stackName,
       organizationName: row.organizationName,
-      reason: skipIsLater ? "no_space" : "failed",
+      reason: skipIsLater ? skipReason! : "failed",
       at: skipIsLater ? skippedAt : failedAt!,
     });
   }

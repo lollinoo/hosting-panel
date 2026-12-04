@@ -83,6 +83,15 @@ const raw: Record<AlertKind, unknown> = {
     severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large",
     details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T },
   },
+  app_stack_down: { severity: "critical", subject: "stk_1", since: T, kind: "app_stack_down", details: { stackId: "stk_1", stackName: "Blog", organizationName: "Acme", status: "failed" } },
+  app_certificate_expiring: {
+    severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_expiring",
+    details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", expiresAt: T, problem: "port_80_blocked" },
+  },
+  app_certificate_not_issued: {
+    severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_not_issued",
+    details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", problem: null },
+  },
 };
 const A = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
 
@@ -226,13 +235,43 @@ describe("alert sentences and links (a, b, c)", () => {
       operation_stuck: null,
       app_writable_layer_large: { href: "/admin/apps/stk_1", label: "openApp" },
       app_backup_failed: { href: "/admin/apps/stk_1", label: "openApp" },
+      app_stack_down: { href: "/admin/apps/stk_1", label: "openApp" },
+      app_certificate_expiring: { href: "/admin/apps/stk_1", label: "openApp" },
+      app_certificate_not_issued: { href: "/admin/apps/stk_1", label: "openApp" },
     });
     const apiDown = AdminAlertDtoSchema.parse({ ...A.component_down, details: { component: "api", state: "down", reason: "not_reporting" } });
     expect(alertLink(apiDown)).toBeNull();
   });
 
+  it("an application that is down names it, its customer and what to do for each status; its address names the host and the cause (issue #356)", () => {
+    const down = (status: "failed" | "degraded" | "stopped", organizationName: string | null = "Acme") =>
+      AdminAlertDtoSchema.parse({ ...raw.app_stack_down as object, details: { stackId: "stk_1", stackName: "Blog", organizationName, status } });
+    for (const m of [en, itMsgs]) {
+      const t = m.admin.health;
+      const texts = (["failed", "degraded", "stopped"] as const).map((status) => alertText(m, down(status)));
+      expect(new Set(texts).size).toBe(3);
+      for (const text of texts) {
+        expect(text).toContain("Blog");
+        expect(text).toContain("Acme");
+        expect(text).not.toMatch(/[{}]|undefined|\bnull\b/);
+      }
+      expect(alertText(m, down("failed", null))).toContain(t.unassigned);
+      // Only the stopped one says that nobody asked for it, and that the server did it.
+      expect(texts[2]).toMatch(m === en ? /nobody asked for it/ : /nessuno l'ha chiesto/);
+      expect(texts[0]).not.toMatch(m === en ? /nobody asked for it/ : /nessuno l'ha chiesto/);
+      // The administrator has no Start or Stop on a customer's application: the next step is to ask the customer.
+      for (const text of texts) expect(text).toMatch(m === en ? /ask the customer/i : /chiedi al cliente/i);
+      const address = alertText(m, A.app_certificate_not_issued);
+      expect(address).toContain("blog.example.test");
+      expect(address).toContain("Blog");
+      expect(address).toContain(m.admin.sites.alertsProblem.other);
+      expect(alertText(m, A.app_certificate_expiring)).toContain(m.admin.sites.alertsProblem.port_80_blocked);
+      expect(address).not.toMatch(/Domains page|pagina Domini/);
+    }
+  });
+
   it("an application's nightly backup alert names the application and its customer and says which of the two things happened", () => {
-    const at = (reason: "failed" | "no_space", organizationName: string | null) =>
+    const at = (reason: "failed" | "no_space" | "no_destination", organizationName: string | null) =>
       AdminAlertDtoSchema.parse({ ...raw.app_backup_failed as object, details: { stackId: "stk_1", stackName: "team-notes", organizationName, at: T, reason } });
     for (const m of [en, itMsgs]) {
       const t = m.admin.health;
@@ -243,6 +282,13 @@ describe("alert sentences and links (a, b, c)", () => {
       expect(failed).toContain(format(t.appBackupWhy.failed, { date: formatZonedDate(T, m.common.dateLocale) }));
       expect(room).toContain(format(t.appBackupWhy.no_space, { date: formatZonedDate(T, m.common.dateLocale) }));
       expect(failed).not.toBe(room);
+      // No destination the administrator chose can be used: its own words, and the same link to the application's page.
+      const none = alertText(m, at("no_destination", "Acme"));
+      expect(none).toContain("team-notes (Acme)");
+      expect(none).toContain(format(t.appBackupWhy.no_destination, { date: formatZonedDate(T, m.common.dateLocale) }));
+      expect(none).not.toBe(room);
+      expect(none).not.toBe(failed);
+      expect(alertLink(at("no_destination", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
       // An application with no customer yet reads as unassigned, never as "null".
       expect(alertText(m, at("failed", null))).toContain(`team-notes (${t.unassigned})`);
       // The page of the application itself has its backups: not the Backups page, which lists the sites'.

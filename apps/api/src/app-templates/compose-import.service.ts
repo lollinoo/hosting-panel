@@ -1,23 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { APP_STACK_DIGEST_PATTERN, type ComposeImportDto, type ImportComposeInput } from "@hosting-panel/contracts";
-import { isStackExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import type { DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { importComposeToAppTemplate, listComposeImages } from "@hosting-panel/policy-engine";
-import { ControlPlaneError } from "../common/control-plane.error.js";
+import { RegistryLoginsService } from "../app-stacks/registry-logins.service.js";
+import { isRegistryRefusal, registryLookupFailed, requireLookupExecutor } from "../app-stacks/registry-lookup.js";
 import { CONTROL_PLANE_CONFIG_TOKEN, DOCKER_EXECUTOR_TOKEN, type ControlPlaneRuntimeConfig } from "../tokens.js";
 import { AppTemplatesService } from "./app-templates.service.js";
-
-const UNAVAILABLE = "Applications are not available on this server.";
-const LOOKUP_FAILED = "The server could not look up the images of the file right now. Try again in a few minutes.";
-
-/** The registry's own answer about one image: it does not know the reference, or the reference is not one it reads. */
-const REGISTRY_REFUSALS: ReadonlySet<unknown> = new Set(["STACK_IMAGE_PULL_FAILED", "STACK_PLAN_INVALID"]);
-
-/** The executor's reason for a failure: `reason` in process, `details[0].reason` over IPC. Its text is never read. */
-function reasonOf(err: unknown): unknown {
-  const e = err as { reason?: unknown; details?: unknown } | null | undefined;
-  if (typeof e?.reason === "string") return e.reason;
-  return Array.isArray(e?.details) ? (e.details[0] as { reason?: unknown } | null | undefined)?.reason : undefined;
-}
 
 /**
  * Reads a Docker Compose file into a draft HCP-STACK/v2 template (ADR-0036 §2.8). The importer is pure: this service only
@@ -31,6 +19,7 @@ export class ComposeImportService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(DOCKER_EXECUTOR_TOKEN) private readonly executor: DockerExecutorPort,
     @Inject(AppTemplatesService) private readonly templates: AppTemplatesService,
+    @Inject(RegistryLoginsService) private readonly logins: RegistryLoginsService,
   ) {}
 
   public async importCompose(input: ImportComposeInput): Promise<ComposeImportDto> {
@@ -47,25 +36,28 @@ export class ComposeImportService {
   }
 
   /**
-   * One read-only lookup per image, all at once (a file names at most as many images as a stack has services). An
-   * image the registry does not know is left out, and the importer refuses it by name in its report; any other
-   * failure says nothing about the file, so it is the answer of the whole request. What the executor said never
-   * reaches the caller.
+   * One read-only lookup per image, all at once (a file names at most as many images as a stack has services). Each
+   * lookup carries the login of the registry host of its own image, when the installation holds one (ADR-0036 §8.12).
+   * An image the registry does not know is left out, and the importer refuses it by name in its report; any other
+   * failure, a login that cannot be read included, says nothing about the file, so it is the answer of the whole
+   * request. What the executor said, and what the login holds, never reach the caller.
    */
   async #resolve(images: readonly string[]): Promise<Map<string, string>> {
     const digests = new Map<string, string>();
     if (images.length === 0) return digests;
-    const { executor } = this;
-    if (!isStackExecutor(executor) || !executor.isRuntimeAvailable || this.config.runtimeBackend === "disabled") {
-      throw new ControlPlaneError("NOT_SUPPORTED", UNAVAILABLE, { details: [{ message: UNAVAILABLE, reason: "STACK_UNSUPPORTED_FEATURE" }] });
-    }
-    const answers = await Promise.allSettled(images.map((image) => executor.resolveAppStackImage({ image })));
+    const executor = requireLookupExecutor(this.executor, this.config);
+    const answers = await Promise.allSettled(
+      images.map(async (image) => {
+        const login = await this.logins.loginForImage(image);
+        return executor.resolveAppStackImage(login === null ? { image } : { image, registryAuth: login });
+      }),
+    );
     answers.forEach((answer, index) => {
       const image = images[index];
       if (image === undefined) return;
       if (answer.status === "rejected") {
-        if (REGISTRY_REFUSALS.has(reasonOf(answer.reason))) return;
-        throw new ControlPlaneError("DOCKER_ENGINE_UNAVAILABLE", LOOKUP_FAILED, { retryable: true });
+        if (isRegistryRefusal(answer.reason)) return;
+        throw registryLookupFailed();
       }
       const { digest } = answer.value;
       if (answer.value.image === image && APP_STACK_DIGEST_PATTERN.test(digest)) digests.set(image, digest);

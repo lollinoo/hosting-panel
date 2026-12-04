@@ -60,7 +60,9 @@ UPDATE app_stack_deployments d SET status = 'failed', ended_at = COALESCE(d.ende
                        AND EXISTS (SELECT 1 FROM app_stacks s WHERE s.id = d.stack_id AND s.desired_revision_id = d.revision_id)
                       THEN 'PANEL_RESTORED' ELSE 'OPERATION_INTERRUPTED' END
  WHERE d.status IN ('queued','running','unknown');
-UPDATE app_stack_components SET health = 'missing', health_observed_at = NULL, updated_at = now() WHERE health <> 'missing';
+-- The start of a part's trouble (issue #361) dates from the old host: the grace of the down alert starts again here.
+UPDATE app_stack_components SET health = 'missing', health_observed_at = NULL, unhealthy_since = NULL, updated_at = now()
+ WHERE health <> 'missing' OR unhealthy_since IS NOT NULL;
 UPDATE app_stack_volumes SET status = 'missing', updated_at = now() WHERE status IN ('pending','present','retained');
 -- Links between a database and an application (ADR-0039): nothing is attached on the new host, so none is active.
 -- A link the customer disconnected stays as it is: the first pass of the panel confirms it gone.

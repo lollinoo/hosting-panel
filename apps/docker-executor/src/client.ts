@@ -37,6 +37,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -59,6 +60,7 @@ import {
   SftpApplyIpcResponseSchema,
   SftpStatusReportWireSchema,
   SITE_DATABASES_RESULT_SCHEMAS,
+  APP_STACK_FILES_RESULT_SCHEMAS,
   SITE_FILES_RESULT_SCHEMAS,
   SITE_JOB_LIMIT_MS,
   signIpcRequest,
@@ -112,6 +114,9 @@ import type {
   SiteJobRequest,
   SiteJobResult,
   SiteRoutesRequest,
+  AppStackFilesPort,
+  AppStackFilesRequest,
+  AppStackFilesResult,
   AppStackTerminalPort,
   StackExecutorPort,
   StackTaskExecutorPort,
@@ -221,7 +226,7 @@ export const APP_STACK_STOP_TIMEOUT_MS = 150_000; // <= 8 x stop t=10
 export const APP_STACK_ROUTES_TIMEOUT_MS = 300_000; // may run ensureIngressProxy (= DEPLOY_TIMEOUT_MS)
 export const APP_STACK_REMOVE_TIMEOUT_MS = 180_000;
 export const APP_STACK_LINKS_TIMEOUT_MS = 60_000; // <= 8 applications: one inspect, one attach or detach each
-export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // GET; probes run in parallel, each <= 30 s
+export const APP_STACK_STATUS_TIMEOUT_MS = 60_000; // POST that reads (#45); probes and checks by a command run in parallel, each run <= 40 s of deadline (clean-up, create, upgrade, wait) + one kill <= 10 s
 export const APP_STACK_SIZES_TIMEOUT_MS = 60_000; // GET; one list with sizes (the Engine measures each layer)
 export const APP_STACK_LOGS_TIMEOUT_MS = 35_000; // GET
 export const APP_STACK_RESOLVE_TIMEOUT_MS = 40_000; // GET; engine registry lookup budget 30 s
@@ -329,6 +334,16 @@ const MANUAL_TLS_ANSWER_CLASS: Readonly<Record<ManualTlsRequest["action"], Unrea
   probe: "read",
 };
 
+/** The application files' ops are the site ones with the same effects: a lost answer of a write is not a read (ADR-0045). */
+const APP_STACK_FILES_ANSWER_CLASS: Readonly<Record<AppStackFilesRequest["op"], UnreadableAnswerClass>> = {
+  list: "read",
+  read: "read",
+  write: "change",
+  mkdir: "change",
+  move: "change",
+  delete: "change",
+};
+
 const SITE_FILES_ANSWER_CLASS: Readonly<Record<SiteFilesRequest["op"], UnreadableAnswerClass>> = {
   list: "read",
   stat: "read",
@@ -385,7 +400,7 @@ export interface SignedDockerExecutorIpcClientOptions {
 
 const handledIpcSockets = new WeakSet<object>();
 
-export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, StackTaskExecutorPort {
+export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable: boolean;
   private readonly signingKey: IpcSigningKey;
   private readonly transport: IpcTransportMode;
@@ -630,6 +645,17 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: schema }).parse(json).data as SiteFilesResult<R["op"]>;
   }
 
+  /** One operation on a volume of an application (ADR-0045), with the site files' waits and the same answer classes. */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    const timeoutMs = req.op === "delete" ? SITE_FILES_DELETE_TIMEOUT_MS : SITE_FILES_TIMEOUT_MS;
+    const schema = APP_STACK_FILES_RESULT_SCHEMAS[req.op] as z.ZodTypeAny;
+    if (APP_STACK_FILES_ANSWER_CLASS[req.op] === "change") {
+      return (await this.sendChange("/v1/app-stacks/files", req, timeoutMs, schema)) as AppStackFilesResult<R["op"]>;
+    }
+    const json = await this.sendSignedJsonRequest("POST", "/v1/app-stacks/files", req, timeoutMs);
+    return z.object({ data: schema }).parse(json).data as AppStackFilesResult<R["op"]>;
+  }
+
   /** Kept as it is (#182), every op: the API answers the same retryable refusal for a lost answer and an unreadable one. */
   public async siteDatabases<R extends SiteDatabasesRequest>(
     req: R,
@@ -841,10 +867,16 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: AppStackLinksIpcResultSchema }).parse(json).data;
   }
 
-  public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
-    const query = new URLSearchParams({ organizationId: req.organizationId });
-    const pathWithQuery = `/v1/app-stacks/${encodeURIComponent(req.stackId)}/status?${query}`;
-    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_STATUS_TIMEOUT_MS);
+  /**
+   * A read that is a POST (#45): the commands of the checks travel in its body, and a command never travels in a query.
+   * It changes nothing a caller could be unsure of, so it is treated exactly as the GET was: a lost or unreadable
+   * answer is `DOCKER_ENGINE_UNAVAILABLE`, never `OPERATION_AMBIGUOUS`, and the unknown state stays unknown (an
+   * unreadable status is "the observer could not tell", never "failed" and never a change). It is not sent twice.
+   */
+  public async getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
+    const { stackId, ...body } = req;
+    const path = `/v1/app-stacks/${encodeURIComponent(stackId)}/status`;
+    const json = await this.sendSignedJsonRequest("POST", path, body, APP_STACK_STATUS_TIMEOUT_MS, { readOnly: true });
     return z.object({ data: AppStackStatusIpcResultSchema }).parse(json).data;
   }
 
@@ -862,9 +894,14 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     return z.object({ data: AppStackLogsIpcResultSchema }).parse(json).data;
   }
 
+  /**
+   * A read with a body: the login of the image's registry, when there is one, never goes in a URL (ADR-0036 §8.12), so
+   * the lookup is a signed POST. It changes nothing on the server, so a lost answer is a plain failure, as a GET's was.
+   */
   public async resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult> {
-    const pathWithQuery = `/v1/app-stacks/image-digest?${new URLSearchParams({ image: req.image })}`;
-    const json = await this.sendSignedJsonRequest("GET", pathWithQuery, undefined, APP_STACK_RESOLVE_TIMEOUT_MS);
+    const json = await this.sendSignedJsonRequest("POST", "/v1/app-stacks/image-digest", req, APP_STACK_RESOLVE_TIMEOUT_MS, {
+      readOnly: true,
+    });
     return z.object({ data: AppStackImageResolveIpcResultSchema }).parse(json).data;
   }
 
@@ -922,7 +959,7 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     pathWithQuery: string,
     bodyObject?: unknown,
     perCallTimeoutMs?: number,
-    options: { readonly unreadableChangeIsLost?: boolean } = {},
+    options: { readonly unreadableChangeIsLost?: boolean; readonly readOnly?: boolean } = {},
   ): Promise<unknown> {
     const bodyBuffer =
       bodyObject !== undefined ? Buffer.from(JSON.stringify(bodyObject), "utf8") : undefined;
@@ -946,7 +983,9 @@ export class SignedDockerExecutorIpcClient implements DockerExecutorPort, StackE
     }
 
     const response = await new Promise<{ statusCode: number; body: Buffer }>((resolve, reject) => {
-      const isMutating = method !== "GET";
+      // A POST that only reads (the status, #45; the image lookup, #48) is not a change: a lost answer is not an
+      // ambiguous change, it fails like a GET.
+      const isMutating = method !== "GET" && options.readOnly !== true;
       let socketConnected = false;
       let writeStarted = false;
       let timedOut = false;

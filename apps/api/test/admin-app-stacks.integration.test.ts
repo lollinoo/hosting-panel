@@ -1,7 +1,25 @@
-import { and, appStackComponents, appStackDomains, appStackRevisions, appStacks, auditEvents, eq, hostAllocations, organizations, sql } from "@hosting-panel/database";
+import { randomUUID } from "node:crypto";
+import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST, AdminAppStackRecreateAcceptedDtoSchema, isTerminalOperationStatus } from "@hosting-panel/contracts";
+import {
+  and,
+  appStackComponents,
+  appStackDeployments,
+  appStackDomains,
+  appStackRevisions,
+  appStacks,
+  auditEvents,
+  eq,
+  hostAllocations,
+  operations,
+  organizations,
+  outboxEvents,
+  resourceQuotas,
+  sql,
+} from "@hosting-panel/database";
 import { computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
+import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
 const ROUTE = "/v1/admin/app-stacks";
 const ROW_KEYS = ["id", "name", "organizationName", "templateId", "templateName", "versionNumber", "status", "primaryHostname", "olderSettings"];
@@ -35,10 +53,13 @@ async function stacks(
   );
 }
 
-async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: string, list: readonly [string, "pending" | "active"][]) {
+/** `primary` flags the row as the primary address; `createdAt` fixes its age (every row of one insert shares the instant otherwise). */
+type DomainRow = readonly [hostname: string, status: "pending" | "active", options?: { readonly primary?: boolean; readonly createdAt?: Date }];
+
+async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: string, list: readonly DomainRow[]) {
   await h.dbClient.db.insert(appStackComponents).values({ stackId, organizationId: customer.orgId, componentKey: "web" });
   await h.dbClient.db.insert(appStackDomains).values(
-    list.map(([hostname, status], i) => ({
+    list.map(([hostname, status, options], i) => ({
       id: `sdom_${stackId}_${String(i)}`,
       stackId,
       organizationId: customer.orgId,
@@ -46,6 +67,8 @@ async function domains(h: AppStackHarness, customer: HarnessCustomer, stackId: s
       internalPort: 8080,
       hostname,
       status,
+      isPrimary: options?.primary ?? false,
+      ...(options?.createdAt ? { createdAt: options.createdAt } : {}),
     })),
   );
 }
@@ -181,29 +204,64 @@ describe("GET /v1/admin/app-stacks", () => {
     expect((usage.body.data.stacks as Json[])[0]!.status).toBe("failed");
   });
 
-  it("shows the first active address by hostname, else the first address, else null", async () => {
+  // Issue #46: an application has one primary address, the one its page marks and its template reads, whatever the state of
+  // its DNS. Every list and page that names an address names that one.
+  it("names the primary address, as the page of the application marks it: in both lists and on the administrator's page", async () => {
     const ids = await h.publish();
     await stacks(h, ids, h.a, [
-      { id: "stk_active", name: "One" },
-      { id: "stk_pending", name: "Two" },
+      { id: "stk_waiting", name: "One" },
+      { id: "stk_oldest", name: "Two" },
       { id: "stk_none", name: "Three" },
     ]);
-    await domains(h, h.a, "stk_active", [
-      ["a.example.test", "pending"],
-      ["b.example.test", "active"],
+    // The primary still waits for its DNS, and another live address is active: the list used to name the active one.
+    await domains(h, h.a, "stk_waiting", [
+      ["z-primary.example.test", "pending", { primary: true }],
+      ["a-active.example.test", "active"],
     ]);
-    await domains(h, h.a, "stk_pending", [
-      ["d.example.test", "pending"],
-      ["c.example.test", "pending"],
+    // No address is marked: the oldest one is the primary, whatever its name or its state.
+    await domains(h, h.a, "stk_oldest", [
+      ["a-new.example.test", "active", { createdAt: new Date("2026-02-01T00:00:00Z") }],
+      ["z-old.example.test", "pending", { createdAt: new Date("2026-01-01T00:00:00Z") }],
     ]);
+    const expected = { stk_waiting: "z-primary.example.test", stk_oldest: "z-old.example.test", stk_none: null };
 
-    const res = await h.call(h.adminToken, "GET", ROUTE);
-    expect(res.status, res.raw).toBe(200);
-    expect(Object.fromEntries((res.body.data.stacks as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual({
-      stk_active: "b.example.test",
-      stk_pending: "c.example.test",
-      stk_none: null,
-    });
+    const admin = await h.call(h.adminToken, "GET", ROUTE);
+    expect(admin.status, admin.raw).toBe(200);
+    expect(Object.fromEntries((admin.body.data.stacks as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual(expected);
+
+    const customer = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks`);
+    expect(customer.status, customer.raw).toBe(200);
+    expect(Object.fromEntries((customer.body.data as Json[]).map((s) => [s.id, s.primaryHostname]))).toEqual(expected);
+
+    for (const [id, hostname] of Object.entries(expected)) {
+      const page = await h.call(h.adminToken, "GET", `${ROUTE}/${id}`);
+      expect(page.status, page.raw).toBe(200);
+      expect(page.body.data.primaryHostname, id).toBe(hostname);
+    }
+    // What the page marks is what the lists name.
+    const marked = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks/stk_waiting/domains`);
+    expect(marked.status, marked.raw).toBe(200);
+    expect((marked.body.data as Json[]).filter((d) => d.isPrimary).map((d) => d.hostname)).toEqual(["z-primary.example.test"]);
+  });
+
+  it("names no address that redirects or is being removed, even one flagged as the primary", async () => {
+    const ids = await h.publish();
+    await stacks(h, ids, h.a, [{ id: "stk_leaving", name: "One" }]);
+    await domains(h, h.a, "stk_leaving", [
+      ["a-leaving.example.test", "active", { primary: true }],
+      ["b-redirects.example.test", "active"],
+      ["c-kept.example.test", "pending"],
+    ]);
+    await h.dbClient.db.update(appStackDomains).set({ removalRequestedAt: new Date() }).where(eq(appStackDomains.hostname, "a-leaving.example.test"));
+    await h.dbClient.db
+      .update(appStackDomains)
+      .set({ redirectToDomainId: "sdom_stk_leaving_2" })
+      .where(eq(appStackDomains.hostname, "b-redirects.example.test"));
+    const customer = await h.call(h.a.token, "GET", `/v1/organizations/${h.a.orgId}/app-stacks`);
+    expect(customer.status, customer.raw).toBe(200);
+    expect((customer.body.data as Json[]).map((s) => s.primaryHostname)).toEqual(["c-kept.example.test"]);
+    const admin = await h.call(h.adminToken, "GET", ROUTE);
+    expect((admin.body.data.stacks as Json[]).map((s) => s.primaryHostname)).toEqual(["c-kept.example.test"]);
   });
 
   it("returns at most 200 stacks and says more exist", async () => {
@@ -374,5 +432,179 @@ describe("GET /v1/admin/app-stacks while the capability flags are off", () => {
     expect(owner.status, owner.raw).toBe(403);
     expect(owner.body.error.code).toBe("PERMISSION_DENIED");
     expect(await deniedRows(h, h.a.userId)).toBe(1);
+  });
+});
+
+// #352: the server administrator recreates one component of a customer's application, through HTTP, on the real worker
+// and the executor simulator. What each step does is in app-stack-runtime.unit.test.ts and app-stack-recovery.unit.test.ts.
+describe("POST /v1/admin/app-stacks/:stackId/components/:componentKey/recreate (#352)", () => {
+  // `storage` runs the standard profile (its root is writable, so a recreation frees it); `worker` keeps the strict one and
+  // depends on `storage`.
+  const SOURCE = APP_BUILT_IN_TEMPLATES[1]!.source.replace("schemaVersion: 1", "schemaVersion: 2").replace("  storage:\n", "  storage:\n    x-hp-profile: standard\n");
+  let h: AppStackHarness;
+  let versionId: string;
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ allowlist: [...APP_TEST_ALLOWLIST, ...APP_IMAGE_ALLOWLIST] });
+    await h.dbClient.db
+      .update(resourceQuotas)
+      .set({ maxServices: 1000, maxCpuMilli: 1_000_000, maxMemoryBytes: String(2 ** 50) })
+      .where(eq(resourceQuotas.organizationId, h.a.orgId));
+    versionId = (await h.publish(SOURCE)).versionId;
+  }, 120_000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await h?.close();
+  });
+
+  const db = () => h.dbClient.db;
+  const idem = (key: string = randomUUID()) => ({ "Idempotency-Key": key });
+  const customer = (path = "") => `/v1/organizations/${h.a.orgId}/app-stacks${path}`;
+  const recreate = (stackId: string, key: string, body: unknown = { confirmComponentKey: key }, token: string | null = h.adminToken, headers: Record<string, string> = idem()) =>
+    h.call(token, "POST", `${ROUTE}/${stackId}/components/${key}/recreate`, body, headers);
+  const stackRow = async (stackId: string) => (await db().select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
+  const opsOf = (stackId: string) => db().select().from(operations).where(eq(operations.resourceId, stackId));
+  const recreations = async (stackId: string) => (await opsOf(stackId)).filter((op) => op.kind === "stack.recreate_component");
+  const audits = (action: string, stackId: string) =>
+    db().select().from(auditEvents).where(and(eq(auditEvents.action, action), eq(auditEvents.targetId, stackId)));
+
+  /** Runs the worker until no operation of the application is open. */
+  async function settle(stackId: string): Promise<string> {
+    const worker = h.app.nestApp.get(OutboxWorkerService);
+    for (let round = 0; round < 12; round += 1) {
+      await worker.processPendingOnce();
+      if ((await opsOf(stackId)).every((op) => isTerminalOperationStatus(op.status))) break;
+    }
+    expect((await opsOf(stackId)).filter((op) => !isTerminalOperationStatus(op.status))).toEqual([]);
+    return (await stackRow(stackId)).status;
+  }
+
+  async function running(): Promise<string> {
+    const res = await h.call(h.a.token, "POST", customer(), { templateVersionId: versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true }, idem());
+    expect(res.status, res.raw).toBe(202);
+    const stackId = res.body.data.stackId as string;
+    expect(await settle(stackId)).toBe("running");
+    return stackId;
+  }
+
+  it("recreates the standard component alone: 202, status updating, both audit rows, then running again, with nothing pulled", async () => {
+    const stackId = await running();
+    const create = vi.spyOn(h.sim.appStacks, "createAppStackComponents");
+    const pull = vi.spyOn(h.sim.appStacks, "pullAppStackImage");
+
+    const res = await recreate(stackId, "storage");
+    expect(res.status, res.raw).toBe(202);
+    const accepted = AdminAppStackRecreateAcceptedDtoSchema.parse(res.body.data);
+    expect(accepted).toMatchObject({ stackId, componentKey: "storage" });
+    expect((await stackRow(stackId)).status).toBe("updating");
+    const [op] = await recreations(stackId);
+    expect(op).toMatchObject({ id: accepted.operationId, organizationId: h.a.orgId, requestedByUserId: h.admin.userId });
+    // The queued event names the component and nothing the executor owns.
+    const event = (await db().select().from(outboxEvents)).find((e) => (e.payload as Json).operationId === accepted.operationId);
+    expect(event?.payload).toMatchObject({ stackId, componentKey: "storage", kind: "stack.recreate_component" });
+
+    // Both rows are in the customer's organisation, by the administrator, and carry ids of the panel's own rows only.
+    for (const action of ["admin.app_stack.component.recreate", "app.stack.recreate_component"]) {
+      const rows = await audits(action, stackId);
+      expect(rows.map((r) => [r.organizationId, r.actorId]), action).toEqual([[h.a.orgId, h.admin.userId]]);
+      expect(JSON.stringify(rows[0]!.details), action).toContain(accepted.operationId);
+    }
+    expect((await audits("admin.app_stack.component.recreate", stackId))[0]!.details).toMatchObject({ componentKey: "storage" });
+
+    expect(await settle(stackId)).toBe("running");
+    expect((await recreations(stackId))[0]!.status).toBe("succeeded");
+    // One create call, naming the component; no image was downloaded for it.
+    expect(create.mock.calls.map(([req]) => (req as { recreate?: string }).recreate)).toEqual(["storage"]);
+    expect(pull).not.toHaveBeenCalled();
+    const deployments = await db().select().from(appStackDeployments).where(eq(appStackDeployments.operationId, accepted.operationId));
+    expect(deployments.map((d) => d.status)).toEqual(["succeeded"]);
+    expect(deployments[0]!.revisionId).toBe((await stackRow(stackId)).appliedRevisionId);
+  });
+
+  it("answers a repeat of the same key with the same operation and writes nothing twice", async () => {
+    const stackId = await running();
+    const headers = idem("recreate-twice");
+    const first = await recreate(stackId, "storage", undefined, h.adminToken, headers);
+    expect(first.status, first.raw).toBe(202);
+    const before = await h.counts();
+    const again = await recreate(stackId, "storage", undefined, h.adminToken, headers);
+    expect(again.status, again.raw).toBe(202);
+    expect(again.body.data).toEqual(first.body.data);
+    expect(await h.counts()).toEqual(before);
+    expect(await recreations(stackId)).toHaveLength(1);
+    expect(await audits("admin.app_stack.component.recreate", stackId)).toHaveLength(1);
+    expect(await audits("app.stack.recreate_component", stackId)).toHaveLength(1);
+    expect(await settle(stackId)).toBe("running");
+  });
+
+  it("refuses what it must refuse, each time with nothing written", async () => {
+    const stackId = await running();
+    const before = await h.counts();
+    const refused = async (res: Awaited<ReturnType<typeof recreate>>, status: number, code: string, reason?: string) => {
+      expect(res.status, res.raw).toBe(status);
+      expect(res.body.error.code, res.raw).toBe(code);
+      if (reason !== undefined) expect(res.body.error.details?.[0]?.reason, res.raw).toBe(reason);
+      // A refusal writes no operation, no outbox event and no application audit row; the guard's rows are not counted.
+      expect({ ...(await h.counts()), audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+    };
+    // A strict component has a read-only root: there is nothing to free.
+    await refused(await recreate(stackId, "worker"), 422, "NOT_SUPPORTED", "component_strict");
+    await refused(await recreate(stackId, "nothing"), 404, "NOT_FOUND");
+    await refused(await recreate("stk_000000000000000000000000", "storage"), 404, "NOT_FOUND");
+    // The administrator types the component's key: the one in the path or nothing.
+    await refused(await recreate(stackId, "storage", { confirmComponentKey: "worker" }), 400, "VALIDATION_ERROR", "confirmation_mismatch");
+    await refused(await recreate(stackId, "storage", {}), 400, "VALIDATION_ERROR");
+    await refused(await recreate(stackId, "storage", { confirmComponentKey: "storage", force: true }), 400, "VALIDATION_ERROR");
+    await refused(await recreate(stackId, "storage", undefined, h.adminToken, {}), 400, "VALIDATION_ERROR");
+    // An owner, a collaborator and an anonymous caller have no such route.
+    const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+    for (const token of [h.a.token, collaborator.token, h.b.token]) await refused(await recreate(stackId, "storage", undefined, token), 403, "PERMISSION_DENIED");
+    await refused(await recreate(stackId, "storage", undefined, null), 401, "UNAUTHENTICATED");
+  });
+
+  it("refuses a stopped application and an application with an operation open, and recreates again once it runs", async () => {
+    const stackId = await running();
+    const open = await recreate(stackId, "storage");
+    expect(open.status, open.raw).toBe(202);
+    // The first one still holds the application: another key is refused, retryable later.
+    const locked = await recreate(stackId, "storage");
+    expect(locked.status, locked.raw).toBe(409);
+    expect(locked.body.error.code).toBe("RESOURCE_LOCKED");
+    expect(await settle(stackId)).toBe("running");
+
+    const stop = await h.call(h.a.token, "POST", customer(`/${stackId}/stop`), {}, idem());
+    expect(stop.status, stop.raw).toBe(202);
+    expect(await settle(stackId)).toBe("stopped");
+    const before = await h.counts();
+    const stopped = await recreate(stackId, "storage");
+    expect(stopped.status, stopped.raw).toBe(409);
+    expect(stopped.body.error).toMatchObject({ code: "RESOURCE_LOCKED", details: [{ field: "status", reason: "stopped" }] });
+    expect({ ...(await h.counts()), audit_events: 0 }).toEqual({ ...before, audit_events: 0 });
+
+    const start = await h.call(h.a.token, "POST", customer(`/${stackId}/start`), {}, idem());
+    expect(start.status, start.raw).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+    const next = await recreate(stackId, "storage");
+    expect(next.status, next.raw).toBe(202);
+    expect(await settle(stackId)).toBe("running");
+  });
+
+  it("names the run profile of each component on the administrator's page, and offers the customer no such action", async () => {
+    const stackId = await running();
+    const page = await h.call(h.adminToken, "GET", `${ROUTE}/${stackId}`);
+    expect(page.status, page.raw).toBe(200);
+    expect(Object.fromEntries((page.body.data.components as Json[]).map((c) => [c.key, c.profile]))).toEqual({ storage: "standard", worker: "strict" });
+    for (const c of page.body.data.components as Json[]) expect(Object.keys(c).sort()).toEqual(["health", "key", "profile"]);
+    const own = await h.call(h.a.token, "GET", customer(`/${stackId}`));
+    expect(own.status, own.raw).toBe(200);
+    expect(own.body.data.allowedActions).not.toContain("stack.recreate_component");
+    expect(own.raw).not.toContain("recreate");
+    // The customer has no route of their own for it.
+    const route = await h.call(h.a.token, "POST", customer(`/${stackId}/components/storage/recreate`), {}, idem());
+    expect([403, 404]).toContain(route.status);
   });
 });

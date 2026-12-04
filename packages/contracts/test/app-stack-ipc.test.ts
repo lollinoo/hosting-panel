@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import * as appTemplates from "../src/app-templates/index.js";
 import { APP_STACK_REASONS } from "../src/app-templates/issues.js";
-import { APP_STACK_PLAN_MAX_BYTES } from "../src/app-templates/limits.js";
+import { APP_STACK_PLAN_MAX_BYTES, APP_TEMPLATE_LIMITS } from "../src/app-templates/limits.js";
 import type { ApprovedStackPlan } from "../src/app-templates/plan.js";
 import {
   APP_STACK_EXECUTOR_REASON_CODES,
@@ -16,6 +16,7 @@ import {
   AppStackComponentsRemoveIpcResultSchema,
   AppStackCreateIpcResultSchema,
   AppStackExecutorReasonSchema,
+  AppStackImageResolveIpcRequestSchema,
   AppStackLogsIpcRequestSchema,
   AppStackLogsIpcResultSchema,
   AppStackPlanIpcRequestSchema,
@@ -29,6 +30,7 @@ import {
   AppStackRoutesIpcResultSchema,
   AppStackSecretFileContentSchema,
   AppStackSecretFileContentsSchema,
+  AppStackStatusIpcRequestSchema,
   AppStackStatusIpcResultSchema,
   AppStackStopIpcRequestSchema,
   AppStackStopIpcResultSchema,
@@ -72,6 +74,10 @@ const ROUTE: AppStackRouteWire = {
 };
 
 const pull: AppStackPullIpcRequest = { plan: PLAN, image: PLAN.components[0]!.image };
+/** ADR-0036 §8.12: the login of the image's registry host, in the one request that pulls or looks up that image. */
+const REGISTRY_AUTH = { host: "ghcr.io", username: "deploy-bot", token: "SENTINEL-REGISTRY-TOKEN" };
+const pullWithLogin: AppStackPullIpcRequest = { ...pull, registryAuth: REGISTRY_AUTH };
+const lookupWithLogin = { image: "ghcr.io/owner/app:1.0", registryAuth: REGISTRY_AUTH };
 const planOnly: AppStackPlanIpcRequest = { plan: PLAN };
 const component: AppStackComponentIpcRequest = { plan: PLAN, componentKey: "app", secretFileContents: [SECRET] };
 const remove: AppStackRemoveIpcRequest = { ...REF, removeVolumes: false };
@@ -178,6 +184,9 @@ const logsResult: AppStackLogLineWire[] = [
 
 const INSTANCES: [string, z.ZodType, unknown][] = [
   ["pull request", AppStackPullIpcRequestSchema, pull],
+  ["pull request with a registry login", AppStackPullIpcRequestSchema, pullWithLogin],
+  ["image lookup with no login", AppStackImageResolveIpcRequestSchema, { image: "nginx:1.27" }],
+  ["image lookup with a registry login", AppStackImageResolveIpcRequestSchema, lookupWithLogin],
   ["plan request", AppStackPlanIpcRequestSchema, planOnly],
   ["component request", AppStackComponentIpcRequestSchema, component],
   ["ref request", AppStackRefIpcRequestSchema, REF],
@@ -232,10 +241,14 @@ const WIRE_KEY_NAMES = (
   "volumeKey components outcome removedComponents routeCount hostnames changed removedNetworks removedVolumes " +
   "retainedVolumes componentKeys state health probe componentHash revisionId startedAt restartCount exitCode oomKilled " +
   "observedAt internal edge published at stream text compress protection username paths pathPrefix stripPrefix order " +
-  "changing bodyCurrent writableBytes"
+  "changing bodyCurrent writableBytes host"
 ).split(" ");
 /** ADR-0037 R3: the one wire key that is forbidden in a public DTO on purpose, so a leak of it is blocked and redacted. */
 const VERIFIER_KEY = "passwordHash";
+/** ADR-0036 §8.12: the two wire keys of a registry login that are forbidden in a public DTO on purpose (the token is a
+ *  plaintext secret), so a leak of the login into a response, an audit row or an outbox payload is blocked. */
+const REGISTRY_LOGIN_KEYS = ["registryAuth", "token"];
+const REGISTRY_LOGIN_INSTANCES = ["pull request with a registry login", "image lookup with a registry login"];
 
 const issuesText = (result: { success: boolean; error?: { issues: unknown; message: string } }): string =>
   JSON.stringify(result.error?.issues) + String(result.error?.message);
@@ -443,6 +456,7 @@ describe("application stack IPC wire", () => {
       "STACK_PLAN_HASH_MISMATCH",
       "STACK_IMAGE_NOT_ALLOWED",
       "STACK_IMAGE_DIGEST_MISMATCH",
+      "STACK_IMAGE_MISSING",
       "STACK_IMAGE_VOLUME_UNCOVERED",
       "STACK_SECRET_MISSING",
       "STACK_NAMESPACE_CONFLICT",
@@ -457,13 +471,72 @@ describe("application stack IPC wire", () => {
   it("no wire key name is a forbidden public or plaintext secret key", () => {
     for (const [name, , value] of INSTANCES) {
       const forbidden = name === "routes request with options" ? ["routes[0].hosts[0].protection.passwordHash"] : [];
-      expect(findForbiddenPublicDtoKeys(value), name).toEqual(forbidden);
-      expect(findPlaintextSecretKeys(value), name).toEqual([]);
-      for (const key of wireKeys(value)) expect([...WIRE_KEY_NAMES, VERIFIER_KEY], `${name}: ${key}`).toContain(key);
+      const login = REGISTRY_LOGIN_INSTANCES.includes(name);
+      expect(findForbiddenPublicDtoKeys(value), name).toEqual(login ? ["registryAuth", "registryAuth.token"] : forbidden);
+      expect(findPlaintextSecretKeys(value), name).toEqual(login ? ["registryAuth.token"] : []);
+      for (const key of wireKeys(value)) expect([...WIRE_KEY_NAMES, VERIFIER_KEY, ...REGISTRY_LOGIN_KEYS], `${name}: ${key}`).toContain(key);
     }
     expect(redactSensitiveValue(routesWithOptions.routes[0]!.hosts[0]!.protection)).toEqual({ username: "team", passwordHash: "[REDACTED]" });
     const keyObject = Object.fromEntries(WIRE_KEY_NAMES.map((key) => [key, "value"]));
     expect(findForbiddenPublicDtoKeys(keyObject)).toEqual([]);
     expect(findPlaintextSecretKeys(keyObject)).toEqual([]);
+  });
+
+  it("the login of a registry is refused in the plan, the one place that is stored, and the token is blocked wherever it is named", () => {
+    expect(AppStackPullIpcRequestSchema.safeParse({ ...pull, plan: { ...PLAN, registryAuth: REGISTRY_AUTH } }).success).toBe(false);
+    expect(findForbiddenPublicDtoKeys({ plan: { ...PLAN, registryAuth: REGISTRY_AUTH } })).toContain("plan.registryAuth.token");
+    expect(redactSensitiveValue(pullWithLogin)).toMatchObject({ registryAuth: "[REDACTED]" });
+    expect(JSON.stringify(redactSensitiveValue(pullWithLogin))).not.toContain(REGISTRY_AUTH.token);
+  });
+});
+
+describe("status request (ADR-0036 section 2.12)", () => {
+  const HEALTH = { componentKey: "app", command: ["/usr/local/bin/ready", "--quick"], intervalSeconds: 15 };
+  const parse = (value: unknown) => AppStackStatusIpcRequestSchema.safeParse(value);
+
+  it("accepts the reference alone, which is the whole request of a stack that checks by no command", () => {
+    expect(parse(REF).success).toBe(true);
+    expect(parse({ ...REF, healthCommands: [] }).success).toBe(true);
+  });
+
+  it("accepts the commands of the components that check by one, and gives them back as they were sent", () => {
+    const request = { ...REF, healthCommands: [HEALTH, { ...HEALTH, componentKey: "cache", intervalSeconds: 300 }] };
+    expect(AppStackStatusIpcRequestSchema.parse(request)).toEqual(request);
+    expect(JSON.stringify(AppStackStatusIpcRequestSchema.parse(request).healthCommands?.[0])).toBe(JSON.stringify(HEALTH));
+  });
+
+  it.each([
+    ["an extra key on the request", { ...REF, healthCommands: [HEALTH], extra: 1 }],
+    ["an extra key on a command", { ...REF, healthCommands: [{ ...HEALTH, timeoutSeconds: 3 }] }],
+    ["no component key", { ...REF, healthCommands: [{ command: HEALTH.command, intervalSeconds: 15 }] }],
+    ["an empty command", { ...REF, healthCommands: [{ ...HEALTH, command: [] }] }],
+    ["a shell as the program", { ...REF, healthCommands: [{ ...HEALTH, command: ["/bin/sh", "-c", "true"] }] }],
+    ["65 items", { ...REF, healthCommands: [{ ...HEALTH, command: Array.from({ length: 65 }, () => "a") }] }],
+    ["an item of 1025 characters", { ...REF, healthCommands: [{ ...HEALTH, command: ["a".repeat(1025)] }] }],
+    ["a task run mark", { ...REF, healthCommands: [{ ...HEALTH, command: ["/usr/local/bin/ready", "HP_TASK_RUN=hchk_1"] }] }],
+    ["a control character", { ...REF, healthCommands: [{ ...HEALTH, command: ["/usr/local/bin/ready\n"] }] }],
+    ["an interval below 5", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 4 }] }],
+    ["an interval above 300", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 301 }] }],
+    ["a fractional interval", { ...REF, healthCommands: [{ ...HEALTH, intervalSeconds: 7.5 }] }],
+    ["one component twice", { ...REF, healthCommands: [HEALTH, HEALTH] }],
+    [
+      "more commands than a plan has components",
+      {
+        ...REF,
+        healthCommands: Array.from({ length: APP_TEMPLATE_LIMITS.services + 1 }, (_, i) => ({ ...HEALTH, componentKey: `c${String(i)}` })),
+      },
+    ],
+    ["a command that is not a list", { ...REF, healthCommands: [{ ...HEALTH, command: "/usr/local/bin/ready" }] }],
+  ])("refuses %s", (_name, request) => {
+    expect(parse(request).success).toBe(false);
+  });
+
+  it("keeps the reference of the other requests exactly as it was: no command is read there", () => {
+    expect(AppStackRefIpcRequestSchema.safeParse({ ...REF, healthCommands: [HEALTH] }).success).toBe(false);
+  });
+
+  it("never echoes a command in an issue", () => {
+    const result = parse({ ...REF, healthCommands: [{ ...HEALTH, command: ["/bin/sh", "-c", "SENTINEL-COMMAND-TEXT"] }] });
+    expect(JSON.stringify(result.error?.issues) + String(result.error?.message)).not.toContain("SENTINEL-COMMAND-TEXT");
   });
 });

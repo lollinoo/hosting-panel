@@ -424,6 +424,20 @@ function carriesSecret(registry: ParameterRegistry, literal: string, option: str
 }
 
 /**
+ * True when no item of a command the draft keeps carries a secret or hides a password in an address: the tests a
+ * `command` goes through, for a health check that is kept as a command.
+ */
+export function commandCarriesNoSecret(registry: ParameterRegistry, items: readonly string[]): boolean {
+  let option: string | null = null;
+  for (const item of items) {
+    const before = option;
+    option = takesSecret(item) ? (commandOption(item)?.name ?? null) : null;
+    if (carriesSecret(registry, item, before) || hidesUrlPassword(item)) return false;
+  }
+  return true;
+}
+
+/**
  * The command as a list. A variable must be a whole item and becomes the placeholder of its parameter; a secret, a
  * shell and anything the validator refuses in a command refuse the file, because running the image's own command
  * instead would be another application.

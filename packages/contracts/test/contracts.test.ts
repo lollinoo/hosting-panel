@@ -1184,7 +1184,7 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
       "manual_certificate_expiring", "backup_failed", "panel_backup_failed", "backup_storage_test_failed", "backup_target_space_low",
       "backup_site_without_target", "panel_backup_without_target", "backup_partial", "component_down",
       "site_container_down", "restore_undo_incomplete", "restore_stuck", "operation_unknown", "operation_stuck", "app_backup_failed",
-      "app_writable_layer_large",
+      "app_writable_layer_large", "app_stack_down", "app_certificate_expiring", "app_certificate_not_issued",
     ]);
     expect(PANEL_COMPONENTS).toEqual([
       "api", "web", "database", "executor", "host_agent", "docker_engine",

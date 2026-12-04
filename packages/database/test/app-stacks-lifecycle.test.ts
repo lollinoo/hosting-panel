@@ -49,6 +49,7 @@ import {
   newAppEntityId,
   operations,
   operationSteps,
+  outboxEvents,
   organizations,
   platformInstallations,
   recordAppStackComponentHealthTransactional,
@@ -261,7 +262,9 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
       for (const [from, target] of Object.entries(table) as [AppStackStatus, AppStackStatus][]) {
         const created = await create(orgA, { draft: from === "draft" });
         const stack = from === "draft" ? created.stack : await ready(created.stack.id, from);
-        const result = await enqueue(stack, kind);
+        // A recreation acts on what is applied, so an application with something applied is the one to try.
+        if (kind === "stack.recreate_component") await db().update(appStacks).set({ appliedRevisionId: stack.desiredRevisionId }).where(eq(appStacks.id, stack.id));
+        const result = await enqueue(stack, kind, kind === "stack.recreate_component" ? { componentKey: "web" } : {});
         expect([kind, from, result.stack.status]).toEqual([kind, from, target]);
         expect(result.idempotentReplay).toBe(false);
         expect(result.operation).toMatchObject({ kind, status: "queued", resourceId: stack.id, lockKey: `stack:${stack.id}` });
@@ -270,6 +273,27 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
         expect(steps).toHaveLength(APP_STACK_STEPS_BY_KIND[kind].length);
       }
     }
+  });
+
+  it("a recreation names its component in the outbox payload and the revision that is applied, and changes no revision", async () => {
+    const stack = await ready((await create()).stack.id);
+    const upgraded = await enqueue(stack, "stack.upgrade", { plan: {} });
+    // A version asked for but not applied: the recreation is on what runs, not on what is desired.
+    const applied = (await keysOf(stack.id)).revisions;
+    await ready(stack.id);
+    const [first] = await db().select().from(appStackRevisions).where(eq(appStackRevisions.stackId, stack.id)).orderBy(appStackRevisions.revisionNumber);
+    await db().update(appStacks).set({ appliedRevisionId: first!.id }).where(eq(appStacks.id, stack.id));
+    const result = await enqueue(await stackOf(stack.id), "stack.recreate_component", { componentKey: "cache" });
+    expect(upgraded.stack.desiredRevisionId).not.toBe(first!.id);
+    expect(result.deployment).toMatchObject({ revisionId: first!.id, replacedStatus: "running" });
+    expect(result.stack).toMatchObject({ status: "updating", desiredRevisionId: upgraded.stack.desiredRevisionId });
+    expect((await keysOf(stack.id)).revisions).toBe(applied);
+    const [event] = await db().select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${result.operation!.id}`);
+    expect(event!.payload).toMatchObject({ stackId: stack.id, deploymentId: result.deployment!.id, revisionId: first!.id, componentKey: "cache" });
+    // The other kinds carry no key.
+    const other = await enqueue(await ready(stack.id), "stack.restart");
+    const [otherEvent] = await db().select().from(outboxEvents).where(sql`${outboxEvents.payload}->>'operationId' = ${other.operation!.id}`);
+    expect(otherEvent!.payload).not.toHaveProperty("componentKey");
   });
 
   it("replays an enqueue by key and hash, and refuses the key with another request", async () => {
@@ -1256,6 +1280,145 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     ]);
     await setAppStackVolumeStatusTransactional(db(), { organizationId: orgA, stackId: stack.id, volumeKeys: ["data", "ghost"], status: "present" });
     expect((await listAppStackVolumes(db(), { organizationId: orgA, stackId: stack.id })).map((v) => v.status)).toEqual(["present"]);
+  });
+
+  it("the time of a component moves only when its health changes, so it says since when the component is as it is (#356)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 12, minutes));
+    const changedAt = async () => new Map((await listAppStackComponents(db(), scope)).map((c) => [c.componentKey, c.updatedAt.getTime()]));
+    const read = (observedAt: Date, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt, components: [{ componentKey: "web", health }] });
+
+    await read(at(1), "unhealthy");
+    const first = (await changedAt()).get("web")!;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // The same health read again, even a minute later: the reading is newer, the component has not changed.
+    await read(at(2), "unhealthy");
+    expect((await changedAt()).get("web")).toBe(first);
+    expect((await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!.healthObservedAt?.toISOString()).toBe(at(2).toISOString());
+
+    // Another health, and then the same one back: each change moves it.
+    await read(at(3), "healthy");
+    const healed = (await changedAt()).get("web")!;
+    expect(healed).toBeGreaterThan(first);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await read(at(4), "unhealthy");
+    expect((await changedAt()).get("web")).toBeGreaterThan(healed);
+  });
+
+  it("the start of a component's trouble survives a flap and starts again after the quiet period (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 13, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const since = async () => (await web()).unhealthySince?.getTime() ?? null;
+    const read = (minutes: number, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), components: [{ componentKey: "web", health }] });
+    // Backdate the stored times, as if that long had passed since the last change of health and since the trouble began.
+    const ago = (minutes: number | null) => (minutes === null ? sql`NULL` : sql`now() - (${minutes}::int * interval '1 minute')`);
+    const aged = (changedMinutesAgo: number, troubleMinutesAgo: number | null) =>
+      db().execute(sql`UPDATE app_stack_components SET updated_at = ${ago(changedMinutesAgo)}, unhealthy_since = ${ago(troubleMinutesAgo)}
+        WHERE stack_id = ${stack.id} AND component_key = 'web'`);
+
+    // The first reading that is not healthy starts it, at the time the health changed.
+    await read(1, "unhealthy");
+    expect(await since()).toBe((await web()).updatedAt.getTime());
+
+    // It has been going on for 8 minutes; the part recovers and fails again within the quiet period: the start is kept.
+    await aged(8, 8);
+    const began = (await since())!;
+    await read(2, "healthy");
+    expect(await since()).toBe(began);
+    await read(3, "unhealthy");
+    expect(await since()).toBe(began);
+
+    // Healthy for 1 minute is not the quiet period: the trouble is not over.
+    await read(4, "healthy");
+    await aged(1, 8);
+    await read(5, "healthy");
+    expect(await since()).not.toBeNull();
+
+    // Healthy for the quiet period: the next healthy reading ends it ...
+    await aged(3, 8);
+    await read(6, "healthy");
+    expect(await since()).toBeNull();
+
+    // ... and a part that fails after being healthy that long starts a new trouble, not the old one: even a stale start
+    // that nothing cleared is not taken back.
+    await aged(3, 8);
+    await read(7, "unhealthy");
+    expect(await since()).toBe((await web()).updatedAt.getTime());
+    expect((await since())!).toBeGreaterThan(began);
+  });
+
+  it("only a reading that says the container is not up counts as trouble, and a row from before the column is dated by its last change (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 14, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const read = (minutes: number, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), components: [{ componentKey: "web", health }] });
+
+    // A deployment waiting for its readiness budget (`starting`) and a reading that could not be made (`unknown`) are
+    // not trouble: nothing is dated, so a slow deployment does not look like a part that was down.
+    await read(1, "starting");
+    await read(2, "unknown");
+    await read(3, "healthy");
+    expect((await web()).unhealthySince).toBeNull();
+
+    // `missing` and `stopped` are trouble as much as `unhealthy`.
+    for (const [i, health] of (["missing", "stopped"] as const).entries()) {
+      await db().execute(sql`UPDATE app_stack_components SET health = 'healthy', updated_at = now() - interval '10 minutes', unhealthy_since = NULL WHERE stack_id = ${stack.id}`);
+      await read(4 + i, health);
+      expect((await web()).unhealthySince).not.toBeNull();
+    }
+
+    // A component that was already not healthy when the column came (no start stored) is dated by its last change.
+    await db().execute(sql`UPDATE app_stack_components SET health = 'unhealthy', updated_at = now() - interval '7 minutes', unhealthy_since = NULL WHERE stack_id = ${stack.id}`);
+    const changed = (await web()).updatedAt.getTime();
+    await read(7, "unhealthy");
+    expect((await web()).unhealthySince?.getTime()).toBe(changed);
+  });
+
+  it("what an operation writes never starts the trouble of a component and ends the one that was stored (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 15, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const read = (minutes: number, health: AppStackComponentHealth, byOperation: boolean) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), byOperation, components: [{ componentKey: "web", health }] });
+    // A trouble that began 8 minutes ago, whatever the part reads now.
+    const troubled = (health: AppStackComponentHealth) =>
+      db().execute(sql`UPDATE app_stack_components SET health = ${health}, updated_at = now() - interval '8 minutes', unhealthy_since = now() - interval '8 minutes'
+        WHERE stack_id = ${stack.id} AND component_key = 'web'`);
+
+    // A stop (every part `stopped`) is a state the operation set on purpose: it is no trouble, and it ends any before it.
+    await read(1, "healthy", true);
+    await read(2, "stopped", true);
+    expect(await web()).toMatchObject({ health: "stopped", unhealthySince: null });
+    await troubled("unhealthy");
+    await read(3, "stopped", true);
+    expect((await web()).unhealthySince).toBeNull();
+
+    // The start that follows reads healthy: the trouble before the stop is not carried into the running application.
+    await troubled("stopped");
+    await read(4, "healthy", true);
+    expect(await web()).toMatchObject({ health: "healthy", unhealthySince: null });
+
+    // What an operation leaves not healthy (a start that did not come up) has no start of its own, so the next reading
+    // dates it by when its health changed, as it does a row from before the column.
+    await troubled("healthy");
+    await read(5, "unhealthy", true);
+    expect((await web()).unhealthySince).toBeNull();
+    await read(6, "unhealthy", false);
+    expect((await web()).unhealthySince?.getTime()).toBe((await web()).updatedAt.getTime());
+
+    // A reading between operations still starts it.
+    await troubled("healthy");
+    await read(7, "unhealthy", false);
+    expect((await web()).unhealthySince).not.toBeNull();
   });
 
   it("keeps what a reading said about the settings of a container, only when it said it (#172)", async () => {

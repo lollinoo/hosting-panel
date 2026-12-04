@@ -1,17 +1,21 @@
 /**
  * How an imported service runs: its health check and its limits. The platform probes a port from outside the
- * container and never runs a command inside it, so the check of the file is read for what it says about a port.
+ * container, or runs a command inside it (ADR-0036 section 2.12). A `CMD` command that is no shell and no HTTP client
+ * is kept as that command; any other check of the file is read for what it says about a port.
  * Pure, synchronous and never throws; a note states the values the draft uses, never a value of the file.
  */
-import { APP_TEMPLATE_LIMITS as LIMITS, appStackHealthPathProblem, type TemplatePath } from "@hosting-panel/contracts";
+import { APP_TEMPLATE_LIMITS as LIMITS, appStackHealthPathProblem, appStackTaskArgvProblem, type TemplatePath } from "@hosting-panel/contracts";
 import { isMapping, isPort, isSafeInt, own, type Mapping } from "./compose-import-document.js";
 import { checkComposeKeys, type ComposeImportKeyLevel } from "./compose-import-keys.js";
+import type { ParameterRegistry } from "./compose-import-parameters.js";
 import type { ImportReport } from "./compose-import-report.js";
+import { commandCarriesNoSecret } from "./compose-import-service.js";
 import { parseImageReference } from "./image-reference.js";
 
 export type DraftHealthcheck =
   | { readonly kind: "http"; readonly port: number; readonly path: string; readonly intervalSeconds: number; readonly timeoutSeconds: number }
-  | { readonly kind: "tcp"; readonly port: number; readonly intervalSeconds: number; readonly timeoutSeconds: number };
+  | { readonly kind: "tcp"; readonly port: number; readonly intervalSeconds: number; readonly timeoutSeconds: number }
+  | { readonly kind: "exec"; readonly command: readonly string[]; readonly intervalSeconds: number; readonly timeoutSeconds: number };
 
 type TimingKey = "interval" | "timeout";
 
@@ -22,6 +26,11 @@ export interface ComposeHealthcheck {
    * same address: a query string, a fragment, or a path a template does not accept.
    */
   readonly http: { readonly port: number; readonly path: string | null } | null;
+  /**
+   * Set when the test is a `CMD` list the platform can run as it is: no shell, no HTTP client, no '$', every item
+   * within the limits of a command, and no secret. Then `http` is null and no port matters.
+   */
+  readonly exec: readonly string[] | null;
   readonly intervalSeconds: number;
   readonly timeoutSeconds: number;
   /** One per timing the draft does not take from the file as written; said only if the check is kept. */
@@ -63,8 +72,19 @@ function testWords(report: ImportReport, raw: unknown, path: TemplatePath): stri
   return line.flatMap((item) => item.split(/\s+/)).map((word) => word.replace(/^['"]+|['"]+$/g, ""));
 }
 
+/**
+ * The arguments of a `CMD` test the platform can run itself, or null. The list form is read item by item, so a word with a
+ * space stays one argument; an HTTP client is left to the address it asks, and a shell, a '$' and a secret to the port.
+ */
+function execCommand(registry: ParameterRegistry, test: unknown, words: readonly string[]): string[] | null {
+  if (!Array.isArray(test) || test[0] !== "CMD" || words.some((word) => HTTP_CLIENT.test(word))) return null;
+  const argv = test.slice(1).map(String);
+  if (argv.length === 0 || argv.some((item) => item.includes("$")) || appStackTaskArgvProblem(argv) !== null) return null;
+  return commandCarriesNoSecret(registry, argv) ? argv : null;
+}
+
 /** Null when the file asks for no check: none written, one switched off, or one without a test. */
-export function readComposeHealthcheck(report: ImportReport, raw: unknown, path: TemplatePath): ComposeHealthcheck | null {
+export function readComposeHealthcheck(report: ImportReport, registry: ParameterRegistry, raw: unknown, path: TemplatePath): ComposeHealthcheck | null {
   if (raw === undefined || raw === null) return null;
   if (!isMapping(raw)) return report.refused("VALUE_INVALID", path, "'healthcheck' is a mapping.");
   checkComposeKeys(report, raw, path, "healthcheck");
@@ -105,7 +125,7 @@ export function readComposeHealthcheck(report: ImportReport, raw: unknown, path:
   const interval = read("interval", LIMITS.healthIntervalDefault, LIMITS.healthIntervalMin, LIMITS.healthIntervalMax, "");
   const longest = Math.min(LIMITS.healthTimeoutMax, interval);
   const timeout = read("timeout", LIMITS.healthTimeoutDefault, LIMITS.healthTimeoutMin, longest, longest < LIMITS.healthTimeoutMax ? " (a timeout is never longer than its interval)" : "");
-  return { http, intervalSeconds: interval, timeoutSeconds: timeout, timing };
+  return { http, exec: execCommand(registry, test, words), intervalSeconds: interval, timeoutSeconds: timeout, timing };
 }
 
 /** Images whose documentation fixes the port they listen on. */
@@ -141,6 +161,16 @@ export function convertHealthcheck(
     return { kind: "tcp", port: facts.ingressPort, intervalSeconds: LIMITS.healthIntervalDefault, timeoutSeconds: LIMITS.healthTimeoutDefault };
   }
   const timing = { intervalSeconds: check.intervalSeconds, timeoutSeconds: check.timeoutSeconds };
+  if (check.exec !== null) {
+    report.changed(
+      "HEALTHCHECK_KEPT",
+      path,
+      `The health check is kept as a command run inside the container, at most every ${timing.intervalSeconds} s with a timeout of ` +
+        `${timing.timeoutSeconds} s: the platform keeps neither the retries nor the start period.`,
+    );
+    for (const note of check.timing) report.changed("HEALTHCHECK_TIMING_ADJUSTED", [...path, note.key], note.message);
+    return { kind: "exec", command: check.exec, ...timing };
+  }
   const port = check.http?.port ?? facts.ingressPort ?? knownPort(facts.image) ?? facts.expose[0] ?? null;
   if (port === null) {
     report.dropped("HEALTHCHECK_DROPPED", path, "The health check runs a command inside the container and the file names no port to probe instead: it is dropped.");

@@ -20,6 +20,7 @@ const MIGRATIONS_SQL = only(/"(select filename from public\.schema_migrations wh
 const PREDICATE_SQL = only(/"(select 'app-stack-backups' where exists \([^"]*\))"/g);
 const STACKS_SQL = only(/"(select 'app-stacks' where exists \([^"]*\))"/g);
 const SCHEDULE_SQL = only(/"(select 'app-backup-schedule' where exists \([^"]*\))"/g);
+const TARGETS_SQL = only(/"(select 'app-backup-targets' where exists \([^"]*\))"/g);
 
 const SEED = `
   INSERT INTO platform_installations (id, name) VALUES ('pi','pi');
@@ -156,5 +157,66 @@ describe("hp-update downgrade gate app-backup-schedule", () => {
   it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {
     expect(SCHEDULE_SQL).toContain("public.");
     expect(SCHEDULE_SQL).not.toContain("schema_migrations");
+  });
+});
+
+// ADR-0038 K14: the feature of the destinations chosen for one application (migration 0040).
+describe("hp-update downgrade gate app-backup-targets", () => {
+  const targets = () => ask(TARGETS_SQL);
+  const stack = (id: string) =>
+    pg.exec(
+      `INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status)
+         VALUES ('${id}','o','a','atpl_t','atv_t_1','${id}','stopped')`,
+    );
+  const choose = (stackId: string, targetId: string, priority: number) =>
+    pg.exec(`INSERT INTO app_stack_backup_targets (stack_id, target_id, priority) VALUES ('${stackId}','${targetId}',${priority})`);
+
+  it("the migrations query names 0040_app_stack_backup_targets.sql as recorded", async () => {
+    const files = (await pg.query<{ filename: string }>(MIGRATIONS_SQL)).rows.map((r) => r.filename);
+    expect(files).toContain("0040_app_stack_backup_targets.sql");
+  });
+
+  it("does not hold while no application has a choice of its own", async () => {
+    await stack("stk_choice");
+    expect(await targets()).toEqual([]);
+  });
+
+  it("holds while an application that exists has a choice, whatever the destination, and no longer once the choice is dropped", async () => {
+    await choose("stk_choice", "t_local", 2);
+    expect(await targets()).toEqual([["app-backup-targets"]]);
+    await pg.exec("DELETE FROM app_stack_backup_targets WHERE stack_id = 'stk_choice'");
+    expect(await targets()).toEqual([]);
+  });
+
+  it("holds for a choice whose destination is archived: an older release would still ignore it", async () => {
+    await choose("stk_choice", "t_local", 1);
+    await pg.exec("UPDATE backup_targets SET archived_at = now(), enabled = false, customer_selectable = false WHERE id = 't_local'");
+    expect(await targets()).toEqual([["app-backup-targets"]]);
+    await pg.exec("UPDATE backup_targets SET archived_at = NULL WHERE id = 't_local'");
+  });
+
+  it("does not hold for a choice left in a deleted application, which no night reads", async () => {
+    await pg.exec("UPDATE app_stacks SET status = 'deleted', deleted_at = now() WHERE id = 'stk_choice'");
+    expect(await targets()).toEqual([]);
+  });
+
+  it("holds while the last night of an application that exists was skipped for no_destination, also once its choice is dropped", async () => {
+    // an older release does not know the reason: the page of the application would name it as undefined
+    await stack("stk_skip");
+    await pg.exec(
+      `INSERT INTO app_stack_backup_schedules (stack_id, organization_id, enabled, last_run_on, last_skip)
+         VALUES ('stk_skip','o',true,current_date,'no_destination')`,
+    );
+    expect(await targets()).toEqual([["app-backup-targets"]]);
+    await pg.exec("UPDATE app_stack_backup_schedules SET last_skip = 'no_space' WHERE stack_id = 'stk_skip'");
+    expect(await targets()).toEqual([]);
+    await pg.exec("UPDATE app_stack_backup_schedules SET last_skip = 'no_destination' WHERE stack_id = 'stk_skip'");
+    await pg.exec("UPDATE app_stacks SET status = 'deleted', deleted_at = now() WHERE id = 'stk_skip'");
+    expect(await targets()).toEqual([]);
+  });
+
+  it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {
+    expect(TARGETS_SQL).toContain("public.");
+    expect(TARGETS_SQL).not.toContain("schema_migrations");
   });
 });

@@ -7,6 +7,9 @@ import {
   type NotificationEvent,
 } from "@hosting-panel/contracts";
 import {
+  appStacks,
+  appTemplateVersions,
+  appTemplates,
   auditEvents,
   createDatabaseClient,
   createNotificationDelivery,
@@ -114,6 +117,14 @@ const largeLayer = (severity: "warning" | "critical", stackName = "Shop", compon
   details: {
     stackId: "stk_1", stackName, componentKey, writableBytes: (severity === "warning" ? 3 : 9) * 1024 ** 3, observedAt: T0.toISOString(),
   },
+});
+const appDown = (stackId: string, stackName: string, organizationName: string, status: "failed" | "degraded" | "stopped" = "failed"): AdminAlertDto => ({
+  kind: "app_stack_down", severity: status === "degraded" ? "warning" : "critical", subject: stackId, since: null,
+  details: { stackId, stackName, organizationName, status },
+});
+const appCertificate = (stackId: string, stackName: string, hostname: string): AdminAlertDto => ({
+  kind: "app_certificate_not_issued", severity: "warning", subject: `${stackId}:${hostname}`, since: null,
+  details: { stackId, stackName, hostname, problem: null },
 });
 const manualCertificate = (severity: "warning" | "critical"): AdminAlertDto => ({
   kind: "manual_certificate_expiring", severity, subject: "cert_1", since: null,
@@ -478,6 +489,90 @@ describe("notifications (ADR-0040)", () => {
       expect(NotificationWebhookBodySchema.parse(server[0]!.body).events).toHaveLength(9);
     });
 
+    /** An application of a customer: the alerts are made up by the test, the row is what says whose it is. */
+    async function createApplication(orgId: string, name: string): Promise<string> {
+      const n = randomUUID().slice(0, 8);
+      const [host] = await dbClient.db.select({ id: hosts.id }).from(hosts);
+      const allocationId = `alloc_${n}`;
+      await dbClient.db.insert(hostAllocations).values({ id: allocationId, hostId: host!.id, organizationId: orgId, status: "active", hostingMode: "dedicated", dedicatedScope: true });
+      await dbClient.db.insert(appTemplates).values({ id: `atpl_${n}`, slug: `tpl-${n}`, name: "WordPress", category: "web" });
+      await dbClient.db.insert(appTemplateVersions).values({
+        id: `atv_${n}`, templateId: `atpl_${n}`, versionNumber: 1, source: "x", specVersion: 1, compiledSchema: {}, specHash: "a".repeat(64),
+      });
+      const stackId = `stk_${n}`;
+      await dbClient.db.insert(appStacks).values({
+        id: stackId, organizationId: orgId, hostAllocationId: allocationId, templateId: `atpl_${n}`, templateVersionId: `atv_${n}`, name, status: "failed",
+      });
+      return stackId;
+    }
+
+    it("tells a customer's channel only of that customer's applications, and the administrator of all of them (issue #356)", async () => {
+      await start();
+      const mario = await createCustomer("Hotel Mario", "mario@hotel.example.test");
+      const anna = await secondCustomer("Studio Anna", "anna@studio.example.test");
+      const mine = await createApplication(mario.orgId, "Blog Mario");
+      const theirs = await createApplication(anna.orgId, "Blog Anna");
+      await adminWebhook();
+      expect((await save(mario.base, mario.token, "webhook", { enabled: true, groups: CUSTOMER_GROUPS, url: CUSTOMER_HOOK })).status).toBe(200);
+      // Anna turned the certificates off: she hears of her application being down, and not of its address.
+      expect((await save(anna.base, anna.token, "webhook", { enabled: true, groups: ["availability"], url: OTHER_HOOK })).status).toBe(200);
+
+      seen.alerts = [
+        appDown(mine, "Blog Mario", "Hotel Mario"),
+        appCertificate(mine, "Blog Mario", "blog.mario.example.test"),
+        appDown(theirs, "Blog Anna", "Studio Anna", "stopped"),
+        appCertificate(theirs, "Blog Anna", "blog.anna.example.test"),
+        // The size of a writable layer is for the administrator only, also when it names the customer's own application.
+        {
+          kind: "app_writable_layer_large", severity: "warning", subject: `${mine}:web`, since: null,
+          details: { stackId: mine, stackName: "Blog Mario", componentKey: "web", writableBytes: 3 * 1024 ** 3, observedAt: T0.toISOString() },
+        },
+        // An application that is in no organisation's list is of no customer.
+        appDown("stk_unknown", "Blog Lost", "Nobody"),
+      ];
+      await tick(at(0));
+      await tick(at(2));
+
+      const customer = outbound.to(CUSTOMER_HOOK);
+      expect(customer).toHaveLength(1);
+      const body = NotificationWebhookBodySchema.parse(customer[0]!.body);
+      expect(body.audience).toBe("customer");
+      expect(body.events.map((e) => [e.kind, e.name, e.host]).sort()).toEqual([
+        ["app_certificate_not_issued", "Blog Mario", "blog.mario.example.test"],
+        ["app_stack_down", "Blog Mario", null],
+      ]);
+      expect(customer[0]!.raw).not.toContain("Blog Anna");
+      expect(customer[0]!.raw).not.toContain("Blog Lost");
+      expect(customer[0]!.raw).not.toContain(theirs);
+      expect(customer[0]!.raw).not.toContain(mine);
+      // A message that is only about applications sends the customer to the applications.
+      expect(body.text).toContain("https://panel.example.test/apps");
+      expect(body.text).not.toContain("/admin");
+
+      const other = outbound.to(OTHER_HOOK);
+      expect(other).toHaveLength(1);
+      expect((other[0]!.body["events"] as NotificationEvent[]).map((e) => [e.kind, e.name])).toEqual([["app_stack_down", "Blog Anna"]]);
+      expect(other[0]!.raw).not.toContain("Blog Mario");
+
+      const server = outbound.to(ADMIN_HOOK);
+      expect(server).toHaveLength(1);
+      expect(NotificationWebhookBodySchema.parse(server[0]!.body).events.map((e) => e.kind).sort()).toEqual([
+        "app_certificate_not_issued",
+        "app_certificate_not_issued",
+        "app_stack_down",
+        "app_stack_down",
+        "app_stack_down",
+        "app_writable_layer_large",
+      ]);
+
+      // When the application is up again, the customer that was told is told so, and the other customer is not.
+      seen.alerts = [appDown(theirs, "Blog Anna", "Studio Anna", "stopped")];
+      await tick(at(4));
+      expect(outbound.to(CUSTOMER_HOOK)).toHaveLength(2);
+      expect(eventsOf(outbound.to(CUSTOMER_HOOK)[1]!).sort()).toEqual([["app_certificate_not_issued", "closed"], ["app_stack_down", "closed"]]);
+      expect(outbound.to(OTHER_HOOK)).toHaveLength(1);
+    });
+
     /** The site of the first customer is moved to the second one, the way the move step does: the owner and the allocation change. */
     async function moveSite(siteId: string, toOrgId: string): Promise<void> {
       const [host] = await dbClient.db.select({ id: hosts.id }).from(hosts);
@@ -752,6 +847,9 @@ describe("notifications (ADR-0040)", () => {
       await tick(at(34));
       expect(outbound.calls).toHaveLength(4);
 
+      // The page lists the deliveries of the last 30 days by the clock: read it on the clock that stamped them.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(at(34));
       const page = await call("GET", ADMIN_BASE, adminToken);
       expect(page.body.data.deliveries).toHaveLength(1);
       expect(page.body.data.deliveries[0]).toMatchObject({ channel: "webhook", status: "failed", problem: "rejected", httpStatus: 410, attempts: 4, test: false, opened: 1, closed: 0 });

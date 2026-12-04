@@ -13,8 +13,10 @@ import {
   appStackVolumeLabels,
   buildAppStackContainerCreatePayload,
   writeAppStackComponentSecrets,
+  type AppStackHealthExecCheck,
   type AppStackHealthProbe,
 } from "../src/app-stacks/index.js";
+import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
 import type { HostRouteReader } from "../src/host-routes.js";
 import type { AppStackRouteEntry } from "../src/traefik-config.js";
@@ -49,7 +51,13 @@ afterEach(async () => {
 const mutations = (log: readonly string[]) => log.filter((line) => !line.startsWith("GET "));
 
 async function setup(
-  options: { pullMissingImages?: boolean; secretsRootDir?: string; probe?: AppStackHealthProbe; hostRoutes?: HostRouteReader } = {},
+  options: {
+    pullMissingImages?: boolean;
+    secretsRootDir?: string;
+    probe?: AppStackHealthProbe;
+    healthExec?: AppStackHealthExecCheck;
+    hostRoutes?: HostRouteReader;
+  } = {},
 ) {
   const fake = createAppStackFakeEngine();
   const root = await mkdtemp(path.join(os.tmpdir(), "hp-app-engine-"));
@@ -75,6 +83,7 @@ async function setup(
   const logLines: ServiceLogLine[] = [];
   const readLogs = vi.fn(async () => logLines);
   const probe = vi.fn<AppStackHealthProbe>(options.probe ?? (async () => "passed"));
+  const healthExec = vi.fn<AppStackHealthExecCheck>(options.healthExec ?? (async () => "passed"));
   const request = vi.fn(fake.request);
   // No route of the machine that runs the test is read: the subnets below are the ones the range gives to an empty host.
   const hostRoutes = options.hostRoutes ?? noRoutes;
@@ -88,13 +97,14 @@ async function setup(
     proxy,
     readLogs,
     probe,
+    ...(options.healthExec ? { healthExec } : {}),
     now: () => new Date("2026-11-22T03:00:00.000Z"),
   });
   fake.images.set("traefik:test", { repoDigests: [] });
   await fake.request("POST", `/containers/create?name=${PROXY}`, { Image: "traefik:test" });
   fake.log.length = 0;
   fake.bodies.clear();
-  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, request, engine, hostRoutes };
+  return { fake, root, routes, stored, proxy, readLogs, logLines, probe, healthExec, request, engine, hostRoutes };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -767,6 +777,114 @@ describe("createAppStackComponents (5.10)", () => {
     await h.engine.prepareAppStack({ plan });
     h.fake.failNext(/^POST \/containers\/create/, status);
     await expect(h.engine.createAppStackComponents({ plan })).rejects.toMatchObject({ reason });
+  });
+});
+
+describe("createAppStackComponents recreating one component (#352)", () => {
+  const plan = appStackTestPlan();
+
+  it("replaces the one component even when it is current, and nothing else: its volume and the other component stay", async () => {
+    const h = await setup();
+    await deployed(h);
+    const oldWeb = idOf(h, WEB);
+    const oldWorker = idOf(h, WORKER);
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual({
+      components: [
+        { componentKey: "web", outcome: "replaced" },
+        { componentKey: "worker", outcome: "unchanged" },
+      ],
+      removedComponents: [],
+    });
+    expect(mutations(h.fake.log)).toEqual([
+      `POST /containers/${oldWeb}/stop?t=10`,
+      `DELETE /containers/${oldWeb}?force=true&v=true`,
+      `POST /containers/create?name=${WEB}`,
+    ]);
+    expect(idOf(h, WEB)).not.toBe(oldWeb);
+    expect(h.fake.containers.get(WEB)?.State.Status).toBe("created");
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+    expect(h.fake.containers.get(WORKER)?.State.Running).toBe(true);
+    expect(h.fake.volumes.has(VOL)).toBe(true);
+    expect(await exists(secretDir(h, "worker"))).toBe(true);
+    // The body is the one the plan gives, as for any create.
+    expect(h.fake.bodies.get(`POST /containers/create?name=${WEB}`)?.at(-1)).toEqual(buildAppStackContainerCreatePayload(plan, "web", { secretsRootDir: h.root }));
+  });
+
+  it("creates a component that is missing, which finishes a recreation that was interrupted", async () => {
+    const h = await setup();
+    await deployed(h);
+    h.fake.containers.delete(WEB);
+    const oldWorker = idOf(h, WORKER);
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual({
+      components: [
+        { componentKey: "web", outcome: "created" },
+        { componentKey: "worker", outcome: "unchanged" },
+      ],
+      removedComponents: [],
+    });
+    expect(mutations(h.fake.log)).toEqual([`POST /containers/create?name=${WEB}`]);
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+  });
+
+  it("leaves a sibling whose hash changed, and a container the plan no longer names, as they are", async () => {
+    const h = await setup();
+    await deployed(h);
+    const oldWorker = idOf(h, WORKER);
+    const oldWeb = idOf(h, WEB);
+    // The worker differs from the plan asked: a deploy would replace it, a recreation of the web does not.
+    const changed = await h.engine.createAppStackComponents({ plan: withWorkerEnv("other"), recreate: "web" });
+    expect(changed.components).toEqual([
+      { componentKey: "web", outcome: "replaced" },
+      { componentKey: "worker", outcome: "unchanged" },
+    ]);
+    expect(idOf(h, WORKER)).toBe(oldWorker);
+    expect(idOf(h, WEB)).not.toBe(oldWeb);
+    h.fake.log.length = 0;
+    // A container of the application that the plan does not name is not removed.
+    const only = appStackTestPlan({ components: [appStackTestPlan().components[0]!], volumes: [] });
+    await expect(h.engine.createAppStackComponents({ plan: only, recreate: "web" })).resolves.toMatchObject({ removedComponents: [] });
+    expect(h.fake.containers.has(WORKER)).toBe(true);
+    expect(await exists(secretDir(h, "worker"))).toBe(true);
+  });
+
+  it("refuses a key the plan does not name, before any request, with the mark of a refusal before a change", async () => {
+    const h = await setup();
+    await deployed(h);
+    const err = await h.engine.createAppStackComponents({ plan, recreate: "cache" }).then(
+      () => null,
+      (e: unknown) => e as { reason?: unknown; beforeChange?: unknown },
+    );
+    expect(err).toMatchObject({ reason: "STACK_PLAN_INVALID", beforeChange: true });
+    expect(h.fake.log).toEqual([]);
+  });
+
+  it("never pulls: a missing image is a refusal and the old container stays", async () => {
+    const h = await setup({ pullMissingImages: true });
+    await deployed(h);
+    const oldWeb = idOf(h, WEB);
+    h.fake.images.delete(IMAGE);
+    h.fake.log.length = 0;
+    await expect(h.engine.createAppStackComponents({ plan, recreate: "web" })).rejects.toMatchObject({
+      reason: "STACK_IMAGE_MISSING",
+      beforeChange: true,
+    });
+    expect(h.fake.log.some((line) => line.includes("/images/create"))).toBe(false);
+    expect(mutations(h.fake.log)).toEqual([]);
+    expect(idOf(h, WEB)).toBe(oldWeb);
+  });
+
+  it("is refused while a task or a backup of the application runs, and then nothing is removed", async () => {
+    const h = await setup();
+    await deployed(h);
+    const withDeps = (extra: object) =>
+      new AppStackEngine({ ...h, request: h.fake.request, secretsRootDir: h.root, pullMissingImages: true, allowlist: TEST_ALLOWLIST, ...extra });
+    for (const extra of [{ taskRunning: () => true }, { backupLanes: { holdAppStackLane: () => null } }]) {
+      await expect(withDeps(extra).createAppStackComponents({ plan, recreate: "web" })).rejects.toMatchObject({
+        reason: "STACK_BUSY",
+        beforeChange: true,
+      });
+    }
+    expect(mutations(h.fake.log)).toEqual([]);
   });
 });
 
@@ -1656,6 +1774,97 @@ describe("getAppStackStatus (5.16)", () => {
     await foreignContainer(h, "lookalike", { [APP_STACK_LABELS.stackId]: ID });
     await expect(h.engine.getAppStackStatus(REF)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
   });
+
+  describe("a component that checks its health by a command (#45)", () => {
+    const COMMAND = ["healthcheck.sh", "--connect"];
+    const withCommand = { ...REF, healthCommands: [{ componentKey: "web", command: COMMAND, intervalSeconds: 10 }] };
+    /** The web container checks by a command: its label says so, with the time limit it keeps. */
+    const checksByCommand = (h: Harness) => {
+      h.fake.containers.get(WEB)!.Labels[APP_STACK_LABELS.health] = "exec:4";
+    };
+
+    it("hands the check the container it listed, its start, the limit of its label and the command of the request, and never probes a port", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      const result = await h.engine.getAppStackStatus(withCommand);
+      expect(AppStackStatusIpcResultSchema.parse(result)).toEqual(result);
+      expect(result.components.map((c) => [c.componentKey, c.health, c.probe])).toEqual([
+        ["web", "healthy", "passed"],
+        ["worker", "healthy", "none"],
+      ]);
+      expect(h.healthExec).toHaveBeenCalledTimes(1);
+      expect(h.healthExec).toHaveBeenCalledWith({
+        containerId: idOf(h, WEB),
+        startedAt: h.fake.containers.get(WEB)!.State.StartedAt,
+        timeoutSeconds: 4,
+        command: COMMAND,
+        intervalSeconds: 10,
+      });
+      expect(h.probe).not.toHaveBeenCalled();
+      // The engine only reads: whatever runs a command is not this call.
+      expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
+    });
+
+    it("reports a command that failed as unhealthy, and a check that could not be made the same", async () => {
+      const failed = await setup({ healthExec: async () => "failed" });
+      await deployed(failed);
+      checksByCommand(failed);
+      expect((await failed.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+
+      // No check wired at all: never healthy for a health nothing checked, and never a port probe instead.
+      const none = await setup();
+      await deployed(none);
+      checksByCommand(none);
+      expect((await none.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      expect(none.probe).not.toHaveBeenCalled();
+    });
+
+    it("runs nothing for a label that says exec when the request has no command for it", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      for (const req of [REF, { ...REF, healthCommands: [] }, { ...REF, healthCommands: [{ componentKey: "worker", command: COMMAND, intervalSeconds: 10 }] }]) {
+        const result = await h.engine.getAppStackStatus(req);
+        expect(result.components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      }
+      expect(h.healthExec).not.toHaveBeenCalled();
+      expect(h.probe).not.toHaveBeenCalled();
+    });
+
+    it("lets the label decide: a command for a component whose label says http is not run, and the port is probed as before", async () => {
+      const h = await setup({ healthExec: async () => "failed" });
+      await deployed(h);
+      const result = await h.engine.getAppStackStatus(withCommand);
+      expect(result.components[0]).toMatchObject({ health: "healthy", probe: "passed" });
+      expect(h.healthExec).not.toHaveBeenCalled();
+      expect(h.probe).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks nothing in a component that is not running, and ignores a command for a key with no container", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      checksByCommand(h);
+      h.fake.containers.get(WEB)!.State = { ...h.fake.containers.get(WEB)!.State, Status: "exited", Running: false, ExitCode: 1 };
+      const result = await h.engine.getAppStackStatus({
+        ...withCommand,
+        healthCommands: [...withCommand.healthCommands, { componentKey: "ghost", command: COMMAND, intervalSeconds: 10 }],
+      });
+      expect(result.components[0]).toMatchObject({ state: "exited", health: "stopped", probe: "not_run" });
+      expect(result.components).toHaveLength(2);
+      expect(h.healthExec).not.toHaveBeenCalled();
+    });
+
+    it("keeps a malformed exec label as a failed check", async () => {
+      const h = await setup({ healthExec: async () => "passed" });
+      await deployed(h);
+      for (const label of ["exec", "exec:", "exec:0", "exec:31", "exec:4:/x", "EXEC:4"]) {
+        h.fake.containers.get(WEB)!.Labels[APP_STACK_LABELS.health] = label;
+        expect((await h.engine.getAppStackStatus(withCommand)).components[0]).toMatchObject({ health: "unhealthy", probe: "failed" });
+      }
+      expect(h.healthExec).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("getAppStackWritableSizes (issue #47)", () => {
@@ -2311,5 +2520,247 @@ describe("idempotency (5.18)", () => {
     expect(await twice(() => h.engine.stopAppStack(REF))).toEqual([]);
     expect(await twice(() => h.engine.removeAppStackComponents({ plan, componentKeys: ["worker"] }))).toEqual([]);
     expect(await twice(() => h.engine.removeAppStack({ ...REF, removeVolumes: true }))).toEqual([]);
+  });
+});
+
+describe("the files of an application (ADR-0045)", () => {
+  const LIST = { ...REF, volumeKey: "data", op: "list", path: "" } as const;
+  const LIST_RESULT = { entries: [], truncated: false };
+  const CONTAINER_LIST = `GET /containers/json?all=true&filters=${enc(JSON.stringify({ label: [`${APP_STACK_LABELS.stackId}=${ID}`] }))}`;
+  const plan = appStackTestPlan();
+  const web = { plan, componentKey: "web", secretFileContents: [] };
+
+  /** The executor's side: the count, the helpers, and what runs a request (here, a double that can be held). */
+  function files(h: Harness) {
+    const ops = new AppStackFileOps();
+    const gate = { waiting: false, releases: [] as Array<() => void>, release: () => gate.releases.splice(0).forEach((resolve) => resolve()) };
+    const run = vi.fn(async (_req: unknown): Promise<unknown> => {
+      if (gate.waiting) await new Promise<void>((resolve) => gate.releases.push(resolve));
+      return LIST_RESULT;
+    });
+    const removeIdleHelpers = vi.fn(async (_stackId: string) => void h.fake.log.push("HELPERS remove"));
+    return { ops, run, removeIdleHelpers, gate };
+  }
+  const withFiles = (h: Harness, f: ReturnType<typeof files>, extra: Partial<ConstructorParameters<typeof AppStackEngine>[0]> = {}) =>
+    new AppStackEngine({
+      ...h, request: h.fake.request, secretsRootDir: h.root, pullMissingImages: true, allowlist: TEST_ALLOWLIST,
+      appFiles: { ops: f.ops, run: f.run, removeIdleHelpers: f.removeIdleHelpers }, ...extra,
+    } as ConstructorParameters<typeof AppStackEngine>[0]);
+  const lane = () => {
+    const held = new Set<string>();
+    const state = { job: false };
+    return { held, state, holdAppStackLane: (id: string) => (state.job || held.has(id) ? null : (held.add(id), () => void held.delete(id))) };
+  };
+
+  it("is not offered by an executor wired without it", async () => {
+    const h = await setup();
+    await prepared(h);
+    await expect(h.engine.appStackFiles(LIST)).rejects.toMatchObject({ code: "NOT_SUPPORTED" });
+    expect(h.fake.log).toEqual([]);
+  });
+
+  it("runs an operation when every component is at rest, and holds the count for as long as it runs", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const running = engine.appStackFiles(LIST);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    expect(f.ops.active(ID)).toBe(1);
+    expect(engine.isChanging(ID)).toBe(true);
+    expect(engine.isChanging("stk_other")).toBe(false);
+    f.gate.release();
+    await expect(running).resolves.toEqual(LIST_RESULT);
+    expect(f.ops.active(ID)).toBe(0);
+    expect(engine.isChanging(ID)).toBe(false);
+    expect(f.run).toHaveBeenCalledWith(LIST);
+    // It reads the application's containers and its backup jobs' and changes nothing.
+    expect(h.fake.log).toEqual([CONTAINER_LIST, JOB_LIST]);
+  });
+
+  it("lets operations of one application run together, each with its own count", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const first = engine.appStackFiles(LIST);
+    const second = engine.appStackFiles({ ...LIST, op: "mkdir", path: "a" });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(f.ops.active(ID)).toBe(2);
+    f.gate.release();
+    await Promise.all([first, second]);
+    expect(f.ops.active(ID)).toBe(0);
+  });
+
+  it("gives the count back when the operation fails, and when it is refused", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.run.mockRejectedValueOnce(new Error("boom"));
+    await expect(engine.appStackFiles(LIST)).rejects.toThrow("boom");
+    expect(f.ops.active(ID)).toBe(0);
+    h.fake.failNext(/^GET \/containers\/json/, 500);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(f.ops.active(ID)).toBe(0);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses while a component runs, although the API said it was stopped: the executor looks at the containers", async () => {
+    const h = await setup();
+    await deployed(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", code: "RESOURCE_LOCKED" });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+    // One component at rest is not enough.
+    await h.fake.request("POST", `/containers/${idOf(h, WORKER)}/stop`);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    await h.fake.request("POST", `/containers/${idOf(h, WEB)}/stop`);
+    await expect(engine.appStackFiles(LIST)).resolves.toEqual(LIST_RESULT);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses for any state of a component that is not a rest state", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    const web$ = h.fake.containers.get(WEB);
+    for (const status of ["running", "restarting", "paused", "removing"]) {
+      if (web$ !== undefined) web$.State.Status = status;
+      await expect(engine.appStackFiles(LIST), status).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    }
+    for (const status of ["created", "exited", "dead"]) {
+      if (web$ !== undefined) web$.State.Status = status;
+      await expect(engine.appStackFiles(LIST), status).resolves.toEqual(LIST_RESULT);
+    }
+  });
+
+  it("refuses while another change of the application runs, while a task runs and while the backup lane is held", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+
+    const held = h.fake.hold(/^POST \/containers\/[^/]+\/start$/);
+    const engine = withFiles(h, f);
+    const starting = engine.startAppStackComponent(web);
+    await vi.waitFor(() => expect(h.fake.log.some((line) => line.endsWith("/start"))).toBe(true));
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "Another change of this application stack is running" });
+    held.release();
+    await starting;
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+    await h.fake.request("POST", `/containers/${idOf(h, WEB)}/stop`);
+
+    const g = files(h);
+    const tasked = withFiles(h, g, { taskRunning: () => true });
+    await expect(tasked.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A task of this application stack is running" });
+
+    const lanes = lane();
+    const laned = withFiles(h, g, { backupLanes: lanes });
+    lanes.state.job = true;
+    await expect(laned.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A backup or a restore of this application is running" });
+    lanes.state.job = false;
+    await expect(laned.appStackFiles(LIST)).resolves.toEqual(LIST_RESULT);
+    // The lane is only looked at: it is free again, so a backup can start between two file operations.
+    expect(lanes.held.size).toBe(0);
+    expect(g.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses while a job container of the application's backups runs", async () => {
+    const h = await setup();
+    await prepared(h);
+    const job = `hp_bk_op_${"7".repeat(32)}-apply_rs_data`;
+    await foreignContainer(h, job, { "io.hostingpanel.role": "site_job", "io.hostingpanel.app_backup_of": ID });
+    await h.fake.request("POST", `/containers/${job}/start`);
+    const f = files(h);
+    await expect(withFiles(h, f).appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A backup job of this application is still running" });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+  });
+
+  it("refuses to look at a container that is labelled with the application and is not its own", async () => {
+    const h = await setup();
+    await prepared(h);
+    await foreignContainer(h, "hp_intruder", { [APP_STACK_LABELS.stackId]: ID });
+    const f = files(h);
+    await expect(withFiles(h, f).appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request that is not an application's", async () => {
+    const h = await setup();
+    const f = files(h);
+    for (const stackId of ["", "Stk_1", "stk 1", "stk/../x"]) {
+      await expect(withFiles(h, f).appStackFiles({ ...LIST, stackId }), stackId).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(h.fake.log).toEqual([]);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("start, restart, create and remove refuse while an operation runs, with no Engine request, and remove the idle helpers first otherwise", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const running = engine.appStackFiles(LIST);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    h.fake.log.length = 0;
+    for (const call of [
+      () => engine.startAppStackComponent(web),
+      () => engine.restartAppStackComponent(web),
+      () => engine.createAppStackComponents({ plan }),
+      () => engine.removeAppStack({ ...REF, removeVolumes: false }),
+      () => engine.removeAppStackComponents({ plan, componentKeys: ["worker"] }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ reason: "STACK_BUSY", code: "RESOURCE_LOCKED", message: "A file operation of this application is running" });
+    }
+    expect(h.fake.log).toEqual([]);
+    expect(f.removeIdleHelpers).not.toHaveBeenCalled();
+    // The calls that never make a container write are not held up.
+    await engine.stopAppStack(REF);
+    await engine.getAppStackStatus(REF);
+    f.gate.release();
+    await running;
+
+    h.fake.log.length = 0;
+    await expect(engine.startAppStackComponent(web)).resolves.toMatchObject({ outcome: "started" });
+    // The helpers go before the first look at the backup jobs, and before any change.
+    expect(h.fake.log.slice(0, 2)).toEqual(["HELPERS remove", JOB_LIST]);
+    expect(f.removeIdleHelpers).toHaveBeenCalledWith(ID);
+    expect(f.removeIdleHelpers).toHaveBeenCalledTimes(1);
+
+    h.fake.log.length = 0;
+    await expect(engine.removeAppStack({ ...REF, removeVolumes: true })).resolves.toBeDefined();
+    expect(h.fake.log.slice(0, 2)).toEqual(["HELPERS remove", JOB_LIST]);
+    expect(h.fake.log.findIndex((line) => line.startsWith("DELETE /volumes"))).toBeGreaterThan(1);
+    expect(f.removeIdleHelpers).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not remove the helpers of a change that its own checks refused", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const lanes = lane();
+    lanes.state.job = true;
+    const engine = withFiles(h, f, { backupLanes: lanes });
+    await expect(engine.startAppStackComponent(web)).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    await expect(engine.startAppStackComponent({ ...web, componentKey: "nope" })).rejects.toMatchObject({ reason: "STACK_PLAN_INVALID" });
+    expect(f.removeIdleHelpers).not.toHaveBeenCalled();
+  });
+
+  it("a failed removal of the helpers refuses the change", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    f.removeIdleHelpers.mockRejectedValueOnce(new Error("no docker"));
+    const engine = withFiles(h, f);
+    await expect(engine.startAppStackComponent(web)).rejects.toThrow("no docker");
+    expect(mutations(h.fake.log)).toEqual([]);
   });
 });

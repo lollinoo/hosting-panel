@@ -226,6 +226,22 @@ export {
 } from "./site-files-helper.js";
 
 export {
+  APP_STACK_FILES_OF_LABEL,
+  APP_STACK_FILES_ROLE,
+  AppStackFilesHelpers,
+  appStackFilesHelperName,
+  buildAppStackFilesHelperPayload,
+  parseAppStackFilesRequest,
+} from "./app-stack-files-helper.js";
+export { AppStackFileOps } from "./app-stack-file-ops.js";
+export {
+  APP_STACK_FILES_PROGRAM_MAX_BYTES,
+  APP_STACK_FILES_ROOT,
+  buildAppStackFilesProgram,
+  buildAppStackFilesProgramArgv,
+} from "./app-stack-files-program.js";
+
+export {
   DEFAULT_SITE_FILES_DIR,
   buildSiteFilesProgram,
   writeSiteFilesProgram,
@@ -240,6 +256,7 @@ export {
 } from "./site-types/index.js";
 
 export { SimulatedSiteFiles, makeDir, type SimSeedEntry } from "./simulator-files.js";
+export { SimulatedAppStackFiles } from "./simulator-app-stack-files.js";
 export { SimulatedAppStacks, type AppStackSimFault, type AppStackSimStep } from "./simulator-app-stacks.js";
 export {
   SimulatedAppStackTasks,
@@ -258,6 +275,9 @@ export {
   APP_STACK_RESTART_POLICY,
   APP_STACK_STANDARD_CAP_ADD,
   APP_STACK_STOP_TIMEOUT_SECONDS,
+  APP_STACK_HEALTH_EXEC_DEADLINE_MS,
+  APP_STACK_HEALTH_EXEC_MARK_PREFIX,
+  APP_STACK_HEALTH_EXEC_REMEMBERED,
   APP_STACK_TASK_CLEANUP_RETRIES,
   APP_STACK_TASK_CLEANUP_RETRY_MS,
   APP_STACK_TASK_END_SETTLE_MS,
@@ -277,6 +297,7 @@ export {
   APP_STACK_TMPFS,
   AppStackEngine,
   AppStackExecutorError,
+  AppStackHealthExecRunner,
   AppStackTaskRunner,
   appStackComponentLabels,
   appStackContainerName,
@@ -308,6 +329,11 @@ export {
   type AppStackContainerCreatePayload,
   type AppStackDockerRequest,
   type AppStackEngineDeps,
+  type AppStackHealthExecCheck,
+  type AppStackHealthExecLimits,
+  type AppStackHealthExecOutcome,
+  type AppStackHealthExecRequest,
+  type AppStackHealthExecRunnerDeps,
   type AppStackHealthLabel,
   type AppStackHealthProbe,
   type AppStackPlanCheckOptions,

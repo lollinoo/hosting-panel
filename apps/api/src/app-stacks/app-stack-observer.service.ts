@@ -4,8 +4,6 @@ import {
   APP_AUDIT_ACTIONS,
   APP_AUDIT_TARGET_TYPES,
   APP_STACK_BUSY_STATUSES,
-  APP_STACK_RESOURCE_TYPE,
-  APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   appStackComponentProfile,
@@ -24,7 +22,6 @@ import {
   appStackRevisions,
   appStacks,
   asc,
-  desc,
   enqueueAppStackOperationTransactional,
   eq,
   getAppStackRevision,
@@ -35,7 +32,7 @@ import {
   isNull,
   listAppStackComponents,
   listAppStackDomains,
-  not,
+  listDeletedAppStacksWithArchive,
   operations,
   or,
   recordAppStackComponentHealthTransactional,
@@ -49,6 +46,8 @@ import {
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import { isStackExecutor, type CertificateStatusReport, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
+import type { AppTemplateValidationOptions } from "@hosting-panel/policy-engine";
+import { APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN } from "../app-templates/app-template-validation-options.js";
 import { canonicalRequestHash } from "../common/request-hash.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
 import type { DnsLookup } from "../sites/dns-check.js";
@@ -60,6 +59,9 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { discardAppStackArchives } from "./app-stack-archive-discard.js";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
+import { lastAppStackAction } from "./app-stack-last-action.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import {
   APP_STACK_MEASURE_BATCH,
@@ -80,6 +82,8 @@ import {
 } from "./app-stack-runtime-policy.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
+/** The deleted applications whose download archive the first pass releases; the rest follow the next start (#357). */
+const ARCHIVE_RELEASE_BATCH = 50;
 const OBSERVED_STATUSES: AppStackStatus[] = ["running", "degraded", "failed", "unknown"];
 const noActiveOperation = sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${operations.lockKey} = 'stack:' || ${appStacks.id} AND ${inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])})`;
 /** What makes a stack worth reading; the write checks it again, because the read in between takes seconds. */
@@ -122,6 +126,8 @@ export class AppStackObserverService {
   #serial: Promise<unknown> = Promise.resolve();
   /** A full pass queued and not started yet: a call meanwhile joins it, so a long pass is followed by one pass, not one per tick. */
   #waitingPass: Promise<void> | null = null;
+  /** The release of the archives a delete left behind ran in this process (#357). */
+  #archivesReleased = false;
   readonly #certSeenAt = new Map<string, number>();
   /** Stack id → when its last route refresh was queued, and the fingerprint of its saved addresses and options then. */
   readonly #routesQueuedAt = new Map<string, { readonly at: number; readonly addresses: string }>();
@@ -133,6 +139,7 @@ export class AppStackObserverService {
     @Inject(CONTROL_PLANE_CONFIG_TOKEN) private readonly config: ControlPlaneRuntimeConfig,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
     @Optional() @Inject(AppStackLinksApplier) private readonly links: AppStackLinksApplier | null = null,
+    @Optional() @Inject(APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN) private readonly validation: AppTemplateValidationOptions | null = null,
   ) {}
 
   public startBackgroundLoop(): void {
@@ -200,6 +207,27 @@ export class AppStackObserverService {
     await this.#enqueueRefresh(tx, { ...ref, appliedRevisionId: stack.appliedRevisionId });
     this.#routesQueuedAt.set(stack.id, { at: now.getTime(), addresses: appStackAddressesHash(domains, null) });
     return true;
+  }
+
+  /**
+   * Once per start (#357): a delete that the recovery or an unlock settled released no download archive (the runtime's own
+   * delete does), so the executor may still hold one for an application that is gone. It asks for each of them again, outside
+   * any transaction. Best effort: a refusal leaves the mark for the next start and the archive expires by itself (ADR-0038 K13);
+   * it never stops the pass. Only deleted applications are looked at. It runs at the end of a full pass, within what is
+   * left of the pass budget: what the budget leaves is asked by the next pass.
+   */
+  async #releaseDeletedArchives(passStart: number): Promise<void> {
+    if (this.#archivesReleased) return;
+    try {
+      const stackIds = await listDeletedAppStacksWithArchive(this.dbClient.db, ARCHIVE_RELEASE_BATCH);
+      for (const stackId of stackIds) {
+        if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) return;
+        await discardAppStackArchives(this.dbClient.db, this.executor, stackId);
+      }
+      this.#archivesReleased = true;
+    } catch {
+      // The archives expire by themselves; the next pass tries to list them again.
+    }
   }
 
   #queue(work: () => Promise<void>): Promise<void> {
@@ -285,7 +313,11 @@ export class AppStackObserverService {
     if (enqueued) this.outboxWorker.triggerAsync();
     // Last, within what is left of the pass budget: a size read can take up to the IPC timeout on the very layers it
     // looks for, and the links, the DNS, the certificates and the routes must not wait behind it.
-    if (only === null) await this.#measureWritable(now, passStart);
+    if (only === null) {
+      await this.#measureWritable(now, passStart);
+      // Last of all: up to ARCHIVE_RELEASE_BATCH calls to an executor that may be slow must delay no observation.
+      await this.#releaseDeletedArchives(passStart);
+    }
   }
 
   /**
@@ -306,13 +338,14 @@ export class AppStackObserverService {
     for (const stack of candidates) {
       if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) break;
       const work = async () => {
-        // The stored plan: this read sends the executor the ids of the stack, never a plan (getAppStackStatus below), and
-        // only the keys of its components are used, so a plan the whole rule refuses still has its health read (issue #247).
+        // The stored plan: this read sends the executor the ids of the stack and the commands of the health checks the
+        // template version gives (readAppStackStatus below), never a plan, and only the keys and health checks of its
+        // components are used, so a plan the whole rule refuses still has its health read (issue #247).
         const plan = await this.#observedPlan(stack);
         if (plan === null) return;
         // The reading is as old as the moment its read began: a change that settles during the read is newer than it.
         const readAt = new Date(now.getTime() + (Date.now() - passStart));
-        const observed = await port.getAppStackStatus({ stackId: stack.stackId, organizationId: stack.organizationId }).catch(() => null);
+        const observed = await readAppStackStatus({ db, validation: this.validation ?? undefined }, port, stack, plan).catch(() => null);
         await db.transaction(async (tx) => {
           // Lock the row, then look again in a second statement (a single locking select would test the old snapshot): a
           // stop, a delete or an operation that committed during the read is seen, one that comes later waits for this commit.
@@ -584,19 +617,9 @@ export class AppStackObserverService {
     const { appliedRevisionId } = stack;
     if (stack.status !== "running" && stack.status !== "degraded") return false;
     const db = this.dbClient.db;
-    // A run of a task is not an action on the routes (ADR-0042): neither a queued one nor one that failed holds them.
-    const [last] = await db
-      .select({ kind: operations.kind, status: operations.status, completedAt: operations.completedAt })
-      .from(operations)
-      .where(
-        and(
-          eq(operations.resourceType, APP_STACK_RESOURCE_TYPE),
-          eq(operations.resourceId, stack.stackId),
-          not(eq(operations.kind, APP_STACK_TASK_KIND)),
-        ),
-      )
-      .orderBy(desc(operations.submittedAt))
-      .limit(1);
+    // The last action on the application, as the address and option changes read it (a run of a task, or a prune or a download
+    // that has finished, is none: it does not touch the routes, and it must not hide a stop that did not finish).
+    const last = await lastAppStackAction(db, stack.stackId);
     if (!appStackRoutesFollowAddresses(stack, last)) return false;
     const plan = await this.#appliedPlan(stack);
     if (plan === null) return false;

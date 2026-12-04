@@ -60,15 +60,15 @@ function target(over: Partial<AdminBackupTargetDto> & { id: string; kind: "s3" |
         : null,
     local: over.kind === "local" ? { root: "/var/lib/hosting-panel/local-repos", initializedAt: null } : null,
     lastTest: null,
-    usage: { policies: [], copies: 0 },
+    usage: { policies: [], copies: 0, applications: 0 },
     createdAt: NOW,
     updatedAt: NOW,
     ...over,
   } as AdminBackupTargetDto;
 }
 
-const S3 = target({ id: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "s3", legacy: true, usage: { policies: ["default_site", "panel"], copies: 12 } });
-const S3_ARCHIVED = target({ id: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", kind: "s3", name: "Old bucket", archivedAt: NOW, usage: { policies: [], copies: 0 } });
+const S3 = target({ id: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "s3", legacy: true, usage: { policies: ["default_site", "panel"], copies: 12, applications: 0 } });
+const S3_ARCHIVED = target({ id: "bkt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", kind: "s3", name: "Old bucket", archivedAt: NOW, usage: { policies: [], copies: 0, applications: 0 } });
 const LOCAL = target({ id: "bkt_cccccccccccccccccccccccccccccccc", kind: "local" });
 
 const wrap = (m: Messages, node: ReactElement, locale: "en" | "it" = "en") =>
@@ -134,15 +134,36 @@ describe("BackupTargets (destinations tab)", () => {
 
   it("offers Delete only for an unused, non-legacy row and Archive for a live one", () => {
     expect(canDeleteTarget(S3)).toBe(false); // legacy and in use
-    expect(canDeleteTarget({ ...S3, usage: { policies: [], copies: 0 } })).toBe(false); // legacy
+    expect(canDeleteTarget({ ...S3, usage: { policies: [], copies: 0, applications: 0 } })).toBe(false); // legacy
     expect(canDeleteTarget(S3_ARCHIVED)).toBe(true);
-    expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 3 } })).toBe(false);
+    expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 3, applications: 0 } })).toBe(false);
+    // An application that chose it keeps it (ADR-0038 K14): archived or not, the page does not offer Delete.
+    expect(canDeleteTarget({ ...S3_ARCHIVED, usage: { policies: [], copies: 0, applications: 1 } })).toBe(false);
     const out = html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3, S3_ARCHIVED], localRootConfigured: true } }));
     const row = (name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
     expect(row("Old bucket")).toContain(en.admin.backups.targets.delete.button);
     expect(row("Old bucket")).not.toContain(`>${en.admin.backups.targets.archive.button}<`);
     expect(row("Offsite")).not.toContain(en.admin.backups.targets.delete.button);
     expect(row("Offsite")).toContain(`>${en.admin.backups.targets.archive.button}<`);
+  });
+
+  it("says how many applications chose a destination, in both languages, and offers it no Delete", () => {
+    const chosen = (name: string, applications: number) =>
+      target({ id: `bkt_${(applications + 9).toString(16).repeat(32)}`, kind: "s3", name, archivedAt: NOW, usage: { policies: [], copies: 0, applications } });
+    const row = (out: string, name: string) => out.split("<tr").find((r) => r.includes(name)) ?? "";
+    const three = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [chosen("Three apps", 3)], localRootConfigured: true } })), "Three apps");
+    expect(three).toContain(format(en.admin.backups.targets.applicationsCount, { count: 3 }));
+    expect(three).not.toContain(en.admin.backups.targets.delete.button);
+    const one = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [chosen("One app", 1)], localRootConfigured: true } })), "One app");
+    expect(one).toContain(format(en.admin.backups.targets.applicationsCountOne, { count: 1 }));
+    expect(one).not.toContain(en.admin.backups.targets.delete.button);
+    const italian = html(itMsgs as unknown as Messages, createElement(BackupTargets, { ...props, initial: { targets: [chosen("Tre", 3), chosen("Una", 1)], localRootConfigured: true } }), "it");
+    expect(italian).toContain(format(itMsgs.admin.backups.targets.applicationsCount, { count: 3 }));
+    expect(italian).toContain(format(itMsgs.admin.backups.targets.applicationsCountOne, { count: 1 }));
+    // Nothing chose it: no line, and the archived row keeps its Delete.
+    const none = row(html(en, createElement(BackupTargets, { ...props, initial: { targets: [S3_ARCHIVED], localRootConfigured: true } })), "Old bucket");
+    expect(none).not.toContain("Chosen by");
+    expect(none).toContain(en.admin.backups.targets.delete.button);
   });
 
   it("states the last test with its problem text, in both languages", () => {
@@ -166,6 +187,17 @@ describe("BackupTargets (destinations tab)", () => {
     expect(targetErrorText(en, "BACKUP_TARGET_IN_USE")).toBe(en.admin.backups.targets.inUse);
     expect(targetErrorText(en, "")).toBe(en.admin.backups.targets.saveFailed);
     expect(targetErrorText(en, "RATE_LIMITED")).toBe(en.errors.RATE_LIMITED);
+  });
+
+  it("says that a destination chosen for an application cannot be deleted and leaves it without backups (#62)", () => {
+    for (const text of [en.admin.backups.targets.inUse, en.errors.BACKUP_TARGET_IN_USE]) {
+      expect(text).toContain("chosen for an application");
+      expect(text).toContain("no backups until an administrator chooses again");
+    }
+    for (const text of [itMsgs.admin.backups.targets.inUse, itMsgs.errors.BACKUP_TARGET_IN_USE]) {
+      expect(text).toContain("scelta per un'applicazione");
+      expect(text).toContain("senza backup finché un amministratore non sceglie di nuovo");
+    }
   });
 
   it("flags low space like the health alert: under 1 GiB or under a tenth of the disk", () => {

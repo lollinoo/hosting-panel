@@ -53,7 +53,10 @@ const links = {
   consumerStackIds: ["stk_89abcdef0123456701234567"],
 };
 const lookup = "ghcr.io/acme/blog:2.4";
-const lookupPath = `/v1/app-stacks/image-digest?image=${encodeURIComponent(lookup)}`;
+// A token is never in a URL: the lookup is a signed POST whose body carries the image and, when there is one, the login.
+const lookupPath = "/v1/app-stacks/image-digest";
+const LOGIN_TOKEN = "SENTINEL-REGISTRY-TOKEN-0123456789";
+const lookupLogin = { host: "ghcr.io", username: "deploy-bot", token: LOGIN_TOKEN };
 
 const RESULTS = {
   pullAppStackImage: { image, pulled: true },
@@ -247,9 +250,10 @@ describe("application stack IPC routes", () => {
     expect(unsigned.json.error?.code).toBe("UNAUTHENTICATED");
 
     const nonce = "nonce-app-stack-replay-1";
-    const first = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/status?organizationId=${plan.organizationId}`, { nonce });
+    const statusBody = { organizationId: plan.organizationId };
+    const first = await raw(socketPath, "POST", `/v1/app-stacks/${plan.stackId}/status`, { body: statusBody, nonce });
     expect(first.status).toBe(200);
-    const replay = await raw(socketPath, "GET", `/v1/app-stacks/${plan.stackId}/status?organizationId=${plan.organizationId}`, { nonce });
+    const replay = await raw(socketPath, "POST", `/v1/app-stacks/${plan.stackId}/status`, { body: statusBody, nonce });
     expect(replay.status).toBe(409);
     expect(replay.json.error?.code).toBe("IDEMPOTENCY_CONFLICT");
     expect(fns.prepareAppStack).not.toHaveBeenCalled();
@@ -272,8 +276,10 @@ describe("application stack IPC routes", () => {
       ["GET", "/v1/app-stacks/x"],
       ["POST", "/v1/app-stacks/deploy"],
       ["GET", "/v1/app-stacks/pull"],
-      ["POST", `/v1/app-stacks/${plan.stackId}/status`],
+      // The status is a POST since #45 (its body carries the commands of the checks): the GET it was is gone.
+      ["GET", `/v1/app-stacks/${plan.stackId}/status`],
       ["POST", `/v1/app-stacks/${plan.stackId}/writable-sizes`],
+      ["POST", `/v1/app-stacks/${plan.stackId}/status/more`],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs/more`],
     ] as const) {
       const res = await raw(socketPath, method, path, method === "POST" ? { body: {} } : {});
@@ -394,8 +400,6 @@ describe("application stack IPC routes", () => {
     const id = plan.stackId;
     const org = plan.organizationId;
     for (const path of [
-      `/v1/app-stacks/${id}/status?organizationId=${org}&organizationId=${org}`,
-      `/v1/app-stacks/${id}/status`,
       `/v1/app-stacks/${id}/writable-sizes?organizationId=${org}&organizationId=${org}`,
       `/v1/app-stacks/${id}/writable-sizes`,
       `/v1/app-stacks/BAD%2Fid/writable-sizes?organizationId=${org}`,
@@ -405,7 +409,6 @@ describe("application stack IPC routes", () => {
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}&tail=501`,
       `/v1/app-stacks/${id}/components/web/logs?organizationId=${org}`,
       `/v1/app-stacks/${id}/components/Web_1/logs?organizationId=${org}&tail=5`,
-      `/v1/app-stacks/BAD%2Fid/status?organizationId=${org}`,
     ]) {
       const res = await raw(socketPath, "GET", path);
       expect([res.status, res.json.error?.code], path).toEqual([400, "VALIDATION_ERROR"]);
@@ -416,29 +419,151 @@ describe("application stack IPC routes", () => {
     expect(fns.getAppStackComponentLogs).not.toHaveBeenCalled();
   });
 
-  it("the image lookup takes exactly one well-formed reference", async () => {
+  describe("the status read is a POST that carries the commands of the checks (#45)", () => {
+    const statusPath = `/v1/app-stacks/${plan.stackId}/status`;
+    const command = { componentKey: "web", command: ["healthcheck.sh", "--connect"], intervalSeconds: 10 };
+
+    it("sends the commands in the signed body, never in the path or a query, and hands the executor the parsed request", async () => {
+      const { executor, fns } = stackStub();
+      const { client } = await serve(executor);
+      const seen: Array<[string | undefined, string | null | undefined]> = [];
+      const real = http.request.bind(http);
+      vi.spyOn(http, "request").mockImplementation(((opts: http.RequestOptions, cb: never) => {
+        seen.push([opts.method, opts.path]);
+        return real(opts, cb);
+      }) as never);
+      await client.getAppStackStatus({ ...ref, healthCommands: [command] });
+      await client.getAppStackStatus(ref);
+      expect(seen).toEqual([
+        ["POST", statusPath],
+        ["POST", statusPath],
+      ]);
+      expect(fns.getAppStackStatus.mock.calls.map(([req]) => req)).toEqual([{ ...ref, healthCommands: [command] }, ref]);
+    });
+
+    it("is refused unsigned and answered once for a signed body that is wrong, before any executor call", async () => {
+      const { executor, fns } = stackStub();
+      const { socketPath } = await serve(executor);
+      const org = plan.organizationId;
+      const unsigned = await raw(socketPath, "POST", statusPath, { body: { organizationId: org }, signed: false });
+      expect([unsigned.status, unsigned.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
+      for (const body of [
+        {},
+        [],
+        "text",
+        { organizationId: org, stackId: "stk_fedcba987654321001234567" },
+        { organizationId: org, extra: true },
+        { organizationId: org, healthCommands: "web" },
+        { organizationId: org, healthCommands: [{ ...command, intervalSeconds: 4 }] },
+        { organizationId: org, healthCommands: [{ ...command, command: [] }] },
+        { organizationId: org, healthCommands: [{ ...command, command: ["sh", "-c", "true"] }] },
+        { organizationId: org, healthCommands: [{ ...command, extra: 1 }] },
+        { organizationId: org, healthCommands: [command, command] },
+      ]) {
+        const res = await raw(socketPath, "POST", statusPath, { body });
+        expect([res.status, res.json.error?.code], JSON.stringify(body)).toEqual([400, "VALIDATION_ERROR"]);
+      }
+      const badId = await raw(socketPath, "POST", "/v1/app-stacks/BAD%2Fid/status", { body: { organizationId: org } });
+      expect([badId.status, badId.json.error?.code]).toEqual([400, "VALIDATION_ERROR"]);
+      expect(fns.getAppStackStatus).not.toHaveBeenCalled();
+      // The same stack in the body as in the path is no mismatch.
+      const same = await raw(socketPath, "POST", statusPath, { body: { organizationId: org, stackId: plan.stackId } });
+      expect(same.status).toBe(200);
+    });
+
+    it("a lost answer is DOCKER_ENGINE_UNAVAILABLE and the request is sent once, as the GET was (never ambiguous, never replayed)", async () => {
+      const socketPath = socketPathFor();
+      let hits = 0;
+      const silent = http.createServer(() => {
+        hits += 1;
+      });
+      await new Promise<void>((resolve) => silent.listen(socketPath, () => resolve()));
+      cleanup.push(async () => {
+        silent.closeAllConnections();
+        await new Promise<void>((resolve) => silent.close(() => resolve()));
+        await rm(socketPath, { force: true });
+      });
+      const client = new SignedDockerExecutorIpcClient({ signingKey: SIGNING_KEY, socketPath, timeoutMs: 150 });
+      const lost = await failure(client.getAppStackStatus({ ...ref, healthCommands: [command] }));
+      expect([lost.code, lost.statusCode, lost.ambiguousOutcome]).toEqual(["DOCKER_ENGINE_UNAVAILABLE", 503, false]);
+      expect(hits).toBe(1);
+    });
+  });
+
+  it("the image lookup is a POST that takes exactly one well-formed reference and, at most, one login of its host", async () => {
     const { executor, fns } = stackStub();
     const { socketPath } = await serve(executor);
-    const q = (image: string) => `image=${encodeURIComponent(image)}`;
-    for (const path of [
-      "/v1/app-stacks/image-digest",
-      `/v1/app-stacks/image-digest?${q(lookup)}&${q(lookup)}`,
-      `/v1/app-stacks/image-digest?${q("")}`,
-      `/v1/app-stacks/image-digest?${q("Acme/Blog:1")}`,
-      `/v1/app-stacks/image-digest?${q("acme/blog:1 --all")}`,
-      `/v1/app-stacks/image-digest?${q("../../containers/json")}`,
-      `/v1/app-stacks/image-digest?${q(`acme/blog@sha256:${"a".repeat(64)}`)}`,
-      `/v1/app-stacks/image-digest?${q(`${"a".repeat(250)}:1.0.0`)}`,
-    ]) {
-      const res = await raw(socketPath, "GET", path);
-      expect([res.status, res.json.error?.code], path).toEqual([400, "VALIDATION_ERROR"]);
+    const bodies: unknown[] = [
+      {},
+      { image: "" },
+      { image: ["ghcr.io/acme/blog:2.4", "ghcr.io/acme/blog:2.4"] },
+      { image: "Acme/Blog:1" },
+      { image: "acme/blog:1 --all" },
+      { image: "../../containers/json" },
+      { image: `acme/blog@sha256:${"a".repeat(64)}` },
+      { image: `${"a".repeat(250)}:1.0.0` },
+      { image: lookup, other: 1 },
+      { image: lookup, registryAuth: null },
+      { image: lookup, registryAuth: {} },
+      { image: lookup, registryAuth: { ...lookupLogin, serveraddress: "ghcr.io" } },
+      { image: lookup, registryAuth: { ...lookupLogin, host: "localhost:5000" } },
+      { image: lookup, registryAuth: { ...lookupLogin, host: "GHCR.io" } },
+      { image: lookup, registryAuth: { ...lookupLogin, username: "" } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: "" } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: `${LOGIN_TOKEN}\n` } },
+      { image: lookup, registryAuth: { ...lookupLogin, token: 7 } },
+    ];
+    for (const body of bodies) {
+      const res = await raw(socketPath, "POST", lookupPath, { body });
+      expect([res.status, res.json.error?.code], JSON.stringify(body)).toEqual([400, "VALIDATION_ERROR"]);
+      expect(res.text, JSON.stringify(body)).not.toContain(LOGIN_TOKEN);
     }
-    expect((await raw(socketPath, "POST", "/v1/app-stacks/image-digest", { body: { image: lookup } })).status).toBe(404);
+    expect((await raw(socketPath, "POST", lookupPath)).status).toBe(400);
+    // The old GET, with or without the image in the query, is no route any more.
+    for (const path of [`${lookupPath}?image=${encodeURIComponent(lookup)}`, lookupPath]) {
+      expect((await raw(socketPath, "GET", path)).status, path).toBe(404);
+    }
     expect(fns.resolveAppStackImage).not.toHaveBeenCalled();
 
-    const ok = await raw(socketPath, "GET", lookupPath);
+    const ok = await raw(socketPath, "POST", lookupPath, { body: { image: lookup } });
     expect(ok.status).toBe(200);
-    expect(fns.resolveAppStackImage).toHaveBeenCalledExactlyOnceWith({ image: lookup });
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup });
+    const withLogin = await raw(socketPath, "POST", lookupPath, { body: { image: lookup, registryAuth: lookupLogin } });
+    expect(withLogin.status).toBe(200);
+    expect(withLogin.text).not.toContain(LOGIN_TOKEN);
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup, registryAuth: lookupLogin });
+    expect(fns.resolveAppStackImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("a login reaches the lookup and the pull through the client, and a failure of either never repeats it", async () => {
+    const { executor, fns } = stackStub();
+    const { client } = await serve(executor);
+    await expect(client.resolveAppStackImage({ image: lookup, registryAuth: lookupLogin })).resolves.toEqual(RESULTS.resolveAppStackImage);
+    expect(fns.resolveAppStackImage).toHaveBeenLastCalledWith({ image: lookup, registryAuth: lookupLogin });
+    const pulledImage = plan.components[0]!.image;
+    const pullLogin = { ...lookupLogin, host: "registry.test" };
+    await client.pullAppStackImage({ plan, image: pulledImage, registryAuth: pullLogin });
+    expect(fns.pullAppStackImage).toHaveBeenLastCalledWith({ plan, image: pulledImage, registryAuth: pullLogin });
+
+    fns.resolveAppStackImage.mockRejectedValueOnce(new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry"));
+    fns.pullAppStackImage.mockRejectedValueOnce(new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application"));
+    for (const err of [
+      await failure(client.resolveAppStackImage({ image: lookup, registryAuth: lookupLogin })),
+      await failure(client.pullAppStackImage({ plan, image: pulledImage, registryAuth: pullLogin })),
+    ]) {
+      expect(err.reason).toBe("STACK_IMAGE_PULL_FAILED");
+      expect(JSON.stringify([err.message, err.details, err.code])).not.toContain(LOGIN_TOKEN);
+    }
+  });
+
+  it("create carries the one component to recreate, and refuses a key that is not a component key (#352)", async () => {
+    const { executor, fns } = stackStub();
+    const { client, socketPath } = await serve(executor);
+    await expect(client.createAppStackComponents({ plan, recreate: "web" })).resolves.toEqual(RESULTS.createAppStackComponents);
+    expect(fns.createAppStackComponents.mock.calls[0]?.[0]).toEqual({ plan, recreate: "web" });
+    const bad = await raw(socketPath, "POST", "/v1/app-stacks/create", { body: { plan, recreate: "Not A Key" } });
+    expect(bad.status).toBe(400);
+    expect(fns.createAppStackComponents).toHaveBeenCalledTimes(1);
   });
 
   it("create carries the environment secrets of a version 2 plan and nothing of them comes back", async () => {
@@ -522,10 +647,10 @@ describe("application stack IPC routes", () => {
       ["POST", "/v1/app-stacks/remove", 180_000],
       ["POST", "/v1/app-stacks/remove-components", 180_000],
       ["POST", "/v1/app-stacks/links", 60_000],
-      ["GET", `/v1/app-stacks/${plan.stackId}/status?${q}`, 60_000],
+      ["POST", `/v1/app-stacks/${plan.stackId}/status`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/writable-sizes?${q}`, 60_000],
       ["GET", `/v1/app-stacks/${plan.stackId}/components/web/logs?${q}&tail=50`, 35_000],
-      ["GET", lookupPath, 40_000],
+      ["POST", lookupPath, 40_000],
     ]);
   });
 

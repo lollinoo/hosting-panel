@@ -10,6 +10,7 @@ import {
   APP_STACK_REVISION_KINDS,
   APP_STACK_TERMINAL_DEPLOYMENT_STATUSES,
   APP_TEMPLATE_LIMITS,
+  SITE_RESTART_QUIET_MS,
   appStackEnqueueRefusal,
   appStackEnqueueTarget,
   appStackLockKey,
@@ -33,6 +34,7 @@ import { getAppTemplateVersion, getPublishedAppTemplateVersion } from "./app-tem
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { ACTIVE_OPERATION_LOCK_STATUSES, enqueueOperationTransactional } from "./operations-repository.js";
 import {
+  appStackBackupTargets,
   appStackComponents,
   appStackDeployments,
   appStackDomains,
@@ -146,13 +148,16 @@ export interface EnqueueAppStackOperationInput {
    */
   readonly routesOnly?: boolean;
   /**
-   * stack.deploy with a revision: its plan differs from the desired one only in its private values (the caller checked
-   * the two plans), so it keeps the installed version of the template, published or not, as a rollback does (ADR-0035
-   * AP5). Refused for any other version. Ignored for the other kinds.
+   * stack.deploy with a revision: its plan differs from the desired one only in its private values and in the values that
+   * hold the application's own address (the caller checked the two plans), so it keeps the installed version of the
+   * template, published or not, as a rollback does (ADR-0035 AP5, ADR-0036 section 8.13). Refused for any other version.
+   * Ignored for the other kinds.
    */
   readonly privateValuesOnly?: boolean;
   /** stack.delete: sets retention_policy of every volume of the stack (true → 'destroy', false → 'retain'); ignored otherwise. */
   readonly destroyData: boolean;
+  /** stack.recreate_component: the one component to replace; carried in the outbox payload, ignored for the other kinds. */
+  readonly componentKey?: string;
 }
 
 interface StackScope {
@@ -380,6 +385,7 @@ async function enqueueDeployment(
     requestedByUserId: string | null;
     idempotencyKey: string;
     requestHash: string;
+    componentKey?: string;
   },
 ): Promise<{ deployment: AppStackDeploymentRow; operation: OperationRow }> {
   const deploymentId = newAppEntityId("sdep");
@@ -392,7 +398,12 @@ async function enqueueDeployment(
     idempotencyKey: input.idempotencyKey,
     requestHash: input.requestHash,
     lockKey: appStackLockKey(input.stackId),
-    outboxPayload: { stackId: input.stackId, deploymentId, revisionId: input.revisionId },
+    outboxPayload: {
+      stackId: input.stackId,
+      deploymentId,
+      revisionId: input.revisionId,
+      ...(input.componentKey === undefined ? {} : { componentKey: input.componentKey }),
+    },
     steps: appStackOperationSteps(input.kind),
   });
   const [deployment] = await tx
@@ -593,7 +604,9 @@ export async function enqueueAppStackOperationTransactional(
     if (refused === "status" || target === null) {
       throw new AppStackRepositoryError("INVALID_TRANSITION", `This action is not available while the application is ${stack.status}.`, stack.status);
     }
-    const redeployed = input.kind === "stack.deploy" && input.routesOnly === true ? stack.appliedRevisionId : stack.desiredRevisionId;
+    // A route refresh and a recreation act on what runs, not on a version asked for and not applied.
+    const onApplied = (input.kind === "stack.deploy" && input.routesOnly === true) || input.kind === "stack.recreate_component";
+    const redeployed = onApplied ? stack.appliedRevisionId : stack.desiredRevisionId;
     if (revisionKind && next === null && (input.kind !== "stack.deploy" || redeployed === null)) {
       throw new AppStackRepositoryError("NO_REVISION", "There is no version of this application to install.");
     }
@@ -693,6 +706,7 @@ export async function enqueueAppStackOperationTransactional(
       requestedByUserId: input.requestedByUserId,
       idempotencyKey: input.idempotencyKey,
       requestHash: input.requestHash,
+      ...(input.kind === "stack.recreate_component" && input.componentKey !== undefined ? { componentKey: input.componentKey } : {}),
     });
     const [updated] = await tx
       .update(appStacks)
@@ -847,6 +861,9 @@ export async function updateAppStackDeploymentTransactional(
       })
       .where(eq(appStackVolumes.stackId, stack.id));
     await db.delete(appStackComponents).where(eq(appStackComponents.stackId, stack.id));
+    // The backup destinations an administrator chose for it (ADR-0038 K14) go in this transaction: the row stays (deleted_at),
+    // so the cascade of the foreign key never fires, and the choice would keep the destination from ever being deleted.
+    await db.delete(appStackBackupTargets).where(eq(appStackBackupTargets.stackId, stack.id));
   }
   // Issue #112: routes published from the addresses of their fingerprint (those being removed are never among them),
   // or no route file at all, hold no name being removed any more.
@@ -882,11 +899,29 @@ export async function updateAppStackDeploymentTransactional(
  * Unknown component keys are ignored. A reading never replaces a newer one: a component whose stored time is later than
  * `observedAt` keeps its row, so a reading taken before a stop settled cannot be written after it. The same time is not
  * older: two writes of one millisecond keep the later one.
+ *
+ * `updated_at` moves only when the health is another one: it is the time the component has been in its health since. The
+ * time of the reading is `health_observed_at`, and it moves every time.
+ *
+ * `unhealthy_since` is the start of the trouble the alert of an application that is down counts its grace from (issues
+ * #356 and #361). A reading of `unhealthy`, `missing` or `stopped` starts it, when the component was healthy for at least
+ * the quiet period of a site's container (`SITE_RESTART_QUIET_MS`) or has none, and keeps it otherwise, so a part that
+ * flaps keeps the start of its trouble instead of dating it from the last change. A healthy reading clears it once the
+ * component has been healthy for the quiet period. `starting` (a deployment waiting for its budget) and `unknown` (a read
+ * that could not be made) change nothing. No start stored on a component that is not healthy (a row from before the
+ * column, set by an operation): it is dated by `updated_at`.
+ *
+ * Trouble is what the observer reads between operations. With `byOperation` (the polls and the settlement of a stop, a
+ * start, a restart, a deploy, an update or a recreate) the health is written as it is, a stop being no trouble, and the
+ * start is cleared for every component written: an operation begins a new period, so a start after a long stop is not
+ * counted from the stop.
  */
 export async function recordAppStackComponentHealthTransactional(
   db: DatabaseExecutor,
   input: StackScope & {
     readonly observedAt: Date;
+    /** Written by an operation, not read by the observer: no trouble starts and the start stored is cleared (issue #361). */
+    readonly byOperation?: boolean;
     /**
      * `bodyCurrent` is what the reading said about the settings of the container (#172): false = built by an earlier
      * release of the builder, null = there is no container to say it of. Left out, the stored value stays as it was.
@@ -899,12 +934,26 @@ export async function recordAppStackComponentHealthTransactional(
   },
 ): Promise<void> {
   for (const component of input.components) {
+    const now = new Date();
+    const stamp = sql`${now.toISOString()}::timestamptz`;
+    const column = appStackComponents;
+    // Healthy for at least the quiet period as the row stands now (the right-hand side of an UPDATE reads the old row).
+    const quiet = sql`(${column.health} = 'healthy' AND ${column.updatedAt} <= ${new Date(now.getTime() - SITE_RESTART_QUIET_MS).toISOString()}::timestamptz)`;
+    const trouble =
+      input.byOperation === true
+        ? null
+        : component.health === "unhealthy" || component.health === "missing" || component.health === "stopped"
+          ? sql`CASE WHEN ${quiet} THEN ${stamp} WHEN ${column.unhealthySince} IS NOT NULL THEN ${column.unhealthySince} WHEN ${column.health} IN ('unhealthy', 'missing', 'stopped') THEN ${column.updatedAt} ELSE ${stamp} END`
+          : component.health === "healthy"
+            ? sql`CASE WHEN ${quiet} THEN NULL ELSE ${column.unhealthySince} END`
+            : undefined;
     await db
       .update(appStackComponents)
       .set({
         health: component.health,
         healthObservedAt: input.observedAt,
-        updatedAt: new Date(),
+        updatedAt: sql`CASE WHEN ${column.health} IS DISTINCT FROM ${component.health} THEN ${stamp} ELSE ${column.updatedAt} END`,
+        ...(trouble !== undefined ? { unhealthySince: trouble } : {}),
         ...(component.bodyCurrent !== undefined ? { bodyCurrent: component.bodyCurrent } : {}),
       })
       .where(

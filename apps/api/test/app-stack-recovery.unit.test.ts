@@ -3,7 +3,7 @@ import {
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type AppStackStepKey,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
@@ -80,7 +80,7 @@ const READS = new Set(["getAppStackStatus", "getAppStackComponentLogs"]);
 const INTERRUPTED = APP_STACK_FAILURE.OPERATION_INTERRUPTED;
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
-function component(key: string, patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: NGINX,
@@ -144,7 +144,7 @@ describe("recoverAppStackOperation (RT4)", () => {
     }) as DockerExecutorPort;
   }
 
-  function revision(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+  function revision(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
     const revisionId = newAppEntityId("srev");
     const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
     const base = { schemaVersion: 1 as const, stackId, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: versionId, revisionId, components, volumes, ingress };
@@ -186,7 +186,7 @@ describe("recoverAppStackOperation (RT4)", () => {
     return { stackId, rev, write };
   }
 
-  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null) {
+  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null, componentKey?: string) {
     n += 1;
     return enqueueAppStackOperationTransactional(db(), {
       organizationId: ORG,
@@ -197,11 +197,12 @@ describe("recoverAppStackOperation (RT4)", () => {
       requestHash: hex(`enqueue ${String(n)}`),
       revision: rev,
       destroyData: false,
+      ...(componentKey === undefined ? {} : { componentKey }),
     });
   }
 
   /** What the worker does: processing, the handler, and on OPERATION_AMBIGUOUS the operation parked unknown. */
-  async function apply(write: AppStackWriteResult): Promise<string | undefined> {
+  async function apply(write: AppStackWriteResult, componentKey?: string): Promise<string | undefined> {
     const op = write.operation!;
     await transitionOperation(db(), op.id, "processing");
     try {
@@ -210,6 +211,7 @@ describe("recoverAppStackOperation (RT4)", () => {
         stackId: write.stack.id,
         deploymentId: write.deployment!.id,
         revisionId: write.deployment!.revisionId,
+        ...(componentKey === undefined ? {} : { componentKey }),
       });
       return undefined;
     } catch (err) {
@@ -219,8 +221,8 @@ describe("recoverAppStackOperation (RT4)", () => {
     }
   }
 
-  async function parked(write: AppStackWriteResult): Promise<void> {
-    expect(await apply(write)).toBe("OPERATION_AMBIGUOUS");
+  async function parked(write: AppStackWriteResult, componentKey?: string): Promise<void> {
+    expect(await apply(write, componentKey)).toBe("OPERATION_AMBIGUOUS");
     expect((await opOf(write)).status).toBe("unknown");
     fake.calls.length = 0;
   }
@@ -1012,6 +1014,58 @@ describe("recoverAppStackOperation (RT4)", () => {
     expect(await recoverBounded(write, port, reads)).toBe("settled");
     await expectInterrupted(write);
     expect(reads.size).toBe(0);
+  });
+
+  describe("a recreation in doubt (#352)", () => {
+    /** A running application with its recreation of `web` asked for and applied until the executor's answer is lost at `method`. */
+    async function recreationParkedAt(method: "createAppStackComponents" | "startAppStackComponent") {
+      const { stackId, rev } = await running();
+      const write = await enqueue(stackId, "stack.recreate_component", null, "web");
+      expect((await stackOf(stackId)).status).toBe("updating");
+      fake.failNext(method, "ambiguous");
+      await parked(write, "web");
+      expect((await stackOf(stackId)).status).toBe("unknown");
+      return { stackId, rev, write };
+    }
+
+    it("(19) a replaced container seen created and never started settles failed: the replacement is not finished, and the revision is the one that was applied", async () => {
+      const { stackId, rev, write } = await recreationParkedAt("createAppStackComponents");
+      expect((await stepsOf(write)).start).toBe("pending");
+
+      expect(await recover(write)).toBe("settled");
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      await expectInterrupted(write);
+      expect(await stackOf(stackId)).toMatchObject({ status: "failed", appliedRevisionId: rev.revisionId });
+      expect((await healthOf(stackId)).web).toBe("stopped");
+    });
+
+    it("(20) a container seen running before the start step began was never replaced: the operation fails, the application shows what runs", async () => {
+      const { stackId, rev, write } = await recreationParkedAt("createAppStackComponents");
+      // The answer was lost and the replacement never happened: the old container is still the one that runs.
+      fake.stack(stackId).components.get("web")!.state = "running";
+
+      expect(await recover(write)).toBe("settled");
+
+      // Healthy and matching the plan, yet not "succeeded": nothing says the container was replaced.
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      await expectInterrupted(write);
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+    });
+
+    it("(21) once the start step began, an application seen running with its plan is the recreated one: settled succeeded, nothing sent", async () => {
+      const { stackId, rev, write } = await recreationParkedAt("startAppStackComponent");
+      expect((await stepsOf(write)).create).toBe("succeeded");
+
+      expect(await recover(write)).toBe("settled");
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(await opOf(write)).toMatchObject({ status: "succeeded", errorCode: null });
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+      expect(await stackOf(stackId)).toMatchObject({ status: "running", appliedRevisionId: rev.revisionId });
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+    });
   });
 
   it("(7) no mutating call: every recovery above went through a port that throws on all but the two reads", () => {

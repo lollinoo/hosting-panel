@@ -7,7 +7,7 @@ import {
   appStackEnqueueTarget,
   type AppStackBackupOperationKind,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type ApprovedStackPlan,
   type BackupsIpcRequest,
   type ErrorCode,
@@ -127,7 +127,7 @@ const DAY = 24 * HOUR;
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 type OperationRow = typeof operations.$inferSelect;
 
-const WEB: AppStackPlanComponent = {
+const WEB: AppStackPlanComponentV1 = {
   key: "web",
   image: NGINX,
   runAsUser: null,

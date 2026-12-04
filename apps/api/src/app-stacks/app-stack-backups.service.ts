@@ -62,7 +62,7 @@ export class AppStackBackupsService {
     const present = new Set(volumes.filter((volume) => volume.status === "present").map((volume) => volume.volumeKey));
     return {
       backups: rows.map((row) => appStackBackupDto(row, copies.get(row.id) ?? [], present)),
-      unavailableReason: await this.#unavailableReason(present.size),
+      unavailableReason: await this.#unavailableReason(stack.id, present.size),
       goBackTo: appStackBackupToGoBackTo(rows, incomplete !== null)?.id ?? null,
     };
   }
@@ -86,10 +86,11 @@ export class AppStackBackupsService {
     return this.#enqueue(ctx, stack, requester, backupId, { backupId });
   }
 
-  async #unavailableReason(presentVolumes: number): Promise<AppStackBackupUnavailableReason | null> {
+  /** The destinations are the application's own (ADR-0038 K14): the customer is told only that there is none, never which. */
+  async #unavailableReason(stackId: string, presentVolumes: number): Promise<AppStackBackupUnavailableReason | null> {
     if (!appStackBackupsAvailable(this.executor, this.config.runtimeBackend)) return "not_available";
     if (presentVolumes === 0) return "no_data";
-    return (await resolveAppStackBackupTargets(this.dbClient.db)).length === 0 ? "no_destination" : null;
+    return (await resolveAppStackBackupTargets(this.dbClient.db, stackId)).length === 0 ? "no_destination" : null;
   }
 
   async #enqueue(

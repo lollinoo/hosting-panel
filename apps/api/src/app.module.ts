@@ -18,10 +18,12 @@ import { AppStackObserverService } from "./app-stacks/app-stack-observer.service
 import { AppStackRuntime } from "./app-stacks/app-stack-runtime.js";
 import { AdminAppStacksService } from "./app-stacks/admin-app-stacks.service.js";
 import { AppStackDownloadsService } from "./app-stacks/app-stack-downloads.service.js";
+import { AppStackFilesService } from "./app-stacks/app-stack-files.service.js";
 import { AppStackTaskRuntime } from "./app-stacks/app-stack-task-runtime.js";
 import { AppStackTaskSchedulerService } from "./app-stacks/app-stack-task-scheduler.service.js";
 import { AppStackTasksService } from "./app-stacks/app-stack-tasks.service.js";
 import { AppStacksService } from "./app-stacks/app-stacks.service.js";
+import { RegistryLoginsService } from "./app-stacks/registry-logins.service.js";
 import {
   APP_TEMPLATE_VALIDATION_OPTIONS_TOKEN,
   resolveAppTemplateValidationOptions,
@@ -39,6 +41,7 @@ import { AdminSitesController } from "./controllers/admin-sites.controller.js";
 import { AdminSiteTemplatesController } from "./controllers/admin-site-templates.controller.js";
 import { AdminAppTemplatesController } from "./controllers/admin-app-templates.controller.js";
 import { AdminAppStacksController } from "./controllers/admin-app-stacks.controller.js";
+import { AdminRegistryLoginsController } from "./controllers/admin-registry-logins.controller.js";
 import { AppTemplatesController } from "./controllers/app-templates.controller.js";
 import { AppStacksController } from "./controllers/app-stacks.controller.js";
 import { AppStackDomainsController } from "./controllers/app-stack-domains.controller.js";
@@ -194,6 +197,7 @@ export class AppModule {
         AdminUpdatesController,
         AdminAppTemplatesController,
         AdminAppStacksController,
+        AdminRegistryLoginsController,
         AppTemplatesController,
         AppStacksController,
         AppStackDomainsController,
@@ -280,12 +284,14 @@ export class AppModule {
         UpdatesService,
         AppTemplatesService,
         ComposeImportService,
+        RegistryLoginsService,
         AppStacksService,
         AppStackBackupsService,
         AppStackBackupScheduleService,
         AppStackNightlyBackupsService,
         AdminAppStacksService,
         AppStackDownloadsService,
+        AppStackFilesService,
         AppStackDomainsService,
         AppStackLinksApplier,
         AppStackLinksService,

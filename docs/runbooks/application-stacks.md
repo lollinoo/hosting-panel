@@ -6,6 +6,11 @@ Operator procedures for application stacks (`ADR-0035`). Design record:
 `docs/architecture/adr/0037-application-routing-options.md`) are procedure 10. Backup and restore of an application
 (`ADR-0038`): `docs/architecture/adr/0038-application-backups.md`. Databases and the private links between a database
 and an application (`ADR-0039`, `docs/architecture/adr/0039-application-databases.md`) are in procedure 12.
+Images from a registry that asks for a login (`ADR-0036` §8.12) are procedure 22.
+The application's own address, which a template reads as `HP_APP_HOST` and `HP_APP_URL` (`ADR-0036` §8.13, `ADR-0037` R14), is procedure 23.
+An application that is down, left stopped, or whose address's certificate fails raises an alert: procedure 24.
+The files of an application's volume, for a server administrator (`ADR-0045`,
+`docs/architecture/adr/0045-application-file-manager.md`), are procedure 25, with its check on a real Docker.
 
 `<stackId>` is the id in the address of the application page (`/apps/<stackId>`, it starts with `stk_`);
 `<componentKey>` and `<volumeKey>` are the names the template gives a component and a volume. The database commands
@@ -31,9 +36,10 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
 - **Who acts on a stack:** a customer owner or a hosting administrator of the organisation (permissions `app.read`,
   `app.create`, `app.update`, `app.control`, `app.delete`). The server administrator's console has the template catalog
   (**Modelli**, kind «Applicazione multi-servizio») and the list of every stack in **Applicazioni**. A row opens the
-  stack's page, where the administrator reads a component's logs and opens a terminal in it (procedures 13 and 14,
-  `ADR-0041`). The administrator cannot start, stop, change or delete a customer's stack from that page; collaborators
-  and support access have no stack permission.
+  stack's page, where the administrator reads a component's logs, opens a terminal in it and recreates it (procedures
+  13, 14 and 13a, `ADR-0041`). The administrator cannot start, stop, change or delete a customer's stack from that page,
+  and recreating one component is the only change it makes to it; collaborators and support access have no stack
+  permission.
 - **Never run `docker rm`, `docker volume rm`, `docker network rm` or any `prune` on a stack's objects by hand**, except
   where a step below says so. The panel owns them; removing one by hand leaves the panel's view wrong.
 - **Stack data is in no backup unless someone creates one or turns on the nightly switch.** The site and panel backups
@@ -248,6 +254,15 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
      also says when the executor could not read the routing table of the host. The way out of a range that is really full is to move the host to another one with `default-address-pools`
      in `/etc/docker/daemon.json` (it needs a restart of Docker, so it is the administrator's choice, never the panel's);
      the range of the panel is a constant of the executor and changing it needs a release.
+   - `STACK_IMAGE_MISSING` (issue #352): the administrator recreated a component (procedure 13a) and the software of
+     that component is no longer on this server (an image removed by hand or by a `docker image prune`). A recreation
+     never downloads, so the executor refused it at the check of the image, before anything was changed: the container
+     that ran is still there and runs. The operation ends with `HOST_POLICY_DENIED` and the customer, who sees the
+     application as it was, is told that the software is not on this server and to contact the administrator;
+     repeating the action does not help. The administrator reads the problem on the deployment of the history (with
+     the operation id and the kind of action), puts the image back with the pinned reference of the template
+     (`sudo docker pull <image>@sha256:<digest>`, the image of the component as pinned in the template version), and
+     presses **Ricrea** again. A deploy or an upgrade downloads the software first, as a step of its own, so it ends with a download problem instead.
    - `DOCKER_ENGINE_UNAVAILABLE`, `OPERATION_INTERRUPTED`: the action was cut (Docker, the executor, an API restart or a
      restore); check procedure 2 step 3, then **Riavvia** or **Reinstalla**.
 
@@ -406,6 +421,29 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     leaves the route file as it was), or after a stop that failed before it withdrew the routes, the routes are not
     refreshed and the address stays marked until a start, a restart, a stop or the deletion of the application
     succeeds.
+11. **Health checks by a command (`app-health-exec`, `ADR-0036` §2.12).** The same command exits with **code 8** when
+    the target release does not list `app-health-exec` and a template version has a service whose health check is
+    `exec`, or the plan of a revision of an application that is not deleted has a component with one. The previous
+    release lists `app-format-v2` and would pass that gate, but it refuses the `exec` kind: the application would lose its
+    observed health, its actions would fail on a plan that release cannot read, and the template version would turn
+    invalid. Procedure 21 step 6 says what blocks and the ways out.
+12. **The primary address (issue #46, procedure 23).** Migration `0042` adds one column
+    (`app_stack_domains.is_primary`) and one partial unique index, nothing else, so an older release keeps running on
+    that schema: it never names the column, its new addresses are not marked primary, and nothing in the table
+    refuses what it writes. After the older release has written addresses, the next change of the addresses by this
+    release settles the mark again; until then the readers choose the primary by rule (the oldest address that does not
+    redirect and is not being removed).
+    **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+    `app-address-values` and a template version with an environment value that reads `HP_APP_HOST` or `HP_APP_URL`
+    exists: an older release refuses those variables when it compiles, so every deploy, upgrade or new address of an
+    application installed from such a version would be refused. Template versions are never deleted, so the only way
+    back is `--allow-feature-loss`. The check reads the stored spec, where a value is decoded, not the template text,
+    which may spell a name with an escape. See them:
+    ```bash
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select distinct v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0)"
+    ```
+    A name outside an environment value (a description, a label) is not counted; a value that holds a longer name
+    starting with one of the two is, which errs on the side of refusing.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -617,7 +655,9 @@ names only the key of a task, and the command is read from the template version 
    nothing, is not listed. The line goes away by itself after the next **Reinstalla**, upgrade or return to a
    previous version, once the panel has read the new containers (the reading that ends the operation). To bring an
    application to the new settings at a time that suits its customer, the customer (or a hosting administrator of the
-   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console.
+   organisation) presses **Reinstalla** on its page. The server administrator cannot do it from the console. Its
+   **Ricrea** (procedure 13a) builds the one container it replaces with the current settings too, but the line stays
+   while any other component of the application is still older.
 4. To see the version of each container directly on the server (an empty version is a container built before the
    label existed), which is also the way to check what the panel says:
    ```bash
@@ -632,12 +672,16 @@ names only the key of a task, and the command is read from the template version 
    template of the extended format: it installs a real WordPress with two throw-away passwords, about 40 seconds when
    the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
    administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
-   links, and the move of an application from version 1 of a database template to the newest) and
+   links, the move of an application from version 1 of a database template to the newest, a client application that
+   logs in to MariaDB and PostgreSQL by the name of the link, and a simulated host reboot),
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
    «Lavoro periodico con archivio» template on the machine: its `preflight` step fails and names the image when it is
-   missing). They import the built packages: build first (`corepack pnpm run build`), then run one at a time, never
-   next to a test run (memory):
+   missing) and `infra/linux/accept-app-files.mjs` (the files of an application's volume, `ADR-0045`, procedure 25 by
+   script; its prefix is `hp_swarmtest_files_<hex>`, it pulls nothing and creates no proxy and no edge network, and it
+   needs two images on the machine, the one the product gives the files helper (today the site image) and the one of
+   the same template: its `preflight` step fails and says "not local" for the one that is missing). They import the
+   built packages: build first (`corepack pnpm run build`), then run one at a time, never next to a test run (memory):
    ```bash
    node infra/linux/accept-app-stack-engine.mjs
    ```
@@ -688,6 +732,15 @@ names only the key of a task, and the command is read from the template version 
    `FAIL preflight: run corepack pnpm run build first`. The databases script downloads nothing: when the image of a
    built-in database is not on the server, its `preflight` step fails and names the missing images; fetch each first
    (`docker pull <repository>@sha256:<digest>`, the references are in `ADR-0039`) and run it again.
+   The client application of the databases script is made from the MariaDB and the PostgreSQL images (kept up with
+   `sleep infinity`; they hold `mariadb` and `psql`), so it needs no image of its own; when it does not deploy, its
+   other steps print `SKIP`. The simulated reboot stops every container of the run, removes the two databases'
+   password folders, starts the containers again with `docker start`, then presses **Avvia** and **Riavvia** through
+   the adapter. Docker makes the missing mount points again as folders of `root`, which the executor sets aside as
+   `.stale-*`: a run without root removes them with one throw-away container of its own (named `<prefix>_cleaner`,
+   no network, the Valkey image, only the run's secrets folder mounted), so that image must be local. The `INFO` lines
+   of that step say what Docker did with each database (running, restarting, exit code); they are notes, never a
+   failure. A real reboot and the firewall step (`HP_ACCEPT_ROOT_CASES=1`) are on the owner's checklist (#101).
 4. The last line is `RESULT <n>/<m> passed`, followed by `, <k> skipped (not counted in n/m)` when steps were skipped,
    and the time. The exit code is 0 only when every counted step passed.
 5. A `FAIL` of `gate-clean` means the script sent a Docker request the gate refused; that request never reached
@@ -854,7 +907,7 @@ administrator's console has no such action, and nobody writes proxy configuratio
 
 ## 11. Backup and restore of an application
 
-Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K13) wait for the owner's
+Design record: `docs/architecture/adr/0038-application-backups.md`. The choices in it (K1 to K14) wait for the owner's
 approval.
 
 1. **Who and where.** A customer owner or a hosting administrator of the organisation, on the application page
@@ -1067,7 +1120,7 @@ approval.
       later pass of the day. It is queued in the customer's organization but is not the customer's operation: their
       application page shows no operation to follow and no progress, only the line that the panel is working on the
       application's backups (as during the clean-up of step 7); their list of operations does not hold it, and its read
-      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, a deleted application, and a backup that keeps a copy on another destination after the clean-up forgot the copy its archive was made from, release their archive.
+      by id answers `404`, so the administrator's name never reaches them. A backup removed by the clean-up, a deleted application, and a backup that keeps a copy on another destination after the clean-up forgot the copy its archive was made from, release their archive. A delete that the recovery or an administrator's unlock closed releases nothing then: the first observer pass after the next API start asks the executor to discard it (ADR-0038 K13), and otherwise the archive expires 60 minutes after it was ready.
     - **Why it can fail.** The page says «Il server non ha abbastanza spazio libero per questo archivio»: the executor's
       folder for archives (`/var/lib/hosting-panel/backups/archives` unless the executor is set otherwise) needs the size of
       a restore plus 1 GiB free; free space there and ask again. A refusal as busy: another action holds the
@@ -1085,11 +1138,76 @@ approval.
       expires), and the job container of the preparation is `hp_bk_<operationId>_tar` (procedure 9 lists leftovers).
     - **Downgrade.** The migration `0039` adds five empty columns to `app_stack_backups`; an older release ignores
       them and no gate is added: an archive is transient.
-12. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping, no destination
-    per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
-    device files, an S3 destination, two destinations at once, the nightly phase, the download of step 11 (its three
-    steps in `infra/linux/accept-app-stack-backups.mjs` are written and wait for a run). A copy is taken with the application
-    stopped, so a database inside it is saved as its files on disk.
+12. **The destinations of one application** (server administrator, `ADR-0038` K14).
+    - **Choose.** **Amministrazione › Applicazioni**, **Apri**, then the section **Destinazioni dei backup** (between the
+      components and the logs). **Usa le destinazioni predefinite** is what every application does until someone chooses:
+      the usable destinations of the default policy of the sites. **Scegli le destinazioni per questa applicazione**
+      takes one or two of the server's destinations, the first has priority 1; the same one cannot be picked twice. The
+      choice applies to the next backup, by hand or at night; the copies already made stay where they are, and the
+      clean-up and a restore follow the destinations of those copies. The retention days stay those of the default
+      policy. Only the server administrator sees and changes it: the customer's page does not show where the copies go.
+      Each save writes the audit row `app_stack.backup_targets.update` (the destination ids and nothing else); a save
+      that is refused (a destination that does not exist or is archived: 404) writes nothing and keeps the old choice
+      (`PUT /v1/admin/app-stacks/<stackId>/backup-targets`, body `{ "targetIds": null }` or
+      `{ "targetIds": ["bkt_…", "bkt_…"] }`).
+    - **A chosen destination is archived or switched off.** The choice is kept and the page marks that destination
+      («archiviata» or «disattivata») with a warning. When none of the chosen destinations can be used, the application is
+      **not saved anywhere**, and never on the default destinations: a backup by hand is refused (the customer reads that
+      backups are not active yet and to contact the hosting provider), and the nightly run (switch on) does not stop the
+      application, closes the night with the skip `no_destination` and raises the alert `app_backup_failed` with the
+      reason `no_destination` (step 10, **The alert**). It clears when a later night queues the application or
+      skips it for another reason, or when the switch is turned off. The way out is to open the application and choose
+      other destinations, or to switch the chosen ones on again (**Amministrazione › Backup**). A destination an
+      application chooses cannot be deleted (`in_use`); archiving it is allowed and keeps the choice. An application
+      with no choice, while the default policy has no usable destination, waits for one and records nothing; the other
+      applications are saved.
+    - **Read it.**
+      ```bash
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, target_id, priority from app_stack_backup_targets order by stack_id, priority"
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, details from audit_events where action = 'app_stack.backup_targets.update' order by timestamp desc limit 10"
+      ```
+    - **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+      `app-backup-targets` and an application that is not deleted has a destination chosen: an older release does not
+      read the choice and would save that application to the default destinations, the ones the administrator left out,
+      without saying so. The choice counts whatever the destinations are, archived ones included (the application keeps
+      its choice, and an older release would ignore it all the same); the choice left in a deleted application does
+      not count, because nothing reads it. A last night skipped for `no_destination` blocks too, even after the choice
+      is dropped: an older release does not know the reason and shows its text as `undefined`. See what blocks, and the
+      nights skipped for `no_destination`:
+      ```bash
+      cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, t.target_id, t.priority from app_stack_backup_targets t join app_stacks s on s.id = t.stack_id where s.deleted_at is null order by s.id, t.priority"
+      ```
+      To go back without forcing, open each application in **Amministrazione › Applicazioni** and press **Usa le
+      destinazioni predefinite**, then wait for a night that saves each application whose last night is
+      `no_destination` (its switch on), or turn that application's nightly backup off (the skip is cleared at once), and run
+      the downgrade again. The other way out is `--allow-feature-loss`, which
+      leaves those applications saved to the default destinations and the skipped night named `undefined` until a later
+      night; an older release also cannot delete a destination an application chose (the foreign key refuses
+      it). The migration `0040` is additive, so the automatic rollback of a failed update stays ungated.
+    - **The real-Docker check** (procedure 9) has, after the steps that remove a snapshot, a destination of an
+      application's choice under the same root (the steps `second-destination-init`,
+      `chosen-second-destination-takes-the-backup` and `cleared-choice-lands-in-the-default-destination`): a backup told
+      to use it writes only in its own `stacks/<stackId>` folder, and the next one, with no choice, only in the default
+      destination's. Those steps passed on real Docker on 2026-12-04 (procedure 9). Which destination the panel names
+      (the choice itself) is the API's decision and is covered by its tests; an S3 destination cannot run there.
+13. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping,
+    and a destination per application only for the server administrator (step 12, `ADR-0038` K14). A restore does not bring back a
+    device file or a file capability (the `security.capability` attribute): the restore job holds the four capabilities of
+    `ADR-0038` K4 and no `MKNOD` or `SETFCAP`, and it is never widened for them. A volume that holds either may not come back
+    identical. The script of procedure 9 checks that hard links, user extended attributes and fifos do come back. The steps for
+    this, two local destinations (one not mounted, then the restore from the other) and an S3 destination on a RustFS
+    stand-in, are in `infra/linux/accept-app-stack-backups.mjs`; the S3 steps are skipped with their reason when the RustFS
+    image is not on the machine, and a real bucket is for the owner to try (checklist #101). Those steps ran on real Docker
+    on 2026-12-04, on a test machine, together with the panel restore after `hp-restore-panel` with an application, its
+    backups and its links in the data (`infra/linux/accept-m3-panel.mjs`) and the databases script (a client application
+    that logs in, and the simulated reboot): they passed. Run again on 2026-12-04 on the code of the batch,
+    before #75 was added: the backups script passed 50 steps and skipped 2 (the device file and the file capability),
+    the choice steps of step 12 among them; the panel restore passed 13 (with the batch's `hp-restore-panel.sql`); the databases
+    script passed 32 and skipped 1 (the firewall step). The device file and the file capability are the limit above: the
+    script prints what it observed for each and counts neither. The firewall step of the databases script needs root and
+    stays on the owner's checklist (#101). Not tried on real Docker: the nightly phase. The download of step 11 ran on
+    2026-12-03 (`ADR-0038` §5). A copy is taken with the application stopped, so a database inside it is saved as its
+    files on disk.
 
 ## 12. Databases and private links
 
@@ -1229,6 +1347,49 @@ needed, and a support visit gives none of this.
       file, then press **Reinstalla**: the changed plan creates the container again, with its files from the current
       folder. When every secret file of the component holds a generated value, the customer has no value to give:
       only an upgrade that changes the component creates the container again; otherwise put the earlier folder back.
+
+## 13a. Administrator: recreate one component of a customer's application
+
+The only change a server administrator makes to a customer's application (`ADR-0041` T13, issue #352): the container of
+**one** component is replaced by a new one, made from the same software and the same settings. What the component wrote
+outside its volumes, in its writable layer (procedure 19), goes away with the old container. Nothing else of the
+application is touched: the other components are not replaced or removed, and the volumes and their data stay.
+
+1. **Where.** The application's page in **Amministrazione › Applicazioni** (procedure 13), button **Ricrea** on the
+   component's row. Only a component that can write to its own files (`standard`) has it; a `strict` component has a
+   read-only root, so a new container would free nothing, and the page says so (the route answers `422` with the reason
+   `component_strict`). A customer never sees the button or the action: it is not in their `allowedActions`.
+2. **Before pressing it.** The application must be running (or degraded, failed or unknown). A stopped application is
+   refused (`409` `RESOURCE_LOCKED`, `details[0].reason` `stopped`): ask its customer to start it, then try again. While
+   another change runs on the application the request is refused too (`409` `RESOURCE_LOCKED`, retryable): wait for it
+   to end. The software is not
+   downloaded again: a component whose software is no longer on the server is refused (`STACK_IMAGE_MISSING`,
+   procedure 2 step 3).
+3. **The dialog** says what is lost (the files the component wrote outside its data folders, such as caches, temporary
+   files and packages it installed), that the components that depend on it restart and that a web address pointing at it
+   is unreachable for a short time, and that the customer sees the application as being updated and is not notified.
+   The administrator types the component's key to confirm (a different key is a `400` with the reason
+   `confirmation_mismatch`). No second factor is asked, and the request carries an `Idempotency-Key`: repeating it with
+   the same key does nothing new.
+4. **What happens.** The application's status is `updating` until it ends. The operation's steps are: check the
+   request, create, start, wait until ready, publish, finish. It leaves a row in the application's history, with the
+   operation id, and the customer sees the same progress card as for any change. The container is replaced and
+   started, and its dependants (the components that depend on it, directly or not) are restarted after it. Private
+   links to databases are laid out before the start, as for any start.
+5. **When it ends.** The measured size of the component's writable layer is cleared in the same step that settles the
+   operation, so the alert of procedure 19 ends at once; the observer measures the new layer at its next turn, within
+   about a quarter hour. If the operation fails after the old container was removed, the status shows it and the history
+   row names the problem and the step: read it as for any failed action (procedure 1) and press **Ricrea** again, which
+   is accepted from a failed application too. If it ends `unknown`, the recovery of the panel only reads (procedure 2);
+   press **Ricrea** again once the state is known. Nothing recreates a container by itself: the observer, the reconciler
+   and the recovery of an operation never do.
+6. **Every recreation is recorded.** The audit actions are `admin.app_stack.component.recreate` (the administrator's
+   request: the application, the customer's organisation and the component; written once, not again for a repeated
+   `Idempotency-Key`) and `app.stack.recreate_component` (the operation, on the application). Neither holds a path,
+   a Docker identifier or a secret:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, actor_id, organization_id, target_id, details from audit_events where action in ('admin.app_stack.component.recreate', 'app.stack.recreate_component') order by timestamp desc limit 20"
+   ```
 
 ## 14. Administrator: a terminal in a component
 
@@ -1480,7 +1641,7 @@ slug is free.
 A `standard` container may write anywhere in its own filesystem (a `strict` one cannot: its root is read-only). What it
 writes outside its volumes lands in the container's *writable layer*, on the server's disk. The Docker Engine cannot cap
 that layer here (ADR-0036 §4, limit 1), so the panel measures it and tells the administrator. It never stops, restarts
-or recreates anything because of it.
+or recreates anything because of it: recreating the component is the administrator's choice (step 4).
 
 1. **What you see.** The Health page and the `server` group of the notification channels list
    `<application> / <component>` with the size: a warning above 2 GiB, critical above 8 GiB. Only administrators see it:
@@ -1497,12 +1658,15 @@ or recreates anything because of it.
       and support access has no application action. Volumes keep their data; the web addresses stop answering until it
       is started again.
    3. Ask the customer what the application writes there. The panel cannot tell.
+   4. To free the space, **Ricrea** the component (procedure 13a). The application must be running.
 4. **What stopping does not do.** A stopped application keeps its container, and with it the layer, so no space comes
-   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer
-   (recreating the component) is the administrator action of issue #352 and is not available yet: until then the layer
-   goes away only when the application is deleted.
-5. **When the alert ends.** At the first measure at or below 2 GiB, or when the component or the application no longer
-   exists. An application with no `standard` component left (rolled back to a version 1 template, or a component
+   back. Nothing measures a stopped application either, so its alert stays at the last size. Freeing the layer is what
+   **Ricrea** does (procedure 13a, issue #352): it replaces that one component's container, and only a running
+   application accepts it, so a stopped one is first started by its customer; otherwise the layer goes away only when
+   the application is deleted.
+5. **When the alert ends.** At the first measure at or below 2 GiB, when the component or the application no longer
+   exists, or when the component is recreated (its measured size is cleared as the recreation ends, so the alert ends
+   at once and a new measure follows within about a quarter hour). An application with no `standard` component left (rolled back to a version 1 template, or a component
    changed to the strict profile) has its sizes cleared at its next measure, within about a quarter hour, and the alert
    ends. A deleted application leaves no alert.
 
@@ -1542,3 +1706,391 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 21. Administrator: a component whose health is checked by a command
+
+A version 2 template may check a component's health with a command run inside its container (`kind: exec`, `ADR-0036`
+§2.12), as the MariaDB image of the WordPress template can with `healthcheck.sh`. The command is written in the
+template and nobody else can set it: the panel sends it to the executor from the validated template version of the
+installed revision, never from a plan or a customer request. The executor runs it with no user, no working directory,
+no terminal and no input, and reads only how it ended: exit code 0 is `passed`, anything else is `failed`. What the
+command prints is read and thrown away, never stored, logged or shown.
+
+1. **What you see.** The component reads `healthy` or `unhealthy` on the application page like any other check; the
+   source of its last reading is `exec`. A command runs at most once every `intervalSeconds`, never two at the same
+   time in one container; between two runs the page keeps the last result.
+2. **`failed` and the cause.** A check that ends with a non-zero code, that exceeds its `timeoutSeconds` (the executor
+   then kills it), that cannot start, or whose command is missing from the request, reads `failed`. The panel does not
+   say which: read the component's log (procedure 13) and run the command by hand with the administrator's terminal
+   (procedure 14).
+3. **An image without `/bin/sh`.** The executor kills a command that outlives its limit with a small shell script, so
+   it never starts a command in an image that has no `/bin/sh` (a `scratch` or distroless image): the check reads
+   `failed` for as long as the container runs. The fix is in the template, not in the panel: publish a version whose
+   check for that component is `tcp` or `http`, or whose image has a shell, then upgrade the application.
+4. **A command that does not stop.** If the executor cannot confirm that it killed a command, it starts no other one
+   in that container and the component reads `failed`. At the next check that is due (one interval later, never at each
+   read of the page) it tries the clean-up again before anything else; when the clean-up answers, or the container is
+   gone, the checks resume by themselves, so a stalled container engine that recovers needs no action. If the clean-up
+   keeps failing the component stays `failed`: **Riavvia** starts the container again and the checks resume.
+   A single run, from its clean-up to its end, is bounded by a deadline of 40 seconds (the kill after it has 10 more),
+   so a slow container engine never holds the read of the application status for longer than its 60 seconds: a check
+   that does not finish in time reads `failed`, as one that exceeded its `timeoutSeconds` does.
+5. **Version 1 templates and Compose imports.** A version 1 template cannot have an `exec` check (it is refused when
+   published). The Compose importer keeps a `CMD` command that is not a shell as an `exec` check and says so in its
+   report (`HEALTHCHECK_KEPT`); a `CMD-SHELL` check, a command with a `$` or an HTTP client on a local address is turned
+   into a `tcp` or `http` check as before.
+6. **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
+   `app-health-exec` and either a template version has a service with an `exec` check, or the plan of a revision of an
+   application that is not deleted has a component with one: an older release refuses the kind, so such an application
+   would lose its observed health, its actions would fail on a plan that release cannot read, and the version would turn
+   invalid. Template versions are never deleted, so the only way back is `--allow-feature-loss` (the data stays
+   unreachable until the panel is upgraded again). See them:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id where v.compiled_schema @> jsonb_build_object('services', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, r.revision_number from app_stack_revisions r join app_stacks s on s.id = r.stack_id where s.deleted_at is null and r.plan @> jsonb_build_object('components', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))"
+   ```
+   The automatic rollback of a failed update stays ungated: no migration changed.
+
+## 22. Administrator: images from a registry that asks for a login
+
+An image of a private repository (on `ghcr.io`, on a company registry, or a private repository of Docker Hub) is
+downloaded only with a login. **Amministrazione › Accessi ai registri** keeps one login per registry host (`ADR-0036`
+§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`). A template, a plan, a
+revision or a customer never names a login: the server picks the one whose host starts the image name, and sends it
+only on the two calls that need it, the download of the image and the lookup of its digest (the Compose import and the
+test below). The token is stored encrypted with the secrets key and is never shown again, not even to an administrator;
+it is in no answer, no log, no audit row and no environment of an application.
+
+1. **Which host a login is for.** The host is the part of the image name before the first `/`, when it looks like a
+   registry (it has a dot or a port, or it is `localhost`): `ghcr.io/acme/app:1.4` is on `ghcr.io`,
+   `registry.example.com:5000/app@sha256:...` on `registry.example.com:5000`. A name with no registry part, as `nginx` or
+   `acme/app`, is on `docker.io`, and so is `index.docker.io/...`: type `docker.io` for Docker Hub (the page refuses `index.docker.io`). Write the host
+   in lowercase, with no `https://`, no path and no capital letter. The host must be a public registry name, as for every
+   image of a template: an IP address, `localhost`, a name on a private network and this server are refused.
+2. **Add a login.** In **Accessi ai registri** fill **Registro**, **Nome utente** and **Token o password**, then press
+   **Aggiungi accesso**. Use a token that can only read (pull) the repositories the templates need: a personal access
+   token with `read:packages` on `ghcr.io`, a read-only access token on Docker Hub. A second login for a host that already
+   has one is refused («Esiste già un accesso per questo registro»): replace it instead.
+3. **Test it.** **Prova** on the row asks for one image of that host, with its tag and without a digest
+   (`ghcr.io/acme/app:1.4`). The server asks the registry for that image's digest with the login, as the Compose import
+   does, and downloads nothing. The page shows the digest, which you can compare with the one the registry shows. A
+   registry that refuses the login and a registry that does not know the image look alike on purpose («Il registro non ha
+   accettato questo accesso, oppure non conosce l'immagine»): check the user name, the token (its scopes and its expiry) and
+   the image name. An image of another host is refused by the page before anything is sent.
+4. **Use it.** Write the template with the image pinned by digest as for any image (`ADR-0036`), or import the Compose
+   file: the lookup of a tag uses the login of the image's host, and an image the registry does not give to that login is
+   refused in the report, by name. Nothing else changes for the customer: **Installa** and **Reinstalla**, like an
+   upgrade or a rollback, download the image with the login when it is not on the server yet; **Avvia** and **Riavvia**
+   download nothing. An image already on the server is not downloaded again, so replacing or removing a login changes
+   nothing for it.
+5. **Replace the token.** **Sostituisci** asks for the user name and the new token; the host does not change (to change
+   it, remove the login and add another). Use it when a token expires or is revoked. The old token is discarded. The
+   audit row is `admin.registry_login.update`, with the id and the host.
+6. **Remove a login.** **Rimuovi** is allowed even when published templates still have an image on that host, and asks to
+   confirm with the number of published template versions that do (the default version of each enabled, not archived
+   template). Nothing changes in silence: the templates stay as they are, running applications keep running, and the next
+   install, update or reinstall of those versions fails at the download with the closed pull error, which an operation shows
+   as `STACK_IMAGE_PULL_FAILED` (`DOCKER_ENGINE_UNAVAILABLE` to the API client) with the same fixed text as for any failed
+   download: the customer is not told that a login existed. Add the login again (or disable the templates) to restore it.
+7. **The audit.** `admin.registry_login.create`, `.update`, `.remove` and `.test` name the id of the login and its host
+   (the test also says whether it worked), never the user name or the token. The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select registry_host, username, created_at, updated_at from registry_logins order by registry_host"
+   ```
+   The token is in no column you can read: the `token_*_base64` columns are ciphertext bound to the row.
+8. **When a download fails with a login saved.** Read the history line of the operation and the
+   executor's journal (`sudo journalctl -u hp-docker-executor`, which never holds a token or a registry's answer). Then,
+   in this order: test the login with the very image (step 3); check that the host of the login is the host of the image in
+   the template (the executor refuses a login whose host differs from the image's before it calls Docker, with the same
+   closed error); replace the token (step 5). A second account of the same registry cannot be added: there is one login per
+   host, so the token must be able to read every private repository the templates use on that host.
+
+### 22a. Verify the login on a real server (not yet done)
+
+Nothing in the repository pulls from a real private registry: the acceptance scripts download no image, a private
+registry needs a token only its owner can give, and the local test registry is refused by the rule that a registry must
+be a public name. The tests cover the contracts, the database, the executor (a fake Docker Engine that records the
+headers and the paths of the two calls), the API and the page. **What nobody has verified is that Docker Engine 29 accepts
+`X-Registry-Auth` with a real registry's token on `/images/create` and on `/distribution/<image>/json`, and how the Docker
+Hub limits count a pull with an account.** The owner runs the steps below once, on a test server, with a private image he or
+she owns and a read-only token, and writes the result in `docs/security/hcp-spec-005-acceptance-report.md` and in the
+«Non provato» line of `ADR-0036` §8.12.
+
+1. **Prepare.** A private repository with one small image (a tag and its digest, which you read in the registry's page), a
+   read-only token for it, and a test server with the panel. Read the token without writing it in the history or the process
+   list: `read -rs TOKEN` (the commands below never put it on a command line). Do not run `docker login` on the server: the
+   point is that the panel needs no stored credentials.
+2. **Before the login.** In **Modelli**, create a draft with one component that has the private image pinned by digest, and
+   publish it; install it for a test customer. Expect the installation to fail at the download with `STACK_IMAGE_PULL_FAILED`
+   (the registry says «unauthorized» or «denied», but its answer is never shown: the panel shows the fixed text). If the image is public, or
+   already on the server, the step proves nothing: remove it first on this test server only
+   (`docker image rm <repository>@sha256:<digest>`; the only place this runbook asks for it, and never for an image an
+   application of the server uses).
+3. **The test.** Add the login in **Accessi ai registri** and press **Prova** with the image and its tag. Expect «L'accesso
+   funziona» and the digest you read in the registry. Then press **Prova** with the right image and a wrong token
+   (**Sostituisci** first, then back) and expect «Il registro non ha accettato questo accesso»; expect the page to refuse an
+   image of another host before sending it.
+4. **The download.** Press **Reinstalla** (or install again) for the test customer: the image is downloaded and the
+   stack starts. On the server `sudo docker image ls --digests <repository>` shows the image with the digest of the
+   template. If the Engine refuses the header with a login that the registry accepts on its web page, stop and record the
+   Engine's error (it is in the executor's closed answer only as `STACK_IMAGE_PULL_FAILED`; run the same request by hand
+   with `curl --unix-socket /var/run/docker.sock` and an `X-Registry-Auth` header made on the spot, never from a file in the
+   repository).
+5. **No credential is left.** On the test server, none of these may hold the token. With `TOKEN` set as in step 1:
+   ```bash
+   sudo journalctl -u hp-api -u hp-docker-executor --since "-1 hour" | grep -c -F -f <(printf '%s' "$TOKEN")
+   sudo grep -rIl -F -f <(printf '%s' "$TOKEN") /etc/hosting-panel /var/lib/hosting-panel/ingress 2>/dev/null | head
+   sudo test ! -e /root/.docker/config.json && echo "no docker config written"
+   cd / && sudo -u postgres pg_dump -d hosting_panel | grep -c -F -f <(printf '%s' "$TOKEN")
+   ```
+   Every count is `0`, nothing is listed, and Docker has written no `config.json`. (The Docker Engine does not keep an
+   `X-Registry-Auth` after the request.) Then `unset TOKEN`.
+6. **Remove it.** Press **Rimuovi**: the confirmation says one published template version uses this host. Confirm, remove
+   the image from the test server as in step 2, and press **Reinstalla**: it fails at the download with
+   `STACK_IMAGE_PULL_FAILED`. Add the login again and the download works.
+7. **Docker Hub only.** With a private repository of Docker Hub, or an account only to lift the anonymous limit: add `docker.io`
+   as the host, run step 4 once, and read the account's pull count on Docker Hub (its usage page): the pull
+   must be counted for the account, where an anonymous pull is counted for the server's IP. This is the one thing that
+   cannot be read on the server.
+8. **Write the result.** In the acceptance report and in the «Non provato» line of `ADR-0036` §8.12, with the date, the
+   Engine version (`docker version`) and what was seen at each step. Until then the line stays.
+
+## 23. The application's own address in a template
+
+A template reads the address of its application in an environment value with `${HP_APP_HOST}` (the host, `shop.example.org`)
+and `${HP_APP_URL}` (`https://` and the host). Only a v2 template can, and only in the environment of a component: a
+command, a task command and a v1 template refuse them as unknown variables. A Compose file imported by an administrator
+(procedure 17) gets them from `SERVICE_FQDN_<name>` (the host) and `SERVICE_URL_<name>` (the URL). The value is the
+**primary address** of the application, one per application, not the address of one component. Design record:
+`docs/architecture/adr/0036-extended-application-format.md` §8.13 and `docs/architecture/adr/0037-application-routing-options.md` R14.
+
+1. **Which address is the primary.** The first address that does not redirect; of several added in one request, the first of
+   the request. A customer owner or a hosting administrator of the organisation (`app.update`) chooses another one on the
+   application page, **Rendi principale** next to an address (the `PATCH` of the address with `primary: true`); an address that
+   redirects cannot be chosen, and the primary cannot be made to redirect. When the primary is removed, the oldest address left
+   that does not redirect and is not being removed takes its place; with none left, the application has no primary. The page
+   marks the primary and offers the choice only for an application whose installed template reads the address
+   (`readsAddress` in its detail); for any other the mark is kept all the same. The check, which only reads:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select stack_id, hostname, is_primary, redirect_to_domain_id is not null as redirects, removal_requested_at is not null as removing from app_stack_domains order by stack_id, created_at"
+   ```
+   More than one marked address for a stack cannot exist (a unique index refuses it).
+2. **What the value is.** The host of the primary, whatever the state of its DNS or its certificate: the application is told
+   its address as soon as the customer has it, not when the address answers. With no primary both values are the empty string.
+   The list of the applications, the administrator's list and the administrator's page of an application name the same
+   primary as the page of the application marks, whatever the state of its DNS.
+3. **A change of the primary restarts the application.** Adding the first address, choosing another one and removing the
+   primary of an application that reads the address queue a `stack.deploy` of a new revision in the same transaction as the
+   change (idempotency key `addr_<uuid>`, audit row `app.stack.deploy` with `trigger: "address"`). The components whose
+   environment holds the value are recreated with the new one; the others are not touched. The page says so where the address
+   is added, chosen or removed. Adding a second address, removing an address that is not the primary and changing the
+   options of an address queue nothing of this kind (the routes follow as in procedure 10).
+4. **When the change is refused.** The value cannot wait for a start that reads the plan as it is, so the change is refused,
+   and nothing is written, when no deploy can carry it: `409 RESOURCE_LOCKED` while another action or a run of a task is in
+   progress on the application (the customer tries again when it ends), and a refusal that names the status when the
+   application is stopped (start it first). An application that failed or is of unknown state, with no action in progress,
+   takes the change and its deploy is queued as for a running one: a template that was installed without an address exits on
+   the empty URL and settles failed, and its first address is what repairs it. Not when its last action was a stop (one
+   that failed, or whose answer was lost): the deploy would start what was stopped, so the change is refused with the
+   status. An application that was never installed takes
+   the address and queues nothing, its first deploy reads it. An installed version that no longer compiles keeps the earlier
+   behaviour: the address is changed and no revision is queued.
+5. **Install, redeploy, upgrade, way back.** Each of them reads the primary when it compiles, so a new revision always has the current
+   address. A version that was unpublished since can still be redeployed when the new plan differs from the running one
+   only in private values or in the address.
+   A return to a previous version (rollback) of an application whose template reads the address is built again with the
+   primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
+   an address the application has since removed. Every other part of the revision, the private values it pinned
+   included, is restored as it was. A template that does not read the address queues the stored plan as it is.
+6. **Known limits.**
+   - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
+     It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
+     other case, and an upgrade is protected by its reviewed plan hash.
+
+## 24. Administrator: an application is down, or the certificate of its address fails
+
+An application that is down, and an address of an application whose certificate cannot be issued or renewed, raise an
+alert like a site does (issue #356). The alert is on the server administrator's **Stato** page and in the `availability`
+and `certificates` groups of the notification channels. It is also told to the application's own organisation (its
+channels in `/account/notifications`, the `availability` and `certificates` groups), and never to another one. The
+panel only reads and tells: it starts, stops and renews nothing because of it.
+
+1. **`app_stack_down`, status `failed` or `degraded`.** The application page shows `failed` or `degraded` for 5 minutes
+   or more (the grace of a site, `SITE_CONTAINER_DOWN_GRACE_MS`). Its status is the one the customer sees, not the stored
+   one (procedure 1, step 2). A component counts as essential when an address's target depends on it, directly or
+   through `dependsOn` (a stopped database behind WordPress makes it `failed`); a component that nothing behind an
+   address needs (a cache that is not in use) leaves the application `degraded` at worst. `failed` is critical,
+   `degraded` is a warning. The time is when the trouble of the first component that is not healthy began. A component that
+   goes up and down (a health check that fails every other minute) does not restart the count: the alert is raised once,
+   after the 5 minutes, and stays open through the healthy moments with the same time. It ends only when the application
+   has been healthy for 2 minutes (`SITE_RESTART_QUIET_MS`, the quiet period of a site's container). A blip shorter than the
+   5 minutes raises nothing.
+2. **What to do about `failed` or `degraded`.** Open the application from the alert (**Open the application**), read the
+   health of each component and its log (procedure 1, and procedure 13 for the administrator's view), and if it does not
+   recover ask the customer to restart it: **Riavvia** on its page. A server administrator has no start or stop on a
+   customer's application.
+3. **`app_stack_down`, status `stopped`.** The application is stopped and nobody asked. A backup or a restore of a running
+   application stops it and queues its start again when it ends; if that start was never queued (the action's result
+   was not recorded, the operation was closed by hand), the application stays stopped. A person's **Arresta** is not
+   an alert: only the last stopping action being a backup or a restore, with no start queued and no **Arresta** after
+   it, raises it. Check the application's backups (procedure 11), then ask the customer to start it (**Avvia**).
+   Critical, with the time at which that backup or restore ended.
+4. **What does not raise it.** An application being deployed, updated, stopped, started or queued, one whose components
+   have not been read for 5 minutes (`unknown`), one that was never installed (no version applied) and a deleted one.
+   An alert that is already open stays open through such a moment and ends when the application has been healthy for
+   the quiet period (point 1).
+5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
+   `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The
+   alert names the address and the application; the message gives the cause when there is one. Check that the address
+   points to this server and that port 80 is open; a record at the customer's domain provider is for the customer to
+   correct.
+6. **Read-only checks.**
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, s.status, c.component_key, c.health, c.updated_at, c.unhealthy_since from app_stacks s join app_stack_components c on c.stack_id = s.id where s.deleted_at is null and s.status <> 'stopped' and (c.health <> 'healthy' or c.unhealthy_since is not null) order by s.id, c.component_key"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select d.hostname, d.cert_status, d.cert_problem, d.cert_attempts, d.cert_expires_at from app_stack_domains d where d.removal_requested_at is null and d.cert_status <> 'active' order by d.hostname"
+   ```
+   In `app_stack_components`, `updated_at` is the time of the last change of health (the observer writes it only when the
+   health changes, and a deployment writes it when it settles). `unhealthy_since` is the start of the trouble the alert
+   counts from: the first reading of `unhealthy`, `missing` or `stopped` sets it, a component that goes up and down keeps
+   it, and the first healthy reading after 2 minutes of health clears it. So the alert's time is the oldest
+   `coalesce(unhealthy_since, updated_at)` among the components that are not healthy, or that were and have been healthy
+   for less than 2 minutes; a row from before the column has no `unhealthy_since` and is dated by `updated_at`. Only the
+   observer's readings between operations set it. What an operation writes (the readiness polls, the end of a stop, a
+   start, a restart, a deploy, an update, a rollback or a recovery, and the stop of a backup or a restore) never sets it
+   and clears it for every component written, so a start after a long stop is not counted from the stop: an application
+   that was stopped and is healthy again shows an empty `unhealthy_since` and no alert.
+7. **Downgrade.** An older release does not know these three kinds, and nothing needs a gate or an exit code: it does not
+   stop. A row of an announced alert of one of them (`notification_channel_alerts`) is forgotten by the older release
+   without a message and without an error, because it has no group for the kind. A queued message that holds only such
+   events is dropped. One that mixes them with known events goes out on the webhook and Telegram channels with the word
+   `undefined` as the title of the unknown event, and the mail relay refuses it (`mail_refused`); it ends `failed` after
+   the retry window (60 minutes). The stored `kind` is plain text, so nothing refuses the row. Migration `0043` adds one
+   nullable column, `app_stack_components.unhealthy_since`: it is additive and the older release ignores it (its
+   inserts and updates do not name it), so it needs no gate and the automatic rollback of a failed update stays ungated.
+   The older release does not write it either, so after a downgrade and an update again a start stored before can be
+   stale: the first `app_stack_down` of such an application can come early, once. The first end of an operation of the
+   application, or 2 minutes of health, clears it; nothing is written at startup to correct it.
+
+## 25. Administrator: open the files of an application's volume
+
+A file manager on one volume of a customer's application, for a server administrator only (`ADR-0045`). It is the file
+manager of the sites (`ADR-0019`) on a different place: the volume of an application, opened **only while every
+container of the application is at rest**, reads included. A customer, an organisation owner, an API key and a support
+visit get nothing here.
+
+1. **Open it.** On the application's page (procedure 13), the **File** section, between the logs and the backups. The
+   application has to be stopped first: **Ferma** on the customer's page (a server administrator has no Stop of their
+   own; procedure 19 step 2). While it is anything else (running, degraded, starting, stopping, deploying, updating,
+   failed, unknown, draft) the section only says so and offers nothing; reload the page after the stop. With several
+   volumes a choice appears, with one it does not.
+2. **What it does.** List, download, upload (in chunks), new folder, move (rename) and delete, with the limits of the
+   sites: 2 GiB a file, 1 GiB left free on the disk, 5,000 entries in a list, 100 paths in one delete. There is no zip,
+   no unzip and no SFTP link. Every file belongs to whoever owns the volume's top folder, whatever user the
+   application's image runs as. A name holding a control character (a tab, a newline) is not listed (issue #362):
+   inside a folder it goes when the folder is deleted; at the top of the volume the panel cannot reach it, so it
+   stays until the application itself removes it.
+3. **What it never has.** The helper container (`hp_appfiles_<stackId>_<volumeKey>`) mounts the one volume at `/files`
+   and nothing of the host (memory-only folders aside, and no hidden volume), has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
+   root and no label `io.hostingpanel.stack_id`: the panel never counts it as a component. It lives until it has been
+   idle for two minutes, and the executor removes every one at its start.
+4. **When it is refused** (the section and the API say it in words):
+
+   | The page says | Reason | What to do |
+   | :--- | :--- | :--- |
+   | open its files only while it is stopped | `app_not_stopped` | The stored status is not `stopped`, `unknown` included. Ask the customer to stop it. |
+   | another operation is changing it | `app_changing` | An operation or a task holds the application, or the executor found a container not at rest, a backup job or a file operation of it. Wait, then try again. |
+   | the files are not available | `503` | The executor is stopped, older than the API, or Docker is unreachable: `systemctl status hp-docker-executor`. |
+   | no such application or volume | `404` | An unknown, removed or another application's volume look the same. |
+
+5. **What it blocks.** While a file operation of an application runs, its **Avvia**, **Riavvia**, deploy, removal and
+   every backup or restore are refused (`STACK_BUSY`, `RESOURCE_LOCKED`), and the other way round. An idle helper blocks
+   nothing: the first of those removes it and goes on.
+6. **What is recorded.** `admin.app_stack.files.read` (at the first chunk), `.upload` (at the last), `.folder.create`,
+   `.move` and `.delete`, on the application, with the volume's key and the relative paths cut to 256 characters,
+   never a Docker name, a host path or a byte of a file:
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, action, actor_id, target_id, details from audit_events where target_type = 'app_stack' and action like 'admin.app_stack.files.%' order by timestamp desc limit 20"
+   ```
+7. **The first operation on a server that has never made a site** takes the helper's image from the registry (the
+   site image, the same code a site create uses). The first request may time out after 60 seconds; the next finds the
+   image.
+
+### Check it on a real Docker
+
+Nothing in the tests runs Docker or PHP for this (`ADR-0045` §6): do these once on a server. The script
+`infra/linux/accept-app-files.mjs` makes the main of them on a throw-away application of its own (the owner of the top
+folder, the six operations in several chunks, `..`, an absolute path and a planted link refused, the helper's isolation,
+the count that refuses a start, the removal of the helpers; it pulls nothing, see section 9); the steps below stay for
+a look by hand. Use a **stopped
+application that has a data volume and no web address**: with no address it has no edge network and no routing, so the
+check touches nothing outside the application. The built-in «Database MariaDB» (`atpl_mariadb`: one component `db`,
+one volume `data`, no address; procedure 12) is the one meant here, installed by a test customer after the server
+administrator has published it. Any other stopped application with a volume and no address, whose images are already
+on the server, does as well (use its own volume key where this text says `data`).
+
+`<vol>` is `hp_appvol_<stackId>_data` and `<mount>` is what `sudo docker volume inspect -f '{{.Mountpoint}}' <vol>`
+prints. Every name the check creates (`hp-files-probe`, `note.txt`, `big.bin`, `hp-files-link`) is removed again by
+step 12.
+
+0. **The images first. Pull nothing.** The panel pulls a missing image on first use, and this check must not be the
+   thing that does it. Run each line; every one prints an id:
+   ```bash
+   # the helper's image (the one a site create uses)
+   sudo docker image inspect --format '{{.Id}}' wordpress:7.1.4-php8.4-apache
+   # the application's own image (the one in the MariaDB template)
+   sudo docker image inspect --format '{{.Id}}' docker.io/library/mariadb:12.3.3@sha256:4aaf88b3106382c8c18e49f0cec60267be618fc22f858c4503afb2a2555afed3
+   # only for step 9 (the backup job's image)
+   sudo docker image inspect --format '{{.Id}}' restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510
+   ```
+   `Error: No such image` for the first or the second: **stop here** (the server has never made a site, or never run
+   that application); do the check on a server that has. For the third, skip step 9 and say so in the report.
+1. **A stopped application.** As the test customer, install «Database MariaDB» and wait for `running`, then press
+   **Ferma** and wait for `stopped`. `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId> --format
+   '{{.Names}}\t{{.Status}}'` shows `hp_app_<stackId>_db`, `Exited`, and nothing else.
+2. **Refused while running.** Press **Avvia**, and when it is `running` open the **File** section of the application's
+   page (procedure 13): it only says the application must be stopped. Call the list route with the page's session:
+   `409`, reason `app_not_stopped`. Press **Ferma** again.
+3. **Upload, read, move, delete.** Make two files on your own machine: `printf 'hp files check\n' > /tmp/note.txt` and
+   `head -c 2097152 /dev/urandom > /tmp/big.bin`; note `sha256sum /tmp/big.bin`. In the section: make the folder
+   `hp-files-probe`, upload `note.txt` and `big.bin` (the second is more than one chunk), download both (the sizes and
+   the `sha256sum` are the ones uploaded), open `note.txt` in the editor and save it, rename it to `note2.txt`, move it
+   into `hp-files-probe`, and delete `note2.txt`, leaving the folder and `big.bin` in place. Each step appears in the
+   audit query of item 6 of the first list («What is recorded»), with the key `data` and no path of the host.
+4. **The owner.** `sudo stat -c '%u:%g' <mount>` and `sudo stat -c '%u:%g' <mount>/big.bin` print the same
+   `uid:gid` (whoever owns the volume's top folder, the `mysql` user for this image), and so does
+   `<mount>/hp-files-probe`.
+5. **A planted link.** From the server: `sudo ln -s /etc <mount>/hp-files-link`. In the section, entering
+   `hp-files-link`, reading `hp-files-link/hostname` and writing or deleting anything under it are refused, and
+   nothing of `/etc` is listed or changed. Then `sudo rm <mount>/hp-files-link`.
+6. **The helper.** While the section is open (inside two minutes of the last click):
+   `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_data`;
+   `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' hp_appfiles_<stackId>_data`
+   shows **one** volume (`<vol>` at `/files`, read-write) and only memory-only folders besides it (`tmpfs` at `/tmp`
+   and at `/var/www/html`, the folder its image declares as a `VOLUME`; **no** other volume, no hidden one), the labels
+   `managed`, `role=app_files` and
+   `app_files_of=<stackId>` with **no** `io.hostingpanel.stack_id`, network `none`, `["ALL"]` and `true`.
+   `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>` does not list it.
+7. **A start with an idle helper.** With the helper still there, the customer presses **Avvia**: the application
+   starts (its image is on the server, nothing is pulled), and the helper is gone
+   (`sudo docker ps -a --filter label=io.hostingpanel.role=app_files` is empty). Press **Ferma** again for the next
+   steps.
+8. **A start during an upload.** Begin an upload of a file of a few hundred MiB over a slow link (a file of more than
+   2 GiB is refused before it starts). While a chunk is being written the customer presses **Avvia**: it is refused
+   (`STACK_BUSY`) and nothing starts; once the upload has ended a new **Avvia** works, then **Ferma** again. Between
+   two chunks the helper is only idle, so a press in that gap removes it and starts the application: that is the
+   intended behaviour, and the upload then fails on its next chunk.
+9. **A backup with an idle helper.** Needs a backup destination (procedure 11 step 2) and the third image of step 0.
+   Open the section, list a folder, and within two minutes the customer presses **Crea backup**: it succeeds, and the
+   helper is removed first. A backup created while an upload runs is refused with `RESOURCE_LOCKED`. The application
+   stays `stopped`.
+10. **Restart of the executor.** Open the section, then `sudo systemctl restart hp-docker-executor`: no `role=app_files`
+    container is left, and the next click makes a new helper.
+11. **The program under `php -r`.** The steps 3 and 5 are also the proof that the program (about 70 KB, no open tag,
+    in the exec's argv) runs under `php -r` with `declare(strict_types=1)`: if the section answers `500` or the executor
+    logs `app_stack_files_helper_failed` with a non-zero `exitCode`, stop and report it with that line
+    (`journalctl -u hp-docker-executor`).
+12. **Clean up.** In the section delete `hp-files-probe` and `big.bin` (if step 8 left a file, delete it too);
+    `sudo ls -A <mount>/hp-files-link` must print `No such file`; `rm /tmp/note.txt /tmp/big.bin` on your machine.
+    Then delete the test application from the customer's page with its data destroyed (procedure 3). Afterwards
+    `sudo docker ps -a --filter label=io.hostingpanel.role=app_files` and
+    `sudo docker volume ls --filter name=hp_appvol_<stackId>` print nothing.

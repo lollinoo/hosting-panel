@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { APP_IMAGE_ALLOWLIST, type ApprovedStackPlan } from "@hosting-panel/contracts";
+import { APP_IMAGE_ALLOWLIST, type ApprovedStackPlanV1 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
 import { describe, expect, it } from "vitest";
 import {
@@ -23,7 +23,7 @@ import { TEST_ALLOWLIST, V2_CREATE_SECRETS, appStackTestPlan, appStackTestPlanV2
 const ROOT = "/run/hosting-panel/secrets";
 const ctx = { secretsRootDir: ROOT };
 const plan = appStackTestPlan();
-const [web, worker] = plan.components as [ApprovedStackPlan["components"][number], ApprovedStackPlan["components"][number]];
+const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
 const ID = plan.stackId;
 const NET = `hp_appnet_${ID}`;
 const EDGE = `hp_appedge_${ID}`;
@@ -351,6 +351,8 @@ describe("health label", () => {
     [null, "none"],
     [{ kind: "tcp", port: 6379, intervalSeconds: 10, timeoutSeconds: 3 }, "tcp:6379:3"],
     [{ kind: "http", port: 8080, path: "/healthz", intervalSeconds: 30, timeoutSeconds: 30 }, "http:8080:30:/healthz"],
+    [{ kind: "exec", intervalSeconds: 10, timeoutSeconds: 3 }, "exec:3"],
+    [{ kind: "exec", intervalSeconds: 300, timeoutSeconds: 30 }, "exec:30"],
   ] as const)("encodes %j as %s", (health, label) => {
     expect(encodeAppStackHealthLabel(health)).toBe(label);
   });
@@ -361,6 +363,9 @@ describe("health label", () => {
     ["tcp:65535:1", { kind: "tcp", port: 65_535, timeoutSeconds: 1 }],
     ["http:8080:30:/healthz", { kind: "http", port: 8080, timeoutSeconds: 30, path: "/healthz" }],
     ["http:80:3:/", { kind: "http", port: 80, timeoutSeconds: 3, path: "/" }],
+    ["exec:3", { kind: "exec", timeoutSeconds: 3 }],
+    ["exec:1", { kind: "exec", timeoutSeconds: 1 }],
+    ["exec:30", { kind: "exec", timeoutSeconds: 30 }],
   ])("decodes %s", (label, health) => {
     expect(decodeAppStackHealthLabel(label)).toEqual(health);
   });
@@ -369,6 +374,7 @@ describe("health label", () => {
     undefined, "", "None", " none", "tcp:0:3", "tcp:65536:3", "tcp:8080:0", "tcp:8080:31", "tcp:8080", "tcp:8080:3:/x",
     "tcp:123456:3", "http:8080:3", "http:8080:3:healthz", "http:8080:3:/../x", "http:8080:3:/a//b", "http:8080:3:/a?b",
     "http:8080:3:/a b", "udp:53:3",
+    "exec", "exec:", "exec:0", "exec:31", "exec:123", "exec:3:", "exec:3:/x", "exec:a", "exec: 3", "exec:3 ", "exec:-1", "exec:3.5", "EXEC:3", "exec:3:3",
   ])("refuses the malformed label %j", (label) => {
     expect(decodeAppStackHealthLabel(label)).toBeNull();
   });
@@ -376,6 +382,30 @@ describe("health label", () => {
   it("round-trips the fixture checks", () => {
     expect(decodeAppStackHealthLabel(encodeAppStackHealthLabel(web.healthcheck))).toEqual({ kind: "http", port: 8080, timeoutSeconds: 3, path: "/healthz" });
     expect(decodeAppStackHealthLabel(encodeAppStackHealthLabel(worker.healthcheck))).toEqual({ kind: "none" });
+    expect(decodeAppStackHealthLabel(encodeAppStackHealthLabel({ kind: "exec", intervalSeconds: 20, timeoutSeconds: 7 }))).toEqual({ kind: "exec", timeoutSeconds: 7 });
+  });
+
+  it("writes the label of a component that checks its health by a command, and changes nothing else in its container body (#45)", () => {
+    const planV2 = appStackTestPlanV2();
+    const [db] = planV2.components;
+    if (db === undefined) throw new Error("fixture has no component");
+    const exec = appStackTestPlanV2({ components: planV2.components.map((component) => (component.key === db.key ? { ...component, healthcheck: { kind: "exec" as const, intervalSeconds: 30, timeoutSeconds: 4 } } : component)) });
+    const ctxV2 = {
+      ...ctx,
+      allowlist: TEST_ALLOWLIST.map((row) => ({ ...row, scratchPaths: ["/run/postgresql"] })),
+      secretContents: Object.fromEntries(V2_CREATE_SECRETS.map((secret) => [secret.parameterKey, secret.content])),
+    };
+    const before = buildAppStackContainerCreatePayload(planV2, db.key, ctxV2);
+    const after = buildAppStackContainerCreatePayload(exec, db.key, ctxV2);
+    expect(before.Labels["io.hostingpanel.app_health"]).toBe("tcp:3306:3");
+    expect(after.Labels["io.hostingpanel.app_health"]).toBe("exec:4");
+    expect(after.Labels["io.hostingpanel.app_body_version"]).toBe("1");
+    const { Labels: labelsBefore, ...restBefore } = before;
+    const { Labels: labelsAfter, ...restAfter } = after;
+    expect(restAfter).toStrictEqual(restBefore);
+    const changed = Object.keys(labelsAfter).filter((name) => labelsAfter[name] !== labelsBefore[name]);
+    // The hash of the component follows its check; the version of the body does not move.
+    expect(changed.sort()).toEqual(["io.hostingpanel.app_component_hash", "io.hostingpanel.app_health"]);
   });
 });
 

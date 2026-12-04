@@ -59,6 +59,8 @@ tags:
     description: Server administrator catalogue of application templates (ADR-0035)
   - name: App Stacks
     description: Application stacks a customer installs from the published application templates, and the catalogue they choose from (ADR-0035)
+  - name: Admin Registry Logins
+    description: The logins the server uses to download application images from a registry that asks for one, one per registry host (ADR-0036, server administrator only)
   - name: TLS Certificates
     description: Imported (PEM) certificates, their versions and which domains serve them; the administrator's inventory and alerts
   - name: Admin Backups
@@ -5526,7 +5528,9 @@ paths:
         with one, both are `null`. The administrator reviews the draft and saves it with
         `POST /v1/admin/app-templates`, which validates again. Every image is pinned by digest: for an image the file
         names by tag, the server asks its registry for the digest (a read-only lookup, up to 8 images, which can
-        take some tens of seconds); an image the registry does not know is refused in the report by name. Passwords and
+        take some tens of seconds), with the registry login of the image's host when the administrator has saved one
+        (`/v1/admin/registry-logins`); an image the registry does not know, or does not give to that login, is refused
+        in the report by name. Passwords and
         keys written in the file become secrets the platform generates at installation, and are never returned.
         `parameters` lets the administrator label them and hand a secret to the customer. Nothing is stored and nothing is audited. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while
         the capability flag `applicationTemplatesAvailable` is false, or when the file names an image without a digest
@@ -5803,6 +5807,196 @@ paths:
           description: "Application templates are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/registry-logins:
+    get:
+      tags: [Admin Registry Logins]
+      operationId: adminListRegistryLogins
+      summary: List the registry logins (server administrator only; the token is never returned)
+      description: >-
+        One login per registry host. A row has the host, the username, `tokenSet` (always `true`: the token is
+        write-only and no route answers it) and `publishedTemplateVersions`, the number of published template versions
+        (the default version of an enabled, not archived template) that have an image on that host.
+      responses:
+        "200":
+          description: The logins, by host
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogins"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+    post:
+      tags: [Admin Registry Logins]
+      operationId: adminCreateRegistryLogin
+      summary: Add the login for one registry host (server administrator only)
+      description: >-
+        The server presents this login when it downloads, or looks up the digest of, an image whose name starts with
+        the host (an image with no registry part is on `docker.io`). A template, a plan, a revision or a customer never
+        names a login: the host of the image name alone picks it. The token is stored encrypted with the secrets key and
+        is never returned, logged or audited; the audit row (`admin.registry_login.create`) holds the id and the host.
+        A host that is not a public registry name (an IP address, a name on a private network, this server) is refused.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRegistryLoginInput"
+      responses:
+        "201":
+          description: The new login, without its token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogin"
+        "400":
+          description: >-
+            Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; `details[0].field` is `host`, `username` or
+            `token`; the refusal never repeats a value it was given)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: The installation already has a login for this host (`ALREADY_EXISTS`, `details[0].field` is `host`); replace it instead
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/registry-logins/{loginId}:
+    put:
+      tags: [Admin Registry Logins]
+      operationId: adminReplaceRegistryLogin
+      summary: Replace the username and the token of a login (server administrator only; its host never changes)
+      description: >-
+        The old token is discarded. The token is write-only: to change the host, remove the login and add another.
+        The audit row (`admin.registry_login.update`) holds the id and the host.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceRegistryLoginInput"
+      responses:
+        "200":
+          description: The login, without its token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLogin"
+        "400":
+          description: Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; the refusal never repeats a value it was given)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Admin Registry Logins]
+      operationId: adminRemoveRegistryLogin
+      summary: Remove a login (server administrator only), even when published templates still name its host
+      description: >-
+        Published templates keep working as written; their next installs and updates from this host go without a login
+        and fail with the closed pull error (`STACK_IMAGE_PULL_FAILED`) if the registry asks for one. The answer carries
+        `publishedTemplateVersions` so the page can say how many versions that is. The audit row
+        (`admin.registry_login.remove`) holds the id and the host.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      responses:
+        "200":
+          description: The login that went and the number of published template versions that still name its host
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLoginRemoved"
+        "400":
+          description: Missing Idempotency-Key (`VALIDATION_ERROR`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/registry-logins/{loginId}/test:
+    post:
+      tags: [Admin Registry Logins]
+      operationId: adminTestRegistryLogin
+      summary: Look up the digest of one image of the login's host, with the login (server administrator only; nothing is downloaded)
+      description: >-
+        The administrator names one image. It must pass the same rules as a template image (a public registry name, a
+        tag or no tag, no digest) and its host must be the login's. The server asks the registry for the image's digest
+        with the login, as it does before a deploy. A registry that refuses the login and a registry that does not know
+        the image look alike, and both answer 200 with `ok: false`. The audit row (`admin.registry_login.test`) holds
+        the id, the host and the outcome; no token is read back or returned.
+      parameters:
+        - $ref: "#/components/parameters/RegistryLoginIdParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestRegistryLoginInput"
+      responses:
+        "200":
+          description: Whether the registry gave a digest for the image with this login
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/RegistryLoginTestResult"
+        "400":
+          description: >-
+            Invalid body or missing Idempotency-Key (`VALIDATION_ERROR`; for the image, `details[0].field` is `image`
+            and `details[0].reason` is `invalid`, `registry_not_public` or `host_mismatch`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: >-
+            The executor could not look up the image right now (`DOCKER_ENGINE_UNAVAILABLE`, retryable,
+            "The server could not look up the image right now. Try again in a few minutes.")
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/app-stacks:
     get:
       tags: [App Stacks]
@@ -5850,8 +6044,8 @@ paths:
       summary: Show one customer's application and its components (server administrator only, read-only)
       description: >-
         The row of the list, the customer it belongs to and its components in the order of the customer's own
-        page, each with the health that page shows. Never carries a secret, a setting value, a volume or a plan.
-        A deleted application is 404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        page, each with the health that page shows, and the keys of its volumes (the ones that exist). Never carries
+        a secret, a setting value, a Docker name or a plan. A deleted application is 404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -5872,6 +6066,90 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/backup-targets:
+    get:
+      tags: [App Stacks]
+      operationId: adminGetAppStackBackupTargets
+      summary: Read the backup destinations chosen for one customer's application (server administrator only)
+      description: >-
+        `targetIds` are the destinations the administrator chose, in priority order (the first is priority 1), exactly
+        as stored: a destination archived or switched off since is still listed, and the application then has no
+        backup until the choice is changed (`ADR-0038` K14). `null` means no choice of its own: the application is saved
+        to the destinations of the default policy, as every application was before. Ids only; the names come from
+        `GET /v1/admin/backup-targets`. The customer's own page does not carry the choice. A deleted application is
+        404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      responses:
+        "200":
+          description: The choice
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupTargetsDto"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [App Stacks]
+      operationId: adminSetAppStackBackupTargets
+      summary: Choose the backup destinations of one customer's application (server administrator only; audited as app_stack.backup_targets.update)
+      description: >-
+        One or two distinct destinations, the first one is priority 1, or `null` to go back to the destinations of the
+        default policy. It applies to the next backup, manual or nightly; the backups already made keep the copies they
+        have, and their prune and restore follow those copies. A destination that does not exist or is archived is 404
+        (`Backup destination not found`) and nothing changes; one that is only switched off is accepted, and is not
+        used until it is switched on. A choice made only of destinations that cannot be used (archived, switched off)
+        gives no backup, never a fall back to the default destinations: the nightly run records the night as not
+        saved (`no_destination`) and the health alert `app_backup_failed` says so. The retention days stay those of the
+        default policy. Every change writes one `app_stack.backup_targets.update` audit row (organisation = the
+        customer the application belongs to) with the destination ids and nothing else, in the same transaction.
+        Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAppStackBackupTargetsInput"
+      responses:
+        "200":
+          description: The choice after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AppStackBackupTargetsDto"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, or a destination that does not exist or is archived (`NOT_FOUND`); writes no audit row
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -6039,6 +6317,354 @@ paths:
           description: The download is temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files:
+    get:
+      tags: [App Stacks]
+      operationId: adminListAppStackVolumeFiles
+      summary: List a folder of a volume of a stopped application (server administrator only)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The paths are relative to the volume (`""` is its root) and travel in the query or the body. The files
+        helper is the sites' own, run as the owner of the volume's top folder with no capability and a mount of this
+        one volume; at most 5,000 entries are returned (`truncated`). Listing writes no audit row. Returns 422
+        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+        - in: query
+          name: path
+          required: false
+          schema:
+            type: string
+            maxLength: 1024
+            default: ""
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileListDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/content:
+    get:
+      tags: [App Stacks]
+      operationId: adminReadAppStackVolumeFile
+      summary: Read a base64 chunk of a file of a volume (server administrator only; audited as admin.app_stack.files.read)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        A chunk is at most 512 KiB before base64. The read of the first chunk (offset 0) writes one
+        `admin.app_stack.files.read` audit row with the volume key and the path, cut to 256 characters; the content
+        is never stored.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+        - in: query
+          name: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        - in: query
+          name: offset
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - in: query
+          name: length
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 524288
+            default: 524288
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileChunkDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [App Stacks]
+      operationId: adminWriteAppStackVolumeFile
+      summary: Upload a base64 chunk of a file of a volume (server administrator only; audited as admin.app_stack.files.upload)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The same chunked upload as a site's: a chunk is at most 512 KiB before base64, addressed by `uploadId` and
+        `offset`, written to a hidden staging file; `final: true` renames it into place and writes one
+        `admin.app_stack.files.upload` audit row (the volume key, the path and the size).
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileWriteRequest"
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileWriteResultDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/folders:
+    post:
+      tags: [App Stacks]
+      operationId: adminCreateAppStackVolumeFolder
+      summary: Create a folder in a volume (server administrator only; audited as admin.app_stack.files.folder.create)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The parent folder must exist. Writes one `admin.app_stack.files.folder.create` audit row.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileFolderRequest"
+      responses:
+        "204":
+          description: Folder created
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/move:
+    post:
+      tags: [App Stacks]
+      operationId: adminMoveAppStackVolumeFile
+      summary: Move or rename a file or folder of a volume (server administrator only; audited as admin.app_stack.files.move)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        A folder cannot be moved into itself and an existing target is not overwritten. Writes one
+        `admin.app_stack.files.move` audit row with both paths.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileMoveRequest"
+      responses:
+        "204":
+          description: Entry moved
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/delete:
+    post:
+      tags: [App Stacks]
+      operationId: adminDeleteAppStackVolumeFiles
+      summary: Delete files or folders of a volume (server administrator only; audited as admin.app_stack.files.delete)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        1 to 100 paths per request; a link is unlinked without following it. Writes one
+        `admin.app_stack.files.delete` audit row with the first 20 paths and their number.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileDeleteRequest"
+      responses:
+        "204":
+          description: Entries deleted
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/logs:
     get:
       tags: [App Stacks]
@@ -6092,6 +6718,76 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: The logs are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/components/{componentKey}/recreate:
+    post:
+      tags: [App Stacks]
+      operationId: adminRecreateAppStackComponent
+      summary: Recreate one component of a customer's application from its own image, leaving the rest alone (server administrator only; audited as admin.app_stack.component.recreate and app.stack.recreate_component, 202 Accepted)
+      description: >-
+        Replaces the one named component's container with a fresh one made from the same image: whatever the
+        component wrote into its own root file system since it was created is gone, its named volumes and its
+        settings are kept, and no image is downloaded (an image that is no longer on the server ends the
+        operation with `STACK_IMAGE_MISSING`, which asks the customer to contact the administrator). Only a
+        component that runs with a writable root file system can be recreated; one that runs with a read-only
+        root (the `profile` of the component on `AdminAppStackDto`) is refused, as it has nothing to free.
+        Every other component is left running as it is. The components that depend on the target are restarted
+        after it, in order, so a short interruption of the application is expected. The application shows
+        `updating` while the operation runs, its progress card and its history list the operation, and the
+        measured size of the component's files is cleared when it ends, so the alert on a full layer ends at
+        once; the next reading measures it again. A stopped application is refused: ask the customer to start it
+        first. The action is never offered to the customer (`allowedActions` never holds it) and no notification
+        is sent in this version. The request body repeats the component key as `confirmComponentKey`; it must
+        equal the path's key. `Idempotency-Key` is required: asking again with the same key answers the same
+        operation and queues and audits nothing more. Returns 422 NOT_SUPPORTED (reason
+        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackComponentKeyParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAppStackRecreateInput"
+      responses:
+        "202":
+          description: Accepted; the application shows `updating` and the operation can be followed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackRecreateAcceptedDto"
+        "400":
+          description: >-
+            A missing or invalid `Idempotency-Key`, a body with a field this route does not know, or a
+            `confirmComponentKey` that is not the path's component key (`VALIDATION_ERROR`, `details[0].field:
+            confirmComponentKey`, reason `confirmation_mismatch`); queues nothing and writes no audit row
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`); a customer's owner is refused too
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, or a component the application does not have (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Another operation holds the application (`RESOURCE_LOCKED`, retryable), or its status does not allow
+            it (`RESOURCE_LOCKED`, `details[0].field: status`, `reason` the status: `stopped`, a draft, or one that
+            is changing), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: >-
+            The component runs with a read-only root and has nothing to free (`NOT_SUPPORTED`, `details[0].reason:
+            component_strict`), or applications are not available yet (`NOT_SUPPORTED`, `details[0].reason:
+            STACK_UNSUPPORTED_FEATURE`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/terminal:
@@ -7253,7 +7949,15 @@ paths:
         `details[0].reason: protection_required`); it stores nothing and writes no audit row. The rule is checked again
         for each new address, so a customer who removes every address is asked again. Once an address is open to
         everyone (`PATCH .../domains/{domainId}`), the next ones need no password. Other applications are not
-        affected. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        affected. The first address of an application is its primary address (`isPrimary`, ADR-0037 R14); a later one
+        is not. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the change moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7286,7 +7990,13 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`)
+          description: >-
+            The hostname is used elsewhere (`DOMAIN_CONFLICT`, `CERTIFICATE_IN_USE`; the other owner is never named), an
+            address removed from a site still has it in the site's published routes (`DOMAIN_CONFLICT` with the detail
+            reason `domain_held`; it is free once a route file without it is published, in a few minutes or after the
+            site's next successful address change), or the application is being deleted (`RESOURCE_LOCKED`), or the
+            application reads its own address and the deploy that carries the new one cannot be queued now
+            (`RESOURCE_LOCKED`, `details[0].reason` is `operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7309,7 +8019,10 @@ paths:
         `redirect_chain`), and an address that redirects takes no password and no path. Each path points at an entry
         point of both the revision that runs and the desired one (`unknown_ingress`, `details[0].field:
         pathRoutes.<n>.componentKey`); an address being removed is no destination (`redirect_target`) and takes no
-        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). A change
+        change (409 `RESOURCE_LOCKED`, `details[0].field: domainId`, `details[0].reason: address_removing`). The primary
+        address of the application cannot redirect (`VALIDATION_ERROR`, `details[0].field: redirectToDomainId`,
+        `details[0].reason: primary_redirect`): choose another primary address first, with `primary: true` on that
+        address. The reply lists the addresses with `isPrimary` as settled by the change. A change
         either reaches every route file of the application that may be
         published or is refused: on a running application the route refresh is queued in the same request; while a
         route file may be in place that the panel cannot rewrite now (an action in progress other than the panel's own
@@ -7319,8 +8032,15 @@ paths:
         written. While a run of a task of the application executes (ADR-0042, at most its time limit) the refresh
         cannot be queued: a change that must reach the published route file is refused with the same 409, retryable,
         `details[0].field: status` and `details[0].reason: task_running`, and nothing is written; it goes through once
-        the run has ended. The audit row holds the user name and whether a password was sent, never the password. No
-        Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
+        the run has ended. The audit row holds the user name and whether a password was sent, never the password.
+        Choosing another primary address (`primary: true`) moves the address that an application whose template reads
+        its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given: a deploy of a new revision carries it,
+        queued in the same transaction (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
@@ -7364,7 +8084,9 @@ paths:
           description: >-
             The application is being deleted, or a route file of it may be in place that the panel cannot rewrite now
             (`RESOURCE_LOCKED`, `details[0].reason` is the status, or `task_running` while a run of a task executes), or
-            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`), or a change of the
+            primary address of an application that reads its own address cannot be carried by a deploy now
+            (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -7386,8 +8108,16 @@ paths:
         status` and `details[0].reason` the status (`stop_unfinished` after a stop that did not finish), and the
         address is kept. While a run of a task of the application executes (ADR-0042, at most its time limit) the
         refresh cannot be queued: a removal that has to withdraw a published route is refused with the same 409,
-        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. No
-        Idempotency-Key.
+        retryable, `details[0].reason: task_running`, and the address is kept until the run has ended. Removing the
+        primary address promotes the oldest address left that does not redirect and is not being removed (ADR-0037
+        R14), and an application with none left has no primary. An application whose template reads its own address (`HP_APP_HOST`, `HP_APP_URL`, ADR-0036 §8.13) is given the
+        primary address as it is after the change by a deploy of a new revision, queued in the same transaction, whenever
+        the removal moves the primary address (its components are recreated; the deploy is the customer's, audited as
+        app.stack.deploy with `trigger: address`). That deploy needs a running or degraded application with nothing else
+        open: otherwise the change is refused, with nothing written, as 409 `RESOURCE_LOCKED` with `details[0].field: status`
+        and `details[0].reason` `operation_running` (another action is open, retryable), `task_running` (a run of a task
+        executes, retryable) or the status (stopped, failed or unknown, or a stop that did not finish). An application
+        that was never installed takes the change and queues nothing: its first deploy reads the address. No Idempotency-Key.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag
         `applicationStacksAvailable` is false.
       parameters:
@@ -7425,7 +8155,9 @@ paths:
           description: >-
             A route file of the application may be in place that the panel cannot rewrite now (`RESOURCE_LOCKED`,
             `details[0].reason` is the status, or `task_running` while a run of a task executes); the address is kept. Or
-            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`)
+            the address is already being removed (`RESOURCE_LOCKED`, `details[0].reason: address_removing`). Or the
+            address is the primary one of an application that reads its own address and the deploy that carries the
+            next one cannot be queued now (`details[0].reason: operation_running`, `task_running` or the status)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
@@ -8347,7 +9079,7 @@ paths:
           description: Destination not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: The destination is still referenced or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead
+          description: The destination is still referenced (a policy, a copy, or the choice of an application that is not deleted) or is the legacy one (`BACKUP_TARGET_IN_USE`); archive it instead, which keeps an application's choice and leaves that application without backups until an administrator chooses again
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/backup-targets/{targetId}/test:
@@ -10853,6 +11585,12 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/BackupTargetId"
+    RegistryLoginIdParam:
+      in: path
+      name: loginId
+      required: true
+      schema:
+        $ref: "#/components/schemas/RegistryLoginId"
     BackupPolicyScopeParam:
       in: path
       name: scope
@@ -10924,6 +11662,13 @@ components:
       in: path
       name: componentKey
       required: true
+      schema:
+        type: string
+    AppStackVolumeKeyParam:
+      in: path
+      name: volumeKey
+      required: true
+      description: The key of a volume of the application, as its page lists it in `volumes`
       schema:
         type: string
     AppStackTaskKeyParam:
@@ -13158,7 +13903,7 @@ components:
               nullable: true
         usage:
           type: object
-          required: [policies, copies]
+          required: [policies, copies, applications]
           properties:
             policies:
               type: array
@@ -13168,6 +13913,10 @@ components:
             copies:
               type: integer
               minimum: 0
+            applications:
+              type: integer
+              minimum: 0
+              description: Applications that are not deleted and chose this destination (ADR-0038 K14). While it is not 0 the destination cannot be deleted (409 `BACKUP_TARGET_IN_USE`); archiving it keeps the choice and leaves those applications without backups until an administrator chooses again.
         createdAt:
           type: string
           format: date-time
@@ -14631,7 +15380,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL, STACK_IMAGE_MISSING]
         message:
           type: string
           minLength: 1
@@ -14909,6 +15658,126 @@ components:
           type: string
           minLength: 1
           description: The `HCP-STACK/v1` or `HCP-STACK/v2` document, at most 65536 UTF-8 bytes
+
+    RegistryLoginId:
+      type: string
+      pattern: "^rlg_[a-f0-9]{32}$"
+      description: Identifier of a registry login
+
+    RegistryLogin:
+      type: object
+      additionalProperties: false
+      required: [id, host, username, tokenSet, publishedTemplateVersions, updatedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/RegistryLoginId"
+        host:
+          type: string
+          description: The registry host an image name starts with, lowercase and with its port if it has one (`docker.io` for Docker Hub)
+        username:
+          type: string
+          minLength: 1
+        tokenSet:
+          type: boolean
+          enum: [true]
+          description: Always `true`. The token is write-only and is never returned, here or anywhere else.
+        publishedTemplateVersions:
+          type: integer
+          minimum: 0
+          description: >-
+            Published template versions (the default version of an enabled, not archived template) with an image on
+            this host
+        updatedAt:
+          type: string
+          format: date-time
+
+    RegistryLogins:
+      type: object
+      additionalProperties: false
+      required: [logins]
+      properties:
+        logins:
+          type: array
+          items:
+            $ref: "#/components/schemas/RegistryLogin"
+
+    CreateRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [host, username, token]
+      properties:
+        host:
+          type: string
+          description: >-
+            The registry host an image name starts with, for example `ghcr.io` or `registry.example.com:5000`; `docker.io`
+            for Docker Hub. Trimmed and lowercased. No scheme, no path, no IP address and no name on a private network.
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Trimmed; no control character
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The token or password. Trimmed; no control character. Stored encrypted, never returned, logged or audited.
+
+    ReplaceRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [username, token]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Trimmed; no control character
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The new token or password. Trimmed; no control character. Stored encrypted, never returned, logged or audited.
+
+    TestRegistryLoginInput:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: An image name of the login's host, with its tag if it needs one and without a digest, for example `ghcr.io/acme/app:1.4`
+
+    RegistryLoginTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, digest]
+      properties:
+        ok:
+          type: boolean
+          description: Whether the registry gave a digest for the image with this login
+        digest:
+          type: string
+          nullable: true
+          pattern: "^sha256:[a-f0-9]{64}$"
+          description: The image's digest when `ok` is `true`, otherwise `null`
+
+    RegistryLoginRemoved:
+      type: object
+      additionalProperties: false
+      required: [id, host, publishedTemplateVersions]
+      properties:
+        id:
+          $ref: "#/components/schemas/RegistryLoginId"
+        host:
+          type: string
+        publishedTemplateVersions:
+          type: integer
+          minimum: 0
+          description: Published template versions that still have an image on this host, which now go without a login
 
     ImportComposeInput:
       type: object
@@ -15281,7 +16150,7 @@ components:
               primaryHostname:
                 type: string
                 nullable: true
-                description: The first active web address by hostname, else the first one
+                description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
               olderSettings:
                 type: boolean
                 description: >-
@@ -15292,9 +16161,39 @@ components:
           type: boolean
           description: More than 200 applications exist
 
+    SetAppStackBackupTargetsInput:
+      type: object
+      additionalProperties: false
+      required: [targetIds]
+      properties:
+        targetIds:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          nullable: true
+          description: The destinations of the application, the first one is priority 1; `null` uses the destinations of the default policy
+          items:
+            $ref: "#/components/schemas/BackupTargetId"
+
+    AppStackBackupTargetsDto:
+      type: object
+      additionalProperties: false
+      required: [targetIds]
+      properties:
+        targetIds:
+          type: array
+          maxItems: 2
+          nullable: true
+          description: >-
+            The destinations chosen for the application in priority order, an archived or switched-off one included;
+            `null` when it has no choice of its own. Ids only: no name, path, bucket or key
+          items:
+            $ref: "#/components/schemas/BackupTargetId"
+
     AdminAppStackDto:
       type: object
-      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components]
+      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components, volumes]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -15316,7 +16215,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         olderSettings:
           type: boolean
           description: The same as on the application's own page (see `AppStackDetailDto`)
@@ -15325,12 +16224,29 @@ components:
           description: In the order of the customer's own page
           items:
             type: object
-            required: [key, health]
+            required: [key, health, profile]
             properties:
               key:
                 $ref: "#/components/schemas/AppStackKey"
               health:
                 $ref: "#/components/schemas/AppStackComponentHealth"
+              profile:
+                type: string
+                enum: [strict, standard]
+                description: >-
+                  How the component runs: `standard` has a writable root file system, so it can be recreated
+                  (`POST .../recreate`); `strict` has a read-only root and cannot
+        volumes:
+          type: array
+          description: >-
+            The volumes of the application that exist (status `present`), by key: the ones an administrator may
+            open while the application is stopped (`/files`). Only the key, never a Docker name.
+          items:
+            type: object
+            required: [key]
+            properties:
+              key:
+                $ref: "#/components/schemas/AppStackKey"
 
     CustomerAppTemplateSummaryDto:
       type: object
@@ -15678,13 +16594,25 @@ components:
       type: object
       additionalProperties: false
       required: [redirectToDomainId, compression, protection, pathRoutes]
-      description: The four routing options of a web address (ADR-0037), always sent together
+      description: >-
+        The four routing options of a web address (ADR-0037), always sent together, and optionally the choice of the
+        primary address
       properties:
         redirectToDomainId:
           nullable: true
-          description: Another web address of the same application; visitors are sent there, path and query kept
+          description: >-
+            Another web address of the same application; visitors are sent there, path and query kept. The primary
+            address cannot redirect
           allOf:
             - $ref: "#/components/schemas/AppEntityId"
+        primary:
+          type: boolean
+          enum: [true]
+          description: >-
+            Makes this address the primary one of the application (ADR-0037 R14): the address that a template reads as
+            its own (`HP_APP_HOST`, `HP_APP_URL`). Only `true` is accepted; the previous primary stops being it. Leave it
+            out to keep the primary as it is. An address that redirects cannot be chosen, so `primary: true` together with
+            a `redirectToDomainId` is refused (`VALIDATION_ERROR`, `details[0].field: primary`)
         compression:
           type: boolean
         protection:
@@ -15800,7 +16728,7 @@ components:
         primaryHostname:
           type: string
           nullable: true
-          description: The first active web address by hostname, else the first one
+          description: The primary web address, the one the page of the application marks, whatever the state of its DNS; null when there is none
         updatedAt:
           type: string
           format: date-time
@@ -15809,7 +16737,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/AppStackSummaryDto"
         - type: object
-          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
+          required: [templateVersionId, createdAt, activeOperationId, platformWork, allowedActions, outcomeUnknown, olderSettings, isDatabase, readsAddress, can, revisionNumber, components, parameters, secretParameters, volumes, ingress, pathTargets, routesPending, cpuMilli, memoryBytes, upgrade, rollback]
           properties:
             templateVersionId:
               $ref: "#/components/schemas/AppEntityId"
@@ -15871,6 +16799,14 @@ components:
                 The application is a database (its template is of the database category). It is the role the links of
                 the application report (`database`, otherwise `application`), answered with the application itself so
                 that the page names its sections after it even when the links could not be read
+            readsAddress:
+              type: boolean
+              description: >-
+                The template of the application reads its own address in an environment value (`HP_APP_HOST`,
+                `HP_APP_URL`; ADR-0036 section 8.13). A change of the primary address (adding the first address,
+                choosing another one, removing the primary) then redeploys the application with the new address, which
+                restarts the components that use it, and the page warns about it where the address is changed. `false`
+                for a template that does not read it
             can:
               type: object
               required: [update, control]
@@ -16059,7 +16995,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete]
+          enum: [stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component]
         revisionNumber:
           type: integer
           minimum: 1
@@ -16093,6 +17029,10 @@ components:
             (the operation fails with `HOST_POLICY_DENIED`, nothing was changed); the customer is told that the server
             has no room left for another application or site, that the action was not done, and to contact the server
             administrator. A site whose setup or change meets the same limit fails with the same code and sentence.
+            `STACK_IMAGE_MISSING` (issue #352): a recreation of one component never downloads software, and the server no
+            longer holds the image of that component (the operation fails with `HOST_POLICY_DENIED`, nothing was
+            changed); the customer is told that the software is not on the server, that the action was not done, and to
+            contact the server administrator, who puts the software back before asking again.
             A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
             refused at its removal has already stopped the application, and one refused at a private network has
             already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
@@ -16195,6 +17135,29 @@ components:
           $ref: "#/components/schemas/AppEntityId"
         backupId:
           $ref: "#/components/schemas/AppEntityId"
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    AdminAppStackRecreateInput:
+      type: object
+      additionalProperties: false
+      required: [confirmComponentKey]
+      properties:
+        # The component's key, typed again by the administrator; it must equal the path's `componentKey`.
+        confirmComponentKey:
+          $ref: "#/components/schemas/AppStackKey"
+
+    AdminAppStackRecreateAcceptedDto:
+      type: object
+      additionalProperties: false
+      required: [stackId, componentKey, operationId]
+      properties:
+        stackId:
+          $ref: "#/components/schemas/AppEntityId"
+        componentKey:
+          $ref: "#/components/schemas/AppStackKey"
         operationId:
           type: string
           minLength: 1
@@ -16333,7 +17296,7 @@ components:
               description: The run day of the night, in UTC
             reason:
               type: string
-              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed]
+              enum: [operation_in_progress, degraded, failed, unknown, no_data, no_space, not_ready, queue_failed, no_destination]
               description: >-
                 `operation_in_progress`: another operation of the customer's held the application (or its status was
                 one of an operation under way); `degraded`, `failed` and `unknown`: the application was in that
@@ -16341,7 +17304,9 @@ components:
                 destination answered that it has no room, so the application was not stopped; `not_ready`: it is not
                 a running or stopped application (a draft, or one being deleted); `queue_failed`: the backup could
                 not be queued for a reason none of these name, so the night went on to the next application (the
-                server logs the application and the error code; it raises no alert)
+                server logs the application and the error code; it raises no alert); `no_destination`: the server
+                administrator chose destinations for this application and none of them can be used (switched off or
+                archived), so it was not saved, not even to the default destinations, and not stopped
         canChange:
           type: boolean
           description: The caller holds `app.control` on this application
@@ -16374,7 +17339,7 @@ components:
 
     AppStackDomainDto:
       type: object
-      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing]
+      required: [id, hostname, componentKey, port, status, certificateStatus, certificateProblem, certificateExpiresAt, checkedAt, redirectToDomainId, compression, protection, pathRoutes, removing, isPrimary]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -16427,6 +17392,13 @@ components:
             The address was removed and still answers until the application's route file without it is published. It
             keeps its hostname until then, takes no change, is no redirect destination and counts in no limit; it then
             leaves the list.
+        isPrimary:
+          type: boolean
+          description: >-
+            The primary address of the application (ADR-0037 R14): at most one in the list. The first address of an
+            application is the primary; the customer can choose another one; removing it promotes the oldest address
+            that does not redirect. It never redirects and is never an address being removed. An application whose
+            addresses all redirect or are being removed has none.
 
     CreateAppStackLinkInput:
       type: object
@@ -16681,8 +17653,8 @@ components:
             stored time of the last check
         source:
           type: string
-          enum: [tcp, http, running_state]
-          description: The component's health check, or `running_state` when it declares none
+          enum: [tcp, http, exec, running_state]
+          description: The component's health check (`exec` is a command run in its container), or `running_state` when it declares none
 
     AppStackTaskRunId:
       type: string
@@ -17630,7 +18602,8 @@ components:
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
         `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
         which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
-        which is `warning` above 2 GiB and `critical` above 8 GiB. `details` has a fixed shape per
+        which is `warning` above 2 GiB and `critical` above 8 GiB, and `app_stack_down`, which is `critical` when the
+        application is `failed` or `stopped` and `warning` when it is `degraded`. `details` has a fixed shape per
         `kind` (listed under `details`) and no other field.
       properties:
         severity:
@@ -17645,7 +18618,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued]
         details:
           type: object
           description: >-
@@ -17666,8 +18639,11 @@ components:
             restore_undo_incomplete `{siteId, siteName, backupId, failedAt|null}`;
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
-            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
-            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
+            app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space|no_destination}`;
+            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`;
+            app_stack_down `{stackId, stackName, organizationName|null, status: failed|degraded|stopped}`;
+            app_certificate_expiring `{stackId, stackName, hostname, expiresAt|null, problem|null}`;
+            app_certificate_not_issued `{stackId, stackName, hostname, problem|null}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -17848,7 +18824,7 @@ components:
               required: [operationId, kind, siteId, siteName]
               properties:
                 operationId: { type: string }
-                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
+                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
                 siteId: { type: string, nullable: true }
                 siteName: { type: string, nullable: true }
             - title: app_backup_failed
@@ -17857,7 +18833,8 @@ components:
               required: [stackId, stackName, organizationName, at, reason]
               description: >-
                 The newest nightly backup of an application whose switch is on failed (`failed`), or its night was
-                skipped because a backup destination had no room (`no_space`). A failed backup clears only when a later
+                skipped because a backup destination had no room (`no_space`) or because none of the destinations chosen
+                for the application can be used (`no_destination`). A failed backup clears only when a later
                 backup of the application succeeds; a skipped night clears when a later night queues the application or
                 skips it for another reason. Both clear when the switch is turned off, and a failed backup from before
                 the switch was last turned on does not count. An outcome that is not known stays the
@@ -17867,7 +18844,7 @@ components:
                 stackName: { type: string }
                 organizationName: { type: string, nullable: true }
                 at: { type: string, format: date-time }
-                reason: { type: string, enum: [failed, no_space] }
+                reason: { type: string, enum: [failed, no_space, no_destination] }
             - title: app_writable_layer_large
               type: object
               description: >-
@@ -17885,6 +18862,54 @@ components:
                 componentKey: { type: string }
                 writableBytes: { type: integer, minimum: 0 }
                 observedAt: { type: string, format: date-time }
+            - title: app_stack_down
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, organizationName, status]
+              description: >-
+                An application that is not deleted and has a version applied shows `failed` or `degraded` (the status its
+                own page shows, not the stored one) for longer than a site's grace (`SITE_CONTAINER_DOWN_GRACE_MS`, 5
+                minutes), or is `stopped` although nobody asked: the last thing that stopped it was a backup or a restore
+                that did not start it again. `subject` is the application's id, `since` is when the trouble of its first part
+                began (a part that goes up and down keeps it, so the alert is raised once, after the grace; the last change of
+                status for a stored `failed`, the end of the action for `stopped`). `critical`
+                for `failed` and `stopped`, `warning` for `degraded`. Told to the application's own organisation too (group
+                `availability`). A deployment, an update or an observation too old to read keeps an open alert open and
+                raises none. It ends when the application has been healthy for 2 minutes (`SITE_RESTART_QUIET_MS`, the quiet period of a site's container), is started, or is deleted
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                organizationName: { type: string, nullable: true }
+                status: { type: string, enum: [failed, degraded, stopped] }
+            - title: app_certificate_expiring
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, hostname, expiresAt, problem]
+              description: >-
+                The rule of a site's `certificate_expiring`, over the addresses of an application that is not deleted (an
+                address being removed does not count): the active certificate ends within 14 days or its renewal has a
+                problem. `subject` is `<stackId>:<hostname>`, `since` is null. Told to the application's own organisation
+                too (group `certificates`)
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                hostname: { type: string }
+                expiresAt: { type: string, format: date-time, nullable: true }
+                problem: { type: string, nullable: true, enum: [rate_limited, port_80_blocked, not_pointing, caa_blocked, dns_provider, other] }
+            - title: app_certificate_not_issued
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, hostname, problem]
+              description: >-
+                The rule of a site's `certificate_not_issued`, over the addresses of an application that is not deleted:
+                the certificate failed at least twice, or its problem says it cannot be issued as things stand.
+                `subject` is `<stackId>:<hostname>`, `since` is null. Told to the application's own organisation too (group
+                `certificates`)
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                hostname: { type: string }
+                problem: { type: string, nullable: true, enum: [rate_limited, port_80_blocked, not_pointing, caa_blocked, dns_provider, other] }
 
     EncryptedSecretMetadataDto:
       type: object
@@ -18532,6 +19557,7 @@ components:
             - stack.upgrade
             - stack.rollback
             - stack.delete
+            - stack.recreate_component
             - stack.backup
             - stack.restore
             - stack.download

@@ -390,13 +390,17 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     // the page, the health, the preview and the check of a deploy; `#appliedPlan`, the routes the page shows;
     // `#rollbackCandidate`, which only tells a damaged revision from one that today's rule refuses, and then reads the
     // plan with the whole rule), the status the administrator's list and the usage of a template show, and the health
-    // pass of the observer (`#observedPlan`: it sends the executor the ids of the stack, never a plan; its routes pass,
+    // pass of the observer (`#observedPlan`: it sends the executor the ids of the stack and the commands of the health
+    // checks its template version gives, through `readAppStackStatus`, never a plan; its routes pass,
     // `#appliedPlan`, keeps the whole rule), and the two comparisons of the runtime: a deploy reads the plan it replaces
     // (`st.previous`, issue #248) as stored, since that plan only decides what to replace, restart or remove and is never
     // sent, and the recovery of a deploy reads the applied revision the same way, since it only compares it with what the
-    // executor shows. What runs an application or reaches the executor (the plan a deploy sends, a start, a restart, a
-    // stop, a backup or a restore, the executor, the IPC requests, the domains and links) reads with the whole one.
+    // executor shows. The address deploy (issue #46) reads the desired plan the same way: it only compares it with the
+    // plan compiled again, to tell whether only private values differ; the compiled one is what a deploy sends. What runs
+    // an application or reaches the executor (the plan a deploy sends, a start, a restart, a stop, a backup or a restore,
+    // the executor, the IPC requests, the domains and links) reads with the whole one.
     expect(usersOf("StoredStackPlanSchema")).toEqual([
+      "api/src/app-stacks/app-stack-address-values.ts",
       "api/src/app-stacks/app-stack-display-status.ts",
       "api/src/app-stacks/app-stack-observer.service.ts",
       "api/src/app-stacks/app-stack-runtime.ts",
@@ -418,7 +422,17 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     // The health pass reads the stored plan and the routes pass the whole rule: the one use of each is in its own method.
     expect(observer).toMatch(/async #observedPlan\([^)]*\)[^{]*\{\s*const parsed = StoredStackPlanSchema\.safeParse\(/);
     expect(observer).toMatch(/async #appliedPlan\([^)]*\)[^{]*\{\s*const parsed = ApprovedStackPlanSchema\.safeParse\(/);
-    expect(observer).toMatch(/const plan = await this\.#observedPlan\(stack\);\s*if \(plan === null\) return;[^]*port\.getAppStackStatus\(\{ stackId: stack\.stackId, organizationId: stack\.organizationId \}\)/);
+    expect(observer).toMatch(/const plan = await this\.#observedPlan\(stack\);\s*if \(plan === null\) return;[^]*readAppStackStatus\(\{ db, validation: this\.validation \?\? undefined \}, port, stack, plan\)/);
+    // The status read (issue #45) sends the ids of the stack and, for a health check by a command, that command as the
+    // template version gives it; the plan only says which components to ask about, and never leaves the API.
+    const statusRead = api("app-stacks/app-stack-health-commands.ts");
+    expect(statusRead).toMatch(/return port\.getAppStackStatus\(\s*healthCommands\.length === 0\s*\? \{ stackId: ref\.stackId, organizationId: ref\.organizationId \}\s*: \{ stackId: ref\.stackId, organizationId: ref\.organizationId, healthCommands: \[\.\.\.healthCommands\] \},\s*\);/);
+    expect([...statusRead.matchAll(/port\.getAppStackStatus\(/g)]).toHaveLength(1);
+    // The command comes from the validated template version, never from the plan or a request.
+    expect(statusRead).toMatch(/const result = validateAppTemplateSource\(version\.source, deps\.validation \?\? \{\}\);\s*if \(!result\.ok\) return \[\];/);
+    expect(statusRead).toMatch(/const declared = result\.spec\.services\.find\(\(service\) => service\.key === key\)\?\.healthcheck;/);
+    expect(statusRead).toMatch(/return \[\{ componentKey: key, command: \[\.\.\.declared\.command\], intervalSeconds: declared\.intervalSeconds \}\];/);
+    expect([...statusRead.matchAll(/command:/g)]).toHaveLength(1);
     expect(observer).toMatch(/const plan = await this\.#appliedPlan\(stack\);\s*if \(plan === null\) return false;/);
     // The runtime reads the stored plan through one switch of `readAppStackPlan`, and exactly two calls ask for it: the
     // plan a deploy replaces and the applied revision the recovery of a deploy compares. Every other read of a plan (the

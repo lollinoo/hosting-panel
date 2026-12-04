@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { BackupsIpcRequest, BackupTarget } from "@hosting-panel/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import { AppStackEngine, type AppStackDockerRequest } from "../src/app-stacks/index.js";
 import {
   BACKUP_RESTORE_FETCH_TIMEOUT_MS,
@@ -2135,5 +2136,97 @@ describe("the tar archive of an application backup (#61)", () => {
     }
     expect(env.created).toEqual([]);
     expect(env.requests).toEqual([]);
+  });
+});
+
+describe("the files of an application and a copy or a restore of it (ADR-0045)", () => {
+  /** A runner that knows the file operations of the executor, as the production adapter wires it. */
+  function withFiles(env: Env) {
+    const ops = new AppStackFileOps();
+    const removed: string[] = [];
+    const removeIdleHelpers = vi.fn(async (stackId: string) => {
+      removed.push(`${stackId} after ${env.requests.length} requests`);
+    });
+    const runner = new BackupRunner({ ...env.deps, appFiles: { active: (id) => ops.active(id), removeIdleHelpers } });
+    return { ops, runner, removed, removeIdleHelpers };
+  }
+  const FILE_OP = { code: "RESOURCE_LOCKED", message: "A file operation of the application is running" };
+
+  it("refuses a copy and a restore while a file operation of the application runs, before any Engine request", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    const f = withFiles(env);
+    const end = f.ops.begin(STACK);
+    for (const req of [copyReq(OP(3)), restoreReq(OP(4, "-apply"))]) {
+      await expect(f.runner.run(req)).rejects.toMatchObject(FILE_OP);
+      await expect(f.runner.run({ action: "status", jobId: req.jobId })).resolves.toMatchObject({ state: "unknown" });
+    }
+    expect(env.requests).toEqual([]);
+    expect(env.created).toEqual([]);
+    expect(f.removeIdleHelpers).not.toHaveBeenCalled();
+    // The lane was given back: the refusal does not leave the application locked.
+    end();
+    await expect(f.runner.run(copyReq(OP(3)))).resolves.toMatchObject({ state: "running" });
+    await expect(settled(f.runner, OP(3))).resolves.toMatchObject({ state: "succeeded" });
+  });
+
+  it("is not stopped by the file operation of another application", async () => {
+    const env = await setup({ steps: upStep });
+    const f = withFiles(env);
+    const end = f.ops.begin(OTHER_STACK);
+    await expect(f.runner.run(copyReq(OP(1)))).resolves.toMatchObject({ state: "running" });
+    await expect(settled(f.runner, OP(1))).resolves.toMatchObject({ state: "succeeded" });
+    end();
+  });
+
+  it("removes the idle helpers of the application before it looks at the containers, and not those of another", async () => {
+    const env = await setup({ steps: upStep });
+    const f = withFiles(env);
+    await expect(f.runner.run(copyReq(OP(1)))).resolves.toMatchObject({ state: "running" });
+    await settled(f.runner, OP(1));
+    expect(f.removeIdleHelpers).toHaveBeenCalledTimes(1);
+    expect(f.removeIdleHelpers).toHaveBeenCalledWith(STACK);
+    expect(f.removed).toEqual([`${STACK} after 0 requests`]);
+  });
+
+  it("gives the lane back when the helpers cannot be removed", async () => {
+    const env = await setup({ steps: upStep });
+    const ops = new AppStackFileOps();
+    const failing = vi.fn(async () => {
+      throw new Error("docker is down");
+    });
+    const runner = new BackupRunner({ ...env.deps, appFiles: { active: (id) => ops.active(id), removeIdleHelpers: failing } });
+    await expect(runner.run(copyReq(OP(1)))).rejects.toThrow("docker is down");
+    expect(env.created).toEqual([]);
+    expect(runner.holdAppStackLane(STACK)).not.toBeNull();
+  });
+
+  it("refuses a file operation while a job holds the lane, and counts nothing for it", async () => {
+    const env = await setup({ steps: upStep });
+    await copied(env, 2);
+    const ops = new AppStackFileOps();
+    const run = vi.fn(async () => ({}));
+    const engine = new AppStackEngine({
+      request: async () => ({ statusCode: 200, body: Buffer.from("[]") }),
+      secretsRootDir: await mkdtemp(path.join(env.tmp, "app-secrets-")),
+      pullMissingImages: false,
+      allowlist: TEST_ALLOWLIST,
+      routes: { write: async () => ({ changed: false, hostnames: [] }), remove: async () => false, read: async () => [] },
+      proxy: { containerName: "hp_ingress_proxy_test", ensure: async () => undefined },
+      readLogs: async () => [],
+      backupLanes: env.runner,
+      appFiles: { ops, run, removeIdleHelpers: async () => undefined },
+    });
+    const apply = OP(2, "-apply");
+    const writing = env.gate(new RegExp(`^POST /containers/id_hp_bk_${apply}_rs_data/start$`));
+    await expect(env.runner.run(restoreReq(apply))).resolves.toMatchObject({ state: "running" });
+    await writing.reached;
+    await expect(
+      engine.appStackFiles({ stackId: STACK, organizationId: ORG, volumeKey: "data", op: "list", path: "" }),
+    ).rejects.toMatchObject({ code: "RESOURCE_LOCKED", reason: "STACK_BUSY" });
+    expect(run).not.toHaveBeenCalled();
+    expect(ops.active(STACK)).toBe(0);
+    writing.release();
+    await expect(settled(env.runner, apply)).resolves.toMatchObject({ state: "succeeded" });
   });
 });

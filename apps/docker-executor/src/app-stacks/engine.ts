@@ -8,6 +8,7 @@ import {
   APP_STACK_LOG_TAIL_MAX,
   APP_STACK_NETWORK_ROLES,
   appStackImageLookupProblem,
+  appStackImageRegistryHost,
   appStackImageRegistryProblem,
   appStackLinkAlias,
   type AppImageAllowlistEntry,
@@ -30,19 +31,23 @@ import {
   type AppStackPullIpcRequest,
   type AppStackPullIpcResult,
   type AppStackRefIpcRequest,
+  type AppStackRegistryAuth,
   type AppStackRemoveIpcRequest,
+  type AppStackHealthCommand,
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
   type AppStackStatusIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStopIpcRequest,
   type AppStackStopIpcResult,
   type AppStackWritableSizesIpcResult,
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
-import type { ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
-import { appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
+import type { AppStackFilesPort, AppStackFilesRequest, AppStackFilesResult, ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
+import { APP_STACK_REST_STATES, appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
+import type { AppStackFileOps } from "../app-stack-file-ops.js";
 import { LOG_READ_MAX_BYTES } from "../docker-logs.js";
 import type { HostRouteReader } from "../host-routes.js";
 import { APP_INTERNAL_NETWORK_PREFIX, SMALL_NETWORK_PREFIX, createNetworkInRange } from "../network-subnets.js";
@@ -56,6 +61,7 @@ import {
   type AppStackContainerCreatePayload,
 } from "./container-payload.js";
 import { AppStackExecutorError, markRefusedBeforeChange } from "./errors.js";
+import type { AppStackHealthExecCheck } from "./health-exec.js";
 import { probeAppStackHealth, type AppStackHealthProbe } from "./health-probe.js";
 import {
   APP_STACK_COMPONENT_ROLE,
@@ -89,7 +95,13 @@ export type AppStackDockerRequest = (
   method: "GET" | "POST" | "DELETE",
   endpointPath: string,
   body?: unknown,
-  options?: { readonly timeoutMs?: number; readonly totalTimeoutMs?: number; readonly maxBodyBytes?: number },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly totalTimeoutMs?: number;
+    readonly maxBodyBytes?: number;
+    /** The value of the `X-Registry-Auth` header (see {@link registryAuthOption}); no other header can be added. */
+    readonly registryAuth?: string;
+  },
 ) => Promise<{ readonly statusCode: number; readonly body: Buffer }>;
 
 export interface AppStackRouteStore {
@@ -108,6 +120,11 @@ export interface AppStackEngineDeps {
   /** Not called: the stack path reads the raw stream to mask each line before it is cut (S5-M1). */
   readonly readLogs: (containerRef: string, tail: number) => Promise<ServiceLogLine[]>;
   readonly probe?: AppStackHealthProbe;
+  /**
+   * The check of a component whose label says it checks by a command (#45). Without it such a component is unhealthy:
+   * the status never falls back to a port check, and never reports a health it did not check.
+   */
+  readonly healthExec?: AppStackHealthExecCheck;
   readonly now?: () => Date;
   /**
    * The job lanes of the backup runner (ADR-0038 K4). Start, restart, create and remove (of the application or of some
@@ -117,8 +134,35 @@ export interface AppStackEngineDeps {
   readonly backupLanes?: { holdAppStackLane(stackId: string): (() => void) | null };
   /** A task of the application runs in this executor (ADR-0042): its containers are not created, started or removed. */
   readonly taskRunning?: (stackId: string) => boolean;
+  /**
+   * The files of the application's volumes (ADR-0045). `ops` counts the operations in progress; start, restart, create
+   * and remove refuse while it is above 0, and remove the application's idle helpers before they act.
+   */
+  readonly appFiles?: {
+    readonly ops: Pick<AppStackFileOps, "begin" | "active">;
+    run(req: AppStackFilesRequest): Promise<unknown>;
+    removeIdleHelpers(stackId: string): Promise<void>;
+  };
   /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
   readonly hostRoutes?: HostRouteReader;
+}
+
+/**
+ * The header of the Engine's registry login (ADR-0036 §8.12): `{username, password, serveraddress}` as padded base64url
+ * JSON. The Engine decodes it with Go's `base64.URLEncoding`, which wants the `=`: without it the login is dropped and
+ * the request goes anonymous.
+ * It goes on the two requests that reach a registry (the pull and the digest lookup) and on nothing else, and only with a
+ * login. The caller has checked that the login is the one of the image's host ({@link loginOfTheImageHost}).
+ */
+function registryAuthOption(auth: AppStackRegistryAuth | undefined): { readonly registryAuth?: string } {
+  if (auth === undefined) return {};
+  const value = JSON.stringify({ username: auth.username, password: auth.token, serveraddress: auth.host });
+  return { registryAuth: Buffer.from(value, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_") };
+}
+
+/** The login of a request is the one of the host the image's name points at, whatever the caller sent (ADR-0036 §8.12). */
+function loginOfTheImageHost(image: string, auth: AppStackRegistryAuth | undefined): boolean {
+  return auth === undefined || auth.host === appStackImageRegistryHost(image);
 }
 
 export const APP_STACK_PULL_ENGINE_TIMEOUT_MS = 240_000;
@@ -330,7 +374,7 @@ function reverseStartOrder(containers: readonly OwnContainer[], order?: readonly
   });
 }
 
-export class AppStackEngine implements StackExecutorPort {
+export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
   private readonly deps: AppStackEngineDeps;
   private readonly busy = new Set<string>();
   /** Databases whose links are being applied. No other call looks at it: a link never makes a change wait or fail. */
@@ -345,6 +389,9 @@ export class AppStackEngine implements StackExecutorPort {
       const plan = this.check(req.plan);
       const { image } = req;
       if (!plan.components.some((c) => c.image === image)) refuse("STACK_PLAN_INVALID", "The image is not part of the plan");
+      // A login for another registry never leaves this process: refused before the first Engine request, in the words of a
+      // pull that failed, so nobody who sees the answer learns that a login exists.
+      if (!loginOfTheImageHost(image, req.registryAuth)) refuse("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
       const inspectPath = `/images/${enc(image)}/json`;
       let found = await this.get<{ RepoDigests?: unknown[]; Config?: { Volumes?: unknown } | null }>(inspectPath, "inspect an application image");
       const pulled = found === null;
@@ -361,6 +408,7 @@ export class AppStackEngine implements StackExecutorPort {
           timeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
           // A pull that keeps sending progress would never end by the idle limit alone.
           totalTimeoutMs: APP_STACK_PULL_ENGINE_TIMEOUT_MS,
+          ...registryAuthOption(req.registryAuth),
         });
         // The Engine answers 200 even when the pull fails; the error is a JSON line in the stream.
         const failed =
@@ -391,12 +439,17 @@ export class AppStackEngine implements StackExecutorPort {
     });
   }
 
-  /** Tag to digest through the Engine's registry lookup: no stack, no change on the server, no credentials. */
+  /**
+   * Tag to digest through the Engine's registry lookup: no stack, no change on the server. The only credentials are the
+   * login of the image's own host, when the caller has one (ADR-0036 §8.12).
+   */
   public async resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult> {
     const { image } = req;
     if (appStackImageLookupProblem(image) !== null) refuse("STACK_PLAN_INVALID", "The image reference is not valid");
+    if (!loginOfTheImageHost(image, req.registryAuth)) refuse("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");
     const res = await this.deps.request("GET", `/distribution/${enc(image)}/json`, undefined, {
       timeoutMs: APP_STACK_RESOLVE_ENGINE_TIMEOUT_MS,
+      ...registryAuthOption(req.registryAuth),
     });
     let digest: unknown;
     try {
@@ -437,6 +490,10 @@ export class AppStackEngine implements StackExecutorPort {
   private createComponents(req: AppStackCreateIpcRequest, beforeFirstChange: () => void): Promise<AppStackCreateIpcResult> {
     const checked = () => {
       const plan = this.check(req.plan);
+      // A recreation names a component of the plan; any other key is refused before the first request.
+      if (req.recreate !== undefined && !plan.components.some((c) => c.key === req.recreate)) {
+        refuse("STACK_PLAN_INVALID", "The component to recreate is not in the plan");
+      }
       // Environment secrets (version 2) live only in this call and in the create bodies built from it.
       return { plan, secretContents: assertAppStackCreateSecretContents(plan, req.secretContents) };
     };
@@ -455,7 +512,9 @@ export class AppStackEngine implements StackExecutorPort {
         const view = await this.get<VolumeView>(`/volumes/${enc(appStackVolumeName(plan.stackId, key))}`, "inspect a stack volume");
         if (view === null || ownVolumeKey(view, plan) !== key) refuse("STACK_COMPONENT_NOT_READY", "A stack volume is not prepared");
       }
-      for (const image of new Set(plan.components.map((c) => c.image))) {
+      // A recreation touches one component, so only its image is needed (and it is never pulled).
+      const touched = plan.components.filter((c) => req.recreate === undefined || c.key === req.recreate);
+      for (const image of new Set(touched.map((c) => c.image))) {
         const found = await this.get<{ RepoDigests?: unknown[] }>(`/images/${enc(image)}/json`, "inspect an application image");
         if (found === null) refuse("STACK_IMAGE_MISSING", "The image is not available on this server");
         if (!appStackImageDigestMatches(image, found.RepoDigests)) {
@@ -471,10 +530,11 @@ export class AppStackEngine implements StackExecutorPort {
         ...(this.deps.allowlist === undefined ? {} : { allowlist: this.deps.allowlist }),
       };
       const bodies = new Map<string, AppStackContainerCreatePayload>();
-      for (const { key } of plan.components) {
+      for (const { key } of touched) {
         const existing = listed.find((c) => c.key === key);
         // An equal hash with an older body version (or none) is replaced, in place, like a changed hash (#96).
-        if (existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
+        // The component of a recreation is replaced even when it is current: that is the point of it (#352).
+        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
         const name = appStackContainerName(plan.stackId, key);
         if (existing === undefined && (await this.get(`/containers/${enc(name)}/json`, "inspect an application container")) !== null) {
           throw conflict();
@@ -486,7 +546,8 @@ export class AppStackEngine implements StackExecutorPort {
       const keys = new Set(plan.components.map((c) => c.key));
       const removedComponents: string[] = [];
       beforeFirstChange();
-      for (const stale of listed.filter((c) => !keys.has(c.key)).sort(byKey)) {
+      // A recreation removes nothing but its own component: a container the plan no longer names stays for a deploy.
+      for (const stale of req.recreate === undefined ? listed.filter((c) => !keys.has(c.key)).sort(byKey) : []) {
         await this.removeContainer(stale.id);
         await purgeAppStackComponentSecrets(this.deps.secretsRootDir, plan.stackId, stale.key);
         removedComponents.push(stale.key);
@@ -654,11 +715,13 @@ export class AppStackEngine implements StackExecutorPort {
     }
   }
 
-  public async getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public async getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     // Sampled before the reads too: a change that ends while they run leaves a listing taken in the middle of it.
     const heldBefore = this.busy.has(req.stackId) || this.linking.has(req.stackId);
     const listed = await this.listAll(req);
-    const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c)));
+    // The commands come with the request and are used only for a component whose own label says it checks by one.
+    const commands = new Map((req.healthCommands ?? []).map((entry) => [entry.componentKey, entry] as const));
+    const observed = await Promise.all(listed.containers.map((c) => this.observe(req.stackId, c, commands.get(c.key))));
     const routes = await this.deps.routes.read(req.stackId);
     return {
       stackId: req.stackId,
@@ -741,9 +804,45 @@ export class AppStackEngine implements StackExecutorPort {
     return target;
   }
 
-  /** A call of this executor is changing the application (the task runner asks before it starts a task). */
+  /**
+   * A call of this executor is changing the application, or one of its volumes' files is open (the task runner asks
+   * before it starts a task).
+   */
   public isChanging(stackId: string): boolean {
-    return this.busy.has(stackId);
+    return this.busy.has(stackId) || (this.deps.appFiles?.ops.active(stackId) ?? 0) > 0;
+  }
+
+  /**
+   * One operation on the files of an application's volume (ADR-0045), for a server administrator. Authoritative on
+   * its own, whatever the API believes: it is refused while the application is being changed, a task or a backup job
+   * of it runs, or any container labelled with it is not at rest. Its count is taken before the first await, so a
+   * start that arrives later sees it and a start that came earlier is seen by `busy`; the count is held until the
+   * helper has answered. The lane is only looked at (taken and given back at once): file operations run side by side
+   * and a backup is refused for as long as one of them runs.
+   */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    const files = this.deps.appFiles;
+    if (files === undefined) throw new ExecutorCodedError("Application files are not available on this executor", "NOT_SUPPORTED");
+    const { stackId } = req;
+    if (typeof stackId !== "string" || !APP_STACK_ID_PATTERN.test(stackId) || typeof req.organizationId !== "string") {
+      throw new ExecutorCodedError("Invalid application files request", "VALIDATION_ERROR");
+    }
+    if (this.busy.has(stackId)) refuse("STACK_BUSY", "Another change of this application stack is running");
+    if (this.deps.taskRunning?.(stackId) === true) refuse("STACK_BUSY", "A task of this application stack is running");
+    if (this.deps.backupLanes !== undefined) {
+      const free = this.deps.backupLanes.holdAppStackLane(stackId);
+      if (free === null) refuse("STACK_BUSY", "A backup or a restore of this application is running");
+      free();
+    }
+    const end = files.ops.begin(stackId);
+    try {
+      const own = await this.listContainers(req);
+      if (own.some((c) => !APP_STACK_REST_STATES.has(c.state))) refuse("STACK_BUSY", "A component of this application is not stopped");
+      if (await appStackBackupJobAwake(this.deps.request, stackId)) refuse("STACK_BUSY", "A backup job of this application is still running");
+      return (await files.run(req)) as AppStackFilesResult<R["op"]>;
+    } finally {
+      end();
+    }
   }
 
   /** The changes of the containers of an application: never while a task of it runs (the executor does not trust the API). */
@@ -879,9 +978,14 @@ export class AppStackEngine implements StackExecutorPort {
   private lockedOutsideBackups<C, T>(stackId: string, check: () => C, fn: (checked: C) => Promise<T>): Promise<T> {
     return this.lockedWithoutTask(stackId, async () => {
       const checked = check();
+      // The count of file operations is read before the first await: one that began earlier is seen, one that comes
+      // later sees `busy` (ADR-0045).
+      if ((this.deps.appFiles?.ops.active(stackId) ?? 0) > 0) refuse("STACK_BUSY", "A file operation of this application is running");
       const release = this.deps.backupLanes === undefined ? () => undefined : this.deps.backupLanes.holdAppStackLane(stackId);
       if (release === null) refuse("STACK_BUSY", "A backup or a restore of this application is running");
       try {
+        // An idle helper keeps a volume in use and its folder open: it goes before the application changes.
+        await this.deps.appFiles?.removeIdleHelpers(stackId);
         if (await appStackBackupJobAwake(this.deps.request, stackId)) {
           refuse("STACK_BUSY", "A backup job of this application is still running");
         }
@@ -1068,13 +1172,18 @@ export class AppStackEngine implements StackExecutorPort {
     });
   }
 
-  private async observe(stackId: string, c: OwnContainer): Promise<AppStackComponentObservation | null> {
+  private async observe(
+    stackId: string,
+    c: OwnContainer,
+    healthCommand: AppStackHealthCommand | undefined,
+  ): Promise<AppStackComponentObservation | null> {
     const inspect = await this.get<ContainerInspect>(`/containers/${enc(c.id)}/json`, "inspect an application container");
     if (inspect === null) return null;
     const s = inspect.State ?? {};
     const labels = inspect.Config?.Labels ?? {};
     const state =
       s.Restarting === true ? "restarting" : s.Running === true ? "running" : s.Status === "created" ? "created" : s.Status === "dead" ? "dead" : "exited";
+    const startedAt = typeof s.StartedAt === "string" && !s.StartedAt.startsWith("0001-") ? s.StartedAt : null;
     let health: AppStackComponentObservation["health"] = state === "restarting" ? "unhealthy" : "stopped";
     let probe: AppStackComponentObservation["probe"] = "not_run";
     if (state === "running") {
@@ -1084,11 +1193,23 @@ export class AppStackEngine implements StackExecutorPort {
           ? "failed"
           : decoded.kind === "none"
             ? "none"
-            : await (this.deps.probe ?? probeAppStackHealth)({
-                address: inspect.NetworkSettings?.Networks?.[appStackInternalNetworkName(stackId)]?.IPAddress ?? "",
-                componentKey: c.key,
-                health: decoded,
-              });
+            : decoded.kind === "exec"
+              ? // The label decides, never the request: a command for a component whose label says tcp or http is not run,
+                // and a label that says exec with no command in the request is a check that failed (nothing is run).
+                healthCommand === undefined
+                ? "failed"
+                : ((await this.deps.healthExec?.({
+                    containerId: c.id,
+                    startedAt,
+                    timeoutSeconds: decoded.timeoutSeconds,
+                    command: healthCommand.command,
+                    intervalSeconds: healthCommand.intervalSeconds,
+                  })) ?? "failed")
+              : await (this.deps.probe ?? probeAppStackHealth)({
+                  address: inspect.NetworkSettings?.Networks?.[appStackInternalNetworkName(stackId)]?.IPAddress ?? "",
+                  componentKey: c.key,
+                  health: decoded,
+                });
       health = outcome === "failed" ? "unhealthy" : "healthy";
       probe = outcome;
     }
@@ -1101,7 +1222,7 @@ export class AppStackEngine implements StackExecutorPort {
       probe,
       componentHash: hash !== undefined && APP_STACK_HASH_PATTERN.test(hash) ? hash : null,
       revisionId: revisionId !== undefined && APP_STACK_ID_PATTERN.test(revisionId) ? revisionId : null,
-      startedAt: typeof s.StartedAt === "string" && !s.StartedAt.startsWith("0001-") ? s.StartedAt : null,
+      startedAt,
       restartCount: inspect.RestartCount ?? 0,
       exitCode: s.Running === true ? null : (s.ExitCode ?? null),
       oomKilled: s.OOMKilled === true,

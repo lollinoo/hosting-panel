@@ -128,6 +128,9 @@ const FULL: Record<AlertKind, unknown> = {
   operation_stuck: { severity: "warning", subject: "op1", since: T, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", ...site } },
   app_backup_failed: { severity: "warning", subject: "stk_1", since: T, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: "Acme", at: T, reason: "no_space" } },
   app_writable_layer_large: { severity: "critical", subject: "stk_1:web", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "Shop", componentKey: "web", writableBytes: 9 * 1024 ** 3, observedAt: T } },
+  app_stack_down: { severity: "critical", subject: "stk_1", since: T, kind: "app_stack_down", details: { stackId: "stk_1", stackName: "Blog", organizationName: "Acme", status: "stopped" } },
+  app_certificate_expiring: { severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_expiring", details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", expiresAt: T, problem: "not_pointing" } },
+  app_certificate_not_issued: { severity: "warning", subject: "stk_1:blog.example.test", since: null, kind: "app_certificate_not_issued", details: { stackId: "stk_1", stackName: "Blog", hostname: "blog.example.test", problem: "caa_blocked" } },
 };
 const EMPTY: Record<AlertKind, unknown> = {
   disk_high: { severity: "critical", subject: "d", since: null, kind: "disk_high", details: { paths: ["root"], usedPercent: 0 } },
@@ -150,6 +153,9 @@ const EMPTY: Record<AlertKind, unknown> = {
   operation_stuck: { severity: "warning", subject: "op1", since: null, kind: "operation_stuck", details: { operationId: "op1", kind: "site.backups.restore", siteId: null, siteName: null } },
   app_backup_failed: { severity: "warning", subject: "stk_1", since: null, kind: "app_backup_failed", details: { stackId: "stk_1", stackName: "team-notes", organizationName: null, at: T, reason: "failed" } },
   app_writable_layer_large: { severity: "warning", subject: "stk_1:a", since: null, kind: "app_writable_layer_large", details: { stackId: "stk_1", stackName: "A", componentKey: "a", writableBytes: 2 * 1024 ** 3 + 1, observedAt: T } },
+  app_stack_down: { severity: "warning", subject: "stk_1", since: null, kind: "app_stack_down", details: { stackId: "stk_1", stackName: "A", organizationName: null, status: "degraded" } },
+  app_certificate_expiring: { severity: "warning", subject: "stk_1:a.example.test", since: null, kind: "app_certificate_expiring", details: { stackId: "stk_1", stackName: "A", hostname: "a.example.test", expiresAt: null, problem: null } },
+  app_certificate_not_issued: { severity: "warning", subject: "stk_1:a.example.test", since: null, kind: "app_certificate_not_issued", details: { stackId: "stk_1", stackName: "A", hostname: "a.example.test", problem: null } },
 };
 const parse = (r: Record<AlertKind, unknown>) =>
   Object.fromEntries(Object.entries(r).map(([k, v]) => [k, AdminAlertDtoSchema.parse(v)])) as Record<AlertKind, AdminAlertDto>;
@@ -165,7 +171,7 @@ const UNITS = new Set([
 const LOCALES = [["en", en], ["it", itMsgs]] as const;
 
 describe("1. every alert reads clearly", () => {
-  it("15 kinds x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
+  it("every kind x en/it x fullest/emptiest: no placeholder, no key, no undefined, and a next step", () => {
     const next = { en: /systemctl|journalctl|df -h|hp-break-glass|Logs page|Domains page|Certificates page|Backups|Restore|Back up|Test the connection|Start|ask the customer/, it: /systemctl|journalctl|df -h|hp-break-glass|pagina Log|pagina Domini|pagina Certificati|Backup|Ripristina|Prova la connessione|Avvia|chiedi al cliente/ };
     expect(Object.keys(F).sort()).toEqual([...ALERT_KINDS].sort());
     for (const [lc, m] of LOCALES)
@@ -603,8 +609,9 @@ describe("6. the texts", () => {
 
   it("the Italian is not the English, except names that are the same in both languages", () => {
     const same = Object.keys(E6).filter((k) => E6[k] === I6[k]).sort();
-    // Product and unit names, "Log", and two templates made only of placeholders.
+    // Product and unit names, "Log", and templates made only of placeholders.
     expect(same).toEqual([
+      "admin.health.alerts.app_stack_down",
       "admin.health.alerts.component_down",
       "admin.health.colLog",
       "admin.health.components.api",

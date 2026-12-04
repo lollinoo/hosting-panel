@@ -9,7 +9,7 @@ export async function forwardIdempotent(
   req: Request,
   segments: Record<string, string>,
   upstreamPath: string,
-  method: "POST" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   opts?: { timeoutMs?: number; headers?: Record<string, string>; body?: (b: unknown) => BodyCheck },
 ) {
   const segmentError = validatePathSegments(segments);

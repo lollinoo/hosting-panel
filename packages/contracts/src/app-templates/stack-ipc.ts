@@ -11,10 +11,11 @@ import {
   AppTemplateParameterKeySchema,
 } from "./limits.js";
 import { ApprovedStackPlanSchema } from "./plan.js";
+import { AppStackRegistryAuthSchema } from "./registry-logins.js";
 import { AppEntityIdSchema, AppForeignIdSchema } from "./stack-ids.js";
 import { MAX_APP_STACK_DOMAINS } from "./stack-operations.js";
 import { AppStackHostRouteSchema } from "./stack-routing.js";
-import { APP_STACK_PROCESS_MARK_PATTERN } from "./text.js";
+import { APP_STACK_PROCESS_MARK_PATTERN, appStackTaskArgvProblem } from "./text.js";
 
 /** Chars of one secret file (= setAppStackSecretTransactional bound). */
 export const APP_STACK_SECRET_CONTENT_MAX_CHARS = 16_384;
@@ -27,7 +28,7 @@ export const APP_STACK_LOG_TAIL_MAX = 500;
 export const APP_STACK_NETWORK_ROLES = ["app_internal", "app_edge"] as const;
 export type AppStackNetworkRole = (typeof APP_STACK_NETWORK_ROLES)[number];
 
-/** details[0].reason of every executor refusal of the stack routes. Ten names are in APP_STACK_REASONS. */
+/** details[0].reason of every executor refusal of the stack routes. Eleven names are in APP_STACK_REASONS. */
 export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_PLAN_INVALID",
   "STACK_PLAN_HASH_MISMATCH",
@@ -102,14 +103,20 @@ export const AppStackSecretFileContentsSchema = z
 export const AppStackPlanIpcRequestSchema = z.object({ plan: ApprovedStackPlanSchema }).strict();
 export type AppStackPlanIpcRequest = z.infer<typeof AppStackPlanIpcRequestSchema>;
 /** create. `secretContents` is sent only for a plan with environment secrets (version 2): one entry per secret the
- *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed. */
+ *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed.
+ *  `recreate` names one component: only it is replaced, even when current, and no other container is touched (#352). */
 export const AppStackCreateIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional() })
+  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional(), recreate: AppStackKeySchema.optional() })
   .strict();
 export type AppStackCreateIpcRequest = z.infer<typeof AppStackCreateIpcRequestSchema>;
-/** Tag to digest for the Compose importer: "[registry/]repository[:tag]", no digest, no credentials. */
+/** Tag to digest for the Compose importer and for the test of a registry login: "[registry/]repository[:tag]", no digest,
+ *  no credentials in the name. `registryAuth` is the login of that image's registry host (ADR-0036 §8.12), sent only when
+ *  the administrator has stored one; the executor refuses one whose host is not the image's. */
 export const AppStackImageResolveIpcRequestSchema = z
-  .object({ image: z.string().min(1).max(APP_STACK_IMAGE_LOOKUP_MAX_LENGTH).regex(APP_STACK_IMAGE_LOOKUP_PATTERN) })
+  .object({
+    image: z.string().min(1).max(APP_STACK_IMAGE_LOOKUP_MAX_LENGTH).regex(APP_STACK_IMAGE_LOOKUP_PATTERN),
+    registryAuth: AppStackRegistryAuthSchema.optional(),
+  })
   .strict();
 export type AppStackImageResolveIpcRequest = z.infer<typeof AppStackImageResolveIpcRequestSchema>;
 export const AppStackImageResolveIpcResultSchema = z
@@ -120,8 +127,10 @@ export const AppStackImageResolveIpcResultSchema = z
   })
   .strict();
 export type AppStackImageResolveIpcResult = z.infer<typeof AppStackImageResolveIpcResultSchema>;
+/** pull. `registryAuth` is the login of the image's registry host, sent only when the administrator has stored one. It is
+ *  transient like `secretFileContents`: never persisted, logged or echoed, and it never joins the plan. */
 export const AppStackPullIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, image: z.string().regex(APP_STACK_PLAN_IMAGE_PATTERN) })
+  .object({ plan: ApprovedStackPlanSchema, image: z.string().regex(APP_STACK_PLAN_IMAGE_PATTERN), registryAuth: AppStackRegistryAuthSchema.optional() })
   .strict();
 export type AppStackPullIpcRequest = z.infer<typeof AppStackPullIpcRequestSchema>;
 /** start, restart. */
@@ -129,9 +138,39 @@ export const AppStackComponentIpcRequestSchema = z
   .object({ plan: ApprovedStackPlanSchema, componentKey: AppStackKeySchema, secretFileContents: AppStackSecretFileContentsSchema })
   .strict();
 export type AppStackComponentIpcRequest = z.infer<typeof AppStackComponentIpcRequestSchema>;
-/** unpublish, status. */
+/** unpublish. */
 export const AppStackRefIpcRequestSchema = z.object({ stackId: AppEntityIdSchema, organizationId: AppForeignIdSchema }).strict();
 export type AppStackRefIpcRequest = z.infer<typeof AppStackRefIpcRequestSchema>;
+/**
+ * The command of one component that checks its health by one (ADR-0036 section 2.12), as the API reads it from the
+ * validated template version of the installed revision. It carries the component, the arguments exactly as they are run
+ * (the rule of the command of a task: the executor checks them again) and the interval, which the executor keeps: at
+ * most one run per container at a time, none sooner than the interval after the last one started. The timeout stays
+ * in the label of the container.
+ */
+export const AppStackHealthCommandSchema = z
+  .object({
+    componentKey: AppStackKeySchema,
+    command: z
+      .array(z.string())
+      .max(APP_TEMPLATE_LIMITS.argvItems)
+      .refine((argv) => appStackTaskArgvProblem(argv) === null),
+    intervalSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.healthIntervalMin).max(APP_TEMPLATE_LIMITS.healthIntervalMax),
+  })
+  .strict();
+export type AppStackHealthCommand = z.infer<typeof AppStackHealthCommandSchema>;
+/**
+ * status: a read, sent as a POST for it carries the commands (no read of the stack has a body). Without
+ * `healthCommands` it is the request of an application that checks by no command.
+ */
+export const AppStackStatusIpcRequestSchema = AppStackRefIpcRequestSchema.extend({
+  healthCommands: z
+    .array(AppStackHealthCommandSchema)
+    .max(APP_TEMPLATE_LIMITS.services)
+    .refine((commands) => new Set(commands.map((command) => command.componentKey)).size === commands.length, "Duplicate component key")
+    .optional(),
+}).strict();
+export type AppStackStatusIpcRequest = z.infer<typeof AppStackStatusIpcRequestSchema>;
 /** The keys of the applied plan's components in plan order. A hint for the order of a stop or a remove only: it never
  *  selects what is touched, and a key that names no container is ignored. */
 const AppStackOrderSchema = z

@@ -194,17 +194,22 @@ export class FakeStackExecutor implements StackExecutorPort {
 
   public createAppStackComponents(req: AppStackCreateIpcRequest): Promise<AppStackCreateIpcResult> {
     return this.#call("createAppStackComponents", req, () => {
-      const { plan } = req;
+      const { plan, recreate } = req;
       const s = this.stack(plan.stackId);
       const components = plan.components.map((c) => {
         const componentHash = computeAppStackComponentHash(plan, c.key);
         const existing = s.components.get(c.key);
+        // A recreation replaces the one named component, current or not, and leaves every other one as it is (#352).
+        if (recreate !== undefined && c.key !== recreate) return { componentKey: c.key, outcome: "unchanged" as const };
         // An equal hash with an older body version is replaced like a changed one, as the executor does (#96).
-        if (existing?.componentHash === componentHash && existing.bodyCurrent) return { componentKey: c.key, outcome: "unchanged" as const };
+        if (recreate === undefined && existing?.componentHash === componentHash && existing.bodyCurrent) return { componentKey: c.key, outcome: "unchanged" as const };
         s.components.set(c.key, { state: "created", componentHash, revisionId: plan.revisionId, healthcheck: c.healthcheck !== null, bodyCurrent: true });
+        // The writable layer goes with the container it was written in.
+        if (recreate !== undefined) this.#writable.delete(c.key);
         return { componentKey: c.key, outcome: existing ? ("replaced" as const) : ("created" as const) };
       });
-      const removedComponents = [...s.components.keys()].filter((k) => !plan.components.some((c) => c.key === k)).sort();
+      const removedComponents =
+        recreate === undefined ? [...s.components.keys()].filter((k) => !plan.components.some((c) => c.key === k)).sort() : [];
       for (const key of removedComponents) s.components.delete(key);
       return { components, removedComponents };
     });

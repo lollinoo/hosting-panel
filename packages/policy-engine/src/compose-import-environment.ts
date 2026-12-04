@@ -11,6 +11,7 @@ import {
   appStackTextProblem,
   type TemplatePath,
 } from "@hosting-panel/contracts";
+import { APP_PLATFORM_VALUE_MAX_LENGTH, type AppPlatformValueName } from "./app-template-platform.js";
 import { isMapping } from "./compose-import-document.js";
 import { describeSecret, type DraftParameter, type ParameterRegistry, type VariableCensus } from "./compose-import-parameters.js";
 import type { ImportReport } from "./compose-import-report.js";
@@ -42,12 +43,75 @@ export type DraftEnvEntry = { readonly name: string; readonly value: string; rea
 
 export interface DraftEnvironment {
   readonly entries: readonly DraftEnvEntry[];
-  /** One per platform URL variable met: the port its name asks for (null when it names none) and where it stands. */
-  readonly ingress: readonly { readonly port: number | null; readonly path: TemplatePath }[];
 }
 
-/** A stretch of a value: text as the container receives it, or the parameter that stands there. */
-type Part = { readonly literal: string } | { readonly parameter: DraftParameter };
+/** One request for a public address: a platform URL variable of an entry (ADR-0036 §8.13) and the service it asks to publish. */
+export interface IngressRequest {
+  /** The port the name of the variable asks for; null when it names none. */
+  readonly port: number | null;
+  /** Where the variable stands: the entry of the service that carries it. */
+  readonly path: TemplatePath;
+  /** The variable, as the file spells it. */
+  readonly variable: string;
+  /** The service that carries the variable. */
+  readonly carrier: string;
+  /** The service the request publishes: the one the variable names, else the one that carries it. */
+  readonly service: string;
+  /** False when the variable names no service of the file (the service that carries it is published then). */
+  readonly named: boolean;
+}
+
+/** A stretch of a value: text as the container receives it, the parameter that stands there, or a platform value (ADR-0036 §8.13). */
+type Part = { readonly literal: string } | { readonly parameter: DraftParameter } | { readonly platform: AppPlatformValueName };
+
+/** The services of the file and the one whose environment is converted: a variable can name the address of any of them. */
+export interface ComposeAddressScope {
+  readonly service: string;
+  readonly services: readonly string[];
+}
+
+/**
+ * The service of the file that `SERVICE_FQDN_<NAME>[_<PORT>]` or `SERVICE_URL_<NAME>[_<PORT>]` names: the name is read in upper
+ * case with '_' for '-', as the convention writes it. Null when the variable is no such variable or names no service of the file.
+ */
+function serviceNamedBy(variable: string, services: readonly string[]): string | null {
+  const kind = classifyComposeVariable(variable);
+  if (kind.kind !== "ingress") return null;
+  return services.find((service) => service.toUpperCase().replaceAll("-", "_") === kind.name) ?? null;
+}
+
+/** True when the variable names another service of the file than the one that carries it. */
+function namesOtherService(variable: string, scope: ComposeAddressScope): boolean {
+  const named = serviceNamedBy(variable, scope.services);
+  return named !== null && named !== scope.service;
+}
+
+/**
+ * The requests for a public address that the entries of one service make: one per entry for each service and port its
+ * variables ask for, whether the variable is the name of the entry or stands inside its value. A request publishes the service
+ * the variable names; a variable that names no service of the file publishes the one that carries it.
+ */
+export function ingressRequestsOf(entries: readonly ComposeEnvEntry[], scope: ComposeAddressScope): IngressRequest[] {
+  const requests: IngressRequest[] = [];
+  for (const { name, path, scan } of entries) {
+    const variables = scan.ok ? scan.pieces.flatMap((piece) => ("variable" in piece ? [piece.variable] : [])) : [];
+    const seen = new Set<string>();
+    for (const variable of [name, ...variables]) {
+      const kind = classifyComposeVariable(variable);
+      if (kind.kind !== "ingress") continue;
+      const named = serviceNamedBy(variable, scope.services);
+      const service = named ?? scope.service;
+      const key = `${service} ${kind.port ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      requests.push({ port: kind.port, path, variable, carrier: scope.service, service, named: named !== null });
+    }
+  }
+  return requests;
+}
+
+/** The host for `SERVICE_FQDN_*`, the address with its scheme for `SERVICE_URL_*`. */
+const platformValueOf = (variable: string): AppPlatformValueName => (variable.startsWith("SERVICE_FQDN_") ? "HP_APP_HOST" : "HP_APP_URL");
 
 /** The value as the container would receive it; null when it names a variable or cannot be read. */
 function literalOf(entry: ComposeEnvEntry): string | null {
@@ -192,9 +256,9 @@ export function convertComposeEnvironment(
   registry: ParameterRegistry,
   entries: readonly ComposeEnvEntry[],
   path: TemplatePath,
+  scope: ComposeAddressScope,
 ): DraftEnvironment {
   const out: DraftEnvEntry[] = [];
-  const ingress: { port: number | null; path: TemplatePath }[] = [];
 
   const replaced = (entry: ComposeEnvEntry, parameter: DraftParameter): void => {
     report.changed(
@@ -214,15 +278,18 @@ export function convertComposeEnvironment(
   for (const entry of entries) {
     const { name, scan } = entry;
     const variables = scan.ok ? scan.pieces.flatMap((piece) => ("variable" in piece ? [piece.variable] : [])) : [];
-    const urls = [name, ...variables].map(classifyComposeVariable).flatMap((kind) => (kind.kind === "ingress" ? [kind.port] : []));
-    if (urls.length > 0) {
-      for (const port of new Set(urls)) ingress.push({ port, path: entry.path });
-      report.dropped(
-        "ENV_URL_VARIABLE_DROPPED",
-        entry.path,
-        `The environment variable ${name} carries the public address of the service, which the platform does not pass to a container yet: it is dropped.`,
-      );
-      continue;
+    if ([name, ...variables].some((variable) => classifyComposeVariable(variable).kind === "ingress")) {
+      // Inside a value, the address of the service itself is a platform value. The declaration of the convention (the name of
+      // the entry) and the address of another service are not: a stack has one primary address.
+      const ownAddress = classifyComposeVariable(name).kind !== "ingress" && !variables.some((variable) => namesOtherService(variable, scope));
+      if (!ownAddress) {
+        report.dropped(
+          "ENV_URL_VARIABLE_DROPPED",
+          entry.path,
+          `The environment variable ${name} is the declaration of the public address of the service, or holds the address of another service: a template reads the address of the application only as \${HP_APP_HOST} or \${HP_APP_URL} inside a value, so the variable is dropped.`,
+        );
+        continue;
+      }
     }
 
     // The template check keeps a narrower list of secret-looking names than the importer, and refuses a plain value under one of them.
@@ -271,6 +338,11 @@ export function convertComposeEnvironment(
         parts.push({ literal: piece.literal });
         continue;
       }
+      // A default written in the variable is not kept: the platform always has the value.
+      if (classifyComposeVariable(piece.variable).kind === "ingress") {
+        parts.push({ platform: platformValueOf(piece.variable) });
+        continue;
+      }
       const parameter = registry.forVariable(piece.variable);
       if (parameter !== null) parts.push({ parameter });
     }
@@ -289,7 +361,7 @@ export function convertComposeEnvironment(
     // parameter, even where the address would read its password otherwise.
     const extracted = new Set<string>();
     parts = parts.flatMap((part): Part[] => {
-      if ("parameter" in part) return [part];
+      if (!("literal" in part)) return [part];
       return registry.cutAtSecrets(part.literal).map((cut) => {
         if (typeof cut === "string") return { literal: cut };
         extracted.add(cut.key);
@@ -309,7 +381,7 @@ export function convertComposeEnvironment(
       }
       unclear ||= twofold;
       const part = parts[span.first];
-      if (part === undefined || span.first !== span.last || ("parameter" in part && !part.parameter.secret)) {
+      if (part === undefined || span.first !== span.last || "platform" in part || ("parameter" in part && !part.parameter.secret)) {
         whole = true;
         break;
       }
@@ -335,6 +407,12 @@ export function convertComposeEnvironment(
         value += part.literal.split("$").join("$$");
         around[around.length - 1] += part.literal;
         worstCase += part.literal.length;
+        continue;
+      }
+      if ("platform" in part) {
+        value += `\${${part.platform}}`;
+        around[around.length - 1] += `\${${part.platform}}`;
+        worstCase += APP_PLATFORM_VALUE_MAX_LENGTH[part.platform];
         continue;
       }
       const { parameter } = part;
@@ -400,11 +478,19 @@ export function convertComposeEnvironment(
       );
     }
     if (asWritten) report.info("SECRET_ADDRESS_UNCLEAR", entry.path, unreadableAddress(`the value of ${name}`, true));
+    const platform = [...new Set(parts.flatMap((part) => ("platform" in part ? [part.platform] : [])))];
+    if (platform.length > 0) {
+      report.changed(
+        "ENV_URL_VARIABLE_MAPPED",
+        entry.path,
+        `The environment variable ${name} names the public address of the service: the address stands in its place as the platform ${platform.length === 1 ? "value" : "values"} ${platform.join(" and ")}, the primary address of the application, and is empty while the application has none.`,
+      );
+    }
     out.push({ name, value });
   }
 
   if (out.length > LIMITS.environment) {
     report.refused("ENV_TOO_MANY", path, `A service has at most ${LIMITS.environment} environment variables; this one would have ${out.length}.`);
   }
-  return { entries: out, ingress };
+  return { entries: out };
 }

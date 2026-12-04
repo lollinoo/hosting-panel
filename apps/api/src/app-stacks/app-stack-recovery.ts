@@ -12,6 +12,7 @@ import {
   type DatabaseExecutor,
   type operations,
 } from "@hosting-panel/database";
+import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { appStackPort, readAppStackPlan, type AppStackRuntimeDeps } from "./app-stack-runtime.js";
 import {
   APP_STACK_FAILURE,
@@ -96,7 +97,7 @@ export async function recoverAppStackOperation(
 
   let observed: ObservedAppStack;
   try {
-    observed = await port.getAppStackStatus(scope);
+    observed = await readAppStackStatus(deps, port, scope, plan);
   } catch (err) {
     await parkAppStackOperationUnknown(db, op, deployment.id);
     const giveUp = reads?.failed(op.id, err) ?? null;
@@ -140,20 +141,13 @@ export async function recoverAppStackOperation(
     return "settled";
   }
 
-  const v = appStackRecoveryVerdict({
-    kind,
-    plan,
-    previous,
-    observed,
-    domainCount: domains.length,
-    destroyVolumes: (await listAppStackVolumes(db, scope)).some((volume) => volume.retentionPolicy === "destroy"),
-  });
   // A create step still pending was never called: an upgrade or a rollback in doubt before it changed nothing, so what
   // its request wrote is taken back, and an application that was stopped stays stopped once a revision of it was
   // applied (one never applied has no installed version a start could use). Once create has started, the executor may
   // have replaced components. A start whose start step is still pending is the same: it rolls out no link and starts no
-  // container before that step begins, so a stopped application it was asked to start is still stopped.
-  const firstChange = deploys ? "create" : kind === "stack.start" ? "start" : null;
+  // container before that step begins, so a stopped application it was asked to start is still stopped. A recreation
+  // reads its start step: the container it replaced is not running until that step began (#352).
+  const firstChange = deploys ? "create" : kind === "stack.start" || kind === "stack.recreate_component" ? "start" : null;
   const [first] =
     firstChange === null
       ? []
@@ -162,6 +156,15 @@ export async function recoverAppStackOperation(
           .from(operationSteps)
           .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, firstChange)));
   const untouched = first?.status === "pending";
+  const v = appStackRecoveryVerdict({
+    kind,
+    plan,
+    previous,
+    observed,
+    domainCount: domains.length,
+    destroyVolumes: (await listAppStackVolumes(db, scope)).some((volume) => volume.retentionPolicy === "destroy"),
+    untouched,
+  });
   // Routes seen published keep the stored hash; else none is published. The observer republishes a stale route set
   // through a tracked operation.
   await settleAppStackOperation(db, op, deployment.id, {

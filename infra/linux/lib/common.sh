@@ -33,7 +33,7 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
   local pw applied out held
   [[ "$(env_value "$1" DATABASE_URL)" =~ ^postgresql://hosting_panel:([A-Za-z0-9._~-]+)@127\.0\.0\.1:5432/hosting_panel$ ]] || return 1
   pw="${BASH_REMATCH[1]}"
-  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql')")" || return 1
+  applied="$(_hp_features_psql "${pw}" "select filename from public.schema_migrations where filename in ('0021_manual_tls_certificates.sql', '0022_backup_targets_and_copies.sql', '0024_site_templates.sql', '0025_app_stacks.sql', '0026_app_routing_options.sql', '0027_app_stack_backups.sql', '0028_app_stack_links.sql', '0029_notifications.sql', '0031_app_stack_tasks.sql', '0037_app_stack_backup_schedule.sql', '0040_app_stack_backup_targets.sql', '0042_app_stack_primary_address.sql')")" || return 1
   if grep -qx '0021_manual_tls_certificates.sql' <<<"${applied}"; then
     out="$(_hp_features_psql "${pw}" "select 'manual-tls' where exists (select 1 from public.domains where cert_mode = 'manual')")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
@@ -98,6 +98,33 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     # count it as a backup before an update, and never saves an application at night, so the switch would stay on
     # with nothing behind it and nobody would be told
     out="$(_hp_features_psql "${pw}" "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null) or exists (select 1 from public.app_stack_backups where kind = 'scheduled')")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0040_app_stack_backup_targets.sql' <<<"${applied}"; then
+    # the backup destinations chosen for an application that is not deleted (ADR-0038 K14): an older release does not
+    # read the table and would save that application to the default destinations, the ones the administrator left out
+    # on purpose, with nothing to say so. The choice of a deleted application is not counted: nothing reads it. A last
+    # night skipped for no_destination counts too, even once the choice is dropped: an older release does not know the
+    # reason and shows its text as undefined until a later night replaces it
+    out="$(_hp_features_psql "${pw}" "select 'app-backup-targets' where exists (select 1 from public.app_stack_backup_targets t join public.app_stacks s on s.id = t.stack_id where s.deleted_at is null) or exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.last_skip = 'no_destination' and s.deleted_at is null)")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0025_app_stacks.sql' <<<"${applied}"; then
+    # a health check by a command (ADR-0036 2.12): a template version whose spec has a service with healthcheck.kind
+    # "exec" (every version counts, as for the tasks: versions are never deleted), or the plan of a revision of a stack
+    # that is not deleted with a component of that kind. A release before it lists app-format-v2 and passes the
+    # gate of that feature, but its health union and its validator refuse the kind: the stack would lose its observed
+    # health, its actions would fail on a plan it cannot read, and the version would turn invalid. Containment (@>)
+    # looks in every element of the array, and the JSON is built so that no double quote enters this shell string
+    out="$(_hp_features_psql "${pw}" "select 'app-health-exec' where exists (select 1 from public.app_template_versions where compiled_schema @> jsonb_build_object('services', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec'))))) or exists (select 1 from public.app_stack_revisions r join public.app_stacks s on s.id = r.stack_id where s.deleted_at is null and r.plan @> jsonb_build_object('components', jsonb_build_array(jsonb_build_object('healthcheck', jsonb_build_object('kind', 'exec')))))")" || return 1
+    [[ -z "${out}" ]] || printf '%s\n' "${out}"
+  fi
+  if grep -qx '0042_app_stack_primary_address.sql' <<<"${applied}"; then
+    # a template version with an environment value that reads the address of its application (ADR-0036 section 8.13,
+    # HP_APP_HOST or HP_APP_URL): an older release refuses those variables at compile, so every change of such an
+    # application (a deploy, an upgrade, a new address) would be refused after the downgrade. It reads the stored spec,
+    # where the values are decoded, never the source text, which may write a name with an escape
+    out="$(_hp_features_psql "${pw}" "select 'app-address-values' where exists (select 1 from public.app_template_versions v cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0))")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   return 0

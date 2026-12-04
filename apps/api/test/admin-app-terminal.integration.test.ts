@@ -235,7 +235,7 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     expect(res.status, res.raw).toBe(200);
     const dto = AdminAppStackDtoSchema.parse(res.body.data);
     expect(Object.keys(res.body.data as Json).sort()).toEqual(
-      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber"],
+      ["components", "id", "name", "olderSettings", "organizationId", "organizationName", "primaryHostname", "status", "templateId", "templateName", "versionNumber", "volumes"],
     );
     expect(dto).toMatchObject({
       id: cacheId,
@@ -250,10 +250,15 @@ describe("the administrator's routes on a customer's application (ADR-0041)", ()
     // The same components, in the same order, with the same health the customer's own page shows.
     const own = await h.call(h.a.token, "GET", stacksPath(`/${cacheId}`));
     expect(own.status, own.raw).toBe(200);
-    expect(dto.components).toEqual((own.body.data.components as Json[]).map((c) => ({ key: c.key, health: c.health })));
+    // The run profile (issue #352) is the administrator's own field: the customer's page does not show it.
+    expect(dto.components.map((c) => ({ key: c.key, health: c.health }))).toEqual(
+      (own.body.data.components as Json[]).map((c) => ({ key: c.key, health: c.health })),
+    );
     expect(dto.components.map((c) => c.key).sort()).toEqual(["cache", "web"]);
+    // The volumes an administrator may open (ADR-0045): the HTTP cache has none, and only their keys are named.
+    expect(dto.volumes).toEqual([]);
     expect(dto.status).toBe(own.body.data.status);
-    for (const c of res.body.data.components as Json[]) expect(Object.keys(c).sort()).toEqual(["health", "key"]);
+    for (const c of res.body.data.components as Json[]) expect(Object.keys(c).sort()).toEqual(["health", "key", "profile"]);
 
     // An application that was never installed has a page too.
     const draft = await h.call(h.adminToken, "GET", page(draftId));

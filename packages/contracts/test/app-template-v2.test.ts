@@ -349,6 +349,111 @@ describe("ApprovedStackPlanSchema: version 2", () => {
   });
 });
 
+describe("A component checks its health by a command (ADR-0036 section 2.12)", () => {
+  const EXEC_TIMING = { intervalSeconds: 15, timeoutSeconds: 3 };
+  /** The plan keeps no argv: only the kind and the timing. The command is read from the template version. */
+  const withExec = (app: Mutable<AppStackPlanComponentV2>, health: Record<string, unknown> = { kind: "exec", ...EXEC_TIMING }): void => {
+    (app as { healthcheck: unknown }).healthcheck = health;
+  };
+  const withSpecExec = (spec: Mutable<AppTemplateSpecV2>, health: Record<string, unknown>): void => {
+    (spec.services[0] as { healthcheck: unknown }).healthcheck = health;
+  };
+  const SPEC_EXEC = { kind: "exec", command: ["/usr/local/bin/ready", "--quick"], ...EXEC_TIMING };
+
+  it("accepts a version 2 plan whose component checks by a command, with no port and no argv", () => {
+    expect(planPaths(planVariant((_, app) => withExec(app)))).toEqual([]);
+    expect(planPaths(planVariant((_, app) => withExec(app, { kind: "exec", intervalSeconds: 5, timeoutSeconds: 5 })))).toEqual([]);
+  });
+
+  it("does not need the port to be exposed, and an ingress can target a component that checks by a command", () => {
+    expect(planPaths(planVariant((plan, app) => ((app.expose = []), (plan.ingress = []), withExec(app))))).toEqual([]);
+    expect(planPaths(planVariant((_, app) => withExec(app)))).toEqual([]);
+  });
+
+  it("keeps the order of the keys of a tcp or http check and writes the exec check as kind then the two timings", () => {
+    const plan = ApprovedStackPlanSchema.parse(planVariant((_, app) => withExec(app))) as ApprovedStackPlanV2;
+    expect(JSON.stringify(plan.components[1]?.healthcheck)).toBe('{"kind":"exec","intervalSeconds":15,"timeoutSeconds":3}');
+  });
+
+  it.each([
+    ["a command (the plan carries no argv)", { kind: "exec", command: ["/usr/local/bin/ready"], ...EXEC_TIMING }, ["components.1.healthcheck"]],
+    ["a port", { kind: "exec", port: 8080, ...EXEC_TIMING }, ["components.1.healthcheck"]],
+    ["a path", { kind: "exec", path: "/healthz", ...EXEC_TIMING }, ["components.1.healthcheck"]],
+    ["a timeout above the interval", { kind: "exec", intervalSeconds: 5, timeoutSeconds: 6 }, ["components.1.healthcheck.timeoutSeconds"]],
+    ["a timeout above 30", { kind: "exec", intervalSeconds: 60, timeoutSeconds: 31 }, ["components.1.healthcheck.timeoutSeconds"]],
+    ["an interval below 5", { kind: "exec", intervalSeconds: 4, timeoutSeconds: 1 }, ["components.1.healthcheck.intervalSeconds"]],
+    ["no interval", { kind: "exec", timeoutSeconds: 3 }, ["components.1.healthcheck.intervalSeconds"]],
+  ])("refuses an exec check with %s", (_name, health, paths) => {
+    expect(planPaths(planVariant((_, app) => withExec(app, health)))).toEqual(paths);
+  });
+
+  it("refuses an exec check in a plan of the first format", () => {
+    const [cache, app] = PLAN_V1.components as Record<string, unknown>[];
+    const exec = { ...app, healthcheck: { kind: "exec", ...EXEC_TIMING } };
+    expect(planPaths({ ...PLAN_V1, components: [cache, exec] })).not.toEqual([]);
+    expect(planPaths({ ...PLAN_V1, ingress: [], components: [cache, exec] })).toContain("components.1.healthcheck.kind");
+  });
+
+  it("shows the exec check in a preview, with the same shape as the plan", () => {
+    const plan = ApprovedStackPlanSchema.parse(planVariant((_, app) => withExec(app))) as ApprovedStackPlanV2;
+    const preview = toAppStackPreview(plan);
+    expect(AppStackPreviewSchema.safeParse(preview).success).toBe(true);
+    expect(preview.components[1]?.healthcheck).toEqual({ kind: "exec", ...EXEC_TIMING });
+    expect(findForbiddenPublicDtoKeys(preview)).toEqual([]);
+  });
+
+  it("reads a stored plan with an exec check as it reads an approved one", () => {
+    expect(StoredStackPlanSchema.safeParse(planVariant((_, app) => withExec(app))).success).toBe(true);
+  });
+
+  it("changes the hash of the component when its check moves from tcp to exec, and not otherwise", () => {
+    const tcp = appStackComponentHashInput(PLAN_V2, "app");
+    const exec = ApprovedStackPlanSchema.parse(planVariant((_, app) => withExec(app))) as ApprovedStackPlanV2;
+    expect(appStackComponentHashInput(exec, "app")).not.toEqual(tcp);
+    expect(JSON.stringify(appStackPlanHashInput(exec))).not.toContain("command");
+  });
+
+  it("accepts a version 2 spec whose service checks by a command and keeps the key order of the check", () => {
+    const spec = AppTemplateSpecSchema.parse(specVariant((s) => withSpecExec(s, SPEC_EXEC))) as AppTemplateSpecV2;
+    expect(JSON.stringify(spec.services[0]?.healthcheck)).toBe(
+      '{"kind":"exec","command":["/usr/local/bin/ready","--quick"],"intervalSeconds":15,"timeoutSeconds":3}',
+    );
+    expect(specPaths(specVariant((s) => withSpecExec(s, SPEC_EXEC)))).toEqual([]);
+  });
+
+  it("does not need an exposed port in a spec, and the ingress rule is met by it", () => {
+    expect(specPaths(specVariant((s) => ((s.services[0] as { expose: number[] }).expose = [8080], withSpecExec(s, SPEC_EXEC))))).toEqual([]);
+    expect(
+      specPaths(
+        specVariant((s) => {
+          (s.services[0] as { expose: number[] }).expose = [];
+          s.ingress = [];
+          withSpecExec(s, SPEC_EXEC);
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["no command", { kind: "exec", ...EXEC_TIMING }, ["services.0.healthcheck.command"]],
+    ["an empty command", { ...SPEC_EXEC, command: [] }, ["services.0.healthcheck.command"]],
+    ["a shell as the program", { ...SPEC_EXEC, command: ["/bin/sh", "-c", "true"] }, ["services.0.healthcheck.command"]],
+    ["65 items", { ...SPEC_EXEC, command: Array.from({ length: 65 }, () => "a") }, ["services.0.healthcheck.command"]],
+    ["a task run mark", { ...SPEC_EXEC, command: ["/usr/local/bin/ready", "HP_TASK_RUN=hchk_1"] }, ["services.0.healthcheck.command"]],
+    ["a port", { ...SPEC_EXEC, port: 8080 }, ["services.0.healthcheck"]],
+    ["a timeout above the interval", { ...SPEC_EXEC, intervalSeconds: 5, timeoutSeconds: 6 }, ["services.0.healthcheck.timeoutSeconds"]],
+  ])("refuses a spec exec check with %s", (_name, health, paths) => {
+    expect(specPaths(specVariant((s) => withSpecExec(s, health)))).toEqual(paths);
+  });
+
+  it("refuses an exec check, and a command on any check, in a spec of the first format", () => {
+    const services = SPEC_V1.services as Record<string, unknown>[];
+    expect(specPaths({ ...SPEC_V1, services: [{ ...services[0], healthcheck: SPEC_EXEC }, services[1]] })).toContain("services.0.healthcheck.kind");
+    const tcp = { kind: "tcp", port: 8080, command: ["/usr/local/bin/ready"], ...EXEC_TIMING };
+    expect(specPaths(specVariant((s) => withSpecExec(s, tcp)))).toEqual(["services.0.healthcheck"]);
+  });
+});
+
 describe("ApprovedStackPlanSchema: environment secrets", () => {
   const at = (path: string) => `components.1.secretEnvironment.${path}`;
   const ref = (parameterKey: string, version = 1) => ({ parameterKey, version });
@@ -588,6 +693,14 @@ describe("Executor requests of the second format", () => {
     expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, secretContents: [...contents, ...contents] }).success).toBe(false);
     expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, secretFileContents: contents }).success).toBe(false);
     expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, secretContents: [{ ...contents[0], content: "a\u0000b" }] }).success).toBe(false);
+  });
+
+  it("recreates one component by its key, and refuses a key that is not one", () => {
+    expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V1, recreate: "web" }).success).toBe(true);
+    expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V2, recreate: "web", secretContents: contents }).success).toBe(true);
+    for (const recreate of ["", "Web 1", "web/..", ["web"]]) {
+      expect(AppStackCreateIpcRequestSchema.safeParse({ plan: PLAN_V1, recreate }).success, String(recreate)).toBe(false);
+    }
   });
 
   it("prepares without contents", () => {

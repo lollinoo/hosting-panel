@@ -4,18 +4,26 @@ import { ArrowLeft } from "lucide-react";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
-import { fetchServerAdminAppStack, fetchServerAdminAppStackBackups } from "@/lib/server-api";
+import {
+  fetchServerAdminAppStack,
+  fetchServerAdminAppStackBackups,
+  fetchServerAdminAppStackBackupTargets,
+  fetchServerAdminBackupTargets,
+} from "@/lib/server-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-destinations";
 import { AppStackUnavailable } from "@/components/admin/app-stack-unavailable";
 import { AdminAppStackBackups } from "@/components/app-stacks/admin-app-stack-backups";
+import { AdminAppStackRecreate } from "@/components/app-stacks/admin-app-stack-recreate";
+import { AdminAppStackFiles } from "@/components/admin/app-stack-files";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 
 export const dynamic = "force-dynamic";
 
-/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs, a terminal in each and its backups to download (#61). */
+/** One customer's application for the server administrator (ADR-0041): whose it is, its components, their logs, a terminal in each, the files of its volumes while it is stopped (ADR-0045) and its backups to download (#61). */
 export default async function AdminAppStackPage({
   params,
   searchParams,
@@ -32,8 +40,13 @@ export default async function AdminAppStackPage({
     if (r.outcome === "notFound") notFound();
     return <AppStackUnavailable m={m} code={r.code} />;
   }
-  // Only for an application that exists and is on this server: a missing or unavailable one asks for nothing more.
-  const backups = await fetchServerAdminAppStackBackups(stackId);
+  // Only for an application that exists and is on this server: a missing or unavailable one asks for nothing more, and
+  // a failed read leaves only its own section out.
+  const [backups, choice, targets] = await Promise.all([
+    fetchServerAdminAppStackBackups(stackId),
+    fetchServerAdminAppStackBackupTargets(stackId),
+    fetchServerAdminBackupTargets(),
+  ]);
   const t = m.admin.appStack;
   const stack = r.data;
 
@@ -80,18 +93,35 @@ export default async function AdminAppStackPage({
                     <Badge variant="outline">{m.apps.health[c.health]}</Badge>
                   </TableCell>
                   <TableCell>
-                    <Button asChild size="sm" variant="outline">
-                      <Link href={`/admin/apps/${stack.id}/terminal/${c.key}`} aria-label={format(t.terminalAria, { component: c.key })}>
-                        {t.terminalLink}
-                      </Link>
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button asChild size="sm" variant="outline">
+                        <Link href={`/admin/apps/${stack.id}/terminal/${c.key}`} aria-label={format(t.terminalAria, { component: c.key })}>
+                          {t.terminalLink}
+                        </Link>
+                      </Button>
+                      {/* Only a component that can write to its own files has anything to free (ADR-0041). */}
+                      {c.profile === "standard" && (
+                        <AdminAppStackRecreate stackId={stack.id} componentKey={c.key} csrfToken={session.csrfToken} status={stack.status} />
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+          <p className="mt-3 text-sm text-muted-foreground">{t.recreate.hint}</p>
         </CardContent>
       </Card>
+      {choice && targets ? (
+        <AppStackBackupDestinations stackId={stack.id} csrfToken={session.csrfToken} saved={choice.targetIds} targets={targets.targets} />
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t.destinations.title}</CardTitle>
+            <CardDescription>{t.destinations.loadFailed}</CardDescription>
+          </CardHeader>
+        </Card>
+      )}
       <Card>
         <CardHeader>
           <CardTitle>{t.logsTitle}</CardTitle>
@@ -104,6 +134,15 @@ export default async function AdminAppStackPage({
             componentKeys={stack.components.map((c) => c.key)}
             basePath={`/api/admin/app-stacks/${stack.id}`}
           />
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t.files.title}</CardTitle>
+          <CardDescription>{t.files.hint}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <AdminAppStackFiles stackId={stack.id} status={stack.status} volumes={stack.volumes} csrfToken={session.csrfToken} />
         </CardContent>
       </Card>
       <Card>

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { AppStackRouteWire, ApprovedStackPlan } from "@hosting-panel/contracts";
+import type { AppStackRouteWire, ApprovedStackPlan, ApprovedStackPlanV1 } from "@hosting-panel/contracts";
 import type { StackExecutorPort } from "@hosting-panel/executor-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppStackEngine, type AppStackHealthProbe } from "../src/app-stacks/index.js";
@@ -11,7 +11,7 @@ import { createAppStackFakeEngine } from "./support/app-stack-fake-engine.js";
 import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
-const [web, worker] = plan.components as [ApprovedStackPlan["components"][number], ApprovedStackPlan["components"][number]];
+const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
 const ID = plan.stackId;
 const IMAGE = web.image;
 const REF = { stackId: ID, organizationId: plan.organizationId };

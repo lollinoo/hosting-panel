@@ -7,6 +7,10 @@
  * an isolated bridge network with no host port. pg_dump, pg_restore and psql run
  * only inside this script's Postgres containers.
  *
+ * The panel database it seeds holds applications too (issues #63, #70): backups with
+ * their copies on two destinations, a restore left open, and links in each state, so
+ * the SQL run after a restore (infra/linux/hp-restore-panel.sql) is checked on them.
+ *
  * Machine safety: every object this script creates is named hp_swarmtest_<run>…
  * (the product's own site and job objects carry "swarmtest_<run>" or one of this
  * run's job ids) and is removed by exact name in `finally` and on SIGINT/SIGTERM.
@@ -638,6 +642,8 @@ async function main() {
         await db(`BEGIN;\n${body}\n;INSERT INTO schema_migrations (filename) VALUES (${lit(f)});\nCOMMIT;\n`);
       }
       const M = marker;
+      // An application's id must match ^[a-z][a-z0-9_]{0,63}$ (app_stacks CHECK): the same marker, in lower case.
+      const SK = marker.toLowerCase();
       await db(`
 INSERT INTO platform_installations (id, name) VALUES ('pi_${M}', 'install ${M}');
 INSERT INTO hosts (id, platform_installation_id, name, hostname, ipv4_address, total_cpu_milli, total_memory_bytes, total_storage_bytes)
@@ -682,6 +688,43 @@ INSERT INTO quota_reservations (id, organization_id, resource_quota_id, status, 
 INSERT INTO backup_settings (id, endpoint, region, bucket, prefix, access_key_id, secret_access_key_ciphertext_base64,
   secret_access_key_iv_base64, secret_access_key_auth_tag_base64, nightly_run_started_at)
   VALUES ('default', 'https://s3.example.test', 'us-east-1', 'b-${runHex}', 'p', 'AKEXAMPLE', 'Y2lwaGVy', 'aXY=', 'dGFn', now() - interval '10 minutes');
+-- Applications (ADR-0038, ADR-0039; issues #63, #70): one with a deployment, a component and a volume, two destinations, backups in every state the
+-- restore must settle, and the three states of a link.
+INSERT INTO app_templates (id, slug, name, category) VALUES ('tpl_${M}', 'swarmtest-${runHex}', 'Notes ${M}', 'tools');
+INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
+  VALUES ('atv_${M}', 'tpl_${M}', 1, 'x', 1, '{}', '${"d".repeat(64)}');
+INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status) VALUES
+  ('stk_${SK}_c', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'consumer ${runHex}', 'running'),
+  ('stk_${SK}_p', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'provider ${runHex}', 'running'),
+  ('stk_${SK}_x', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'other ${runHex}', 'running');
+INSERT INTO app_stack_revisions (id, stack_id, organization_id, revision_number, template_version_id, plan, plan_hash, component_count, cpu_milli, memory_bytes)
+  VALUES ('rev_${M}_c', 'stk_${SK}_c', 'org_${M}', 1, 'atv_${M}', '{}', '${"e".repeat(64)}', 1, 500, 1);
+INSERT INTO app_stack_deployments (id, stack_id, organization_id, operation_id, revision_id, status)
+  VALUES ('dep_${M}_c', 'stk_${SK}_c', 'org_${M}', 'opdep_${M}', 'rev_${M}_c', 'running');
+INSERT INTO app_stack_components (stack_id, organization_id, component_key, health, health_observed_at, applied_revision_id)
+  VALUES ('stk_${SK}_c', 'org_${M}', 'app', 'healthy', now(), 'rev_${M}_c');
+INSERT INTO app_stack_volumes (stack_id, organization_id, volume_key, status) VALUES ('stk_${SK}_c', 'org_${M}', 'data', 'present');
+INSERT INTO app_stack_links (id, organization_id, consumer_stack_id, provider_stack_id, state) VALUES
+  ('slnk_${M}_active', 'org_${M}', 'stk_${SK}_c', 'stk_${SK}_p', 'active'),
+  ('slnk_${M}_pending', 'org_${M}', 'stk_${SK}_c', 'stk_${SK}_x', 'pending'),
+  ('slnk_${M}_removing', 'org_${M}', 'stk_${SK}_x', 'stk_${SK}_p', 'removing');
+INSERT INTO backup_targets (id, kind, name, local_root) VALUES ('bt1_${M}', 'local', 'local ${M}', '/var/lib/hosting-panel/local-repos/bt1_${M}');
+-- The second destination is the S3 target the backup_settings row above made (a trigger creates the one legacy target; a second one is refused).
+INSERT INTO app_stack_backups (id, stack_id, organization_id, kind, status, operation_id, volume_keys, size_bytes, finished_at,
+  restore_operation_id, restore_status, restore_problem, restored_at) VALUES
+  ('sbk_${M}_run', 'stk_${SK}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_run', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_half', 'stk_${SK}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_half', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_opt', 'stk_${SK}_c', 'org_${M}', 'pre_restore', 'running', 'opsb_${M}_opt', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_src', 'stk_${SK}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_src', '["data"]', 70, now() - interval '1 day', 'opsb_${M}_opt', 'running', NULL, NULL),
+  ('sbk_${M}_done', 'stk_${SK}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_done', '["data"]', 50, now() - interval '2 days', 'opsb_${M}_rdone', 'succeeded', NULL, now() - interval '47 hours');
+INSERT INTO app_stack_backup_copies (id, backup_id, target_id, priority, required, status, snapshot_id, size_bytes, problem, finished_at) VALUES
+  ('sbc_${M}_run', 'sbk_${M}_run', 'bt1_${M}', 1, TRUE, 'running', NULL, NULL, NULL, NULL),
+  ('sbc_${M}_half_ok', 'sbk_${M}_half', 'bt1_${M}', 1, TRUE, 'succeeded', '${"a".repeat(64)}', 40, NULL, now() - interval '1 hour'),
+  ('sbc_${M}_half_run', 'sbk_${M}_half', (SELECT id FROM backup_targets WHERE legacy_settings), 2, TRUE, 'running', NULL, NULL, NULL, NULL),
+  ('sbc_${M}_opt_ok', 'sbk_${M}_opt', 'bt1_${M}', 1, TRUE, 'succeeded', '${"b".repeat(64)}', 30, NULL, now() - interval '1 hour'),
+  ('sbc_${M}_opt_run', 'sbk_${M}_opt', (SELECT id FROM backup_targets WHERE legacy_settings), 2, FALSE, 'running', NULL, NULL, NULL, NULL),
+  ('sbc_${M}_src', 'sbk_${M}_src', 'bt1_${M}', 1, TRUE, 'succeeded', '${"a".repeat(64)}', 70, NULL, now() - interval '1 day'),
+  ('sbc_${M}_done', 'sbk_${M}_done', 'bt1_${M}', 1, TRUE, 'succeeded', '${"c".repeat(64)}', 50, NULL, now() - interval '2 days');
 `);
       const applied = (await db("SELECT filename FROM schema_migrations ORDER BY 1;")).split("\n").filter(Boolean);
       assert(JSON.stringify(applied) === JSON.stringify(migrationFiles), "every migration applied and recorded", applied.join(","));
@@ -1034,6 +1077,9 @@ SELECT md5(string_agg(x, E'\\n' ORDER BY x)) FROM (
   UNION ALL SELECT t::text FROM quota_reservations t WHERE id = 'qr2_${M}'
   UNION ALL SELECT t::text FROM sites t WHERE id = 'site1_${M}'
   UNION ALL SELECT (t.id, t.status, t.snapshot_id, t.size_bytes, t.finished_at)::text FROM site_backups t WHERE id IN ('bk1_${M}', 'bk3_${M}')
+  UNION ALL SELECT t::text FROM app_stack_backups t WHERE id = 'sbk_${M}_done'
+  UNION ALL SELECT t::text FROM app_stack_backup_copies t WHERE id IN ('sbc_${M}_done', 'sbc_${M}_src', 'sbc_${M}_opt_ok', 'sbc_${M}_half_ok')
+  UNION ALL SELECT t::text FROM app_stack_links t WHERE id IN ('slnk_${M}_pending', 'slnk_${M}_removing')
 ) s;`;
       const finishedBefore = await psql(pg2Name, "hosting_panel", finished);
       const sqlFile = await readFile(path.join(repoRoot, "infra/linux/hp-restore-panel.sql"));
@@ -1085,11 +1131,37 @@ SELECT md5(string_agg(x, E'\\n' ORDER BY x)) FROM (
         "0",
       );
       await expectEq("nightly_run_started_at cleared", `SELECT count(*) FROM backup_settings WHERE nightly_run_started_at IS NOT NULL;`, "0");
+      // Applications (#63, #70): nothing is attached on the new host, a copy that was still open did not finish, and a link the customer removed stays removed.
+      await expectEq(
+        "links: active → pending, pending and removing as they were",
+        `SELECT string_agg(id || '=' || state, ',' ORDER BY id) FROM app_stack_links;`,
+        `slnk_${M}_active=pending,slnk_${M}_pending=pending,slnk_${M}_removing=removing`,
+      );
+      await expectEq(
+        "application backups: a copy that did not finish is failed, its backup follows its copies",
+        `SELECT string_agg(substr(id, length('sbk_${M}_') + 1) || '=' || status || ':' || coalesce(problem, '-') || ':' || (finished_at IS NOT NULL)::text, ',' ORDER BY id) FROM app_stack_backups;`,
+        "done=succeeded:-:true,half=partial:interrupted:true,opt=succeeded:-:true,run=failed:interrupted:true,src=succeeded:-:true",
+      );
+      await expectEq(
+        "application backup copies: running → failed interrupted, a succeeded copy keeps its snapshot",
+        `SELECT string_agg(substr(id, length('sbc_${M}_') + 1) || '=' || status || ':' || coalesce(problem, '-') || ':' || (snapshot_id IS NOT NULL)::text, ',' ORDER BY id) FROM app_stack_backup_copies;`,
+        "done=succeeded:-:true,half_ok=succeeded:-:true,half_run=failed:interrupted:false,opt_ok=succeeded:-:true,opt_run=failed:interrupted:false,run=failed:interrupted:false,src=succeeded:-:true",
+      );
+      await expectEq(
+        "an application restore left open → failed interrupted, its safety backup keeps the data to go back to",
+        `SELECT (SELECT restore_status || ':' || restore_problem FROM app_stack_backups WHERE id = 'sbk_${M}_src') || ',' || (SELECT left_incomplete::text FROM app_stack_backups WHERE id = 'sbk_${M}_opt') || ',' || (SELECT restore_status FROM app_stack_backups WHERE id = 'sbk_${M}_done');`,
+        "failed:interrupted,true,succeeded",
+      );
+      await expectEq(
+        "an application's deployment, component and volume: failed OPERATION_INTERRUPTED, missing, missing",
+        `SELECT (SELECT status || ':' || problem FROM app_stack_deployments) || ',' || (SELECT health FROM app_stack_components) || ',' || (SELECT status FROM app_stack_volumes) || ',' || (SELECT string_agg(DISTINCT status, ',') FROM app_stacks);`,
+        "failed:OPERATION_INTERRUPTED,missing,missing,failed",
+      );
       await expectEq("deploying/maintenance sites → degraded", `SELECT string_agg(status, ',' ORDER BY id) FROM sites;`, "ready,degraded,degraded");
       await expectEq("every session deleted", `SELECT count(*) FROM user_sessions;`, "0");
       await expectEq(
         "nothing left open anywhere",
-        `SELECT (SELECT count(*) FROM operations WHERE status IN ('queued','processing','accepted','reconciling','unknown')) + (SELECT count(*) FROM operation_steps WHERE status IN ('pending','running','unknown')) + (SELECT count(*) FROM outbox_events WHERE status IN ('pending','processing')) + (SELECT count(*) FROM site_backups WHERE status = 'running' OR restore_status = 'running');`,
+        `SELECT (SELECT count(*) FROM operations WHERE status IN ('queued','processing','accepted','reconciling','unknown')) + (SELECT count(*) FROM operation_steps WHERE status IN ('pending','running','unknown')) + (SELECT count(*) FROM outbox_events WHERE status IN ('pending','processing')) + (SELECT count(*) FROM site_backups WHERE status = 'running' OR restore_status = 'running') + (SELECT count(*) FROM app_stack_backups WHERE status = 'running' OR restore_status = 'running') + (SELECT count(*) FROM app_stack_backup_copies WHERE status = 'running') + (SELECT count(*) FROM app_stack_deployments WHERE status IN ('queued','running','unknown')) + (SELECT count(*) FROM app_stack_links WHERE state = 'active');`,
         "0",
       );
       assert((await psql(pg2Name, "hosting_panel", finished)) === finishedBefore, "finished rows unchanged", "changed");

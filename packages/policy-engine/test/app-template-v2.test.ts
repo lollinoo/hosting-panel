@@ -170,6 +170,7 @@ const input = (change: Partial<AppStackCompileInput> = {}): AppStackCompileInput
     ["api_token", 3],
   ]),
   ids: IDS,
+  platform: { applicationHost: null },
   ...change,
 });
 const planOf = (change?: Partial<AppStackCompileInput>): ApprovedStackPlan => {
@@ -538,6 +539,75 @@ describe("a declared plain value under a name that looks like a secret", () => {
   });
 });
 
+describe("the application's own address in a value (ADR-0036 §8.13)", () => {
+  const NAMES = ["HP_APP_HOST", "HP_APP_URL"] as const;
+  const MAX = { HP_APP_HOST: 253, HP_APP_URL: 261 } as const;
+  const placeholder = (name: string): string => "${" + name + "}";
+  const entryOf = (spec: AppTemplateSpec, index: number) => spec.services.find((service) => service.key === "web")?.environment[index];
+
+  it.each(NAMES)("accepts %s in a v2 environment value, with the text around it kept as written", (name) => {
+    const value = `callback=${placeholder(name)}/done?title=\${site_title}`;
+    expect(entryOf(specOf(build([env(0, "value"), value])), 0)).toEqual({ name: "BLOG_TITLE", value });
+  });
+
+  it.each(NAMES)("accepts %s beside a secret reference, and the value stays an environment secret", (name) => {
+    const value = `mysql://app:\${db_password}@db:3306/app?origin=${placeholder(name)}`;
+    const spec = specOf(build([env(1, "value"), value]));
+    expect(entryOf(spec, 1)).toEqual({ name: "DATABASE_URL", value });
+    expect([...appTemplateEnvironmentSecretKeys(spec)].sort()).toEqual(["api_token", "db_password"]);
+  });
+
+  it.each(NAMES)("counts the longest %s towards the length of the value, and holds the value to it", (name) => {
+    const value = (literal: number): string => `${"x".repeat(literal)}${placeholder(name)}`;
+    const room = 4_096 - MAX[name];
+    expect(validateAppTemplate(build([env(0, "value"), value(room)])).ok).toBe(true);
+    refused(build([env(0, "value"), value(room + 1)]), "ENV_VALUE_TOO_LONG", "services.web.environment[0].value");
+  });
+
+  it("adds both values and any other parameter to the worst case of one value", () => {
+    const both = placeholder("HP_APP_HOST") + placeholder("HP_APP_URL");
+    const rest = 4_096 - MAX.HP_APP_HOST - MAX.HP_APP_URL;
+    expect(validateAppTemplate(build([env(0, "value"), "x".repeat(rest) + both])).ok).toBe(true);
+    refused(build([env(0, "value"), "x".repeat(rest + 1) + both]), "ENV_VALUE_TOO_LONG", "services.web.environment[0].value");
+  });
+
+  it.each<Row>([
+    ["the host in a command item", build([web("command"), ["serve", "--host", "${HP_APP_HOST}"]]), "INTERP_UNKNOWN_VARIABLE", "services.web.command[2]"],
+    ["the address as a whole command item", build([web("command"), ["serve", "${HP_APP_URL}"]]), "INTERP_UNKNOWN_VARIABLE", "services.web.command[1]"],
+    [
+      "the address in a task command",
+      build([["x-hp-tasks"], [{ key: "tidy", label: "Tidy up", service: "web", command: ["/app/bin/tidy", "${HP_APP_URL}"] }]]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "x-hp-tasks[0].command[1]",
+    ],
+    // The command of a health check is fixed, as the command of a task: the address is no argument of it either.
+    [
+      "the host in a health command",
+      build([web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready", "${HP_APP_HOST}"], intervalSeconds: 15, timeoutSeconds: 3 }]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "services.web.healthcheck.command[1]",
+    ],
+    [
+      "the address in a health command",
+      build([web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready", "--url=${HP_APP_URL}"], intervalSeconds: 15, timeoutSeconds: 3 }]),
+      "TASK_COMMAND_PLACEHOLDER",
+      "services.web.healthcheck.command[1]",
+    ],
+    ["a name of the family that is not one", build([env(0, "value"), "${HP_APP_FOO}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a site's variable", build([env(0, "value"), "${HP_SITE_URL}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["the name in lower case", build([env(0, "value"), "${hp_app_host}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a name that continues the host's", build([env(0, "value"), "${HP_APP_HOST_NAME}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["a default for the host", build([env(0, "value"), "${HP_APP_HOST:-localhost}"]), "INTERP_SYNTAX", "services.web.environment[0].value"],
+    ["an unknown name beside a secret reference", build([env(1, "value"), "${db_password}${HP_APP_FOO}"]), "INTERP_UNKNOWN_VARIABLE", "services.web.environment[1].value"],
+  ])("refuses %s", (_name, document, code, path) => {
+    refused(document, code, path);
+  });
+
+  it("is no parameter's key: a parameter key is lower case, so it can never shadow the address", () => {
+    refused(build([param(3), { key: "HP_APP_HOST", label: "Host", type: "string", default: "x", customer: true }]), "PARAM_KEY_INVALID", "x-hp-parameters[3].key");
+  });
+});
+
 describe("a v1 source never gains a v2 power", () => {
   const asV1 = (...edits: Edit[]): unknown =>
     build(
@@ -580,6 +650,20 @@ describe("a v1 source never gains a v2 power", () => {
       "KEY_UNKNOWN",
       "services.web.environment[0].plain",
     ],
+    [
+      "a health check by a command",
+      [[web("healthcheck"), { kind: "exec", command: ["/usr/local/bin/ready"], intervalSeconds: 15, timeoutSeconds: 3 }]],
+      "HEALTH_KIND_INVALID",
+      "services.web.healthcheck.kind",
+    ],
+    [
+      "the command of a health check",
+      [[web("healthcheck"), { kind: "tcp", port: 80, command: ["/usr/local/bin/ready"], intervalSeconds: 15, timeoutSeconds: 3 }]],
+      "KEY_UNKNOWN",
+      "services.web.healthcheck.command",
+    ],
+    ["the address of the application", [[web("environment"), [{ name: "SITE_URL", value: "${HP_APP_URL}" }]]], "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
+    ["the host of the application", [[web("environment"), [{ name: "SITE_HOST", value: "${HP_APP_HOST}" }]]], "INTERP_UNKNOWN_VARIABLE", "services.web.environment[0].value"],
   ])("refuses %s", (_name, edits, code, path) => {
     expect(v1Errors(asV1(...edits))).toContainEqual(expect.objectContaining({ path, code, reason: APP_TEMPLATE_ISSUE_REASON[code] }));
   });
@@ -599,6 +683,87 @@ describe("a v1 source never gains a v2 power", () => {
       expect(errors.map((issue) => issue.code)).toContain("HEADER_VERSION_UNSUPPORTED");
       expect(errors).toContainEqual(expect.objectContaining({ path: "services.web.x-hp-profile", code: "KEY_UNKNOWN" }));
     }
+  });
+});
+
+describe("a v2 service checks its health by a command (ADR-0036 section 2.12)", () => {
+  const COMMAND = ["/usr/local/bin/ready", "--quick"];
+  const exec = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
+    kind: "exec",
+    command: COMMAND,
+    intervalSeconds: 15,
+    timeoutSeconds: 3,
+    ...change,
+  });
+  const check = (...edits: Edit[]): unknown => build([web("healthcheck"), exec()], ...edits);
+  const healthOf = (spec: AppTemplateSpec, key: string) => spec.services.find((service) => service.key === key)?.healthcheck;
+
+  it("is accepted, and the spec keeps the command and the timing", () => {
+    const spec = specOf(check());
+    expect(healthOf(spec, "web")).toEqual({ kind: "exec", command: COMMAND, intervalSeconds: 15, timeoutSeconds: 3 });
+    expect(AppTemplateSpecSchema.safeParse(spec).success).toBe(true);
+    expect(validateAppTemplateSource(edit(SOURCE, "      kind: tcp\n      port: 80\n", "      kind: exec\n      command:\n        - /usr/local/bin/ready\n        - --quick\n")).ok).toBe(true);
+  });
+
+  it("takes the default timing and holds no port", () => {
+    const spec = specOf(check([web("healthcheck", "intervalSeconds"), REMOVE], [web("healthcheck", "timeoutSeconds"), REMOVE]));
+    expect(healthOf(spec, "web")).toEqual({ kind: "exec", command: COMMAND, intervalSeconds: 10, timeoutSeconds: 3 });
+  });
+
+  it("satisfies the rule that an ingress target has a health check", () => {
+    expect(specOf(check()).ingress).toEqual([{ service: "web", port: 80 }]);
+  });
+
+  it("keeps a tcp check on another service", () => {
+    const spec = specOf(check([["services", "db", "healthcheck"], { kind: "tcp", port: 5432, intervalSeconds: 15, timeoutSeconds: 3 }]));
+    expect(healthOf(spec, "db")).toMatchObject({ kind: "tcp", port: 5432 });
+    expect(healthOf(spec, "web")).toMatchObject({ kind: "exec" });
+  });
+
+  it.each<Row>([
+    ["a shell as the executable", check([web("healthcheck", "command"), ["/bin/sh", "-c", "true"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[0]"],
+    ["a launcher as the executable", check([web("healthcheck", "command"), ["env", "ready"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[0]"],
+    ["a shell as a later item", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "bash"]]), "ARGV_SHELL_REFUSED", "services.web.healthcheck.command[1]"],
+    ["a parameter placeholder", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "${site_title}"]]), "TASK_COMMAND_PLACEHOLDER", "services.web.healthcheck.command[1]"],
+    ["a secret placeholder", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "${db_password}"]]), "TASK_COMMAND_PLACEHOLDER", "services.web.healthcheck.command[1]"],
+    ["65 items", check([web("healthcheck", "command"), Array.from({ length: 65 }, (_, index) => `a${index}`)]), "ARGV_TOO_MANY", "services.web.healthcheck.command"],
+    ["an item of 1025 characters", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "x".repeat(1025)]]), "ARGV_ITEM_INVALID", "services.web.healthcheck.command[1]"],
+    ["the mark of a platform process", check([web("healthcheck", "command"), ["/usr/local/bin/ready", "HP_TASK_RUN=hchk_1"]]), "ARGV_ITEM_INVALID", "services.web.healthcheck.command[1]"],
+    ["an empty list", check([web("healthcheck", "command"), []]), "ARGV_EMPTY", "services.web.healthcheck.command"],
+    ["no command", check([web("healthcheck", "command"), REMOVE]), "ARGV_EMPTY", "services.web.healthcheck"],
+    ["a port", check([web("healthcheck", "port"), 80]), "HEALTH_PORT_NOT_EXPOSED", "services.web.healthcheck.port"],
+    ["a path", check([web("healthcheck", "path"), "/health"]), "HEALTH_PATH_NOT_ALLOWED", "services.web.healthcheck.path"],
+    ["a timeout above its interval", check([web("healthcheck", "timeoutSeconds"), 20]), "HEALTH_TIMEOUT_INVALID", "services.web.healthcheck.timeoutSeconds"],
+    ["a timeout above 30 seconds", check([web("healthcheck", "intervalSeconds"), 300], [web("healthcheck", "timeoutSeconds"), 31]), "HEALTH_TIMEOUT_INVALID", "services.web.healthcheck.timeoutSeconds"],
+    ["an interval below 5 seconds", check([web("healthcheck", "intervalSeconds"), 4], [web("healthcheck", "timeoutSeconds"), 3]), "HEALTH_INTERVAL_INVALID", "services.web.healthcheck.intervalSeconds"],
+    ["a command on a tcp check", build([web("healthcheck", "command"), COMMAND]), "KEY_UNSUPPORTED", "services.web.healthcheck.command"],
+    ["a shell form in a Compose key", check([web("healthcheck", "test"), ["CMD", "true"]]), "KEY_UNSUPPORTED", "services.web.healthcheck.test"],
+  ])("refuses %s", (_name, document, code, path) => {
+    refused(document, code, path);
+  });
+});
+
+describe("compiling a command health check", () => {
+  const SOURCE_EXEC = edit(SOURCE, "      kind: tcp\n      port: 80\n", "      kind: exec\n      command:\n        - /usr/local/bin/ready\n        - --quick\n");
+
+  it("gives the plan the kind and the timing and never the command", () => {
+    const plan = planOf({ source: SOURCE_EXEC });
+    expect(ApprovedStackPlanSchema.safeParse(plan).success).toBe(true);
+    expect(verifyAppStackPlanHash(plan)).toBe(true);
+    expect(componentOf(plan, "web").healthcheck).toEqual({ kind: "exec", intervalSeconds: 15, timeoutSeconds: 3 });
+    expect(canonicalAppStackJson(plan)).not.toContain("/usr/local/bin/ready");
+    expect(findUnsafeDockerInputFields(plan)).toEqual([]);
+  });
+
+  it("changes neither the plan nor the component hash when only the command changes: the container does not carry it", () => {
+    const first = planOf({ source: SOURCE_EXEC });
+    const other = planOf({ source: edit(SOURCE_EXEC, "--quick", "--thorough") });
+    expect(other.planHash).toBe(first.planHash);
+    expect(computeAppStackComponentHash(other, "web")).toBe(computeAppStackComponentHash(first, "web"));
+  });
+
+  it("changes the component hash with the kind of the check", () => {
+    expect(computeAppStackComponentHash(planOf({ source: SOURCE_EXEC }), "web")).not.toBe(computeAppStackComponentHash(planOf(), "web"));
   });
 });
 

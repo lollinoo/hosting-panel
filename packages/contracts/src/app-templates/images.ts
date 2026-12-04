@@ -121,16 +121,37 @@ const APP_STACK_PUBLIC_REGISTRY_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9
 const APP_STACK_PRIVATE_REGISTRY_SUFFIX =
   /(?:^|\.)(?:localhost|local|internal|home\.arpa|localdomain|lan|home|corp|intranet|private)$/i;
 
-/**
- * The registry an image name points the Engine at must be a public DNS name (ADR-0036): never this server, an IP
- * address or a name of a private network. The first part is a registry the way Docker reads it (it holds "." or ":",
- * is "localhost" or has capitals, and a "/" follows it); any other name is one of Docker Hub.
- */
-export function appStackImageRegistryProblem(image: string): "registry_not_public" | null {
+/** The registry of a name with no registry part, and of `index.docker.io` (Docker reads both as Docker Hub). */
+export const APP_STACK_HUB_REGISTRY_HOST = "docker.io";
+
+/** The first part of an image name when Docker reads it as a registry (it holds "." or ":", is "localhost" or has
+ *  capitals, and a "/" follows it); null for a name of Docker Hub. */
+function appStackImageRegistryPart(image: string): string | null {
   const slash = image.indexOf("/");
   if (slash === -1) return null;
   const first = image.slice(0, slash);
-  if (!/[.:]/.test(first) && first !== "localhost" && first === first.toLowerCase()) return null;
+  return /[.:]/.test(first) || first === "localhost" || first !== first.toLowerCase() ? first : null;
+}
+
+/**
+ * The registry host an image name points the Engine at, the key of a registry login (ADR-0036 §8.12): lowercase, the
+ * port kept, `docker.io` for a name with no registry part and for `index.docker.io`. The digest and the tag play no part.
+ */
+export function appStackImageRegistryHost(image: string): string {
+  const part = appStackImageRegistryPart(image);
+  if (part === null) return APP_STACK_HUB_REGISTRY_HOST;
+  const host = part.toLowerCase();
+  return host === "index.docker.io" ? APP_STACK_HUB_REGISTRY_HOST : host;
+}
+
+/**
+ * The registry an image name points the Engine at must be a public DNS name (ADR-0036): never this server, an IP
+ * address or a name of a private network. The first part is a registry the way Docker reads it (see
+ * appStackImageRegistryPart); any other name is one of Docker Hub.
+ */
+export function appStackImageRegistryProblem(image: string): "registry_not_public" | null {
+  const first = appStackImageRegistryPart(image);
+  if (first === null) return null;
   const host = first.replace(/:[0-9]{1,5}$/, "");
   return host.length <= 253 && APP_STACK_PUBLIC_REGISTRY_PATTERN.test(first) && !APP_STACK_PRIVATE_REGISTRY_SUFFIX.test(host)
     ? null
@@ -140,4 +161,16 @@ export function appStackImageRegistryProblem(image: string): "registry_not_publi
 export function appStackImageLookupProblem(image: string): "invalid" | "registry_not_public" | null {
   if (image.length < 1 || image.length > APP_STACK_IMAGE_LOOKUP_MAX_LENGTH || !APP_STACK_IMAGE_LOOKUP_PATTERN.test(image)) return "invalid";
   return appStackImageRegistryProblem(image);
+}
+
+/**
+ * Whether `host` can be the host of a registry login: exactly what appStackImageRegistryHost returns for a name on
+ * that registry (so no capitals, no path, no scheme, no `index.docker.io`, no bare word that Docker reads as a Hub
+ * namespace) and a public DNS name, as every registry an image may name.
+ */
+export function appStackRegistryLoginHostProblem(host: string): "invalid" | "registry_not_public" | null {
+  const probe = `${host}/x`;
+  const problem = appStackImageLookupProblem(probe);
+  if (problem === "invalid" || appStackImageRegistryHost(probe) !== host) return "invalid";
+  return problem;
 }

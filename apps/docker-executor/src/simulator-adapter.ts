@@ -43,6 +43,7 @@ import {
   type AppStackRefIpcRequest,
   type AppStackRemoveIpcRequest,
   type AppStackRoutesIpcRequest,
+  type AppStackStatusIpcRequest,
   type AppStackStopIpcRequest,
   type AppStackTaskReadIpcRequest,
   type AppStackTaskRunIpcRequest,
@@ -71,6 +72,9 @@ import type {
   SiteJobRequest,
   SiteJobResult,
   SiteRoutesRequest,
+  AppStackFilesPort,
+  AppStackFilesRequest,
+  AppStackFilesResult,
   AppStackTerminalPort,
   StackExecutorPort,
   StackTaskExecutorPort,
@@ -233,7 +237,7 @@ function simulatedLeafNames(cert: X509Certificate): string[] {
   return traefikCertificateNames({ commonName: cn, dnsNames, ipAddresses });
 }
 
-export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, StackTaskExecutorPort {
+export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable = true;
   private readonly secretsRootDir: string | null;
   private readonly virtualSecretsRoot: string;
@@ -599,6 +603,11 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public async siteFiles<R extends SiteFilesRequest>(req: R): Promise<SiteFilesResult<R["op"]>> {
     this.assertEngineAvailable();
     return this.files.handle(req);
+  }
+
+  /** One operation on a volume of an application (ADR-0045), with the real engine's refusals. */
+  public appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    return this.appStacks.appStackFiles(req);
   }
 
   public async siteDatabases<R extends SiteDatabasesRequest>(
@@ -1448,7 +1457,7 @@ export class InMemoryDockerSimulatorAdapter implements DockerExecutorPort, Stack
   public removeAppStack(req: AppStackRemoveIpcRequest) { return this.appStacks.removeAppStack(req); }
   public removeAppStackComponents(req: AppStackComponentsRemoveIpcRequest) { return this.appStacks.removeAppStackComponents(req); }
   public syncAppStackLinks(req: AppStackLinksIpcRequest) { return this.appStacks.syncAppStackLinks(req); }
-  public getAppStackStatus(req: AppStackRefIpcRequest) { return this.appStacks.getAppStackStatus(req); }
+  public getAppStackStatus(req: AppStackStatusIpcRequest) { return this.appStacks.getAppStackStatus(req); }
   public getAppStackWritableSizes(req: AppStackRefIpcRequest) { return this.appStacks.getAppStackWritableSizes(req); }
   public getAppStackComponentLogs(req: AppStackLogsIpcRequest) { return this.appStacks.getAppStackComponentLogs(req); }
   public runAppStackTask(req: AppStackTaskRunIpcRequest) { return this.appStackTasks.runAppStackTask(req); }

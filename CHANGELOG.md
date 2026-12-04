@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### An application chooses its backup destinations, an administrator opens its files and more (2026-12-04)
+*hosting-panel v0.20.0*
+
+**New Features**
+- **apps**: An application chooses its backup destinations, an administrator opens its files and more
+
+---
+
 ### A protected address refuses a weak password, a built-in slug no longer stops the start and more (2026-12-03)
 *hosting-panel v0.19.0*
 

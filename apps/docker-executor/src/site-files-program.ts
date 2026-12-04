@@ -5,8 +5,17 @@ import { writeFileAtomically } from "./traefik-config.js";
 
 export const DEFAULT_SITE_FILES_DIR = "/var/lib/hosting-panel/site-files";
 
+/**
+ * What the core needs of a type: its root, its protected paths and its own functions and dispatch branches. A site type
+ * is one; the files of an application's volume (ADR-0045) are another, with no protected path and no op of its own but one.
+ */
+export interface SiteFilesProgramSpec {
+  readonly files: Pick<ExecutorSiteType["files"], "protectedPaths" | "programFunctions" | "programDispatch">;
+  readonly def: { readonly files: { readonly mountPath: string } };
+}
+
 /** The helper program of a site type: the core with the type's root, protected paths and own ops. */
-export function buildSiteFilesProgram(t: ExecutorSiteType): string {
+export function buildSiteFilesProgram(t: SiteFilesProgramSpec): string {
   const protectedList = t.files.protectedPaths.map((p) => `'${p}'`).join(", ");
   const protectedDir = t.files.protectedPaths.map((p) => `$targetRel === '${p}'`).join(" || ") || "false";
   // Runs inside the hardened helper container (php 8.1+, zip+json extensions only, no shell-outs).
@@ -129,6 +138,22 @@ function hp_rel_ok($p, bool $allowEmpty = false): bool {
         }
     }
     return true;
+}
+
+// A name the panel can show is one it could also be asked for, so a name hp_rel_ok would refuse (not UTF-8, over 255
+// bytes, a control character, the staging prefix) is left out of the list and the archive, the two walks that show
+// names to the person. Such a name goes with its folder (hp_rm_tree does not use this) or through SFTP.
+function hp_name_listable(string $name): bool {
+    if ($name === '.' || $name === '..') {
+        return false;
+    }
+    if (strncmp($name, '.htpanel-', 9) === 0) {
+        return false;
+    }
+    if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+        return false;
+    }
+    return preg_match('/[\x00-\x1f\x7f]/', $name) !== 1;
 }
 
 function hp_inside(string $real, string $root): bool {
@@ -355,13 +380,7 @@ function hp_op_list(array $req, string $root): array {
     $totalBytes = 64;
     $truncated = false;
     while (($name = readdir($dh)) !== false) {
-        if ($name === '.' || $name === '..') {
-            continue;
-        }
-        if (strncmp($name, '.htpanel-', 9) === 0) {
-            continue;
-        }
-        if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+        if (!hp_name_listable($name)) {
             continue;
         }
         $full = hp_join($d, $name);
@@ -807,13 +826,7 @@ function hp_archive_walk(
         }
         $children = array();
         while (($name = readdir($dh)) !== false) {
-            if ($name === '.' || $name === '..') {
-                continue;
-            }
-            if (strncmp($name, '.htpanel-', 9) === 0) {
-                continue;
-            }
-            if (preg_match('//u', $name) !== 1 || strlen($name) > HP_SEGMENT_MAX_BYTES) {
+            if (!hp_name_listable($name)) {
                 continue;
             }
             $children[] = $name;

@@ -4,6 +4,8 @@ import {
   addAppStackDomainsTransactional,
   AppStackDomainError,
   appStackComponents,
+  appStackDomains,
+  appStackPrimaryDomain,
   appStacks,
   appTemplates,
   appTemplateVersions,
@@ -11,6 +13,7 @@ import {
   createSiteTransactional,
   domains,
   eq,
+  getAppStackPrimaryDomain,
   hostAllocations,
   hosts,
   insertTlsCertificateWithVersion,
@@ -438,6 +441,8 @@ describe("@hosting-panel/database — app stack domains repository", () => {
   it("redirects only to another address of the same stack, never in a chain, and removing the target clears the redirect", async () => {
     const id = await stack();
     const [a, b, c] = await add(id, ["a.redir.example", "b.redir.example", "c.redir.example"]);
+    // The first address is the primary and does not redirect (ADR-0037 R14): b is, so that a can.
+    await route(id, b!.id, { primary: true });
     const other = await stack();
     const [foreign] = await add(other, ["foreign.redir.example"]);
     const otherOrg = await stack(orgB);
@@ -517,6 +522,8 @@ describe("@hosting-panel/database — app stack domains repository", () => {
   it("an address being removed is no redirect target; the redirects to it end at once, its own one blocks nothing", async () => {
     const id = await published();
     const [a, b, c, d] = await add(id, ["a.going.example", "b.going.example", "c.going.example", "d.going.example"]);
+    // The primary does not redirect (ADR-0037 R14): b is, so that a can.
+    await route(id, b!.id, { primary: true });
     await route(id, a!.id, { redirectToDomainId: b!.id, compression: true });
     await route(id, d!.id, { redirectToDomainId: c!.id });
     await remove(id, b!.id);
@@ -618,6 +625,189 @@ describe("@hosting-panel/database — app stack domains repository", () => {
       expect(left.b).toBeUndefined();
       expect(options(left.a!)).toMatchObject({ accessUsername: "guard", accessPasswordHash: VERIFIER, redirectToDomainId: null });
       expect(options(left.c!)).toMatchObject({ redirectToDomainId: a.id, accessUsername: null });
+    });
+  });
+
+  // ---- the primary address (ADR-0037 R14) ----
+  describe("the primary address of an application", () => {
+    const flagged = async (stackId: string) => (await everyRow(stackId)).filter((r) => r.isPrimary).map((r) => r.hostname);
+    /** Gives each address its own creation instant, oldest first, so that "the oldest" does not depend on the clock. */
+    async function aged(rows: readonly AppStackDomainRow[]): Promise<void> {
+      for (const [i, row] of rows.entries()) {
+        await db().update(appStackDomains).set({ createdAt: new Date(Date.UTC(2026, 0, 1 + i)) }).where(eq(appStackDomains.id, row.id));
+      }
+    }
+
+    it("the first address is the primary, a later one is not, and every application has its own", async () => {
+      const id = await stack();
+      const [first] = await add(id, ["first.primary.example"]);
+      expect(first!.isPrimary).toBe(true);
+      const [second] = await add(id, ["second.primary.example"]);
+      expect(second!.isPrimary).toBe(false);
+      expect(await flagged(id)).toEqual(["first.primary.example"]);
+      const other = await stack();
+      expect((await add(other, ["other.primary.example"]))[0]!.isPrimary).toBe(true);
+      expect(await flagged(id)).toEqual(["first.primary.example"]);
+    });
+
+    it("of several addresses added together the first of the request is the primary, whatever the order they are stored in", async () => {
+      const id = await stack();
+      const rows = await add(id, ["b.batch.example", "a.batch.example", "c.batch.example"]);
+      expect(rows.map((r) => [r.hostname, r.isPrimary])).toEqual([
+        ["a.batch.example", false],
+        ["b.batch.example", true],
+        ["c.batch.example", false],
+      ]);
+      expect(await flagged(id)).toEqual(["b.batch.example"]);
+      // An address that is already primary stays, whatever the next request brings.
+      const none = await stack();
+      await expect(add(none, ["x.batch.example"])).resolves.toHaveLength(1);
+      const again = await add(none, ["x.batch.example", "z.batch.example", "y.batch.example"]);
+      expect(again.map((r) => [r.hostname, r.isPrimary])).toEqual([
+        ["y.batch.example", false],
+        ["z.batch.example", false],
+      ]);
+      expect(await flagged(none)).toEqual(["x.batch.example"]);
+    });
+
+    it("a customer chooses another primary: the flag moves, a repeat changes nothing, and an update without the choice leaves it", async () => {
+      const id = await stack();
+      const [a, b, c] = await add(id, ["a.choose.example", "b.choose.example", "c.choose.example"]);
+      expect(await flagged(id)).toEqual(["a.choose.example"]);
+      const chosen = await route(id, c!.id, { primary: true });
+      expect([chosen.before.isPrimary, chosen.after.isPrimary]).toEqual([false, true]);
+      expect(await flagged(id)).toEqual(["c.choose.example"]);
+      await route(id, c!.id, { primary: true });
+      await route(id, a!.id, { compression: true });
+      await route(id, b!.id, { protection: { username: "team", passwordHash: VERIFIER } });
+      expect(await flagged(id)).toEqual(["c.choose.example"]);
+      // The row of the old primary says so in the answer of its own update.
+      expect((await route(id, c!.id, { compression: true })).after.isPrimary).toBe(true);
+    });
+
+    it("the primary cannot become a redirect, and a redirect cannot be chosen: PRIMARY_REDIRECT, nothing changed", async () => {
+      const id = await stack();
+      const [a, b, c] = await add(id, ["a.pr.example", "b.pr.example", "c.pr.example"]);
+      await expect(route(id, a!.id, { redirectToDomainId: b!.id })).rejects.toMatchObject({ code: "PRIMARY_REDIRECT" });
+      await expect(route(id, b!.id, { primary: true, redirectToDomainId: c!.id })).rejects.toMatchObject({ code: "PRIMARY_REDIRECT" });
+      expect(await flagged(id)).toEqual(["a.pr.example"]);
+      expect((await listAppStackDomains(db(), { organizationId: orgA, stackId: id })).map((r) => r.redirectToDomainId)).toEqual([null, null, null]);
+      // The target is checked first: a wrong one is still REDIRECT_TARGET.
+      await expect(route(id, a!.id, { redirectToDomainId: a!.id })).rejects.toMatchObject({ code: "REDIRECT_TARGET" });
+      // Another address is chosen first; then the old primary may redirect, to the new one.
+      await route(id, b!.id, { primary: true });
+      await expect(route(id, a!.id, { redirectToDomainId: b!.id })).resolves.toMatchObject({ after: { redirectToDomainId: b!.id, isPrimary: false } });
+      expect(await flagged(id)).toEqual(["b.pr.example"]);
+      // An address that redirects is chosen by sending it without the redirect: it serves again and is the primary.
+      await expect(route(id, a!.id, { primary: true, redirectToDomainId: b!.id })).rejects.toMatchObject({ code: "PRIMARY_REDIRECT" });
+      const back = await route(id, a!.id, { primary: true });
+      expect(back.after).toMatchObject({ redirectToDomainId: null, isPrimary: true });
+      expect(await flagged(id)).toEqual(["a.pr.example"]);
+    });
+
+    it("an address being removed is neither chosen nor kept: the choice is refused as for any change", async () => {
+      const id = await published();
+      const [a, b] = await add(id, ["a.rm.example", "b.rm.example"]);
+      await remove(id, b!.id);
+      await expect(route(id, b!.id, { primary: true })).rejects.toMatchObject({ code: "REMOVING" });
+      expect(await flagged(id)).toEqual(["a.rm.example"]);
+      expect(a!.isPrimary).toBe(true);
+    });
+
+    it("removing the primary promotes the oldest address left that does not redirect, then the next, and none is left with none", async () => {
+      const id = await stack();
+      const rows = await add(id, ["a.promote.example", "b.promote.example", "c.promote.example", "d.promote.example"]);
+      await aged(rows);
+      const [a, b, c, d] = rows;
+      await route(id, b!.id, { redirectToDomainId: c!.id });
+      await remove(id, a!.id);
+      // b is older but redirects to c.
+      expect(await flagged(id)).toEqual(["c.promote.example"]);
+      // Removing c ends the redirect to it: b serves again, is the oldest, and is promoted.
+      await remove(id, c!.id);
+      expect(await flagged(id)).toEqual(["b.promote.example"]);
+      await remove(id, d!.id);
+      expect(await flagged(id)).toEqual(["b.promote.example"]);
+      await remove(id, b!.id);
+      expect(await flagged(id)).toEqual([]);
+      expect(await everyRow(id)).toEqual([]);
+      // The next one added is the primary again.
+      expect((await add(id, ["e.promote.example"]))[0]!.isPrimary).toBe(true);
+    });
+
+    it("removing an address that is not the primary leaves the primary", async () => {
+      const id = await stack();
+      const rows = await add(id, ["a.keep.example", "b.keep.example"]);
+      await aged(rows);
+      await remove(id, rows[1]!.id);
+      expect(await flagged(id)).toEqual(["a.keep.example"]);
+    });
+
+    it("with a route file published the removed primary stays marked and is no primary: the next address is", async () => {
+      const id = await published();
+      const rows = await add(id, ["a.marked.example", "b.marked.example", "c.marked.example"]);
+      await aged(rows);
+      await remove(id, rows[0]!.id);
+      const every = await everyRow(id);
+      expect(every.find((r) => r.id === rows[0]!.id)).toMatchObject({ isPrimary: false });
+      expect(every.find((r) => r.id === rows[0]!.id)?.removalRequestedAt).toBeInstanceOf(Date);
+      expect(await flagged(id)).toEqual(["b.marked.example"]);
+      // A name that waits for its route file is not an address: it is never promoted, and one more address is not the primary either.
+      await remove(id, rows[1]!.id);
+      expect(await flagged(id)).toEqual(["c.marked.example"]);
+      await remove(id, rows[2]!.id);
+      expect(await flagged(id)).toEqual([]);
+    });
+
+    it("an address written by the previous release is settled at the next change: the oldest that qualifies is the primary", async () => {
+      const id = await stack();
+      const write = (n: number, extra: Partial<typeof appStackDomains.$inferInsert> = {}) =>
+        db().insert(appStackDomains).values({
+          id: `sdom_heal_${String(id).replace(/\D/g, "")}_${String(n)}`,
+          stackId: id,
+          organizationId: orgA,
+          componentKey: "web",
+          internalPort: 8080,
+          hostname: `heal-${String(n)}.s${String(id).replace(/\D/g, "")}.example`,
+          createdAt: new Date(Date.UTC(2026, 0, n)),
+          ...extra,
+        });
+      await write(1);
+      await write(2);
+      expect(await flagged(id)).toEqual([]);
+      // Read before any change, the primary is the one the next change will flag.
+      expect((await getAppStackPrimaryDomain(db(), { organizationId: orgA, stackId: id }))?.hostname).toMatch(/^heal-1\./);
+      const added = await add(id, [`heal-3.s${String(id).replace(/\D/g, "")}.example`]);
+      expect(added[0]!.isPrimary).toBe(false);
+      expect(await flagged(id)).toEqual([expect.stringMatching(/^heal-1\./)]);
+      // The flagged one is then marked as being removed by the previous release, which knows no flag.
+      const first = (await everyRow(id)).find((r) => r.isPrimary)!;
+      await db().update(appStackDomains).set({ removalRequestedAt: new Date() }).where(eq(appStackDomains.id, first.id));
+      expect((await getAppStackPrimaryDomain(db(), { organizationId: orgA, stackId: id }))?.hostname).toMatch(/^heal-2\./);
+      const second = (await everyRow(id)).find((r) => /^heal-2\./.test(r.hostname))!;
+      await route(id, second.id, { compression: true });
+      expect(await flagged(id)).toEqual([expect.stringMatching(/^heal-2\./)]);
+    });
+
+    it("reads no primary for an application with no address that qualifies, and none of another application", async () => {
+      const id = await stack();
+      expect(await getAppStackPrimaryDomain(db(), { organizationId: orgA, stackId: id })).toBeNull();
+      const [row] = await add(id, ["read.primary.example"]);
+      expect((await getAppStackPrimaryDomain(db(), { organizationId: orgA, stackId: id }))?.id).toBe(row!.id);
+      expect(await getAppStackPrimaryDomain(db(), { organizationId: orgB, stackId: id })).toBeNull();
+      await remove(id, row!.id);
+      expect(await getAppStackPrimaryDomain(db(), { organizationId: orgA, stackId: id })).toBeNull();
+    });
+
+    it("the rule of the choice is one function: the flagged address that qualifies, else the oldest that does", () => {
+      const row = (id: string, o: Partial<AppStackDomainRow> = {}) =>
+        ({ id, hostname: `${id}.example`, createdAt: new Date(Date.UTC(2026, 0, 1)), isPrimary: false, redirectToDomainId: null, removalRequestedAt: null, ...o });
+      expect(appStackPrimaryDomain([])).toBeNull();
+      expect(appStackPrimaryDomain([row("a", { redirectToDomainId: "b" }), row("b", { removalRequestedAt: new Date() })])).toBeNull();
+      expect(appStackPrimaryDomain([row("b"), row("a")])?.id).toBe("a");
+      expect(appStackPrimaryDomain([row("a"), row("b", { isPrimary: true })])?.id).toBe("b");
+      expect(appStackPrimaryDomain([row("a", { createdAt: new Date(Date.UTC(2026, 1, 1)) }), row("b")])?.id).toBe("b");
+      expect(appStackPrimaryDomain([row("a", { isPrimary: true, redirectToDomainId: "b" }), row("b", { createdAt: new Date(Date.UTC(2026, 3, 1)) })])?.id).toBe("b");
     });
   });
 });

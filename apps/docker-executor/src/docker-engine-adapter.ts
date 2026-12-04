@@ -72,6 +72,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -101,6 +102,9 @@ import {
   type SiteJobRequest,
   type SiteJobResult,
   type SiteRoutesRequest,
+  type AppStackFilesPort,
+  type AppStackFilesRequest,
+  type AppStackFilesResult,
   type AppStackTerminalPort,
   type StackExecutorPort,
   type StackTaskExecutorPort,
@@ -111,6 +115,7 @@ import {
   type TerminalSessionRecord,
 } from "@hosting-panel/executor-contracts";
 import { AppStackEngine } from "./app-stacks/engine.js";
+import { AppStackHealthExecRunner } from "./app-stacks/health-exec.js";
 import { AppStackTaskRunner, reapAppStackTasks, type AppStackTaskLimits } from "./app-stacks/tasks.js";
 import {
   DEFAULT_PHPMYADMIN_CONFIG_DIR,
@@ -127,6 +132,8 @@ import { reapAppStackTerminalShells, reapTerminalShells, startAppStackTerminal, 
 import { type TerminalLimits, TerminalSessions } from "./terminal-sessions.js";
 import { SiteDatabasesRunner, mariadbRootExec } from "./site-databases.js";
 import { SITE_FILES_ROLE, SiteFilesHelpers } from "./site-files-helper.js";
+import { AppStackFileOps } from "./app-stack-file-ops.js";
+import { AppStackFilesHelpers } from "./app-stack-files-helper.js";
 import { resolveExecutorSiteType, type ExecutorSiteType } from "./site-types/index.js";
 import {
   BackupRunner,
@@ -1117,15 +1124,18 @@ export class DockerSocketHttpClient {
       readonly totalTimeoutMs?: number;
       readonly apiPrefix?: string;
       readonly maxBodyBytes?: number;
+      /** The value of the `X-Registry-Auth` header, on the request and on the retry without the version. No other header. */
+      readonly registryAuth?: string;
     },
   ): Promise<DockerHttpResponse> {
     const startedAt = Date.now();
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
     const totalTimeoutMs = options?.totalTimeoutMs;
     const maxBodyBytes = options?.maxBodyBytes ?? Infinity;
+    const registryAuth = options?.registryAuth;
     if (options?.apiPrefix !== undefined) {
       // A pinned version must fail on an older engine, never fall back and drop the new fields.
-      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes);
+      return this.rawRequest(method, `${options.apiPrefix}${endpointPath}`, jsonBody, timeoutMs, totalTimeoutMs, maxBodyBytes, registryAuth);
     }
     const primaryPrefix = this.useUnversionedFallback ? "" : this.apiPrefix;
     const response = await this.rawRequest(
@@ -1135,6 +1145,7 @@ export class DockerSocketHttpClient {
       timeoutMs,
       totalTimeoutMs,
       maxBodyBytes,
+      registryAuth,
     );
 
     if (
@@ -1152,7 +1163,7 @@ export class DockerSocketHttpClient {
       ) {
         // The time the first try took is spent: a pull ends after its total limit, whichever prefix answered.
         const left = totalTimeoutMs === undefined ? undefined : Math.max(1, totalTimeoutMs - (Date.now() - startedAt));
-        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes);
+        const fallbackResponse = await this.rawRequest(method, endpointPath, jsonBody, timeoutMs, left, maxBodyBytes, registryAuth);
         if (fallbackResponse.statusCode < 500 && fallbackResponse.statusCode !== 404) {
           this.useUnversionedFallback = true;
           return fallbackResponse;
@@ -1170,6 +1181,7 @@ export class DockerSocketHttpClient {
     timeoutMs: number,
     totalTimeoutMs: number | undefined,
     maxBodyBytes: number,
+    registryAuth?: string,
   ): Promise<DockerHttpResponse> {
     const serializedBody =
       jsonBody !== undefined ? Buffer.from(JSON.stringify(jsonBody), "utf8") : undefined;
@@ -1178,6 +1190,7 @@ export class DockerSocketHttpClient {
       Accept: "application/json",
       Host: "docker",
     };
+    if (registryAuth !== undefined) headers["X-Registry-Auth"] = registryAuth;
     if (serializedBody !== undefined) {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = serializedBody.length;
@@ -1346,7 +1359,7 @@ interface ManualColdInput {
 const ACME_PLAN_READ_RETRIES = 3;
 const ACME_PLAN_READ_RETRY_MS = 50;
 
-export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, StackTaskExecutorPort {
+export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecutorPort, AppStackTerminalPort, AppStackFilesPort, StackTaskExecutorPort {
   public readonly isRuntimeAvailable = true;
   private readonly dockerClient: DockerSocketHttpClient;
   private readonly secretsRootDir: string;
@@ -1390,6 +1403,9 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
   private readonly mailTestWaitMs: number;
   private readonly mailSubmitPort: number;
   private readonly siteFilesHelpers: SiteFilesHelpers;
+  /** The files of the applications' volumes (ADR-0045): the helpers, and how many operations of each application run. */
+  private readonly appStackFilesHelpers: AppStackFilesHelpers;
+  private readonly appStackFileOps = new AppStackFileOps();
   private readonly databases: SiteDatabasesRunner;
   private readonly sharedDbContainerName: string;
   private readonly phpMyAdminPort: number;
@@ -1508,6 +1524,14 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       ...(options?.filesHelperIdleMs !== undefined ? { idleMs: options.filesHelperIdleMs } : {}),
       resolveSiteType: this.resolveSiteType,
     });
+    this.appStackFilesHelpers = new AppStackFilesHelpers({
+      target: execTarget,
+      // The image a site create uses: from the local store, else pulled (the same code, none of its own).
+      ensureImage: (image) => this.ensureImageAvailable(image),
+      // An executor that pulls nothing (a test) has no pull to wait for: a missing image is refused as it always was.
+      pullMissingImages: this.pullMissingImages,
+      ...(options?.filesHelperIdleMs !== undefined ? { idleMs: options.filesHelperIdleMs } : {}),
+    });
     this.databases = new SiteDatabasesRunner({
       runSql: mariadbRootExec(execTarget, this.sharedDbContainerName),
       ensurePhpMyAdmin: () => this.ensurePhpMyAdmin(),
@@ -1557,9 +1581,23 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       backupWorkDir: path.resolve(options?.backupWorkDir ?? DEFAULT_BACKUP_WORK_DIR),
       panelDumpDir: path.resolve(options?.panelDumpDir ?? DEFAULT_PANEL_DUMP_DIR),
       localRepoRoot: options?.backupLocalRoot ?? null,
+      appFiles: {
+        active: (stackId) => this.appStackFileOps.active(stackId),
+        removeIdleHelpers: (stackId) => this.appStackFilesHelpers.removeForStack(stackId),
+      },
+    });
+    // The checks of health by a command (#45): one memory for the whole executor, the same exec path and the same kill as
+    // the tasks (the time limits of a test shorten both).
+    const healthExec = new AppStackHealthExecRunner({
+      target: execTarget,
+      limits: {
+        ...(options?.appStackTaskLimits?.secondMs !== undefined ? { secondMs: options.appStackTaskLimits.secondMs } : {}),
+        ...(options?.appStackTaskLimits?.killTimeoutMs !== undefined ? { killTimeoutMs: options.appStackTaskLimits.killTimeoutMs } : {}),
+      },
     });
     this.appStackEngine = new AppStackEngine({
       request: (method, endpointPath, body, o) => this.dockerClient.request(method, endpointPath, body, o),
+      healthExec: (req) => healthExec.check(req),
       secretsRootDir: this.secretsRootDir,
       pullMissingImages: this.pullMissingImages,
       ...(options?.appImageAllowlist ? { allowlist: options.appImageAllowlist } : {}),
@@ -1579,6 +1617,12 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       backupLanes: this.backupRunner,
       // The engine and the tasks of one application exclude each other (ADR-0042).
       taskRunning: (stackId) => this.appStackTasks.isRunning(stackId),
+      // The files of a volume are open only while every container of the application is at rest (ADR-0045).
+      appFiles: {
+        ops: this.appStackFileOps,
+        run: (req) => this.appStackFilesHelpers.run(req),
+        removeIdleHelpers: (stackId) => this.appStackFilesHelpers.removeForStack(stackId),
+      },
     });
     this.appStackTaskLimits = options?.appStackTaskLimits;
     this.appStackTasks = new AppStackTaskRunner({
@@ -1659,7 +1703,7 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return this.appStackEngine.syncAppStackLinks(req);
   }
 
-  public getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     return this.appStackEngine.getAppStackStatus(req);
   }
 
@@ -2698,6 +2742,11 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
     return this.siteFilesHelpers.run(req);
   }
 
+  /** One operation on a volume of an application, for a server administrator (ADR-0045): the engine decides, the helper does. */
+  public appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    return this.appStackEngine.appStackFiles(req);
+  }
+
   public siteDatabases<R extends SiteDatabasesRequest>(
     req: R,
   ): Promise<SiteDatabasesResult<R["op"]>> {
@@ -3350,6 +3399,8 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
       }
     }
     await this.siteFilesHelpers.removeAll();
+    // No file operation survives a restart either: every helper of an application's volume is stale.
+    await this.appStackFilesHelpers.removeAll();
     await this.backupRunner.removeOrphans();
     if (failure !== null) throw failure;
   }

@@ -69,6 +69,58 @@ function isSiteFileErrorReason(value: unknown): value is SiteFileErrorReason {
   return typeof value === "string" && VALID_REASON_SET.has(value);
 }
 
+/** What a files helper program answered on stdout: a result of the schema, a refusal of the core, or nonsense. */
+export type SiteFilesHelperReply<R> =
+  | { readonly kind: "result"; readonly result: R }
+  | { readonly kind: "refusal"; readonly error: ExecutorCodedError }
+  | { readonly kind: "invalid"; readonly message: string };
+
+/**
+ * The helper programs (of a site, and of an application's volume, ADR-0045) answer one JSON line:
+ * `{ok:true,result}` or `{ok:false,code,reason}` with a reason and a code of the closed list.
+ */
+export function decodeSiteFilesHelperReply(schema: z.ZodTypeAny, stdout: Buffer): SiteFilesHelperReply<unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.toString("utf8")) as unknown;
+  } catch {
+    return { kind: "invalid", message: "Site files helper returned invalid JSON" };
+  }
+
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { kind: "invalid", message: "Site files helper returned malformed reply" };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (record.ok === true) {
+    const checked = schema.safeParse(record.result);
+    if (!checked.success) {
+      return { kind: "invalid", message: "Site files helper returned invalid result payload" };
+    }
+    return { kind: "result", result: checked.data as unknown };
+  }
+
+  if (record.ok === false) {
+    const rawCode = record.code;
+    const rawReason = record.reason;
+    if (
+      typeof rawCode === "string" &&
+      ALLOWED_HELPER_ERROR_CODES.has(rawCode as ErrorCode) &&
+      isSiteFileErrorReason(rawReason) &&
+      rawReason !== "not_ready" && // the API's own reason, never the helper's
+      SITE_FILE_REASON_CODES[rawReason] === rawCode
+    ) {
+      return {
+        kind: "refusal",
+        error: new ExecutorCodedError(rawReason, SITE_FILE_REASON_CODES[rawReason]),
+      };
+    }
+    return { kind: "invalid", message: "Site files helper returned disallowed error payload" };
+  }
+
+  return { kind: "invalid", message: "Site files helper returned unknown reply status" };
+}
+
 export const siteFilesHelperName = (serviceInstanceId: string): string => {
   assertSafeIdentifier(serviceInstanceId, "serviceInstanceId");
   return `hp_files_${serviceInstanceId}`;
@@ -697,50 +749,8 @@ export class SiteFilesHelpers {
   private decodeHelperReply<O extends SiteFilesRequest["op"]>(
     op: O,
     stdout: Buffer,
-  ):
-    | { readonly kind: "result"; readonly result: SiteFilesResult<O> }
-    | { readonly kind: "refusal"; readonly error: ExecutorCodedError }
-    | { readonly kind: "invalid"; readonly message: string } {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stdout.toString("utf8")) as unknown;
-    } catch {
-      return { kind: "invalid", message: "Site files helper returned invalid JSON" };
-    }
-
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { kind: "invalid", message: "Site files helper returned malformed reply" };
-    }
-
-    const record = parsed as Record<string, unknown>;
-    if (record.ok === true) {
-      const schema = SITE_FILES_RESULT_SCHEMAS[op] as z.ZodTypeAny;
-      const checked = schema.safeParse(record.result);
-      if (!checked.success) {
-        return { kind: "invalid", message: "Site files helper returned invalid result payload" };
-      }
-      return { kind: "result", result: checked.data as SiteFilesResult<O> };
-    }
-
-    if (record.ok === false) {
-      const rawCode = record.code;
-      const rawReason = record.reason;
-      if (
-        typeof rawCode === "string" &&
-        ALLOWED_HELPER_ERROR_CODES.has(rawCode as ErrorCode) &&
-        isSiteFileErrorReason(rawReason) &&
-        rawReason !== "not_ready" && // the API's own reason, never the helper's
-        SITE_FILE_REASON_CODES[rawReason] === rawCode
-      ) {
-        return {
-          kind: "refusal",
-          error: new ExecutorCodedError(rawReason, SITE_FILE_REASON_CODES[rawReason]),
-        };
-      }
-      return { kind: "invalid", message: "Site files helper returned disallowed error payload" };
-    }
-
-    return { kind: "invalid", message: "Site files helper returned unknown reply status" };
+  ): SiteFilesHelperReply<SiteFilesResult<O>> {
+    return decodeSiteFilesHelperReply(SITE_FILES_RESULT_SCHEMAS[op] as z.ZodTypeAny, stdout) as SiteFilesHelperReply<SiteFilesResult<O>>;
   }
 
   private parseHelperReply<O extends SiteFilesRequest["op"]>(

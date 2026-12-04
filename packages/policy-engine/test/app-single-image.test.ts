@@ -81,6 +81,7 @@ const compile = (source: string, opts: { allowlist?: readonly AppImageAllowlistE
         templateVersionId: "atv_0123456789abcdef",
         revisionId: "srev_0123456789abcdef0123456789abcdef",
       },
+      platform: { applicationHost: null },
     },
     opts,
   );

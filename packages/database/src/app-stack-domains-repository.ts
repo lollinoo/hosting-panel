@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { MAX_APP_STACK_DOMAINS, type AppStackDomainPathRoute, type CertStatus, type DomainStatus } from "@hosting-panel/contracts";
-import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DatabaseExecutor, HostingPanelDatabase } from "./client.js";
 import { listPublishedHostnames } from "./domains-repository.js";
@@ -29,7 +29,9 @@ export type AppStackDomainErrorCode =
   /** The address is being removed: it can be neither changed nor removed again. */
   | "REMOVING"
   /** The application opens its first-time setup in the browser and no address that serves it is behind a password (#51). */
-  | "PROTECTION_REQUIRED";
+  | "PROTECTION_REQUIRED"
+  /** The primary address would redirect, or an address that redirects would be chosen as the primary (ADR-0037 R14). */
+  | "PRIMARY_REDIRECT";
 
 export class AppStackDomainError extends Error {
   constructor(
@@ -63,6 +65,48 @@ const CONFLICT =
 const HELD =
   "This web address is still being withdrawn from a site. It can be added again once that is done: in a few minutes, or after that site's next successful address change.";
 const newId = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+
+/** What the choice of the primary address reads of a row. */
+export type PrimaryDomainCandidate = Pick<AppStackDomainRow, "id" | "hostname" | "createdAt" | "isPrimary" | "redirectToDomainId" | "removalRequestedAt">;
+
+/**
+ * The primary address of an application (ADR-0037 R14), the one a template reads as HP_APP_HOST: the flagged address while
+ * it is live and does not redirect, otherwise the oldest address that is (the host name decides between two created at the
+ * same instant; `first` goes before the others of that instant). None when no address qualifies. The table cannot say so
+ * itself (the previous release writes a redirect or a removal on a flagged address), so every reader asks this function and
+ * every writer settles the flag with it (settlePrimaryDomain).
+ */
+export function appStackPrimaryDomain<T extends PrimaryDomainCandidate>(rows: readonly T[], first?: string): T | null {
+  const live = rows.filter((row) => row.redirectToDomainId === null && row.removalRequestedAt === null);
+  const flagged = live.find((row) => row.isPrimary);
+  if (flagged) return flagged;
+  const rank = (row: T) => (row.id === first ? 0 : 1);
+  const [oldest] = [...live].sort(
+    (a, b) =>
+      a.createdAt.getTime() - b.createdAt.getTime() || rank(a) - rank(b) || (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0),
+  );
+  return oldest ?? null;
+}
+
+/**
+ * Makes the flags of a stack say who the primary is: the one `choose` names, or else the one appStackPrimaryDomain finds.
+ * The caller holds the stack row FOR UPDATE. The flag of any other row goes first, as the unique index asks. Returns the
+ * rows as stored afterwards, so a caller never answers with a flag that was just moved.
+ */
+async function settlePrimaryDomain(tx: DatabaseExecutor, stackId: string, opts: { choose?: string; first?: string } = {}): Promise<AppStackDomainRow[]> {
+  const rows = await tx.select().from(appStackDomains).where(eq(appStackDomains.stackId, stackId));
+  const wanted = opts.choose === undefined ? appStackPrimaryDomain(rows, opts.first) : (rows.find((row) => row.id === opts.choose) ?? null);
+  if (rows.some((row) => row.isPrimary && row.id !== wanted?.id)) {
+    await tx
+      .update(appStackDomains)
+      .set({ isPrimary: false })
+      .where(and(eq(appStackDomains.stackId, stackId), eq(appStackDomains.isPrimary, true), wanted === null ? undefined : ne(appStackDomains.id, wanted.id)));
+  }
+  if (wanted !== null && !wanted.isPrimary) {
+    await tx.update(appStackDomains).set({ isPrimary: true }).where(eq(appStackDomains.id, wanted.id));
+  }
+  return rows.map((row) => ({ ...row, isPrimary: row.id === wanted?.id }));
+}
 
 /** A refused insert (the transaction or its savepoint is already rolled back) as the repository error. */
 function mapInsertError(err: unknown): unknown {
@@ -131,6 +175,7 @@ export async function addAppStackDomainsTransactional(
         throw new AppStackDomainError("DOMAIN_CONFLICT", CONFLICT);
       }
       const existing = rows.filter((row) => row.removalRequestedAt === null);
+      const requestOrder = input.entries;
       const fresh = input.entries
         .filter((entry) => !existing.some((row) => row.hostname === entry.hostname))
         .sort((a, b) => (a.hostname < b.hostname ? -1 : a.hostname > b.hostname ? 1 : 0));
@@ -164,22 +209,23 @@ export async function addAppStackDomainsTransactional(
         throw new AppStackDomainError("DOMAIN_HELD", HELD);
       }
       await assertNoManualCapture(tx, input.organizationId, names);
-      return tx
-        .insert(appStackDomains)
-        .values(
-          fresh.map((entry) => ({
-            id: newId("sdom"),
-            stackId: input.stackId,
-            organizationId: input.organizationId,
-            componentKey: entry.componentKey,
-            internalPort: entry.internalPort,
-            hostname: entry.hostname,
-            compression: entry.compression === true,
-            accessUsername: input.protection?.username ?? null,
-            accessPasswordHash: input.protection?.passwordHash ?? null,
-          })),
-        )
-        .returning();
+      const values = fresh.map((entry) => ({
+        id: newId("sdom"),
+        stackId: input.stackId,
+        organizationId: input.organizationId,
+        componentKey: entry.componentKey,
+        internalPort: entry.internalPort,
+        hostname: entry.hostname,
+        compression: entry.compression === true,
+        accessUsername: input.protection?.username ?? null,
+        accessPasswordHash: input.protection?.passwordHash ?? null,
+      }));
+      const inserted = await tx.insert(appStackDomains).values(values).returning();
+      // The first address that qualifies is the primary; of several added together, the first of the request.
+      const requested = requestOrder.find((entry) => !existing.some((row) => row.hostname === entry.hostname));
+      const first = inserted.find((row) => row.hostname === requested?.hostname)?.id;
+      const settled = await settlePrimaryDomain(tx, input.stackId, first === undefined ? {} : { first });
+      return inserted.map((row) => settled.find((s) => s.id === row.id) ?? row);
     });
   } catch (err) {
     throw mapInsertError(err);
@@ -214,11 +260,10 @@ export function removeAppStackDomainTransactional(
     const now = new Date();
     // Before the row goes: the foreign key clears a redirect to a deleted row, with the protection left behind.
     await endRedirectsTo(tx, input.stackId, input.domainId, now);
-    if (stack.appliedRoutesHash === null) {
-      await tx.delete(appStackDomains).where(address);
-      return true;
-    }
-    await tx.update(appStackDomains).set({ removalRequestedAt: now, updatedAt: now }).where(address);
+    if (stack.appliedRoutesHash === null) await tx.delete(appStackDomains).where(address);
+    else await tx.update(appStackDomains).set({ removalRequestedAt: now, updatedAt: now }).where(address);
+    // An address being removed is never the primary: the next one that qualifies is (none, when none is left).
+    await settlePrimaryDomain(tx, input.stackId);
     return true;
   });
 }
@@ -266,6 +311,8 @@ export interface AppStackDomainRouting {
   /** `passwordHash` left out keeps the verifier already stored. */
   readonly protection: { readonly username: string; readonly passwordHash?: string } | null;
   readonly pathRoutes: readonly AppStackDomainPathRoute[];
+  /** Makes this address the primary one (ADR-0037 R14); left out, the primary stays as it is. Never `false`: another is chosen instead. */
+  readonly primary?: true | undefined;
 }
 
 /**
@@ -287,7 +334,7 @@ export function updateAppStackDomainRoutingTransactional(
     if (before.removalRequestedAt !== null) throw new AppStackDomainError("REMOVING", "This web address is being removed.");
     // An address being removed is no destination, and its own redirect leaves the published file with it.
     const rows = every.filter((row) => row.removalRequestedAt === null);
-    const { redirectToDomainId, compression, protection, pathRoutes } = input.routing;
+    const { redirectToDomainId, compression, protection, pathRoutes, primary } = input.routing;
     if (redirectToDomainId !== null) {
       const target = rows.find((row) => row.id === redirectToDomainId);
       if (!target || target.id === before.id) {
@@ -295,6 +342,10 @@ export function updateAppStackDomainRoutingTransactional(
       }
       if (target.redirectToDomainId !== null || rows.some((row) => row.redirectToDomainId === before.id)) {
         throw new AppStackDomainError("REDIRECT_CHAIN", "A web address that redirects cannot be the destination of another one.");
+      }
+      // The address a template reads as its own cannot send its visitors elsewhere: another one is chosen first.
+      if (primary === true || appStackPrimaryDomain(rows)?.id === before.id) {
+        throw new AppStackDomainError("PRIMARY_REDIRECT", "The primary web address cannot redirect. Choose another primary address first.");
       }
     }
     const accessPasswordHash = protection === null ? null : (protection.passwordHash ?? before.accessPasswordHash);
@@ -319,7 +370,9 @@ export function updateAppStackDomainRoutingTransactional(
       .where(and(eq(appStackDomains.id, before.id), eq(appStackDomains.stackId, input.stackId)))
       .returning();
     if (!after) throw new AppStackDomainError("NOT_FOUND", "The web address was not found.");
-    return { before, after };
+    // Settled in every update: a redirect that ends here, or a flag the previous release left behind, is mended at once.
+    const settled = await settlePrimaryDomain(tx, input.stackId, primary === true ? { choose: before.id } : {});
+    return { before, after: { ...after, isPrimary: settled.find((row) => row.id === after.id)?.isPrimary ?? after.isPrimary } };
   });
 }
 
@@ -339,6 +392,14 @@ export function listAppStackDomains(
       ),
     )
     .orderBy(asc(appStackDomains.hostname));
+}
+
+/** The primary address of a stack as a reader sees it (appStackPrimaryDomain), or null when no address qualifies. */
+export async function getAppStackPrimaryDomain(
+  db: DatabaseExecutor,
+  input: { organizationId: string; stackId: string },
+): Promise<AppStackDomainRow | null> {
+  return appStackPrimaryDomain(await listAppStackDomains(db, { ...input, includeRemoving: true }));
 }
 
 /** For the stack DNS/ACME reconciler: due rows of non-deleted stacks, earliest check first. */

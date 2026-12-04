@@ -151,7 +151,18 @@ its engineer's report.
 - **A host reboot** with two stacks and one WordPress site (`B6`).
 - **Root and a cloud VM:** the root-only step `host-nft-metadata-drop-on-stack-net` with
   `HP_ACCEPT_ROOT_CASES=1`, and the metadata drop on a VM that has a metadata service (`A11`).
+- **Databases on a server with the panel's firewall, and a real reboot** (`ADR-0039` §5; owner checklist #101): the
+  root-only step `host-nft-metadata-drop-on-stack-net` of `infra/linux/accept-app-stack-databases.mjs`
+  (`HP_ACCEPT_ROOT_CASES=1 node infra/linux/accept-app-stack-databases.mjs` as root on a test server with the panel's
+  nftables profile), and a reboot of a throw-away server with a MariaDB and a PostgreSQL application linked to a second
+  application: after it, **Avvia** or **Riavvia** on each database (runbook §8) brings it back with its data and its
+  links. The `reboot-simulated` step of that script stops the containers and removes the password folders without a
+  reboot; it does not prove the start order of Docker and the executor, `systemd`'s temporary files, or the networks and
+  `nftables` rules made again.
 - **ACME on a real hostname** for a stack domain (`A14`, `B3`).
+- **A real S3 bucket for an application backup** (`ADR-0038` K3; owner checklist #101): back up an application to a bucket of a real
+  provider and restore it from there. The `s3-*` steps of `infra/linux/accept-app-stack-backups.mjs` run against a RustFS stand-in and
+  prove the code, not a provider.
 - **A real update** between two releases with `hp-update` (`A20`).
 - **A live acceptance with a real customer organisation** on a server where
   `applicationTemplatesAvailable` and `applicationStacksAvailable` are on (`linux-systemd`, `ADR-0036`

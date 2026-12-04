@@ -40,11 +40,13 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
       expect(adr, s).toContain(s);
     }
     const harness = read("HARNESS.md");
-    const rule = harness.split("\n").find((line) => line.includes("`ADR-0042`; guarded by"));
+    const rule = harness.split("\n").find((line) => line.includes("`ADR-0042`") && line.includes("; guarded by `packages/policy-engine/test/app-template-tasks.test.ts`"));
     expect(rule, "the HARNESS rule on tasks").toBeDefined();
     const guards = [...rule!.matchAll(/`((?:packages|apps|infra)\/[^`]+)`/g)].map((m) => m[1]!);
-    expect(guards).toHaveLength(5);
+    // The five of the tasks, and the two of the command of a health check (issue #45): one in the executor, one in the API.
+    expect(guards).toHaveLength(7);
     for (const file of guards) expect(existsSync(join(root, file)), file).toBe(true);
+    expect(guards).toEqual(expect.arrayContaining(["apps/docker-executor/test/app-stack-health-exec.test.ts", "apps/api/test/app-stack-health-commands.unit.test.ts"]));
     expect(harness).toContain("0031_app_stack_tasks.sql");
     const runbook = read("docs/runbooks/application-stacks.md");
     for (const s of ["## 4a. Tasks of an application (ADR-0042)", "x-hp-tasks", "app_stack_task_runs", "app-tasks", "infra/linux/accept-app-tasks.mjs"]) {
@@ -172,7 +174,7 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
         "deploy-creates-exact-set", "image-folder-uncovered-refused", "container-standard-profile",
         "secrets-reach-only-their-component", "network-shape", "no-control-plane-reach", "route-published-after-health", "first-setup-needs-the-password", "wordpress-installs",
         "protection-removed-after-setup", "logs-mask-environment-secrets",
-        "data-survives-stop-and-start", "idempotent-reapply", "upgrade-keeps-data", "recovery-reads-only",
+        "data-survives-stop-and-start", "idempotent-reapply", "upgrade-keeps-data", "recreate-frees-layer", "recovery-reads-only",
         "remove-keeps-volumes", "destroy-data-removes-volume", "host-nft-metadata-drop-on-stack-net", "gate-clean", "nothing-left",
         // The steps of the `--imported` run (the draft the Compose importer writes).
         "compose-imports-to-draft", "plan-compiles-from-draft", "registry-lookup-reads-only"
@@ -182,7 +184,8 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
         "gate-self-test", "preflight", "snapshot-before", "plans-compile-from-seeds", "applications-deploy",
         "mariadb-starts-hardened", "postgresql-starts-hardened", "valkey-starts-hardened", "data-survives-restart",
         "mariadb-earlier-version-upgrades", "valkey-earlier-version-upgrades", "postgresql-earlier-version-upgrades", "unlinked-application-cannot-reach", "link-reaches-by-alias", "link-idempotent", "two-applications-stay-apart",
-        "link-follows-a-replaced-database", "application-removal-detaches-running-database",
+        "link-follows-a-replaced-database", "client-application-deploys", "unlinked-client-cannot-login", "link-client", "login-from-application", "reboot-simulated", "client-detached",
+        "application-removal-detaches-running-database",
         "stopped-database-survives-application-removal", "stale-attachment-repaired", "refuses-foreign-targets",
         "detach-removes-reachability", "remove-everything", "host-nft-metadata-drop-on-stack-net", "gate-clean", "nothing-left"
       ]
@@ -353,9 +356,16 @@ describe("ADR-0038 docs and the application backups check", () => {
       "job-hardening", "repository-is-ciphertext-under-own-folder", "snapshot-holds-both-volumes", "same-job-id-answers-the-same-job",
       "damage-data", "restore-brings-data-back", "restore-job-hardening", "application-starts-and-reads-restored-data",
       "archive-prepares-while-the-application-runs", "archive-is-read-in-chunks-and-holds-every-file", "one-archive-an-application-and-a-discard-leaves-nothing",
-      "forget-by-job-id-finds-nothing-where-no-snapshot-has-the-tag", "forget-removes-the-snapshot", "forget-on-missing-repository-is-done", "no-secret-anywhere", "foreign-untouched", "gate-clean"
+      "forget-by-job-id-finds-nothing-where-no-snapshot-has-the-tag", "forget-removes-the-snapshot", "forget-on-missing-repository-is-done",
+      // #63: the special files of a volume, two destinations, and the S3 stand-in (skipped, with its reason, when its image is not local).
+      "special-files-seeded", "special-files-backed-up", "snapshot-records-special-files", "special-files-damaged", "restore-special-controls", "special-limits-measured",
+      "second-target-init", "backup-copies-to-both", "one-destination-fails", "restore-falls-back", "destination-is-back-with-its-marker",
+      "s3-gate-rules", "s3-backup", "s3-bucket-is-ciphertext-under-own-folder", "s3-job-hardening", "s3-restore", "s3-stand-in-removed", "special-stack-removed",
+      "no-secret-anywhere", "foreign-untouched", "gate-clean"
     ];
     for (const step of steps) expect(script, step).toContain(`step("${step}"`);
+    // The S3 stand-in lives on a private network of this run.
+    expect(script, file).toContain('"--internal"');
     expect(script).toContain('"PASS nothing-left"');
     expect(script, file).not.toMatch(/shell:\s*true|(?<![.\w])exec\(|execSync|spawnSync/);
     expect(script, file).not.toMatch(/["'`]hp_(?:ingress_proxy|ingress_net|mariadb|phpmyadmin)["'`]/);

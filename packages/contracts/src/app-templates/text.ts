@@ -171,23 +171,46 @@ export function appStackSecretFilePath(parameterKey: string): string {
   return `${APP_STACK_SECRET_DIR}/${parameterKey}`;
 }
 
-const HealthTiming = {
+/** The timing every kind of health check carries: the interval between two probes and the time one may take. */
+export const AppStackHealthTiming = {
   intervalSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.healthIntervalMin).max(APP_TEMPLATE_LIMITS.healthIntervalMax),
   timeoutSeconds: z.number().int().min(APP_TEMPLATE_LIMITS.healthTimeoutMin).max(APP_TEMPLATE_LIMITS.healthTimeoutMax),
 };
 
+/** One probe never takes longer than the time between two of them. */
+export const appStackHealthTimingOrdered = (check: { readonly intervalSeconds: number; readonly timeoutSeconds: number }): boolean =>
+  check.timeoutSeconds <= check.intervalSeconds;
+
 /** The probe always targets the component's own address on the stack network: no host, URL or scheme here. */
+export const AppStackTcpHealthcheckSchema = z.object({ kind: z.literal("tcp"), port: AppStackPortSchema, ...AppStackHealthTiming }).strict();
+export const AppStackHttpHealthcheckSchema = z
+  .object({
+    kind: z.literal("http"),
+    port: AppStackPortSchema,
+    path: z.string().refine((path) => appStackHealthPathProblem(path) === null),
+    ...AppStackHealthTiming,
+  })
+  .strict();
+/**
+ * A check by a command (ADR-0036 section 2.12) as the plan holds it: the kind and the timing, and nothing else. No port, no
+ * path and no argv: the command stays in the template version, and the API reads it from there when it asks for the
+ * status (the plan, and the hash of its component, move only with the kind and the timing).
+ */
+export const AppStackExecHealthcheckSchema = z.object({ kind: z.literal("exec"), ...AppStackHealthTiming }).strict();
+
+/** The health check of a component of the first format (ADR-0035), unchanged: a check by a command is refused there. */
 export const AppStackHealthcheckSchema = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("tcp"), port: AppStackPortSchema, ...HealthTiming }).strict(),
-    z
-      .object({
-        kind: z.literal("http"),
-        port: AppStackPortSchema,
-        path: z.string().refine((path) => appStackHealthPathProblem(path) === null),
-        ...HealthTiming,
-      })
-      .strict(),
-  ])
-  .refine((check) => check.timeoutSeconds <= check.intervalSeconds, { path: ["timeoutSeconds"] });
+  .discriminatedUnion("kind", [AppStackTcpHealthcheckSchema, AppStackHttpHealthcheckSchema])
+  .refine(appStackHealthTimingOrdered, { path: ["timeoutSeconds"] });
 export type AppStackHealthcheck = z.infer<typeof AppStackHealthcheckSchema>;
+
+/** The health check of a component of the second format: the first format's two kinds and the check by a command. */
+export const AppStackHealthcheckV2Schema = z
+  .discriminatedUnion("kind", [AppStackTcpHealthcheckSchema, AppStackHttpHealthcheckSchema, AppStackExecHealthcheckSchema])
+  .refine(appStackHealthTimingOrdered, { path: ["timeoutSeconds"] });
+export type AppStackHealthcheckV2 = z.infer<typeof AppStackHealthcheckV2Schema>;
+
+/** The port a TCP or HTTP check probes; null for a check by a command, which probes no port. */
+export function appStackHealthcheckPort(health: AppStackHealthcheckV2): number | null {
+  return health.kind === "exec" ? null : health.port;
+}

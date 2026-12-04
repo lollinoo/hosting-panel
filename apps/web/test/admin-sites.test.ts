@@ -107,7 +107,9 @@ describe("admin domains", () => {
       { kind: "panel_expiring" as const, siteId: null, siteName: null, hostname: "panel.example.com", expiresAt: "2026-12-02T12:00:00Z", problem: null },
     ];
     const html = renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: createElement(CertificateAlerts, { alerts }) }));
-    for (const s of ["hotel.it (Hotel)", "Dec 1, 2026", "bar.it (Bar)", "no certificate", "CAA", "Panel address panel.example.com"]) expect(html).toContain(s);
+    // The date is shown in the reader's zone, as the component formats it.
+    const expiry = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date("2026-12-01T12:00:00Z"));
+    for (const s of ["hotel.it (Hotel)", expiry, "bar.it (Bar)", "no certificate", "CAA", "Panel address panel.example.com"]) expect(html).toContain(s);
     expect(renderToStaticMarkup(createElement(I18nProvider, { locale: "en", messages: en, children: createElement(CertificateAlerts, { alerts: [] }) }))).toBe("");
   });
 });

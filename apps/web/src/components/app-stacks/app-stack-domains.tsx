@@ -46,6 +46,7 @@ export function AppStackDomains({
   pending,
   canUpdate,
   firstRunInBrowser = false,
+  readsAddress = false,
 }: {
   orgId: string;
   stackId: string;
@@ -61,6 +62,11 @@ export function AppStackDomains({
    * ADR-0036 §8.11): until one of its addresses is open to everyone, a new address is added behind a password.
    */
   firstRunInBrowser?: boolean;
+  /**
+   * The template reads the application's own address (`readsAddress` of its detail, ADR-0036 §8.13): the list shows which
+   * address is the main one, offers to choose it, and says where a change of it restarts the application.
+   */
+  readsAddress?: boolean;
 }) {
   const m = useMessages();
   const t = m.apps.domains;
@@ -83,6 +89,8 @@ export function AppStackDomains({
   const [suggestions, setSuggestions] = useState(0);
   // The field of the add form that the shown refusal is about, so that a screen reader reads it on that field.
   const [invalid, setInvalid] = useState<"username" | "password" | null>(null);
+  // The address whose choice as the main one waits for its confirmation (it restarts the application).
+  const [making, setMaking] = useState<string | null>(null);
   // router.refresh() keeps client state: take the fresh server rows.
   useEffect(() => {
     if (initial) setRows(initial);
@@ -90,6 +98,9 @@ export function AppStackDomains({
   const base = `/api/bff/orgs/${orgId}/app-stacks/${stackId}/domains`;
   const confirming = rows.find((d) => d.id === removing);
   const edited = rows.find((d) => d.id === editing);
+  const choosing = rows.find((d) => d.id === making);
+  // The address added now becomes the main one when there is none: the application then restarts with it.
+  const firstMain = readsAddress && !rows.some((d) => d.isPrimary && !d.removing);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
   const targetText = (componentKey: string, port: number) => format(m.apps.wizard.target, { component: componentKey, port });
   // Behind a password until an address is open to everyone: the box is checked and stays so, as the API would refuse otherwise.
@@ -185,6 +196,21 @@ export function AppStackDomains({
     }
   }
 
+  // The options as they are, so that choosing the main address changes nothing else; the password stays as stored.
+  async function makeMain(d: AppStackDomainDto) {
+    if (busy) return;
+    const body: UpdateAppStackDomainInput = {
+      redirectToDomainId: null,
+      compression: d.compression,
+      protection: d.protection === null ? null : { username: d.protection.username },
+      pathRoutes: d.pathRoutes,
+      primary: true,
+    };
+    const answer = await send(`primary:${d.id}`, "PATCH", `${base}/${d.id}`, body);
+    setMaking(null);
+    if (answer) setNotice(format(t.primary.saved, { hostname: d.hostname }));
+  }
+
   async function remove(id: string) {
     if (busy) return;
     await send(`remove:${id}`, "DELETE", `${base}/${id}`, {});
@@ -212,6 +238,7 @@ export function AppStackDomains({
                   <Badge variant="outline">{t.removing}</Badge>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
+                    {readsAddress && d.isPrimary && <Badge variant="default">{t.primary.badge}</Badge>}
                     <Badge variant={tone(d.status)}>{t.status[d.status]}</Badge>
                     <Badge variant={tone(d.certificateStatus)}>{t.certificate[d.certificateStatus]}</Badge>
                     {d.protection !== null && <Badge variant="secondary">{t.options.summary.protected}</Badge>}
@@ -229,6 +256,18 @@ export function AppStackDomains({
               </div>
               {canUpdate && !d.removing && (
                 <div className="flex flex-wrap gap-2">
+                  {readsAddress && !d.isPrimary && d.redirectToDomainId === null && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={format(t.primary.makeNamed, { hostname: d.hostname })}
+                      onClick={() => setMaking(d.id)}
+                    >
+                      {t.primary.make}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -259,7 +298,7 @@ export function AppStackDomains({
               inputMode="url"
               autoComplete="off"
               readOnly={busy}
-              aria-describedby="app-domain-hint"
+              aria-describedby={firstMain ? "app-domain-hint app-domain-first-main" : "app-domain-hint"}
             />
           </div>
           {ingress.length > 1 && (
@@ -358,6 +397,14 @@ export function AppStackDomains({
       <p id="app-domain-hint" className="text-sm text-muted-foreground">
         {t.hint}
       </p>
+      {readsAddress && (
+        <p className="text-sm text-muted-foreground">{t.primary.hint}</p>
+      )}
+      {firstMain && canUpdate && ingress.length > 0 && (
+        <p id="app-domain-first-main" className="text-sm text-muted-foreground">
+          {t.primary.addFirst}
+        </p>
+      )}
       {notice && (
         <p role="status" className="text-sm">
           {notice}
@@ -387,12 +434,31 @@ export function AppStackDomains({
               <DialogTitle>{t.removeTitle}</DialogTitle>
               <DialogDescription>{format(t.removeBody, { hostname: confirming?.hostname ?? "" })}</DialogDescription>
             </DialogHeader>
+            {readsAddress && confirming?.isPrimary && <p className="text-sm">{t.primary.removeWarning}</p>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={busy} onClick={() => setRemoving(null)}>
                 {m.apps.actions.cancel}
               </Button>
               <Button type="button" variant="destructive" disabled={busy} onClick={() => confirming && remove(confirming.id)}>
                 {t.remove}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {canUpdate && readsAddress && (
+        <Dialog open={choosing !== undefined} onOpenChange={(o) => !o && !busy && setMaking(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t.primary.makeTitle}</DialogTitle>
+              <DialogDescription>{format(t.primary.makeBody, { hostname: choosing?.hostname ?? "" })}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setMaking(null)}>
+                {m.apps.actions.cancel}
+              </Button>
+              <Button type="button" disabled={busy} onClick={() => choosing && makeMain(choosing)}>
+                {t.primary.make}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -111,7 +111,7 @@ describe("a template with tasks", () => {
       templateVersionId: "atv_0123456789abcdef01234567",
       revisionId: "astr_0123456789abcdef0123456789abcdef",
     };
-    const compile = (source: string) => compileAppStackPlan({ source, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids }, options);
+    const compile = (source: string) => compileAppStackPlan({ source, parameters: [], secretVersions: new Map([["app_secret", 1]]), ids, platform: { applicationHost: null } }, options);
     const plain = compile(SOURCE);
     const withTasksPlan = compile(SOURCE + TASKS_YAML);
     if (!plain.ok || !withTasksPlan.ok) throw new Error("both sources must compile");
@@ -316,7 +316,7 @@ describe("the mark of a task run is never in the environment of a component", ()
     '        value: cache\n      - name: TITLE\n        value: "${title}"\n',
   );
   const compile = (source: string, title: string) =>
-    compileAppStackPlan({ source, parameters: [{ key: "title", value: title }], secretVersions: new Map([["app_secret", 1]]), ids }, options);
+    compileAppStackPlan({ source, parameters: [{ key: "title", value: title }], secretVersions: new Map([["app_secret", 1]]), ids, platform: { applicationHost: null } }, options);
 
   it("lands a customer's ordinary text in the environment as it is", () => {
     const result = compile(titled, "My notes");

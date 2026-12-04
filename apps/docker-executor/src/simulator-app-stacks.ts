@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   appStackImageLookupProblem,
+  appStackImageRegistryHost,
   appStackImageRegistryProblem,
   appStackLinkAlias,
   type AppImageAllowlistEntry,
@@ -26,6 +27,7 @@ import {
   type AppStackRemoveIpcResult,
   type AppStackRoutesIpcRequest,
   type AppStackRoutesIpcResult,
+  type AppStackStatusIpcRequest,
   type AppStackStatusIpcResult,
   type AppStackWritableSizesIpcResult,
   type AppStackStopIpcRequest,
@@ -33,7 +35,14 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
-import type { APP_STACK_EXECUTOR_METHODS, ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
+import type {
+  APP_STACK_EXECUTOR_METHODS,
+  AppStackFilesPort,
+  AppStackFilesRequest,
+  AppStackFilesResult,
+  ServiceLogLine,
+  StackExecutorPort,
+} from "@hosting-panel/executor-contracts";
 import {
   APP_STACK_LABELS,
   AppStackExecutorError,
@@ -62,7 +71,10 @@ import {
   writeAppStackComponentSecrets,
   type AppStackContainerCreatePayload,
 } from "./app-stacks/index.js";
+import { AppStackFileOps } from "./app-stack-file-ops.js";
 import { ExecutorIpcClientError } from "./client.js";
+import { SimulatedAppStackFiles } from "./simulator-app-stack-files.js";
+import type { SimSeedEntry } from "./simulator-files.js";
 import {
   ExecutorCodedError,
   buildAppStackDynamicTraefikYaml,
@@ -168,7 +180,7 @@ const OUTSIDE_BACKUPS: ReadonlySet<AppStackSimStep> = new Set(["create", "start"
 const WITHOUT_TASK: ReadonlySet<AppStackSimStep> = new Set(["create", "start", "restart", "stop", "remove", "remove_components"]);
 
 /** In-memory stack engine: the production plan check, names, labels and container builder over a simulated Engine. */
-export class SimulatedAppStacks implements StackExecutorPort {
+export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort {
   public readonly appStackCalls: Array<{
     readonly method: (typeof APP_STACK_EXECUTOR_METHODS)[number];
     readonly stackId: string;
@@ -189,6 +201,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
   private readonly probes = new Map<string, "passed" | "failed">();
   private readonly logs = new Map<string, readonly ServiceLogLine[]>();
   private readonly busy = new Set<string>();
+  /** The file operations of each application in progress, and the trees of its volumes (ADR-0045). */
+  private readonly fileOps = new AppStackFileOps();
+  private readonly volumeFiles = new SimulatedAppStackFiles();
   private readonly secretsRoot: string;
   private readonly now: () => Date;
 
@@ -199,7 +214,37 @@ export class SimulatedAppStacks implements StackExecutorPort {
 
   /** A call of this executor is changing the application (the simulated tasks ask before they start a run). */
   public isChanging(stackId: string): boolean {
-    return this.busy.has(stackId);
+    return this.busy.has(stackId) || this.fileOps.active(stackId) > 0;
+  }
+
+  /** Test hook: fills the tree of an application's volume (it exists once the volume does). */
+  public seedAppStackFiles(stackId: string, volumeKey: string, entries: SimSeedEntry[]): void {
+    this.volumeFiles.seed(stackId, volumeKey, entries);
+  }
+
+  /**
+   * One operation on a volume of an application (ADR-0045), with the real engine's refusals: another change or a task or
+   * a backup job of the application, any component not at rest. Its count is held while the operation runs.
+   */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    this.options.assertEngineAvailable();
+    const { stackId } = req;
+    if (this.busy.has(stackId)) throw new AppStackExecutorError("STACK_BUSY", "Another change of this application stack is running");
+    if (this.options.taskRunning?.(stackId) === true) throw new AppStackExecutorError("STACK_BUSY", "A task of this application stack is running");
+    const free = this.options.holdBackupLane?.(stackId);
+    if (free === null) throw new AppStackExecutorError("STACK_BUSY", "A backup or a restore of this application is running");
+    free?.();
+    const end = this.fileOps.begin(stackId);
+    try {
+      const stack = this.own(stackId, req.organizationId);
+      if ([...(stack?.containers.values() ?? [])].some((c) => c.state === "running")) {
+        throw new AppStackExecutorError("STACK_BUSY", "A component of this application is not stopped");
+      }
+      if (stack === undefined || !stack.volumes.has(req.volumeKey)) throw new ExecutorCodedError("Volume not found", "NOT_FOUND");
+      return await this.volumeFiles.handle(req);
+    } finally {
+      end();
+    }
   }
 
   public failNextAppStackStep(step: AppStackSimStep, fault: AppStackSimFault): void {
@@ -271,7 +316,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
     const stack = this.stacks.get(stackId);
     if (stack === undefined) return "volume_missing";
     if (stack.organizationId !== organizationId) return "foreign";
-    if ([...stack.containers.values()].some((c) => c.state === "running")) return "running";
+    if ([...stack.containers.values()].some((c) => c.state === "running") || this.fileOps.active(stackId) > 0) return "running";
     return volumeKeys.every((key) => stack.volumes.has(key)) ? "ready" : "volume_missing";
   }
 
@@ -335,6 +380,10 @@ export class SimulatedAppStacks implements StackExecutorPort {
       if (!plan.components.some((c) => c.image === req.image)) {
         throw new AppStackExecutorError("STACK_PLAN_INVALID", "The image is not part of the plan");
       }
+      // Like the engine: a login of another host is refused before anything is asked of the server (ADR-0036 §8.12).
+      if (req.registryAuth !== undefined && req.registryAuth.host !== appStackImageRegistryHost(req.image)) {
+        throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
+      }
       if (fault === "pull_failed") {
         throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not download the software of the application");
       }
@@ -387,6 +436,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
     if (appStackImageLookupProblem(req.image) !== null) {
       throw new AppStackExecutorError("STACK_PLAN_INVALID", "The image reference is not valid");
     }
+    if (req.registryAuth !== undefined && req.registryAuth.host !== appStackImageRegistryHost(req.image)) {
+      throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");
+    }
     if (fault === "pull_failed") {
       throw new AppStackExecutorError("STACK_IMAGE_PULL_FAILED", "Could not find the software of the application in its registry");
     }
@@ -409,13 +461,19 @@ export class SimulatedAppStacks implements StackExecutorPort {
   private createComponents(req: AppStackCreateIpcRequest, beforeFirstChange: () => void): Promise<AppStackCreateIpcResult> {
     return this.run("create", { method: "createAppStackComponents", stackId: req.plan.stackId }, true, async () => {
       const plan = this.checkPlan(req.plan);
+      // Like the engine: a recreation names a component of the plan, or it is refused before any change (#352).
+      if (req.recreate !== undefined && !plan.components.some((c) => c.key === req.recreate)) {
+        throw new AppStackExecutorError("STACK_PLAN_INVALID", "The component to recreate is not in the plan");
+      }
       const secretContents = assertAppStackCreateSecretContents(plan, req.secretContents);
       const stack = this.own(plan.stackId, plan.organizationId);
       if (stack === undefined || !stack.networks.has("app_internal") || (plan.ingress.length > 0 && !stack.networks.has("app_edge"))) {
         throw notReady("The stack network is not prepared");
       }
       if (plan.volumes.some(({ key }) => !stack.volumes.has(key))) throw notReady("A stack volume is not prepared");
-      if (plan.components.some((c) => !this.images.has(c.image))) {
+      // A recreation touches one component: only its image is needed, and it is never pulled.
+      const touched = plan.components.filter((c) => req.recreate === undefined || c.key === req.recreate);
+      if (touched.some((c) => !this.images.has(c.image))) {
         throw new AppStackExecutorError("STACK_IMAGE_MISSING", "The image is not available on this server");
       }
       // Like the engine: every body is built and checked before the first removal or create.
@@ -426,15 +484,17 @@ export class SimulatedAppStacks implements StackExecutorPort {
         ...(this.options.allowlist ? { allowlist: this.options.allowlist } : {}),
       };
       const payloads = new Map<string, AppStackContainerCreatePayload>();
-      for (const { key } of plan.components) {
+      for (const { key } of touched) {
         const existing = stack.containers.get(key);
-        if (existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
+        // The component of a recreation is replaced even when it is current (#352).
+        if (req.recreate === undefined && existing !== undefined && appStackContainerIsCurrent(existing.labels, plan, key)) continue;
         const payload = buildAppStackContainerCreatePayload(plan, key, ctx);
         assertAppStackPayloadHardening(payload, ctx);
         payloads.set(key, payload);
       }
       const keys = new Set(plan.components.map((c) => c.key));
-      const removedComponents = [...stack.containers.keys()].filter((key) => !keys.has(key)).sort();
+      // A recreation removes nothing but its own component.
+      const removedComponents = req.recreate === undefined ? [...stack.containers.keys()].filter((key) => !keys.has(key)).sort() : [];
       beforeFirstChange();
       for (const key of removedComponents) await this.removeComponent(stack, plan.stackId, key);
       const components = plan.components.map(({ key }) => {
@@ -545,6 +605,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
           continue;
         }
         stack.volumes.delete(key);
+        this.volumeFiles.drop(req.stackId, key);
         this.mutate("volume_remove", appStackVolumeName(req.stackId, key));
         result.removedVolumes.push(key);
       }
@@ -604,12 +665,13 @@ export class SimulatedAppStacks implements StackExecutorPort {
     });
   }
 
-  public getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult> {
+  public getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult> {
     return this.run("status", { method: "getAppStackStatus", stackId: req.stackId }, false, async () => {
       const stack = this.own(req.stackId, req.organizationId);
+      const commanded = new Set((req.healthCommands ?? []).map((entry) => entry.componentKey));
       const components = [...(stack?.containers ?? [])]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, c]) => this.observe(key, c));
+        .map(([key, c]) => this.observe(key, c, commanded.has(key)));
       const routes = parsePersistedAppStackRoutesFromYaml(stack?.routeYaml ?? "");
       return {
         stackId: req.stackId,
@@ -670,6 +732,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
     }
     if (mutating && this.busy.has(call.stackId)) {
       throw new AppStackExecutorError("STACK_BUSY", "Another change of this application stack is running");
+    }
+    if (OUTSIDE_BACKUPS.has(step) && this.fileOps.active(call.stackId) > 0) {
+      throw new AppStackExecutorError("STACK_BUSY", "A file operation of this application is running");
     }
     const hold = OUTSIDE_BACKUPS.has(step) ? this.options.holdBackupLane : undefined;
     const release = hold === undefined ? () => undefined : hold(call.stackId);
@@ -752,10 +817,21 @@ export class SimulatedAppStacks implements StackExecutorPort {
     return container;
   }
 
-  private observe(key: string, c: SimContainer): AppStackComponentObservation {
+  /** `commanded`: the status request carried a command for this component. No command is run here: a check by a command
+   *  has the outcome a test set for the container (default passed), and without a command in the request it failed. */
+  private observe(key: string, c: SimContainer, commanded: boolean): AppStackComponentObservation {
     const running = c.state === "running";
     const health = running ? decodeAppStackHealthLabel(c.labels[APP_STACK_LABELS.health]) : undefined;
-    const probe = health === undefined ? "not_run" : health === null ? "failed" : health.kind === "none" ? "none" : (this.probes.get(c.name) ?? "passed");
+    const probe =
+      health === undefined
+        ? "not_run"
+        : health === null
+          ? "failed"
+          : health.kind === "none"
+            ? "none"
+            : health.kind === "exec" && !commanded
+              ? "failed"
+              : (this.probes.get(c.name) ?? "passed");
     return {
       componentKey: key,
       state: c.state,

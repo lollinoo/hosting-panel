@@ -6,7 +6,7 @@
     ],
     "result": {
       "ok": true,
-      "source": "x-hp-stack:\n  schemaVersion: 2\n  name: \"WordPress\"\n  category: \"cms\"\nx-hp-parameters:\n  - key: \"user_wordpress\"\n    label: \"SERVICE_USER_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: user\n      length: 16\n  - key: \"password_wordpress\"\n    label: \"SERVICE_PASSWORD_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"wordpress_db_name\"\n    label: \"WORDPRESS_DB_NAME\"\n    type: string\n    default: \"wordpress\"\n    customer: false\n  - key: \"password_root\"\n    label: \"SERVICE_PASSWORD_ROOT\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\nservices:\n  wordpress:\n    x-hp-profile: standard\n    image: \"wordpress:6.8-apache@sha256:0101010101010101010101010101010101010101010101010101010101010101\"\n    environment:\n      - name: \"WORDPRESS_DB_HOST\"\n        value: \"mariadb\"\n      - name: \"WORDPRESS_DB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"WORDPRESS_DB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"WORDPRESS_DB_NAME\"\n        value: \"${wordpress_db_name}\"\n      - name: \"WORDPRESS_TABLE_PREFIX\"\n        value: \"wp_\"\n    volumes:\n      - \"wordpress-data:/var/www/html\"\n    expose:\n      - 80\n    depends_on:\n      - \"mariadb\"\n    healthcheck:\n      kind: http\n      port: 80\n      path: \"/wp-login.php\"\n      intervalSeconds: 30\n      timeoutSeconds: 10\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\n  mariadb:\n    x-hp-profile: standard\n    image: \"mariadb:11.4@sha256:0202020202020202020202020202020202020202020202020202020202020202\"\n    environment:\n      - name: \"MARIADB_DATABASE\"\n        value: \"${wordpress_db_name}\"\n      - name: \"MARIADB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"MARIADB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"MARIADB_ROOT_PASSWORD\"\n        secret: \"password_root\"\n    volumes:\n      - \"mariadb-data:/var/lib/mysql\"\n    expose:\n      - 3306\n    healthcheck:\n      kind: tcp\n      port: 3306\n      intervalSeconds: 10\n      timeoutSeconds: 5\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\nvolumes:\n  wordpress-data: {}\n  mariadb-data: {}\nx-hp-ingress:\n  - service: \"wordpress\"\n    port: 80\n    protocol: http\n",
+      "source": "x-hp-stack:\n  schemaVersion: 2\n  name: \"WordPress\"\n  category: \"cms\"\nx-hp-parameters:\n  - key: \"user_wordpress\"\n    label: \"SERVICE_USER_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: user\n      length: 16\n  - key: \"password_wordpress\"\n    label: \"SERVICE_PASSWORD_WORDPRESS\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\n  - key: \"wordpress_db_name\"\n    label: \"WORDPRESS_DB_NAME\"\n    type: string\n    default: \"wordpress\"\n    customer: false\n  - key: \"password_root\"\n    label: \"SERVICE_PASSWORD_ROOT\"\n    type: secret\n    required: true\n    customer: false\n    generate:\n      kind: password\n      length: 32\nservices:\n  wordpress:\n    x-hp-profile: standard\n    image: \"wordpress:6.8-apache@sha256:0101010101010101010101010101010101010101010101010101010101010101\"\n    environment:\n      - name: \"WORDPRESS_DB_HOST\"\n        value: \"mariadb\"\n      - name: \"WORDPRESS_DB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"WORDPRESS_DB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"WORDPRESS_DB_NAME\"\n        value: \"${wordpress_db_name}\"\n      - name: \"WORDPRESS_TABLE_PREFIX\"\n        value: \"wp_\"\n      - name: \"SITE_ADDRESS\"\n        value: \"${HP_APP_HOST}\"\n    volumes:\n      - \"wordpress-data:/var/www/html\"\n    expose:\n      - 80\n    depends_on:\n      - \"mariadb\"\n    healthcheck:\n      kind: http\n      port: 80\n      path: \"/wp-login.php\"\n      intervalSeconds: 30\n      timeoutSeconds: 10\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\n  mariadb:\n    x-hp-profile: standard\n    image: \"mariadb:11.4@sha256:0202020202020202020202020202020202020202020202020202020202020202\"\n    environment:\n      - name: \"MARIADB_DATABASE\"\n        value: \"${wordpress_db_name}\"\n      - name: \"MARIADB_USER\"\n        secret: \"user_wordpress\"\n      - name: \"MARIADB_PASSWORD\"\n        secret: \"password_wordpress\"\n      - name: \"MARIADB_ROOT_PASSWORD\"\n        secret: \"password_root\"\n    volumes:\n      - \"mariadb-data:/var/lib/mysql\"\n    healthcheck:\n      kind: exec\n      command:\n        - \"healthcheck.sh\"\n        - \"--connect\"\n        - \"--innodb_initialized\"\n      intervalSeconds: 10\n      timeoutSeconds: 5\n    deploy:\n      resources:\n        limits:\n          cpus: \"0.5\"\n          memory: \"512M\"\nvolumes:\n  wordpress-data: {}\n  mariadb-data: {}\nx-hp-ingress:\n  - service: \"wordpress\"\n    port: 80\n    protocol: http\n",
       "report": [
         {
           "level": "dropped",
@@ -45,10 +45,10 @@
           "message": "The variable WORDPRESS_DB_NAME became the parameter 'wordpress_db_name' with the default of the file."
         },
         {
-          "level": "dropped",
+          "level": "changed",
           "path": "services.wordpress.environment.SITE_ADDRESS",
-          "code": "ENV_URL_VARIABLE_DROPPED",
-          "message": "The environment variable SITE_ADDRESS carries the public address of the service, which the platform does not pass to a container yet: it is dropped."
+          "code": "ENV_URL_VARIABLE_MAPPED",
+          "message": "The environment variable SITE_ADDRESS names the public address of the service: the address stands in its place as the platform value HP_APP_HOST, the primary address of the application, and is empty while the application has none."
         },
         {
           "level": "dropped",
@@ -60,7 +60,7 @@
           "level": "changed",
           "path": "services.wordpress.environment.SITE_ADDRESS",
           "code": "INGRESS_FROM_VARIABLE",
-          "message": "The service is published by an ingress entry on port 80, as its platform URL variable asks."
+          "message": "The service wordpress is published by an ingress entry on port 80, as its platform URL variable asks."
         },
         {
           "level": "changed",
@@ -89,20 +89,14 @@
         {
           "level": "changed",
           "path": "services.mariadb.healthcheck",
-          "code": "HEALTHCHECK_CONVERTED",
-          "message": "The health check became a tcp check on port 3306, every 10 s with a timeout of 5 s: the platform probes from outside the container, and keeps neither the command, the retries nor the start period."
+          "code": "HEALTHCHECK_KEPT",
+          "message": "The health check is kept as a command run inside the container, at most every 10 s with a timeout of 5 s: the platform keeps neither the retries nor the start period."
         },
         {
           "level": "info",
           "path": "services.mariadb",
           "code": "LIMITS_DEFAULTED",
           "message": "The file sets no CPU limit (0.5 applies) and no memory limit (512M applies) for this service."
-        },
-        {
-          "level": "info",
-          "path": "services.mariadb.expose",
-          "code": "EXPOSE_ADDED",
-          "message": "Port 3306 is not among the ports the file gives the service: it is added to 'expose', because the health check of the service uses it."
         }
       ]
     }
@@ -216,7 +210,7 @@
           "level": "dropped",
           "path": "services.web.environment[0]",
           "code": "ENV_URL_VARIABLE_DROPPED",
-          "message": "The environment variable SERVICE_URL_TRACKER_8000 carries the public address of the service, which the platform does not pass to a container yet: it is dropped."
+          "message": "The environment variable SERVICE_URL_TRACKER_8000 is the declaration of the public address of the service, or holds the address of another service: a template reads the address of the application only as ${HP_APP_HOST} or ${HP_APP_URL} inside a value, so the variable is dropped."
         },
         {
           "level": "info",
@@ -243,10 +237,16 @@
           "message": "The conditions of 'depends_on' are dropped: the draft keeps which services come first, nothing else."
         },
         {
+          "level": "info",
+          "path": "services.web.environment[0]",
+          "code": "INGRESS_SERVICE_UNKNOWN",
+          "message": "The variable SERVICE_URL_TRACKER_8000 names no service of the file: the service that carries it, web, is published."
+        },
+        {
           "level": "changed",
           "path": "services.web.environment[0]",
           "code": "INGRESS_FROM_VARIABLE",
-          "message": "The service is published by an ingress entry on port 8000, as its platform URL variable asks."
+          "message": "The service web is published by an ingress entry on port 8000, as its platform URL variable asks."
         },
         {
           "level": "changed",

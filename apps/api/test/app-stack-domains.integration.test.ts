@@ -8,6 +8,7 @@ import {
   auditEvents,
   eq,
   newAppEntityId,
+  operations,
   resourceQuotas,
   sites,
   tlsCertificates,
@@ -16,6 +17,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { AppStackObserverService } from "../src/app-stacks/app-stack-observer.service.js";
 import { APP_STACK_ANSWER_WAIT_MS } from "../src/app-stacks/app-stack-runtime-policy.js";
+import { OutboxWorkerService } from "../src/runtime/outbox-worker.service.js";
 import { driveAnswerWait } from "./fixtures/answer-wait-clock.js";
 import { APP_TEST_ALLOWLIST, startAppStackHarness, type AppStackHarness, type HarnessCustomer } from "./fixtures/app-stack-harness.js";
 
@@ -479,6 +481,602 @@ describe("application stack domains HTTP API (H6)", () => {
         wait.restore();
       }
     }, 30_000);
+  });
+
+  describe("the primary address (ADR-0037 R14)", () => {
+    const OFF = { redirectToDomainId: null, compression: false, protection: null, pathRoutes: [] };
+    const patch = (stackId: string, domainId: string, body: Json, c: HarnessCustomer = h.a) =>
+      h.call(c.token, "PATCH", `${base(c, stackId)}/${domainId}`, body);
+    const primaries = (res: Reply) => (res.body.data as Json[]).filter((d) => d.isPrimary === true).map((d) => d.hostname);
+    const idOf = (res: Reply, hostname: string) => (res.body.data as Json[]).find((d) => d.hostname === hostname)!.id as string;
+
+    it("the first address is the primary; a later one is not; the list and the rows agree", async () => {
+      const stackId = await draft();
+      const first = await add(stackId, appDomain("first.example.test"));
+      expect(first.status, first.raw).toBe(201);
+      expect(primaries(first)).toEqual(["first.example.test"]);
+      const second = await add(stackId, appDomain("second.example.test"));
+      expect(primaries(second)).toEqual(["first.example.test"]);
+      const listed = await h.call(h.a.token, "GET", base(h.a, stackId));
+      expect(primaries(listed)).toEqual(["first.example.test"]);
+      expect((await rows(stackId)).filter((r) => r.isPrimary).map((r) => r.hostname)).toEqual(["first.example.test"]);
+    });
+
+    it("a customer chooses the primary with the options of the address as they are, and the choice is audited", async () => {
+      const stackId = await draft();
+      await add(stackId, appDomain("one.example.test"));
+      const added = await add(stackId, appDomain("two.example.test"));
+      const twoId = idOf(added, "two.example.test");
+      const res = await patch(stackId, twoId, { ...OFF, compression: true, primary: true });
+      expect(res.status, res.raw).toBe(200);
+      expect(primaries(res)).toEqual(["two.example.test"]);
+      expect((res.body.data as Json[]).find((d) => d.id === twoId)).toMatchObject({ compression: true, isPrimary: true });
+      expect((await rows(stackId)).filter((r) => r.isPrimary).map((r) => r.hostname)).toEqual(["two.example.test"]);
+      const updates = await audits("app.stack.domain.update", stackId);
+      expect(updates.at(-1)!.details).toMatchObject({ domainId: twoId, primary: true });
+      // Saving the options of the other address without the choice changes nothing about who is primary.
+      const oneId = idOf(res, "one.example.test");
+      expect(primaries(await patch(stackId, oneId, { ...OFF, compression: true }))).toEqual(["two.example.test"]);
+    });
+
+    it("the primary cannot redirect, and a redirecting address cannot be chosen, whatever the order of the checks", async () => {
+      const stackId = await draft();
+      const one = await add(stackId, appDomain("keep.example.test"));
+      const keepId = idOf(one, "keep.example.test");
+      const other = await add(stackId, appDomain("other.example.test"));
+      const otherId = idOf(other, "other.example.test");
+      const before = await h.counts();
+      // The primary redirecting away is refused with its own reason, on the field of the form.
+      expectRefusal(await patch(stackId, keepId, { ...OFF, redirectToDomainId: otherId }), 400, "VALIDATION_ERROR", {
+        field: "redirectToDomainId",
+        reason: "primary_redirect",
+      });
+      // The same request that chooses the primary and redirects is refused before it reaches the service.
+      expect((await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId, primary: true })).status).toBe(400);
+      expect(await h.counts()).toEqual(before);
+      // A redirecting address cannot be chosen: it must first stop redirecting.
+      expect((await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId })).status).toBe(200);
+      expectRefusal(await patch(stackId, otherId, { ...OFF, redirectToDomainId: keepId, primary: true }), 400, "VALIDATION_ERROR");
+      expect(primaries(await h.call(h.a.token, "GET", base(h.a, stackId)))).toEqual(["keep.example.test"]);
+      // Choosing it in the same request that clears its redirect is what the form sends, and it is accepted.
+      const chosen = await patch(stackId, otherId, { ...OFF, primary: true });
+      expect(chosen.status, chosen.raw).toBe(200);
+      expect(primaries(chosen)).toEqual(["other.example.test"]);
+      expect((chosen.body.data as Json[]).find((d) => d.id === otherId)).toMatchObject({ redirectToDomainId: null, isPrimary: true });
+    });
+
+    it("removing the primary promotes the oldest address left; removing the last one leaves none", async () => {
+      const stackId = await draft();
+      const first = await add(stackId, appDomain("a1.example.test"));
+      await add(stackId, appDomain("a2.example.test"));
+      const third = await add(stackId, appDomain("a3.example.test"));
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(first, "a1.example.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      expect(primaries(removed)).toEqual(["a2.example.test"]);
+      const chosen = await patch(stackId, idOf(third, "a3.example.test"), { ...OFF, primary: true });
+      expect(primaries(chosen)).toEqual(["a3.example.test"]);
+      const left = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(chosen, "a3.example.test")}`);
+      expect(primaries(left)).toEqual(["a2.example.test"]);
+      const none = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(left, "a2.example.test")}`);
+      expect(none.body.data).toEqual([]);
+      expect((await rows(stackId)).filter((r) => r.isPrimary)).toEqual([]);
+    });
+
+    it("an application of another organisation is not reached, and an address of another application is not chosen", async () => {
+      const stackId = await draft();
+      const sibling = await draft();
+      const mine = await add(stackId, appDomain("own-primary.example.test"));
+      const theirs = await add(sibling, appDomain("sibling-primary.example.test"));
+      expectRefusal(await patch(stackId, idOf(theirs, "sibling-primary.example.test"), { ...OFF, primary: true }), 404, "NOT_FOUND");
+      expectRefusal(await patch(stackId, idOf(mine, "own-primary.example.test"), { ...OFF, primary: true }, h.b), 404, "NOT_FOUND");
+      expect(primaries(await h.call(h.a.token, "GET", base(h.a, sibling)))).toEqual(["sibling-primary.example.test"]);
+    });
+  });
+
+  // ADR-0036 8.13, ADR-0037 R14: a template that reads the address of the application (HP_APP_URL, HP_APP_HOST) is given
+  // the primary address, and a change of the primary address is a new revision queued with it, in the same transaction.
+  describe("the primary address reaches the template that reads it", () => {
+    const DIGEST = `sha256:${"a".repeat(64)}`;
+    const ADDRESS_SOURCE = `x-hp-stack:
+  schemaVersion: 2
+  name: Address Reader
+  category: productivity
+  description: One component that reads the address of the application.
+services:
+  app:
+    image: registry.example.invalid/demo/app:1.2.3@${DIGEST}
+    environment:
+      - name: SITE_URL
+        value: "\${HP_APP_URL}"
+      - name: SITE_HOST
+        value: "\${HP_APP_HOST}"
+    expose:
+      - 8080
+    healthcheck:
+      kind: tcp
+      port: 8080
+      intervalSeconds: 15
+      timeoutSeconds: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+x-hp-ingress:
+  - service: app
+    port: 8080
+    protocol: http
+`;
+    const OFF = { redirectToDomainId: null, compression: false, protection: null, pathRoutes: [] };
+    let reader: { templateId: string; versionId: string };
+
+    beforeAll(async () => {
+      reader = await h.publish(ADDRESS_SOURCE, `address-reader-${randomUUID().slice(0, 8)}`);
+    }, 60_000);
+
+    const opsOf = (stackId: string) =>
+      h.dbClient.db.select().from(operations).where(eq(operations.resourceId, stackId)).orderBy(operations.submittedAt);
+    const revisionsOf = (stackId: string) =>
+      h.dbClient.db.select().from(appStackRevisions).where(eq(appStackRevisions.stackId, stackId)).orderBy(appStackRevisions.revisionNumber);
+    const stackOf = async (stackId: string) => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
+    /** Runs the queued work until no operation of the stack is open. */
+    async function settle(stackId: string): Promise<void> {
+      const worker = h.app.nestApp.get(OutboxWorkerService);
+      for (let round = 0; round < 12; round += 1) {
+        await worker.processPendingOnce();
+        if ((await opsOf(stackId)).every((o) => !["queued", "running", "processing"].includes(o.status))) return;
+      }
+      throw new Error("the operations never settled");
+    }
+    /** Installs and runs the application, with no address. */
+    async function running(versionId = reader.versionId): Promise<string> {
+      const created = await createStack(h.a, versionId, true);
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      await settle(stackId);
+      expect((await stackOf(stackId)).status).toBe("running");
+      return stackId;
+    }
+    /** What the container was started with. */
+    const siteEnv = (stackId: string, key = "app") =>
+      (h.sim.appStacks.getAppStackSnapshot(stackId)!.containers[key]!.payload as unknown as { Env: readonly string[] }).Env.filter((e) => e.startsWith("SITE_")).sort();
+    const planEnv = (revision: { plan: unknown }) =>
+      ((revision.plan as Json).components as Json[]).find((c) => c.key === "app")!.environment as { name: string; value: string }[];
+    const patch = (stackId: string, domainId: string, body: Json) => h.call(h.a.token, "PATCH", `${base(h.a, stackId)}/${domainId}`, body);
+    const idOf = (res: Reply, hostname: string) => (res.body.data as Json[]).find((d) => d.hostname === hostname)!.id as string;
+    /** The deploys the customer's change queued (not the install, not the observer's route refreshes). */
+    const queuedByAddress = async (stackId: string) =>
+      (await opsOf(stackId)).filter((o) => o.kind === "stack.deploy" && o.requestedByUserId !== null).slice(1);
+    const refreshes = async (stackId: string) => (await opsOf(stackId)).filter((o) => (o.idempotencyKey ?? "").startsWith("sys_routes_"));
+
+    it("a running application starts with no address, and the first address queues one deploy of a revision that carries it", async () => {
+      const stackId = await running();
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=", "SITE_URL="]);
+      const before = await revisionsOf(stackId);
+      expect(before).toHaveLength(1);
+
+      const res = await add(stackId, appDomain("first.reader.test"));
+      expect(res.status, res.raw).toBe(201);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions.map((r) => r.revisionNumber)).toEqual([1, 2]);
+      expect(revisions[1]!.templateVersionId).toBe(reader.versionId);
+      expect(planEnv(revisions[1]!)).toEqual([
+        { name: "SITE_HOST", value: "first.reader.test" },
+        { name: "SITE_URL", value: "https://first.reader.test" },
+      ]);
+      const queued = await queuedByAddress(stackId);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.requestedByUserId).toBe(h.a.userId);
+      expect(queued[0]!.idempotencyKey).not.toMatch(/^sys_routes_/);
+      expect(await refreshes(stackId)).toHaveLength(0);
+      const row = await stackOf(stackId);
+      expect([row.status, row.desiredRevisionId]).toEqual(["updating", revisions[1]!.id]);
+      const [audit] = (await audits("app.stack.deploy", stackId)).filter((a) => (a.details as Json).trigger === "address");
+      expect(audit!.details).toMatchObject({ revisionId: revisions[1]!.id, templateVersionId: reader.versionId, trigger: "address" });
+
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=first.reader.test", "SITE_URL=https://first.reader.test"]);
+      expect((await stackOf(stackId)).appliedRevisionId).toBe(revisions[1]!.id);
+    });
+
+    it("a second address changes nothing the template reads; choosing it as the primary does, once; and so does removing the primary", async () => {
+      const stackId = await running();
+      await add(stackId, appDomain("one.reader.test"));
+      await settle(stackId);
+      const second = await add(stackId, appDomain("two.reader.test"));
+      expect(second.status, second.raw).toBe(201);
+      expect(await revisionsOf(stackId)).toHaveLength(2);
+      expect(await queuedByAddress(stackId)).toHaveLength(1);
+      await settle(stackId);
+
+      const chosen = await patch(stackId, idOf(second, "two.reader.test"), { ...OFF, primary: true });
+      expect(chosen.status, chosen.raw).toBe(200);
+      expect(chosen.body.applies).toBe("shortly");
+      const afterChoice = await revisionsOf(stackId);
+      expect(afterChoice).toHaveLength(3);
+      expect(planEnv(afterChoice[2]!)).toContainEqual({ name: "SITE_URL", value: "https://two.reader.test" });
+      expect(await queuedByAddress(stackId)).toHaveLength(2);
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=two.reader.test", "SITE_URL=https://two.reader.test"]);
+
+      // Saving the options of the primary again chooses nothing new: no revision.
+      expect((await patch(stackId, idOf(second, "two.reader.test"), { ...OFF, compression: true, primary: true })).status).toBe(200);
+      expect(await revisionsOf(stackId)).toHaveLength(3);
+      await settle(stackId);
+
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(second, "two.reader.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      const afterRemoval = await revisionsOf(stackId);
+      expect(afterRemoval).toHaveLength(4);
+      expect(planEnv(afterRemoval[3]!)).toContainEqual({ name: "SITE_URL", value: "https://one.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=one.reader.test", "SITE_URL=https://one.reader.test"]);
+    });
+
+    it("removing the last address leaves both values empty", async () => {
+      const stackId = await running();
+      const added = await add(stackId, appDomain("only.reader.test"));
+      await settle(stackId);
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(added, "only.reader.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(3);
+      expect(planEnv(revisions[2]!)).toEqual([
+        { name: "SITE_HOST", value: "" },
+        { name: "SITE_URL", value: "" },
+      ]);
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=", "SITE_URL="]);
+    });
+
+    it("an application another operation holds refuses the change with the try-again answer, and writes nothing", async () => {
+      const created = await createStack(h.a, reader.versionId, true);
+      const stackId = created.body.data.stackId as string;
+      const before = await h.counts();
+      const res = await add(stackId, appDomain("busy.reader.test"));
+      expectRefusal(res, 409, "RESOURCE_LOCKED");
+      expect(res.body.error.retryable).toBe(true);
+      expect(await h.counts()).toEqual(before);
+      expect(await rows(stackId)).toHaveLength(0);
+      await settle(stackId);
+      expect((await add(stackId, appDomain("busy.reader.test"))).status).toBe(201);
+    });
+
+    it("a stopped application refuses the change too, rather than start it or leave the address and the value apart", async () => {
+      const stackId = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stackId);
+      expect((await stackOf(stackId)).status).toBe("stopped");
+      const before = await h.counts();
+      expectRefusal(await add(stackId, appDomain("stopped.reader.test")), 409, "RESOURCE_LOCKED", { field: "status", reason: "stopped" });
+      expect(await h.counts()).toEqual(before);
+      expect(await rows(stackId)).toHaveLength(0);
+    });
+
+    // A template that reads its address and was installed without one exits on the empty URL and settles failed: the address
+    // is what repairs it, so the change is taken and its deploy queued, as for a running one.
+    it.each(["failed", "unknown"] as const)("a %s application with nothing in progress takes its first address, and the deploy that carries it is queued", async (status) => {
+      const stackId = await running();
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const before = await revisionsOf(stackId);
+
+      const res = await add(stackId, appDomain(`${status}.reader.test`));
+      expect(res.status, res.raw).toBe(201);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions.map((r) => r.revisionNumber)).toEqual([1, 2]);
+      expect(before).toHaveLength(1);
+      expect(planEnv(revisions[1]!)).toEqual([
+        { name: "SITE_HOST", value: `${status}.reader.test` },
+        { name: "SITE_URL", value: `https://${status}.reader.test` },
+      ]);
+      const queued = await queuedByAddress(stackId);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.requestedByUserId).toBe(h.a.userId);
+      expect(await refreshes(stackId)).toHaveLength(0);
+      expect((await stackOf(stackId)).desiredRevisionId).toBe(revisions[1]!.id);
+
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual([`SITE_HOST=${status}.reader.test`, `SITE_URL=https://${status}.reader.test`]);
+    });
+
+    it.each(["failed", "unknown"] as const)("a %s application whose last action was a stop refuses the change and queues nothing: the deploy would start it", async (status) => {
+      const stackId = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stackId);
+      // a stop that failed, or whose answer was lost, leaves the application failed or unknown with the stop as its last action
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const before = await h.counts();
+      const revisions = await revisionsOf(stackId);
+
+      expectRefusal(await add(stackId, appDomain(`stopped-${status}.reader.test`)), 409, "RESOURCE_LOCKED", { field: "status", reason: status });
+      expect(await h.counts()).toEqual(before);
+      expect(await revisionsOf(stackId)).toEqual(revisions);
+      expect(await queuedByAddress(stackId)).toHaveLength(0);
+    });
+
+    // The platform prunes the backups every night and a customer downloads one: neither touches the containers or the routes
+    // (ADR-0038), so a finished one is not the last action. After a stop that failed it would hide the stop, and the deploy
+    // that carries the address would start what the customer stopped.
+    async function stoppedThen(status: "failed" | "unknown", kind: "stack.prune" | "stack.download", ending: "succeeded" | "failed" | "cancelled" | "unknown") {
+      const stackId = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stackId);
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const [stop] = await opsOf(stackId).then((ops) => ops.filter((o) => o.kind === "stack.stop"));
+      await h.dbClient.db.insert(operations).values({
+        id: `op_${kind.replace(".", "_")}_${randomUUID().slice(0, 8)}`,
+        organizationId: h.a.orgId,
+        kind,
+        status: ending,
+        resourceType: "stack",
+        resourceId: stackId,
+        lockKey: `stack:${stackId}`,
+        submittedAt: new Date(stop!.submittedAt.getTime() + 60_000),
+        completedAt: ending === "unknown" ? null : new Date(stop!.submittedAt.getTime() + 61_000),
+      });
+      return stackId;
+    }
+
+    it.each([
+      ["stack.prune", "succeeded"],
+      ["stack.prune", "failed"],
+      ["stack.download", "succeeded"],
+      ["stack.download", "cancelled"],
+    ] as const)("a finished %s (%s) after a stop that did not finish does not hide the stop: the change is refused as after a stop", async (kind, ending) => {
+      const stackId = await stoppedThen("failed", kind, ending);
+      const before = await h.counts();
+      const revisions = await revisionsOf(stackId);
+
+      expectRefusal(await add(stackId, appDomain(`after-${kind.slice(6)}-${ending}.reader.test`)), 409, "RESOURCE_LOCKED", { field: "status", reason: "failed" });
+      expect(await h.counts()).toEqual(before);
+      expect(await revisionsOf(stackId)).toEqual(revisions);
+      expect(await queuedByAddress(stackId)).toHaveLength(0);
+    });
+
+    it.each(["stack.prune", "stack.download"] as const)("a %s still open stays an action in progress: the change is refused, with the try-again answer", async (kind) => {
+      const stackId = await stoppedThen("failed", kind, "unknown");
+      const before = await h.counts();
+
+      const res = await add(stackId, appDomain(`open-${kind}.reader.test`));
+      expectRefusal(res, 409, "RESOURCE_LOCKED", { field: "status", reason: "operation_running" });
+      expect(res.body.error.retryable).toBe(true);
+      expect(await h.counts()).toEqual(before);
+    });
+
+    it("a failed application another operation holds refuses the change, and a stopped one still does", async () => {
+      const stackId = await running();
+      await h.dbClient.db.update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+      const open = await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/deploy`, {}, { "Idempotency-Key": randomUUID() });
+      expect(open.status, open.raw).toBe(202);
+      const before = await h.counts();
+      const held = await add(stackId, appDomain("held.reader.test"));
+      expectRefusal(held, 409, "RESOURCE_LOCKED", { field: "status", reason: "operation_running" });
+      expect(await h.counts()).toEqual(before);
+      await settle(stackId);
+
+      const stopped = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stopped}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stopped);
+      expectRefusal(await add(stopped, appDomain("still-stopped.reader.test")), 409, "RESOURCE_LOCKED", { field: "status", reason: "stopped" });
+    });
+
+    it("an application that was never installed takes an address and queues nothing: its first deploy reads it", async () => {
+      const res = await createStack(h.a, reader.versionId, false);
+      const stackId = res.body.data.stackId as string;
+      expect((await add(stackId, appDomain("draft.reader.test"))).status).toBe(201);
+      expect(await revisionsOf(stackId)).toHaveLength(0);
+      expect(await opsOf(stackId)).toHaveLength(0);
+    });
+
+    // The ordinary paths read the primary address as it is now: the install, the first deploy of a draft, an upgrade, and a
+    // deploy that follows a way back (ADR-0036 section 8.13).
+    const stackPath = (stackId: string, verb: string) => `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/${verb}`;
+    const queue = (stackId: string, verb: "deploy" | "upgrade" | "rollback", body: Json) =>
+      h.call(h.a.token, "POST", stackPath(stackId, verb), body, { "Idempotency-Key": randomUUID() });
+    const planOf = (stackId: string, body: Json) => h.call(h.a.token, "POST", stackPath(stackId, "plan"), body);
+
+    it("an application installed with an address is started with it, with no later deploy", async () => {
+      const created = await h.call(
+        h.a.token,
+        "POST",
+        `/v1/organizations/${h.a.orgId}/app-stacks`,
+        { templateVersionId: reader.versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true, domains: [appDomain("install.reader.test")] },
+        { "Idempotency-Key": randomUUID() },
+      );
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      expect(planEnv((await revisionsOf(stackId))[0]!)).toEqual([
+        { name: "SITE_HOST", value: "install.reader.test" },
+        { name: "SITE_URL", value: "https://install.reader.test" },
+      ]);
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=install.reader.test", "SITE_URL=https://install.reader.test"]);
+      expect(await revisionsOf(stackId)).toHaveLength(1);
+    });
+
+    it("a draft that was given an address deploys with it, and the plan shown before says the same", async () => {
+      const stackId = (await createStack(h.a, reader.versionId, false)).body.data.stackId as string;
+      expect((await add(stackId, appDomain("draft-first.reader.test"))).status).toBe(201);
+      const shown = await planOf(stackId, {});
+      expect(shown.status, shown.raw).toBe(200);
+      const queued = await queue(stackId, "deploy", {});
+      expect(queued.status, queued.raw).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(1);
+      expect(revisions[0]!.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(revisions[0]!)).toContainEqual({ name: "SITE_URL", value: "https://draft-first.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=draft-first.reader.test", "SITE_URL=https://draft-first.reader.test"]);
+    });
+
+    it("an upgrade carries the primary address into the new version", async () => {
+      const own = await h.publish(ADDRESS_SOURCE, `address-up-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("up.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/versions`, {
+        source: ADDRESS_SOURCE.replace("memory: 256M", "memory: 320M"),
+        makeDefault: true,
+      });
+      expect(added.status, added.raw).toBe(201);
+      const body = { templateVersionId: added.body.data.versionId as string };
+      const shown = await planOf(stackId, body);
+      expect(shown.status, shown.raw).toBe(200);
+      const up = await queue(stackId, "upgrade", { ...body, planHash: shown.body.data.planHash });
+      expect(up.status, up.raw).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions.map((r) => r.templateVersionId)).toEqual([own.versionId, own.versionId, body.templateVersionId]);
+      expect(planEnv(revisions[2]!)).toContainEqual({ name: "SITE_URL", value: "https://up.reader.test" });
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=up.reader.test", "SITE_URL=https://up.reader.test"]);
+    });
+
+    it("a way back installs the current primary address, even when the template is out of the catalog", async () => {
+      const own = await h.publish(ADDRESS_SOURCE, `address-back-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("back.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      // The first revision was compiled before the application had an address.
+      expect(planEnv(first!)).toEqual([
+        { name: "SITE_HOST", value: "" },
+        { name: "SITE_URL", value: "" },
+      ]);
+      const archived = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {});
+      expect(archived.status, archived.raw).toBe(200);
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      const revisions = await revisionsOf(stackId);
+      expect(revisions).toHaveLength(3);
+      expect(revisions[2]!.templateVersionId).toBe(own.versionId);
+      expect(revisions[2]!.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(revisions[2]!)).toEqual([
+        { name: "SITE_HOST", value: "back.reader.test" },
+        { name: "SITE_URL", value: "https://back.reader.test" },
+      ]);
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=back.reader.test", "SITE_URL=https://back.reader.test"]);
+    });
+
+    // Issue #46 review: the plan of an earlier revision holds the address of its own time, which may have been removed since
+    // and given to someone else; a way back never installs it.
+    it("a way back to a revision made under an address that was removed installs the primary address of today", async () => {
+      const created = await h.call(
+        h.a.token,
+        "POST",
+        `/v1/organizations/${h.a.orgId}/app-stacks`,
+        { templateVersionId: reader.versionId, name: `app-${randomUUID().slice(0, 8)}`, deploy: true, domains: [appDomain("old.reader.test")] },
+        { "Idempotency-Key": randomUUID() },
+      );
+      expect(created.status, created.raw).toBe(202);
+      const stackId = created.body.data.stackId as string;
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      expect(planEnv(first!)).toContainEqual({ name: "SITE_URL", value: "https://old.reader.test" });
+
+      const added = await add(stackId, appDomain("new.reader.test"));
+      expect(added.status, added.raw).toBe(201);
+      await settle(stackId);
+      expect((await patch(stackId, idOf(added, "new.reader.test"), { ...OFF, primary: true })).status).toBe(200);
+      await settle(stackId);
+      const removed = await h.call(h.a.token, "DELETE", `${base(h.a, stackId)}/${idOf(added, "old.reader.test")}`);
+      expect(removed.status, removed.raw).toBe(200);
+      await settle(stackId);
+      expect((await revisionsOf(stackId)).at(-1)!.id).not.toBe(first!.id);
+
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      const back = await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash });
+      expect(back.status, back.raw).toBe(202);
+      const wayBack = (await revisionsOf(stackId)).at(-1)!;
+      expect(wayBack.planHash).toBe(shown.body.data.planHash);
+      expect(planEnv(wayBack)).toEqual([
+        { name: "SITE_HOST", value: "new.reader.test" },
+        { name: "SITE_URL", value: "https://new.reader.test" },
+      ]);
+      expect(JSON.stringify(wayBack.plan)).not.toContain("old.reader.test");
+      await settle(stackId);
+      expect(siteEnv(stackId)).toEqual(["SITE_HOST=new.reader.test", "SITE_URL=https://new.reader.test"]);
+    });
+
+    it("a way back for a template that does not read the address queues the stored plan unchanged", async () => {
+      const plain = ADDRESS_SOURCE.replace("${HP_APP_URL}", "https://fixed.example.test")
+        .replace("${HP_APP_HOST}", "fixed.example.test")
+        .replace(
+          "services:\n",
+          'x-hp-parameters:\n  - key: title\n    label: Title\n    type: string\n    default: "Notes"\n    customer: true\nservices:\n',
+        )
+        .replace("    environment:\n", '    environment:\n      - name: SITE_TITLE\n        value: "${title}"\n');
+      const own = await h.publish(plain, `address-plain-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("plain-back.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      expect((await queue(stackId, "deploy", { parameters: [{ key: "title", value: "Other" }] })).status).toBe(202);
+      await settle(stackId);
+      const [first, second] = await revisionsOf(stackId);
+      expect(second!.planHash).not.toBe(first!.planHash);
+
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect(shown.status, shown.raw).toBe(200);
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      const wayBack = (await revisionsOf(stackId)).at(-1)!;
+      expect(wayBack.id).not.toBe(first!.id);
+      expect(wayBack.plan).toEqual({ ...(first!.plan as Json), revisionId: wayBack.id });
+      expect(wayBack.planHash).toBe(first!.planHash);
+      expect(shown.body.data.planHash).toBe(first!.planHash);
+    });
+
+    it("a deploy that changes more than the address is still refused when the template is out of the catalog", async () => {
+      const titled = ADDRESS_SOURCE.replace(
+        "services:\n",
+        'x-hp-parameters:\n  - key: title\n    label: Title\n    type: string\n    default: "Notes"\n    customer: true\nservices:\n',
+      ).replace("    environment:\n", '    environment:\n      - name: SITE_TITLE\n        value: "${title}"\n');
+      const own = await h.publish(titled, `address-more-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(own.versionId);
+      expect((await add(stackId, appDomain("more.reader.test"))).status).toBe(201);
+      await settle(stackId);
+      const [first] = await revisionsOf(stackId);
+      const shown = await planOf(stackId, { revisionId: first!.id });
+      expect((await queue(stackId, "rollback", { revisionId: first!.id, planHash: shown.body.data.planHash })).status).toBe(202);
+      await settle(stackId);
+      expect((await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {})).status).toBe(200);
+      const before = await revisionsOf(stackId);
+      // A public value changes with the address: the catalog decides, and the version is out of it.
+      expectRefusal(await queue(stackId, "deploy", { parameters: [{ key: "title", value: "Other" }] }), 400, "VALIDATION_ERROR", {
+        reason: "STACK_TEMPLATE_UNPUBLISHED",
+      });
+      expect(await revisionsOf(stackId)).toHaveLength(before.length);
+    });
+
+    it("a template that does not read the address keeps today's change: no revision, the routes refresh", async () => {
+      const stackId = await running(web);
+      const before = await revisionsOf(stackId);
+      expect((await add(stackId, { hostname: "plain.reader.test", componentKey: "web", port: 8080 })).status).toBe(201);
+      expect(await revisionsOf(stackId)).toHaveLength(before.length);
+      expect(await queuedByAddress(stackId)).toHaveLength(0);
+      expect((await stackOf(stackId)).desiredRevisionId).toBe(before.at(-1)!.id);
+    });
+
+    it("a template taken out of the catalog still takes the change: the installed version is kept, not looked up", async () => {
+      for (const how of ["disabled", "archived"] as const) {
+        const own = await h.publish(ADDRESS_SOURCE, `address-gone-${randomUUID().slice(0, 8)}`);
+        const stackId = await running(own.versionId);
+        const gone =
+          how === "archived"
+            ? await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${own.templateId}/archive`, {})
+            : await h.call(h.adminToken, "PATCH", `/v1/admin/app-templates/${own.templateId}`, { enabled: false });
+        expect(gone.status, gone.raw).toBe(200);
+        const res = await add(stackId, appDomain(`${how}.reader.test`));
+        expect(res.status, `${how}: ${res.raw}`).toBe(201);
+        const revisions = await revisionsOf(stackId);
+        expect(revisions.map((r) => [r.revisionNumber, r.templateVersionId]), how).toEqual([
+          [1, own.versionId],
+          [2, own.versionId],
+        ]);
+        expect(planEnv(revisions[1]!), how).toContainEqual({ name: "SITE_URL", value: `https://${how}.reader.test` });
+      }
+    });
   });
 
   it("refuses an add while the application is being deleted, and a foreign stack is 404", async () => {

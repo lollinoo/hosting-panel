@@ -287,7 +287,7 @@ function adminTarget(over: Partial<AdminBackupTargetDto> & { id: string; kind: "
         : null,
     local: over.kind === "local" ? { root: "/var/lib/hosting-panel/local-repos", initializedAt: null } : null,
     lastTest: null,
-    usage: { policies: [], copies: 0 },
+    usage: { policies: [], copies: 0, applications: 0 },
     createdAt: NOW,
     updatedAt: NOW,
     ...over,

@@ -24,7 +24,7 @@
  * site that answers only as the name it was installed on, uploads of up to 2 MB). no-redirect-loop is expected to fail
  * there too, the login of version 1 being on that first name. Version 2 without root: RESULT 26/26 passed, 1 skipped;
  * version 1: 22/26 (measured before the two steps of the first address, first-setup-needs-the-password and
- * protection-removed-after-setup, which add 2 to each total and have not been run yet).
+ * protection-removed-after-setup, which add 2 to each total, and recreate-frees-layer, which adds 1; none has been run yet).
  *
  * Machine safety (this machine may run a live panel):
  *  - Every object is named after this run: stack id stk_swarmtest_<hex>_a, so every container, network and volume name
@@ -50,6 +50,10 @@
  *  - The docker CLI (an independent observer) is called with an argv array only and refuses any argument naming an hp_
  *    object of another run; inspect/logs and the commands run inside a container only ever name this run's objects.
  *    The secrets are random values of this run that die with it; the login checks pass them as arguments.
+ *  - recreate-frees-layer writes 64 MiB into the root of this run's wordpress container and a marker into its site
+ *    volume (docker exec of php), then replaces that one component the way an administrator's recreation does. It
+ *    needs the images already local: it never pulls, never creates a network, a volume or an image, and the gate log
+ *    must show no request that names the database.
  *  - uploads-limit writes one page of this run into this run's site volume (docker exec of php in this run's wordpress
  *    container) and removes it in the same step. address-follows-host and address-follows-https send requests from
  *    inside that container to its own web server on 127.0.0.1.
@@ -67,7 +71,7 @@
  * protection-removed-after-setup, address-follows-host, address-follows-https,
  * no-redirect-loop, uploads-limit (these four skipped with --imported: the administrator's draft sets neither the address
  * nor the uploads limit), logs-mask-environment-secrets,
- * data-survives-stop-and-start, idempotent-reapply, upgrade-keeps-data, recovery-reads-only, remove-keeps-volumes,
+ * data-survives-stop-and-start, idempotent-reapply, upgrade-keeps-data, recreate-frees-layer, recovery-reads-only, remove-keeps-volumes,
  * destroy-data-removes-volume, host-nft-metadata-drop-on-stack-net (root only: HP_ACCEPT_ROOT_CASES=1 as root),
  * gate-clean, nothing-left. With --imported: compose-imports-to-draft first, plan-compiles-from-draft in place of
  * plan-compiles-from-seed and, after it, registry-lookup-reads-only (HP_ACCEPT_REGISTRY_CASES=1 only).
@@ -113,7 +117,7 @@ const {
   appStackVolumeName,
 } = executor;
 const { compileAppStackPlan, importComposeToAppTemplate, listComposeImages, validateAppTemplateSource } = policy;
-const { APP_BUILT_IN_TEMPLATES, ApprovedStackPlanSchema, appStackComponentSecretRefs } = contracts;
+const { APP_BUILT_IN_TEMPLATES, ApprovedStackPlanSchema, appStackComponentProfile, appStackComponentSecretRefs } = contracts;
 const { computeAppStackPlanHash } = domain;
 const { apr1Verifier } = apr1;
 
@@ -1428,6 +1432,74 @@ async function main() {
       assert((await inspectOf(DB)).HostConfig.Memory === 640 * 1024 * 1024, "the new database container has the new memory limit", "other");
       assert((await volumeOf(appStackVolumeName(A, T.volumes.database))).CreatedAt === created0, "the database volume is the one created at install", "recreated");
       assert(same(await fileState(routeFile), file0), "the route file is unchanged", "changed");
+      await siteAnswers();
+    });
+
+    await step("recreate-frees-layer", async () => {
+      // An administrator recreates one standard component (#352, ADR-0041): the executor replaces that container from
+      // the plan it already has and the API starts it. What the old container wrote outside a volume is gone, a volume
+      // keeps its files, and no other component is touched. Nothing is pulled and no network is created: a missing image
+      // fails this step, as STACK_IMAGE_MISSING does in the product.
+      const wp = componentOf(planA, WORDPRESS);
+      assert(appStackComponentProfile(wp) === "standard", "wordpress runs the standard profile (a strict component cannot be recreated)", appStackComponentProfile(wp));
+      const imageIsHere = await docker(["image", "inspect", "--format", "{{.Id}}", wp.image]).then(
+        () => true,
+        () => false,
+      );
+      assert(imageIsHere, `${wp.image} is on this machine (this step never pulls)`, "missing");
+      const site = wp.volumes.find((v) => v.volumeKey === T.volumes.site);
+      assert(site !== undefined, `wordpress mounts the ${T.volumes.site} volume`, JSON.stringify(wp.volumes));
+      const MIB64 = 64 * 1024 * 1024;
+      const layerFile = `/tmp/recreate-layer-${hex}.bin`;
+      const markerFile = `${site.containerPath}/recreate-marker-${hex}.txt`;
+      const token = `kept-${hex}`;
+      const siteVolume = appStackVolumeName(A, T.volumes.site);
+      const writableOf = async () => (await adapter.getAppStackWritableSizes({ stackId: A, organizationId: ORG })).components.find((c) => c.componentKey === WORDPRESS)?.writableBytes ?? null;
+
+      // 64 MiB in the root of the container (no tmpfs, no volume there) and a marker in the volume.
+      const wrote = await phpIn(
+        WP,
+        '$f = fopen($argv[1], "wb"); if (!$f) exit(1); $chunk = str_repeat("x", 1 << 20); for ($i = 0; $i < 64; $i++) if (fwrite($f, $chunk) !== strlen($chunk)) exit(1); exit(fclose($f) ? 0 : 1);',
+        [layerFile],
+      );
+      assert(wrote && (await phpIn(WP, "exit(@filesize($argv[1]) === (int) $argv[2] ? 0 : 1);", [layerFile, String(MIB64)])), "control: 64 MiB written in the root of the wordpress container", "not written");
+      const marked = await phpIn(WP, "exit(@file_put_contents($argv[1], $argv[2]) === strlen($argv[2]) ? 0 : 1);", [markerFile, token]);
+      assert(marked, "control: a marker written in the site volume", "not written");
+      const before = await writableOf();
+      assert(before !== null && before >= MIB64, "control: the measured writable layer of wordpress holds the 64 MiB", String(before));
+
+      const ids0 = await idsOf(planA);
+      const dbStarted0 = (await inspectOf(DB)).State.StartedAt;
+      const siteCreated0 = (await volumeOf(siteVolume)).CreatedAt;
+      const denied0 = gateDenied.length;
+      const mark = gateLog.length;
+      const out = await adapter.createAppStackComponents({ plan: planA, secretContents: SECRET_CONTENTS, recreate: WORDPRESS });
+      assert(
+        same(out.components.map((c) => `${c.componentKey}:${c.outcome}`).sort(), [`${T.db}:unchanged`, `${WORDPRESS}:replaced`].sort()) && out.removedComponents.length === 0,
+        "only wordpress is replaced, the database is unchanged, nothing is removed",
+        JSON.stringify(out),
+      );
+      const started = await adapter.startAppStackComponent(startReq(planA, WORDPRESS));
+      assert(started.outcome === "started", "the new wordpress container is started", JSON.stringify(started));
+      await waitHealthy([T.db, WORDPRESS]);
+
+      const ids1 = await idsOf(planA);
+      assert(ids1[WP] !== ids0[WP], "wordpress is a new container", JSON.stringify({ before: ids0[WP], after: ids1[WP] }));
+      assert(await phpIn(WP, "exit(file_exists($argv[1]) ? 1 : 0);", [layerFile]), "the 64 MiB file is gone with the old container", "still there");
+      assert(await phpIn(WP, "exit(@file_get_contents($argv[1]) === $argv[2] ? 0 : 1);", [markerFile, token]), "the marker is kept in the site volume", "lost");
+      assert((await volumeOf(siteVolume)).CreatedAt === siteCreated0, "the site volume is the one created at install", "recreated");
+      const after = await writableOf();
+      assert(after !== null && after <= before - 48 * 1024 * 1024, "the measured writable layer fell by about 64 MiB", `${String(before)} -> ${String(after)}`);
+      info(`the writable layer of wordpress: ${String(before)} -> ${String(after)} bytes`);
+
+      // The sibling: the same container, never stopped or restarted.
+      const db = await inspectOf(DB);
+      assert(ids1[DB] === ids0[DB] && db.State.Running === true && db.State.StartedAt === dbStarted0, "the database is the same container, still running, not restarted", JSON.stringify({ running: db.State.Running }));
+      // What was sent: no pull, no network, no volume, nothing aimed at the database, no refused request.
+      const writes = writesIn(mark);
+      const forbidden = writes.filter((l) => /\/(images|networks|volumes)\/create/.test(l) || l.includes(DB) || l.includes(ids0[DB]));
+      assert(forbidden.length === 0 && volumeDeletesIn(mark).length === 0, "no image, network or volume was created, no volume deleted, no request named the database", forbidden.concat(volumeDeletesIn(mark)).join(" | "));
+      assert(gateDenied.length === denied0, "the gate refused nothing", gateDenied.slice(denied0).join(" | "));
       await siteAnswers();
     });
 

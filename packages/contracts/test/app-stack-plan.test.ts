@@ -131,6 +131,12 @@ describe("ApprovedStackPlanSchema: refine rules", () => {
     ["unsorted expose", (_, __, app) => void (app.expose = [8081, 8080]), ["components.1.expose.1"]],
     ["expose over 16 in total", (_, cache, app) => void ((app.expose = ports(8080, 9)), (cache.expose = ports(6379, 9))), ["components"]],
     ["health port not exposed", (_, __, app) => void ((app.healthcheck as { port: number }).port = 9000), ["components.1.healthcheck.port"]],
+    // ADR-0036 section 2.12: a check by a command exists in the second format only; a version 1 plan never carries one.
+    [
+      "a check by a command in a version 1 plan",
+      (_, __, app) => void (app.healthcheck = { kind: "exec", intervalSeconds: 15, timeoutSeconds: 3 } as unknown as typeof app.healthcheck),
+      ["components.1.healthcheck.kind"],
+    ],
     ["undeclared volume", (_, __, app) => void ((app.volumes[0] as { volumeKey: string }).volumeKey = "other"), ["components.1.volumes.0.volumeKey", "volumes.0.key"]],
     ["mount to /tmp", (_, __, app) => void ((app.volumes[0] as { containerPath: string }).containerPath = "/tmp/data"), ["components.1.volumes.0.containerPath"]],
     [

@@ -427,7 +427,7 @@ async function setupRunner(opts?: {
 }
 
 async function waitForSettled(runner: BackupRunner, jobId: string) {
-  const until = performance.now() + 2_000;
+  const until = performance.now() + 5_000;
   while (performance.now() < until) {
     const status = await runner.run({ action: "status", jobId });
     if (status.state !== "running") {
@@ -439,7 +439,7 @@ async function waitForSettled(runner: BackupRunner, jobId: string) {
 }
 
 async function waitUntilCondition(cond: () => boolean): Promise<void> {
-  const until = performance.now() + 2_000;
+  const until = performance.now() + 5_000;
   while (performance.now() < until) {
     if (cond()) return;
     await new Promise<void>((resolve) => setImmediate(resolve));

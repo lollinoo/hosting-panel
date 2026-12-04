@@ -39,6 +39,7 @@ import type {
   TlsInventoryFilter,
   BackupTargetsDto,
   BackupPolicyDto,
+  RegistryLoginsDto,
   SiteBackupPolicyDto,
   AdminSiteTemplatesListDto,
   AdminSiteTemplateDetailDto,
@@ -50,6 +51,7 @@ import type {
   AdminAppTemplateUsageDto,
   AdminAppStackDto,
   AdminAppStackBackupsDto,
+  AppStackBackupTargetsDto,
   AdminAppStacksDto,
   CustomerAppTemplatesDto,
   CustomerAppTemplateDto,
@@ -321,6 +323,11 @@ export async function fetchServerAdminBackupTargets(): Promise<BackupTargetsDto 
   return orNull(await serverGet<BackupTargetsDto>("v1/admin/backup-targets", { timeoutMs: 20_000 }));
 }
 
+/** The administrator's registry logins (host, username, "token set"); null = could not be loaded. */
+export async function fetchServerAdminRegistryLogins(): Promise<RegistryLoginsDto | null> {
+  return orNull(await serverGet<RegistryLoginsDto>("v1/admin/registry-logins", { timeoutMs: 20_000 }));
+}
+
 export async function fetchServerAdminBackupPolicy(scope: "default" | "panel"): Promise<BackupPolicyDto | null> {
   return orNull(await serverGet<BackupPolicyDto>(`v1/admin/backup-policies/${scope}`));
 }
@@ -402,6 +409,12 @@ export async function fetchServerAdminAppStack(stackId: string): Promise<ServerR
 export async function fetchServerAdminAppStackBackups(stackId: string): Promise<AdminAppStackBackupsDto | null> {
   if (!segments(stackId)) return null;
   return orNull(await serverGet<AdminAppStackBackupsDto>(`v1/admin/app-stacks/${enc(stackId)}/backups`));
+}
+
+/** The destinations chosen for one application (ADR-0038 K14), ids only; `targetIds` null = the default destinations. null = could not be loaded. */
+export async function fetchServerAdminAppStackBackupTargets(stackId: string): Promise<AppStackBackupTargetsDto | null> {
+  if (!segments(stackId)) return null;
+  return orNull(await serverGet<AppStackBackupTargetsDto>(`v1/admin/app-stacks/${enc(stackId)}/backup-targets`));
 }
 
 export async function fetchServerOrgAppTemplates(orgId: string): Promise<ServerResult<CustomerAppTemplatesDto>> {

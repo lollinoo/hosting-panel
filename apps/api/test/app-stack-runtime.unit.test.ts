@@ -4,7 +4,7 @@ import {
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   type AppStackOperationKind,
-  type AppStackPlanComponent,
+  type AppStackPlanComponentV1,
   type AppStackPlanComponentV2,
   type AppStackRouteWire,
   type ApprovedStackPlan,
@@ -26,11 +26,13 @@ import {
   eq,
   hostAllocations,
   hosts,
+  listLargeAppStackWritableLayers,
   newAppEntityId,
   operations,
   operationSteps,
   organizations,
   platformInstallations,
+  recordAppStackComponentHealthTransactional,
   repairOrphanedAppStackStatusesTransactional,
   setAppStackSecretTransactional,
   sql,
@@ -43,6 +45,7 @@ import {
 import { Phase1DisabledDockerExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { computeAppStackComponentHash, computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAppStackAlerts } from "../src/app-stacks/app-stack-alerts.js";
 import type { AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
 import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
@@ -75,7 +78,7 @@ const START = Date.UTC(2026, 10, 22, 12);
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 type Json = Record<string, unknown>;
 
-function component(key: string, patch: Partial<AppStackPlanComponent> = {}): AppStackPlanComponent {
+function component(key: string, patch: Partial<AppStackPlanComponentV1> = {}): AppStackPlanComponentV1 {
   return {
     key,
     image: NGINX,
@@ -118,7 +121,7 @@ describe("AppStackRuntime (RT3)", () => {
   const runtime = (executor: DockerExecutorPort = fake, cfg: ControlPlaneRuntimeConfig = config) =>
     new AppStackRuntime(dbClient, executor, cfg, clock);
 
-  function revision(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+  function revision(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
     const revisionId = newAppEntityId("srev");
     const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
     const base = { schemaVersion: 1 as const, stackId, organizationId: ORG, hostAllocationId: ALLOC, templateVersionId: versionId, revisionId, components, volumes, ingress };
@@ -137,7 +140,7 @@ describe("AppStackRuntime (RT3)", () => {
     };
   }
 
-  async function create(components: AppStackPlanComponent[], ingress = INGRESS, make = revision) {
+  async function create(components: AppStackPlanComponentV1[], ingress = INGRESS, make = revision) {
     n += 1;
     const stackId = newAppEntityId("stk");
     const rev = make(stackId, components, ingress);
@@ -155,7 +158,7 @@ describe("AppStackRuntime (RT3)", () => {
     return { stackId, rev, write };
   }
 
-  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null, destroyData = false) {
+  function enqueue(stackId: string, kind: AppStackOperationKind, rev: NewAppStackRevision | null = null, destroyData = false, componentKey?: string) {
     n += 1;
     return enqueueAppStackOperationTransactional(db(), {
       organizationId: ORG,
@@ -166,6 +169,7 @@ describe("AppStackRuntime (RT3)", () => {
       requestHash: hex(`enqueue ${String(n)}`),
       revision: rev,
       destroyData,
+      ...(componentKey === undefined ? {} : { componentKey }),
     });
   }
 
@@ -198,6 +202,20 @@ describe("AppStackRuntime (RT3)", () => {
     Object.fromEntries(
       (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.bodyCurrent]),
     );
+  const LAYER = 3_000_000_000;
+  const sizesOf = async (stackId: string) =>
+    Object.fromEntries(
+      (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.writableBytes === null ? null : Number(c.writableBytes)]),
+    );
+  /** A running application whose components all have a measured writable layer, as the observer left them (#47). */
+  async function measured(components = [CACHE, WEB]) {
+    const created = await running(components);
+    await db()
+      .update(appStackComponents)
+      .set({ writableBytes: LAYER, writableObservedAt: new Date(START - 3_600_000) })
+      .where(eq(appStackComponents.stackId, created.stackId));
+    return created;
+  }
   const volumesOf = async (stackId: string) =>
     Object.fromEntries((await db().select().from(appStackVolumes).where(eq(appStackVolumes.stackId, stackId))).map((v) => [v.volumeKey, v.status]));
   const addDomain = (stackId: string, componentKey = "web") =>
@@ -511,6 +529,54 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await volumesOf(stackId)).toEqual({ data: "present" });
     });
 
+    it("an upgrade forgets the writable layer of the containers it replaced and keeps the others' (#357)", async () => {
+      const { stackId } = await measured([CACHE, WEB, WORKER]);
+      const upgrade = await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2, WORKER]));
+
+      expect(await run(upgrade)).toBeUndefined();
+
+      // `web` is the one replaced; `cache` and `worker` kept their containers, so what was measured in them still holds.
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null, worker: LAYER });
+      // At the settle, so a read that began before it cannot write the old size back; the next measure follows by cadence.
+      const web = (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).find((c) => c.componentKey === "web");
+      expect(web?.writableObservedAt?.getTime()).toBeGreaterThanOrEqual(START);
+      // The administrators' alert no longer lists it.
+      const large = await listLargeAppStackWritableLayers(db(), { aboveBytes: LAYER - 1 });
+      expect(large.filter((row) => row.stackId === stackId).map((row) => row.componentKey).sort()).toEqual(["cache", "worker"]);
+    });
+
+    it("a rollback forgets the layer of the container it replaced (#357)", async () => {
+      const { stackId, rev } = await running([CACHE, WEB]);
+      expect(await run(await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2])))).toBeUndefined();
+      await db()
+        .update(appStackComponents)
+        .set({ writableBytes: LAYER, writableObservedAt: new Date(START - 3_600_000) })
+        .where(eq(appStackComponents.stackId, stackId));
+
+      expect(await run(await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[])))).toBeUndefined();
+
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+    });
+
+    it("an upgrade that fails after the create forgets the layer of the container it replaced, removed or not (#357)", async () => {
+      const { stackId } = await measured([CACHE, WEB]);
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]))), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+    });
+
+    it("an upgrade refused before the create, and a start or a restart, keep every measured layer (#357)", async () => {
+      const { stackId } = await measured([CACHE, WEB]);
+      fake.failNext("createAppStackComponents", "definite", "STACK_IMAGE_NOT_ALLOWED", { beforeChange: true });
+      expectFailure(await run(await enqueue(stackId, "stack.upgrade", revision(stackId, [CACHE, WEB_V2]))), "STACK_IMAGE_NOT_ALLOWED");
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+
+      expect(await run(await enqueue(stackId, "stack.restart"))).toBeUndefined();
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+    });
+
     it("(11) a failure after create removes only the replaced component; the previous revision stays applied", async () => {
       const webFirst = component("web");
       const { stackId, rev } = await running([webFirst, CACHE]);
@@ -656,7 +722,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("prepareAppStack", "definite");
 
       expectFailure(await run(rollback), "DOCKER_ENGINE_UNAVAILABLE");
@@ -681,7 +747,7 @@ describe("AppStackRuntime (RT3)", () => {
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       fake.calls.length = 0;
-      const back = revision(stackId, rev.plan.components as AppStackPlanComponent[]);
+      const back = revision(stackId, rev.plan.components as AppStackPlanComponentV1[]);
       const rollback = await enqueue(stackId, "stack.rollback", back);
 
       expect(await run(rollback)).toBeUndefined();
@@ -946,7 +1012,7 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
       fake.calls.length = 0;
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("prepareAppStack", "definite");
 
       expectFailure(await run(rollback), "DOCKER_ENGINE_UNAVAILABLE");
@@ -1134,7 +1200,7 @@ describe("AppStackRuntime (RT3)", () => {
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
       fake.calls.length = 0;
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("pullAppStackImage", "definite", UNCOVERED);
 
       expectFailure(await run(rollback), UNCOVERED);
@@ -1183,7 +1249,9 @@ describe("AppStackRuntime (RT3)", () => {
   describe("a deploy, upgrade or rollback that fails in the API before the executor is asked to create (#186)", () => {
     // A version 2 plan whose web component has an environment secret: its create step reads the private values itself.
     const DB_PASSWORD = { name: "DB_PASSWORD", pieces: [{ parameterKey: "db_password", version: 1 }] };
-    const v2 = (c: AppStackPlanComponent, secretEnvironment: AppStackPlanComponentV2["secretEnvironment"] = []): AppStackPlanComponentV2 => ({
+    // A version 2 component that checks by a port, so it is also one of a version 1 plan's type.
+    type PortChecked = AppStackPlanComponentV2 & Pick<AppStackPlanComponentV1, "healthcheck">;
+    const v2 = (c: AppStackPlanComponentV1, secretEnvironment: AppStackPlanComponentV2["secretEnvironment"] = []): PortChecked => ({
       ...c,
       profile: "strict",
       secretEnvironment,
@@ -1191,7 +1259,7 @@ describe("AppStackRuntime (RT3)", () => {
     const WEB_V2 = v2({ ...WEB, environment: [{ name: "CACHE_HOST", value: "cache" }] }, [DB_PASSWORD]);
     const touched = () => trace().filter((c) => /^(create|start|restart|remove)AppStack|^publishAppStackRoutes/.test(c));
 
-    function revisionV2(stackId: string, components: AppStackPlanComponent[], ingress = INGRESS): NewAppStackRevision {
+    function revisionV2(stackId: string, components: AppStackPlanComponentV1[], ingress = INGRESS): NewAppStackRevision {
       const revisionId = newAppEntityId("srev");
       const volumes = [...new Set(components.flatMap((c) => c.volumes.map((v) => v.volumeKey)))].sort().map((key) => ({ key }));
       const base = {
@@ -1404,7 +1472,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("createAppStackComponents", "definite", REFUSED, MARKED);
 
       expectFailure(await run(rollback), REFUSED);
@@ -1539,7 +1607,7 @@ describe("AppStackRuntime (RT3)", () => {
       const { stackId, rev } = await running([CACHE, WEB]);
       const v2 = revision(stackId, [CACHE, WEB_V2]);
       expect(await run(await enqueue(stackId, "stack.upgrade", v2))).toBeUndefined();
-      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[]));
+      const rollback = await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[]));
       fake.failNext("pullAppStackImage", "definite", "STACK_IMAGE_PULL_FAILED");
 
       expectParked(await parkedBySettle(rollback));
@@ -1635,6 +1703,31 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stackOf(stackId)).status).toBe("running");
       expect((await stackOf(stackId)).appliedRoutesHash).toBe(routesHash);
       expect(await stepsOf(start)).toEqual(done("stack.start"));
+    });
+
+    it("a start after a stop longer than the grace of an alert is no trouble: the stop starts none, the start ends none (#361)", async () => {
+      const { stackId } = await running();
+      expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
+      // It stays stopped for longer than a down alert waits.
+      await db().execute(sql`UPDATE app_stack_components SET updated_at = updated_at - interval '10 minutes',
+        health_observed_at = health_observed_at - interval '10 minutes', unhealthy_since = unhealthy_since - interval '10 minutes' WHERE stack_id = ${stackId}`);
+      expect(await run(await enqueue(stackId, "stack.start"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("running");
+      const troubles = async () =>
+        (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.health, c.unhealthySince]);
+      expect(await troubles()).toEqual([["cache", "healthy", null], ["web", "healthy", null]]);
+
+      // The reading that follows, between operations, finds a healthy application and leaves it so.
+      await recordAppStackComponentHealthTransactional(db(), {
+        organizationId: ORG,
+        stackId,
+        observedAt: new Date(),
+        components: [{ componentKey: "cache", health: "healthy" }, { componentKey: "web", health: "healthy" }],
+      });
+      expect(await troubles()).toEqual([["cache", "healthy", null], ["web", "healthy", null]]);
+      const read = await readAppStackAlerts(db(), new Date());
+      expect(read.alerts.filter((a) => a.subject === stackId)).toEqual([]);
+      expect(read.unseen).not.toContain(`app_stack_down:${stackId}`);
     });
 
     it("stop withdraws the routes even when no routes hash is stored", async () => {
@@ -2226,6 +2319,109 @@ describe("AppStackRuntime (RT3)", () => {
     });
   });
 
+  describe("stack.recreate_component (#352)", () => {
+    /** The enqueue, and the payload the worker hands `apply` (the outbox row carries the component key). */
+    async function ask(stackId: string, componentKey: string) {
+      const write = await enqueue(stackId, "stack.recreate_component", null, false, componentKey);
+      const payload = { operationId: write.operation!.id, stackId, deploymentId: write.deployment!.id, revisionId: write.deployment!.revisionId, componentKey };
+      return { write, payload };
+    }
+    const recreateCalls = () => trace().filter((c) => /^(start|restart)AppStackComponent/.test(c));
+
+    it("replaces the one component and restarts what depends on it; no pull, no prepare, no new revision, and the layer it had is forgotten", async () => {
+      const { stackId, rev } = await measured();
+      const routesHash = (await stackOf(stackId)).appliedRoutesHash;
+      const { write, payload } = await ask(stackId, "cache");
+      expect((await stackOf(stackId)).status).toBe("updating");
+
+      expect(await run(write, runtime(), payload)).toBeUndefined();
+
+      const create = fake.calls.filter((c) => c.method === "createAppStackComponents");
+      expect(create).toHaveLength(1);
+      expect((create[0]!.request as { recreate?: string }).recreate).toBe("cache");
+      expect(trace()).not.toContain("pullAppStackImage");
+      expect(trace()).not.toContain("prepareAppStack");
+      expect(trace()).not.toContain("stopAppStack");
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect(trace()).not.toContain("publishAppStackRoutes");
+      // The target is started; web depends on it, so it restarts.
+      expect(recreateCalls()).toEqual(["startAppStackComponent:cache", "restartAppStackComponent:web"]);
+      expect(fake.stack(stackId).components.get("cache")?.state).toBe("running");
+
+      const stack = await stackOf(stackId);
+      expect(stack.status).toBe("running");
+      expect(stack.appliedRevisionId).toBe(rev.revisionId);
+      expect(stack.appliedRoutesHash).toBe(routesHash);
+      expect(await deploymentOf(write)).toMatchObject({ status: "succeeded", problem: null });
+      expect((await opOf(write.operation!.id)).status).toBe("succeeded");
+      expect(await stepsOf(write)).toEqual(done("stack.recreate_component"));
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      // Cleared in the transaction that settled it, so the large-layer alert ends at once; the dependant kept its container.
+      expect(await sizesOf(stackId)).toEqual({ cache: null, web: LAYER });
+    });
+
+    it("a component nothing depends on is replaced alone: no other component is created, started or restarted", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+
+      expect(await run(write, runtime(), payload)).toBeUndefined();
+
+      expect(recreateCalls()).toEqual(["startAppStackComponent:web"]);
+      expect(trace().filter((c) => c.endsWith(":cache"))).toEqual([]);
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+      expect((await stackOf(stackId)).status).toBe("running");
+    });
+
+    it("an image the server no longer holds is refused before anything changed: nothing is pulled, the application shows what runs, the layer is kept", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+      fake.failNext("createAppStackComponents", "definite", "STACK_IMAGE_MISSING", { beforeChange: true });
+
+      expectFailure(await run(write, runtime(), payload), "STACK_IMAGE_MISSING");
+
+      expect(trace()).not.toContain("pullAppStackImage");
+      expect(recreateCalls()).toEqual([]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "healthy" });
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: "STACK_IMAGE_MISSING" });
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+      expect((await stepsOf(write))["create"]).toEqual(["failed", APP_STACK_STEP_FAILED_TEXT]);
+    });
+
+    it("a start that fails after the new container exists leaves the application failed, removes nothing, and forgets the old layer", async () => {
+      const { stackId, rev } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+      fake.failNext("startAppStackComponent", "definite");
+
+      expectFailure(await run(write, runtime(), payload), "DOCKER_ENGINE_UNAVAILABLE");
+
+      expect(trace()).not.toContain("removeAppStackComponents");
+      expect(fake.stack(stackId).components.has("web")).toBe(true);
+      const stack = await stackOf(stackId);
+      expect(stack.status).toBe("failed");
+      expect(stack.appliedRevisionId).toBe(rev.revisionId);
+      expect(await deploymentOf(write)).toMatchObject({ status: "failed", problem: "DOCKER_ENGINE_UNAVAILABLE" });
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
+    });
+
+    it("a payload that names no component of the plan is refused at validate and touches nothing", async () => {
+      const { stackId } = await measured();
+      const { write, payload } = await ask(stackId, "web");
+
+      expectFailure(await run(write, runtime(), { ...payload, componentKey: "ghost" }), "STACK_TEMPLATE_INVALID");
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect((await stackOf(stackId)).status).toBe("running");
+      expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: LAYER });
+
+      const second = await ask(stackId, "web");
+      const { componentKey: _dropped, ...bare } = second.payload;
+      fake.calls.length = 0;
+      expectFailure(await run(second.write, runtime(), bare), "STACK_TEMPLATE_INVALID");
+      expect(trace()).not.toContain("createAppStackComponents");
+      expect((await opOf(second.write.operation!.id)).status).toBe("failed");
+    });
+  });
+
   describe("route refresh (the observer's system stack.deploy, trigger routes)", () => {
     const NOT_NEEDED = ["reserve", "pull", "prepare", "create", "start", "health"] as const;
     const refreshSteps = (publish: [string, string] = ["succeeded", APP_STACK_STEP_DONE_TEXT.publish]) => ({
@@ -2277,6 +2473,34 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await stepsOf(op)).toEqual(refreshSteps());
       expect(await deploymentOf(op)).toMatchObject({ status: "succeeded", problem: null });
       expect(await healthOf(stackId)).toEqual({ cache: "stopped", web: "healthy" });
+    });
+
+    it("a refresh between the flaps of an address's target moves the start of its trouble no more than the observer does (#361)", async () => {
+      const { stackId } = await running();
+      const read = (health: "healthy" | "unhealthy", observedAt: Date) =>
+        recordAppStackComponentHealthTransactional(db(), {
+          organizationId: ORG,
+          stackId,
+          observedAt,
+          components: [{ componentKey: "cache", health: "healthy" }, { componentKey: "web", health }],
+        });
+      const web = async () => (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).find((c) => c.componentKey === "web")!;
+
+      // The target goes down, and has been for 8 minutes when it comes back.
+      await read("unhealthy", new Date(clock.now()));
+      await db().execute(sql`UPDATE app_stack_components SET updated_at = updated_at - interval '8 minutes', unhealthy_since = unhealthy_since - interval '8 minutes'
+        WHERE stack_id = ${stackId} AND component_key = 'web'`);
+      const began = (await web()).unhealthySince!;
+      await read("healthy", new Date(clock.now()));
+
+      // The observer's refresh reads it healthy: a reading between operations, so the trouble is not over.
+      expect(await run(await refresh(stackId))).toBeUndefined();
+      expect((await web()).unhealthySince).toEqual(began);
+
+      // It fails again, and the alert counts from the first trouble, past the grace.
+      await read("unhealthy", new Date());
+      const alerts = (await readAppStackAlerts(db(), new Date())).alerts.filter((a) => a.subject === stackId);
+      expect(alerts).toMatchObject([{ kind: "app_stack_down", severity: "critical", since: began.toISOString() }]);
     });
 
     it("the last address removed: exactly a status read and an unpublish, no routes hash", async () => {

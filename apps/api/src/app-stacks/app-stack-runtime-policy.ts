@@ -49,6 +49,12 @@ export const APP_STACK_ROUTE_REFRESH_BACKOFF_MS = 10 * 60_000;
 export const APP_STACK_ROUTE_REFRESH_INTERVAL_MS = 5 * 60_000;
 /** Idempotency key prefix of the observer's route refresh, a stack.deploy that only changes routes (spec §3.9). */
 export const APP_STACK_ROUTES_KEY_PREFIX = "sys_routes_";
+/**
+ * Idempotency key prefix of the deploy a change of the primary address queues for an application that reads its address
+ * (ADR-0036 section 8.13). The domain routes carry no Idempotency-Key, and the key has a random part, so it is never
+ * replayed: each change of the address is its own deploy.
+ */
+export const APP_STACK_ADDRESS_KEY_PREFIX = "addr_";
 /** Customer log reads. */
 export const APP_STACK_LOG_TAIL_DEFAULT = 200;
 export const APP_STACK_LOG_TAIL_MAX = 500;
@@ -94,6 +100,7 @@ export const APP_STACK_RUNTIME_PROBLEMS = [
   "STACK_PLAN_HASH_MISMATCH",
   "STACK_SAFETY_REFUSED",
   "STACK_NETWORK_RANGE_FULL",
+  "STACK_IMAGE_MISSING",
   "DOCKER_ENGINE_UNAVAILABLE",
   "OPERATION_INTERRUPTED",
   "OPERATION_AMBIGUOUS",
@@ -161,6 +168,12 @@ export const APP_STACK_FAILURE: Readonly<Record<AppStackRuntimeProblem, { readon
     STACK_NETWORK_RANGE_FULL: {
       code: "HOST_POLICY_DENIED",
       text: "This server has no room left to set up another application or site, so this action was not done. Contact the server administrator.",
+    },
+    // Only a recreation of one component meets it: it never pulls, so software the server no longer holds is the
+    // administrator's to put back, never "try again" (#352).
+    STACK_IMAGE_MISSING: {
+      code: "HOST_POLICY_DENIED",
+      text: "The software of this application is not on this server, so this action was not done. Contact the server administrator.",
     },
     DOCKER_ENGINE_UNAVAILABLE: {
       code: "DOCKER_ENGINE_UNAVAILABLE",
@@ -244,9 +257,21 @@ export function appStackObservedComponent(observed: ObservedAppStack, key: strin
   return observed.components.find((c) => c.componentKey === key);
 }
 
-/** R7: ingress targets; every component when the plan has no ingress. */
+/**
+ * R7: ingress targets and, through `dependsOn`, everything they need (a stopped database behind WordPress leaves it
+ * answering errors); every component when the plan has no ingress. A component no target depends on stays out (#300).
+ */
 export function appStackEssentialKeys(plan: Pick<ApprovedStackPlan, "components" | "ingress">): ReadonlySet<string> {
-  return new Set(plan.ingress.length > 0 ? plan.ingress.map((r) => r.componentKey) : plan.components.map((c) => c.key));
+  if (plan.ingress.length === 0) return new Set(plan.components.map((c) => c.key));
+  const needs = new Map(plan.components.map((c) => [c.key, c.dependsOn] as const));
+  const essential = new Set<string>();
+  const pending = plan.ingress.map((r) => r.componentKey);
+  for (let key = pending.pop(); key !== undefined; key = pending.pop()) {
+    if (essential.has(key)) continue;
+    essential.add(key);
+    pending.push(...(needs.get(key) ?? []));
+  }
+  return essential;
 }
 
 /** Ready = running and (no healthcheck or probe healthy). */
@@ -499,6 +524,8 @@ export function appStackRoutesRefresh(op: {
 /**
  * Whether the observer keeps the routes of this stack in line with its addresses: its applied revision runs (also when
  * a newer one is desired: the refresh publishes what runs), no action is in progress, and its last one was not a stop.
+ * `last` is the one `lastAppStackAction` reads: a run of a task, and a prune or a download that has finished, are not
+ * actions here, so they never stand between a stop and this read.
  */
 export function appStackRoutesFollowAddresses(
   stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
@@ -508,6 +535,25 @@ export function appStackRoutesFollowAddresses(
   if (stack.appliedRevisionId === null) return false;
   // The routes of a stack the customer last asked to stop stay withdrawn.
   if (last?.kind === "stack.stop") return false;
+  return last === undefined || isTerminalOperationStatus(last.status);
+}
+
+/**
+ * ADR-0036 section 8.13: whether a change of the primary address of an application that reads it is taken, with the deploy
+ * of the new value queued in the same transaction. The application runs (its routes follow the addresses), or it failed or
+ * is unknown with nothing in progress on it: a template that was installed without an address exits on the empty URL and
+ * settles failed, and the address is what repairs it, so a deploy queued as for a running one gives it the value. A stopped
+ * application is not taken: its start compiles the new plan, and the customer starts it first. Nor is one whose last action
+ * was a stop, whatever it left (a stop that failed, or whose answer was lost, leaves it failed or unknown): the deploy would
+ * start what was stopped. A prune or a download that finished after that stop does not change it (`lastAppStackAction`).
+ */
+export function appStackTakesAddressDeploy(
+  stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
+  last: { readonly kind: string; readonly status: OperationStatus } | undefined,
+): boolean {
+  if (appStackRoutesFollowAddresses(stack, last)) return true;
+  if (last?.kind === "stack.stop") return false;
+  if (stack.status !== "failed" && stack.status !== "unknown") return false;
   return last === undefined || isTerminalOperationStatus(last.status);
 }
 
@@ -611,6 +657,8 @@ export function appStackRecoveryVerdict(input: {
   readonly domainCount: number;
   /** Delete: some volume has retention_policy 'destroy'. */
   readonly destroyVolumes: boolean;
+  /** The operation never began its first change (a step still pending): a recreation seen running was not replaced. */
+  readonly untouched?: boolean;
 }): AppStackRecoveryVerdict {
   const { kind, plan, observed } = input;
   if (kind === "stack.delete") {
@@ -662,6 +710,13 @@ export function appStackRecoveryVerdict(input: {
     domainCount: input.domainCount,
     routesPublished: observed.routes.published,
   });
+  if (kind === "stack.recreate_component") {
+    // A replaced container is created and not running until the start step: one seen running before that step began was
+    // never replaced, and what runs is shown as it is. No revision is applied by a recreation (#352).
+    return aggregate === "failed" || input.untouched === true
+      ? { outcome: "failed", stackStatus: aggregate, applied: false, health, problem: "OPERATION_INTERRUPTED" }
+      : { outcome: "succeeded", stackStatus: aggregate, applied: false, health, problem: null };
+  }
   return aggregate === "failed"
     ? { outcome: "failed", stackStatus: "failed", applied: true, health, problem: "OPERATION_INTERRUPTED" }
     : { outcome: "succeeded", stackStatus: aggregate, applied: true, health, problem: null };

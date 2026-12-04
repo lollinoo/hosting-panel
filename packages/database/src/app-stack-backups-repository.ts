@@ -214,9 +214,9 @@ export async function enqueueAppStackBackupTransactional(
       source = row;
     }
 
-    const targets = await resolveAppStackBackupTargets(tx);
+    const targets = await resolveAppStackBackupTargets(tx, stack.id);
     if (targets.length === 0) {
-      throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination is configured on this server.");
+      throw new AppStackBackupRepositoryError("NO_DESTINATION", "No backup destination can be used for this application.");
     }
 
     // A backup, by hand or a safety one, copies incomplete data while a restore that failed has left them so: writing
@@ -304,7 +304,8 @@ export async function settleAppStackBackupStopTransactional(
   if (input.to === "stopped") {
     await db
       .update(appStackComponents)
-      .set({ health: "stopped", healthObservedAt: now, updatedAt: now })
+      // A stop on purpose is no trouble, and the start that follows is not counted from the trouble before it (issue #361).
+      .set({ health: "stopped", healthObservedAt: now, updatedAt: now, unhealthySince: null })
       .where(eq(appStackComponents.stackId, stack.id));
   }
   // No route file holds a name being removed any more (issue #112).
@@ -772,6 +773,21 @@ export async function listAppStackBackupsForRetention(db: DatabaseExecutor, stac
     .from(appStackBackups)
     .where(eq(appStackBackups.stackId, stackId))
     .orderBy(desc(appStackBackups.startedAt), desc(appStackBackups.id));
+}
+
+/**
+ * The deleted applications that still have a backup with an archive mark, the latest deleted first (#357). A delete the
+ * recovery or an unlock settled released none, and the mark is what says the executor may still hold a file.
+ */
+export async function listDeletedAppStacksWithArchive(db: DatabaseExecutor, limit: number): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ stackId: appStackBackups.stackId, deletedAt: appStacks.deletedAt })
+    .from(appStackBackups)
+    .innerJoin(appStacks, eq(appStacks.id, appStackBackups.stackId))
+    .where(and(isNotNull(appStacks.deletedAt), isNotNull(appStackBackups.archiveOperationId), isNotNull(appStackBackups.archiveStatus)))
+    .orderBy(desc(appStacks.deletedAt), asc(appStackBackups.stackId))
+    .limit(limit);
+  return rows.map((r) => r.stackId);
 }
 
 export async function deleteAppStackBackupCopies(db: DatabaseExecutor, copyIds: readonly string[]): Promise<void> {

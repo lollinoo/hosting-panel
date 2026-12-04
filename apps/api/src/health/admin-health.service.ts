@@ -59,6 +59,7 @@ import {
 import type { HostAgentPort } from "@hosting-panel/host-agent-contracts";
 import { evaluateServiceDrift } from "@hosting-panel/hosting-domain";
 import { z } from "zod";
+import { readAppStackAlerts } from "../app-stacks/app-stack-alerts.js";
 import { manualExpiryAlerts } from "../certificates/tls-expiry.js";
 import { SITE_RESTORE_POLL_DEADLINE_MS } from "../backups/site-backups-applier.js";
 import { ManagedSitesService } from "../sites/managed-sites.service.js";
@@ -196,6 +197,10 @@ export class AdminHealthService {
         details: { stackId: l.stackId, stackName: l.stackName, componentKey: l.componentKey, writableBytes: l.writableBytes, observedAt: l.observedAt.toISOString() },
       });
     }
+    // An application that is down or left stopped, and the certificates of its addresses (issue #356), from stored rows.
+    const apps = await readAppStackAlerts(db, now);
+    alerts.push(...apps.alerts);
+    for (const key of apps.unseen) unseen.add(key);
     for (const b of await listAdminBackupStatus(db)) {
       if (b.lastStatus === "failed" && b.lastAttemptAt) {
         push({ kind: "backup_failed", subject: b.siteId, since: b.lastAttemptAt, details: { siteId: b.siteId, siteName: b.siteName, failedAt: b.lastAttemptAt } });

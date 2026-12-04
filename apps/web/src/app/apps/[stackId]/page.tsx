@@ -169,6 +169,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           pending={s.routesPending}
           canUpdate={s.can.update}
           firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
+          readsAddress={s.readsAddress}
         />
       </Section>
       <Section id="data" title={d.section.data}>

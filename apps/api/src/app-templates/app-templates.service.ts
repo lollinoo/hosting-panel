@@ -30,6 +30,7 @@ import {
   and,
   appStackComponents,
   appStackDomains,
+  appStackPrimaryDomain,
   appStacks,
   appTemplateVersions,
   appTemplates,
@@ -421,14 +422,20 @@ export class AppTemplatesService {
       kept.length === 0
         ? []
         : await db
-            .select({ stackId: appStackDomains.stackId, hostname: appStackDomains.hostname, status: appStackDomains.status })
+            .select({
+              id: appStackDomains.id,
+              stackId: appStackDomains.stackId,
+              hostname: appStackDomains.hostname,
+              createdAt: appStackDomains.createdAt,
+              isPrimary: appStackDomains.isPrimary,
+              redirectToDomainId: appStackDomains.redirectToDomainId,
+              removalRequestedAt: appStackDomains.removalRequestedAt,
+            })
             .from(appStackDomains)
             .where(and(inArray(appStackDomains.stackId, kept.map((r) => r.id)), isNull(appStackDomains.removalRequestedAt)));
-    // Same rule as the customer list (app-stack-dto.ts appStackSummaryDto).
-    const primary = (id: string) => {
-      const own = domains.filter((d) => d.stackId === id).sort((a, b) => byText(a.hostname, b.hostname));
-      return (own.find((d) => d.status === "active") ?? own[0])?.hostname ?? null;
-    };
+    // Same rule as the customer list and the page (app-stack-dto.ts appStackSummaryDto): the primary address of ADR-0037 R14.
+    const primary = (id: string) =>
+      appStackPrimaryDomain(domains.filter((d) => d.stackId === id))?.hostname ?? null;
     // The status the customer sees (ADR-0035), not the stored one.
     const shown = await appStackDisplayStatuses(db, kept, new Date());
     return {

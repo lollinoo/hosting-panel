@@ -42,6 +42,7 @@ const PLANS = APP_BUILT_IN_TEMPLATES.flatMap((t) =>
         templateVersionId: version.versionId,
         revisionId: "srev_0123456789abcdef0123456789abcdef",
       },
+      platform: { applicationHost: null },
     });
     if (!result.ok) throw new Error(`${version.versionId} does not compile: ${JSON.stringify(result.issues)}`);
     return [version.versionId, result.plan] as const;

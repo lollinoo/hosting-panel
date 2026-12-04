@@ -5,7 +5,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  APP_STACK_OPERATION_KINDS,
+  APP_STACK_ALLOWED_ACTION_KINDS,
   appStackEnqueueTarget,
   type AppStackBackupsDto,
   type AppStackDetailDto,
@@ -145,6 +145,7 @@ const webStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto => (
   outcomeUnknown: false,
   olderSettings: false,
   isDatabase: false,
+  readsAddress: false,
   can: { update: true, control: true },
   revisionNumber: 1,
   installed: null,
@@ -172,6 +173,7 @@ const workerStack = (over: Partial<AppStackDetailDto> = {}): AppStackDetailDto =
   // The last operation's outcome is in doubt: the stored status is unknown, and so are its actions.
   outcomeUnknown: true,
   isDatabase: false,
+  readsAddress: false,
   can: { update: true, control: true },
   allowedActions: ["stack.deploy", "stack.start", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete"],
   templateId: WORKER_APP.id,
@@ -574,7 +576,7 @@ describe("A19: upgrade and rollback", () => {
     stackId: "stk_web",
     csrfToken: "csrf",
     status,
-    actions: APP_STACK_OPERATION_KINDS.filter((k) => appStackEnqueueTarget(k, status) !== null),
+    actions: APP_STACK_ALLOWED_ACTION_KINDS.filter((k) => k !== "stack.backup" && k !== "stack.restore" && appStackEnqueueTarget(k, status) !== null),
     upgrade: UPGRADE,
     rollback: ROLLBACK,
   });

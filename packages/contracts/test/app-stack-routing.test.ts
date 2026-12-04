@@ -152,11 +152,25 @@ describe("application routing options (ADR-0037)", () => {
     expect(ok(UpdateAppStackDomainInputSchema, { ...INPUT, redirectToDomainId: "not an id" })).toBe(false);
   });
 
+  it("the update input can choose the address as the primary one, and only that: never to take the choice away, never a redirect (ADR-0037 R14)", () => {
+    expect(UpdateAppStackDomainInputSchema.parse({ ...INPUT, primary: true })).toEqual({ ...INPUT, primary: true });
+    // Left out, the primary stays as it is.
+    expect(UpdateAppStackDomainInputSchema.parse(INPUT)).not.toHaveProperty("primary");
+    // Another address is chosen instead, never "no primary".
+    for (const bad of [false, null, "true", 1]) expect(ok(UpdateAppStackDomainInputSchema, { ...INPUT, primary: bad }), String(bad)).toBe(false);
+    const redirect = { ...INPUT, redirectToDomainId: "sdom_0123456789abcdef01234567" };
+    expect(ok(UpdateAppStackDomainInputSchema, { ...redirect, primary: true })).toBe(false);
+    const refused = UpdateAppStackDomainInputSchema.safeParse({ ...redirect, primary: true });
+    expect(refused.error?.issues.map((i) => i.path.join("."))).toEqual(["primary"]);
+    // The protection, the paths and the compression of the primary are its own, as for any address.
+    expect(ok(UpdateAppStackDomainInputSchema, { ...INPUT, compression: true, protection: { username: "team" }, pathRoutes: [RULE], primary: true })).toBe(true);
+  });
+
   it("the DTO of an address shows the user name and never a password or a verifier", () => {
     const dto = {
       id: "sdom_0123456789abcdef01234567", hostname: "shop.example.org", componentKey: "web", port: 8080, status: "active",
       certificateStatus: "active", certificateProblem: null, certificateExpiresAt: null, checkedAt: null, redirectToDomainId: null,
-      compression: true, protection: { username: "team" }, pathRoutes: [RULE], removing: false,
+      compression: true, protection: { username: "team" }, pathRoutes: [RULE], removing: false, isPrimary: true,
     };
     expect(AppStackDomainDtoSchema.parse(dto)).toEqual(dto);
     expect(findForbiddenPublicDtoKeys(dto)).toEqual([]);

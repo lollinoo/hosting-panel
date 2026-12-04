@@ -18,6 +18,7 @@ import {
   compileAppStackPlan,
   validateAppTemplateSource,
   type AppStackCompileInput,
+  type AppStackPlatformEnvironmentEntry,
   type AppTemplateValidationOptions,
 } from "@hosting-panel/policy-engine";
 import { canonicalRequestHash } from "../common/request-hash.js";
@@ -70,17 +71,27 @@ export function secretVersionsOf(meta: readonly AppStackSecretMetadata[]): Map<s
  * Whether `next` is `desired` but for its private values: the version of one the plan pins, or one the earlier plan did
  * not use yet because it was never set. The versions go out of both plans and the rest, hashed as a plan is, must be
  * equal: a public value, a setting of the source or an image the panel allows today that differs is a difference (#299).
+ *
+ * `platform` lists the environment values that hold the application's own address (ADR-0036 section 8.13): the address
+ * is not the customer's to change in a deploy but follows the primary address, so those values leave both plans too and a
+ * plan that differs only by them, or by a private value, is still one the installed version can take.
  */
-export function onlyPrivateValuesDiffer(desired: ApprovedStackPlan, next: ApprovedStackPlan): boolean {
+export function onlyPrivateValuesDiffer(
+  desired: ApprovedStackPlan,
+  next: ApprovedStackPlan,
+  platform: readonly AppStackPlatformEnvironmentEntry[] = [],
+): boolean {
   const used = new Set(desired.components.flatMap((c) => [...c.secretFiles.map((f) => `${c.key}\0f${f.envName}`), ...appStackComponentSecretEnvironment(c).map((e) => `${c.key}\0e${e.name}`)]));
+  const address = new Set(platform.map((p) => `${p.componentKey}\0${p.envName}`));
   const withoutVersions = (plan: ApprovedStackPlan): AppStackPlanHashSource => {
     const components = plan.components.map((c) => ({
       ...c,
+      environment: c.environment.filter((e) => !address.has(`${c.key}\0${e.name}`)),
       secretFiles: c.secretFiles.filter((f) => used.has(`${c.key}\0f${f.envName}`)).map((f) => ({ ...f, version: 0 })),
       ...("secretEnvironment" in c
         ? {
             secretEnvironment: c.secretEnvironment
-              .filter((e) => used.has(`${c.key}\0e${e.name}`))
+              .filter((e) => used.has(`${c.key}\0e${e.name}`) && !address.has(`${c.key}\0${e.name}`))
               .map((e) => ({ ...e, pieces: e.pieces.map((piece) => ("version" in piece ? { ...piece, version: 0 } : piece)) })),
           }
         : {}),
@@ -94,11 +105,17 @@ export function onlyPrivateValuesDiffer(desired: ApprovedStackPlan, next: Approv
 export function compileRevision(
   input: AppStackCompileInput,
   options: AppTemplateValidationOptions,
-): { readonly plan: ApprovedStackPlan; readonly revision: NewAppStackRevision; readonly entries: AppTemplateParameterEntry[] } {
+): {
+  readonly plan: ApprovedStackPlan;
+  readonly revision: NewAppStackRevision;
+  readonly entries: AppTemplateParameterEntry[];
+  /** The environment values that hold the application's address; none for a template that does not read it. */
+  readonly platformEnvironment: readonly AppStackPlatformEnvironmentEntry[];
+} {
   const entries = sorted(input.parameters);
   const result = compileAppStackPlan({ ...input, parameters: entries }, options);
   if (!result.ok) throw customerIssuesError(result.issues);
-  return { plan: result.plan, revision: revisionFromPlan(result.plan, entries), entries };
+  return { plan: result.plan, revision: revisionFromPlan(result.plan, entries), entries, platformEnvironment: result.platformEnvironment };
 }
 
 /** NewAppStackRevision of a plan: ids from the plan, keys/totals from sumAppStackPlanResources, parameters (R1). */

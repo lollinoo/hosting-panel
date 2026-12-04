@@ -580,7 +580,9 @@ erDiagram
         text organization_id FK "con stack_id"
         text health "unknown, starting, healthy, unhealthy, stopped, missing"
         boolean body_current "nullo = non noto; falso = container di un rilascio precedente (0036)"
+        timestamptz unhealthy_since "inizio del guaio, tenuto mentre la parte va e viene (0043, issue 361); nullo = nessun guaio di recente"
         text applied_revision_id FK "composita con stack_id"
+        timestamptz updated_at "ultimo cambio di salute (issue 356), non ogni lettura"
     }
 
     app_stack_volumes {
@@ -598,6 +600,7 @@ erDiagram
         text status "pending, active, failed"
         text cert_status "none, requested, active, failed (solo ACME)"
         timestamptz removal_requested_at "in rimozione: tiene il nome finché un file di route senza di esso non è pubblicato, o NULL (0033)"
+        boolean is_primary "l'indirizzo primario dell'applicazione, uno solo (indice unico parziale): quello che un template legge come HP_APP_HOST (0042)"
     }
 
     app_stack_deployments {
@@ -690,6 +693,7 @@ Note di lettura:
 
 - `app_stack_backups` non ha chiavi esterne verso `app_stacks` né verso `organizations`: i backup di un'applicazione cancellata restano finché il periodo di conservazione non è passato, e li toglie solo la pulizia notturna (`stack.prune`).
 - Una copia punta alla sua destinazione con `RESTRICT`: una destinazione che conserva copie di applicazioni non si cancella.
+- `app_stack_backup_targets` (0040, K14) non è nel disegno: una o due righe per applicazione, `stack_id` con `CASCADE` verso `app_stacks`, `target_id` con `RESTRICT` verso `backup_targets`. Senza righe l'applicazione usa le destinazioni predefinite; con righe tutte non utilizzabili (archiviate o spente) non viene salvata da nessuna parte.
 - `left_incomplete` ha senso solo sulle righe `pre_restore`, `incomplete_data` su tutte (K5): finché l'ultima operazione dell'applicazione che decide (un ripristino non annullato o un'altra azione riuscita; mai un backup o una pulizia) è un ripristino il cui backup di sicurezza ha `left_incomplete`, la più recente di dati interi non è mai rimossa (K7) e la pagina la indica per tornare indietro.
 - `snapshot_id` non esce mai dal database verso un DTO, una riga di audit o un payload dell'outbox.
 - Le cinque colonne `archive_*` (`0039`, K13) descrivono il tar che l'amministratore scarica: sono tutte `NULL` quando nessun tar è stato chiesto, e il tar è transitorio (l'esecutore lo toglie dopo un'ora e a ogni riavvio). `archive_target_id` ha `ON DELETE SET NULL`: una destinazione tolta non blocca nulla.
@@ -925,3 +929,17 @@ I vincoli composti di chiave e di foreign key (`0001_phase1_docker_native.sql`) 
 - **Versione 0039 (`0039_app_stack_backup_archive.sql`, `ADR-0038` K13, issue #61, additiva)**:
   - Cinque colonne nulle su `app_stack_backups`: `archive_operation_id`, `archive_status` (`CHECK` fra `preparing`, `ready`, `failed`), `archive_problem`, `archive_ready_until`, `archive_target_id` (chiave esterna verso `backup_targets` con `ON DELETE SET NULL`). `NULL` ovunque significa «nessun tar».
   - Nessun backfill e nessun cancello del downgrade: il tar è transitorio e la release precedente, dopo un rollback automatico, non nomina le colonne e scrive backup senza di esse.
+- **Versione 0040 (`0040_app_stack_backup_targets.sql`, `ADR-0038` K14, issue #62, additiva)**:
+  - Tabella `app_stack_backup_targets`: le destinazioni di backup che l'amministratore del server ha scelto per una sola applicazione. Chiave primaria `(stack_id, target_id)`, `priority` 1 o 2 con `UNIQUE (stack_id, priority)`, `stack_id` verso `app_stacks(id)` con `ON DELETE CASCADE` (le righe vanno con l'applicazione), `target_id` verso `backup_targets(id)` con `ON DELETE RESTRICT` (una destinazione scelta da un'applicazione non si cancella: si archivia, e la scelta resta), indice su `target_id`. Nessuna riga per un'applicazione vuol dire «le destinazioni della regola predefinita dei siti», come prima; le righe dicono quali e in che ordine.
+  - `app_stack_backup_schedules.last_skip` accetta anche `no_destination` (la notte è saltata perché nessuna delle destinazioni scelte si può usare): il vincolo `app_stack_backup_schedules_last_skip_check` viene rifatto con il valore in più.
+  - Nessun backfill. Il downgrade deciso dall'operatore è rifiutato (codice 8) dalla funzione `app-backup-targets` finché un'applicazione non cancellata ha una scelta o un'ultima notte saltata per `no_destination`: la release precedente non nomina la tabella, salverebbe l'applicazione sulle destinazioni predefinite qualunque sia la scelta, non può cancellare una destinazione scelta (la chiave esterna rifiuta) e può non saper leggere una notte con `no_destination`; quella notte si toglie con la notte successiva che salva l'applicazione, o spegnendo il backup notturno dell'applicazione. Il rollback automatico di un aggiornamento fallito resta senza controllo.
+- **Versione 0041 (`0041_registry_logins.sql`, `ADR-0036` §8.12, issue #48, additiva)**:
+  - Tabella `registry_logins`, una riga per registro: `registry_host` (unico, minuscolo, con la porta se c'è; `docker.io` per Docker Hub), `username` in chiaro e il token cifrato con la chiave dei segreti (`token_ciphertext_base64`, `token_iv_base64`, `token_auth_tag_base64`, `token_key_version`; AAD legata all'id della riga). Nessuna tabella la nomina con una chiave esterna: un modello, un piano, una revisione o un cliente non nominano mai un login, lo sceglie l'host del nome dell'immagine.
+  - Nessun backfill e nessun cancello del downgrade: la release precedente, dopo un rollback automatico, non nomina la tabella e scarica le immagini senza login, come prima.
+- **Versione 0042 (`0042_app_stack_primary_address.sql`, `ADR-0037` R14, `ADR-0036` §8.13, issue #46, additiva)**:
+  - Colonna `app_stack_domains.is_primary BOOLEAN NOT NULL DEFAULT false` e indice unico parziale `uq_app_stack_domains_one_primary ON (stack_id) WHERE is_primary`: l'indirizzo primario dell'applicazione, quello che un template legge come `HP_APP_HOST` e `HP_APP_URL`. Un solo indirizzo per applicazione, come `uq_domains_one_primary_per_site` per i siti.
+  - Backfill: per ogni applicazione che non ne ha già uno segnato, il più vecchio indirizzo che non reindirizza e non è in rimozione (a parità di istante decide il nome). Rieseguire la migrazione non disfa la scelta del cliente.
+  - Nessun `CHECK` che vieti un primario che reindirizza o è in rimozione: la release precedente, dopo un rollback automatico, non nomina la colonna, scrive reindirizzamenti e rimozioni anche sull'indirizzo segnato e non segna i nuovi. Il repository tiene la regola e riassesta il segno alla modifica successiva; chi legge (`appStackPrimaryDomain`) ignora un segno che non vale più. Il downgrade ha un cancello, ma non per la colonna: la funzione di rilascio `app-address-values` (`infra/linux/lib/common.sh`, chiave `0042`) lo rifiuta finché esiste una versione di modello che legge `HP_APP_HOST` o `HP_APP_URL`, perché la release precedente li rifiuta quando compila.
+- **Versione 0043 (`0043_app_stack_component_unhealthy_since.sql`, `ADR-0026`, issue #361, additiva)**:
+  - Colonna nulla `app_stack_components.unhealthy_since TIMESTAMPTZ`: da quando una parte di un'applicazione è nei guai, tenuta mentre la parte va e viene fra sana e non sana, così l'avviso `app_stack_down` conta i 5 minuti dal primo guaio e non dall'ultimo cambio di salute. La imposta una lettura `unhealthy`, `missing` o `stopped` (se la parte era sana da almeno `SITE_RESTART_QUIET_MS`, 2 minuti, o non l'aveva), la azzera una lettura sana dopo quella quiete; `starting` e `unknown` non la toccano. Il guaio è ciò che l'osservatore legge fra un'operazione e l'altra: ciò che scrive un'operazione (le letture di attesa e la chiusura di un arresto, un avvio, un riavvio, un deploy, un aggiornamento, una ricreazione o la ripresa di un backup, e l'arresto di un backup) non la imposta mai, uno `stopped` voluto non è un guaio, e la azzera per ogni parte scritta: un'operazione apre un periodo nuovo, così un avvio dopo un arresto lungo non è contato dall'arresto.
+  - Nessun backfill e nessun cancello del downgrade: le righe esistenti restano `NULL` (allora `updated_at` data il guaio, come prima) e la release precedente, dopo un rollback automatico, inserisce e aggiorna righe senza nominare la colonna. Non la scrive nemmeno: dopo un downgrade e un nuovo aggiornamento un inizio rimasto da prima è vecchio e può far arrivare in anticipo il primo avviso `app_stack_down`, una sola volta; la prima chiusura di un'operazione dell'applicazione o 2 minuti di salute lo azzerano. Nessuna scrittura all'avvio lo corregge.

@@ -4,12 +4,13 @@ import type {
   AppStackPlanIpcRequest, AppStackPrepareIpcResult, AppStackPullIpcRequest, AppStackPullIpcResult, AppStackRefIpcRequest,
   AppStackRemoveIpcRequest, AppStackRemoveIpcResult, AppStackComponentsRemoveIpcRequest, AppStackComponentsRemoveIpcResult,
   AppStackLinksIpcRequest, AppStackLinksIpcResult, AppStackRoutesIpcRequest, AppStackRoutesIpcResult,
-  AppStackStatusIpcResult, AppStackStopIpcRequest, AppStackStopIpcResult, AppStackWritableSizesIpcResult,
+  AppStackStatusIpcRequest, AppStackStatusIpcResult, AppStackStopIpcRequest, AppStackStopIpcResult, AppStackWritableSizesIpcResult,
 } from "@hosting-panel/contracts";
 import type { ServiceLogLine } from "./port.js";
 
 /** Application stacks (ADR-0035). Optional beside DockerExecutorPort: feature-detect with isStackExecutor. Every
- *  method is one IPC call and idempotent; POSTs re-validate the plan; the four reads are GET (never ambiguous). */
+ *  method is one IPC call and idempotent; POSTs re-validate the plan; the reads are never ambiguous: three are GET and
+ *  the status, which carries the commands of the health checks (issue #45), is a POST that reads. */
 export interface StackExecutorPort {
   /** One image of the plan, by digest; verifies RepoDigests. */
   pullAppStackImage(req: AppStackPullIpcRequest): Promise<AppStackPullIpcResult>;
@@ -34,13 +35,17 @@ export interface StackExecutorPort {
   /** The private networks of other applications a database's only component is attached to, made equal to the
    *  declared links (ADR-0039). Never starts, stops or recreates anything; no container yet = nothing done. */
   syncAppStackLinks(req: AppStackLinksIpcRequest): Promise<AppStackLinksIpcResult>;
-  /** Read-only observation + bounded tcp/http probes. */
-  getAppStackStatus(req: AppStackRefIpcRequest): Promise<AppStackStatusIpcResult>;
+  /** Read-only observation + bounded tcp/http probes, and the checks by a command that `req.healthCommands` carries
+   *  (the executor runs one only for a component whose label says so, at most once per interval). */
+  getAppStackStatus(req: AppStackStatusIpcRequest): Promise<AppStackStatusIpcResult>;
   /** Read-only: the size of the writable layer of each own container (issue #47), by component key; no container id. */
   getAppStackWritableSizes(req: AppStackRefIpcRequest): Promise<AppStackWritableSizesIpcResult>;
   /** Masked tail of one component. */
   getAppStackComponentLogs(req: AppStackLogsIpcRequest): Promise<readonly ServiceLogLine[]>;
-  /** Read-only registry lookup of "[registry/]repository[:tag]" for the Compose importer; a GET, tied to no stack. */
+  /**
+   * Read-only registry lookup of "[registry/]repository[:tag]" for the Compose importer and the administrator's test of a
+   * login; tied to no stack. `registryAuth`, when given, must be the login of the image's own registry host.
+   */
   resolveAppStackImage(req: AppStackImageResolveIpcRequest): Promise<AppStackImageResolveIpcResult>;
 }
 

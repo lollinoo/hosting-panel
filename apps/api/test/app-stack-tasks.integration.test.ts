@@ -114,6 +114,14 @@ describe("tasks of an application (ADR-0042)", () => {
     h.call(c.token, "PUT", `${base(stackId)}/tasks/${taskKey}/schedule`, body);
   const stackRow = async (stackId: string) => (await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!;
   const runRows = (stackId: string) => h.dbClient.db.select().from(appStackTaskRuns).where(eq(appStackTaskRuns.stackId, stackId));
+  // The first hour after the change the database stamped: the slot the scheduler counts from.
+  const storedSlot = async (stackId: string, taskKey = "save") => {
+    const [row] = await h.dbClient.db
+      .select()
+      .from(appStackTaskSchedules)
+      .where(and(eq(appStackTaskSchedules.stackId, stackId), eq(appStackTaskSchedules.taskKey, taskKey)));
+    return (Math.floor(row!.changedAt.getTime() / HOUR) + 1) * HOUR;
+  };
   const opRow = async (id: string) => (await h.dbClient.db.select().from(operations).where(eq(operations.id, id)))[0]!;
   const audits = (action: string, targetId: string) =>
     h.dbClient.db.select().from(auditEvents).where(and(eq(auditEvents.action, action), eq(auditEvents.targetId, targetId)));
@@ -426,12 +434,14 @@ describe("tasks of an application (ADR-0042)", () => {
 
   it("stores the schedule a customer chooses and refuses anything that is not one of the four choices", async () => {
     const stackId = await running();
-    const now = Date.now();
+    const before = Date.now();
     const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    const after = Date.now();
     expect(hourly.status, hourly.raw).toBe(200);
     const task = hourly.body.data.tasks[0] as Json;
     expect(task.schedule).toEqual({ frequency: "hourly" });
-    expect(new Date(task.nextRunAt as string).getTime()).toBe((Math.floor(now / HOUR) + 1) * HOUR);
+    // The next full hour after the change; the hour may turn while the request runs.
+    expect([before, after].map((t) => (Math.floor(t / HOUR) + 1) * HOUR)).toContain(new Date(task.nextRunAt as string).getTime());
     expect(hourly.body.data.tasks[1].schedule).toEqual({ frequency: "never" });
 
     const weekly = await setSchedule(stackId, "save", { frequency: "weekly", weekday: 7, hourUtc: 3 });
@@ -479,8 +489,12 @@ describe("tasks of an application (ADR-0042)", () => {
 
   it("queues a scheduled task at its time, once, and never while the application is stopped or being changed", async () => {
     const stackId = await running();
-    expect((await setSchedule(stackId, "save", { frequency: "hourly" })).status).toBe(200);
-    const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
+    const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    expect(hourly.status, hourly.raw).toBe(200);
+    // The first hour after the change the database stamped, the one the scheduler counts from: an hour that turns
+    // during the request or after it moves nothing.
+    const slot = await storedSlot(stackId);
+    expect(new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime()).toBeGreaterThanOrEqual(slot);
     const at = (minutes: number, hours = 0) => new Date(slot + hours * HOUR + minutes * 60_000);
 
     // Before the time: nothing. At the time: one run, whoever asks and however often.
@@ -535,8 +549,12 @@ describe("tasks of an application (ADR-0042)", () => {
     // The passes below count what they queue: no other schedule is left, before or after.
     await h.dbClient.db.delete(appStackTaskSchedules);
     const stackId = await running();
-    expect((await setSchedule(stackId, "save", { frequency: "hourly" })).status).toBe(200);
-    const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
+    const hourly = await setSchedule(stackId, "save", { frequency: "hourly" });
+    expect(hourly.status, hourly.raw).toBe(200);
+    // The first hour after the change the database stamped, the one the scheduler counts from: an hour that turns
+    // during the request or after it moves nothing.
+    const slot = await storedSlot(stackId);
+    expect(new Date(hourly.body.data.tasks[0].nextRunAt as string).getTime()).toBeGreaterThanOrEqual(slot);
     const at = (minutes: number) => new Date(slot + minutes * 60_000);
     const waiting = { at: at(0).toISOString(), reason: "busy", pending: true };
 

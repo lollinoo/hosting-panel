@@ -9,6 +9,7 @@ import type {
 import {
   and,
   appStackComponents,
+  appStackBackups,
   appStackDeployments,
   appStackDomains,
   appStackLinks,
@@ -90,6 +91,9 @@ describe("AppStackObserverService (PGlite)", () => {
   let sizesFail: Set<string>;
   /** A promise it returns holds the size read until it settles. */
   let onSizesRead: () => void | Promise<void>;
+  /** The jobs the executor was told to discard the archive of, and whether it refuses (#357). */
+  let discarded: string[];
+  let discardFails: boolean;
 
   const bodyOf = (key: string): { bodyCurrent?: boolean } => (key in settings ? { bodyCurrent: settings[key]! } : {});
   const observation = (stackId: string): AppStackStatusIpcResult => {
@@ -140,6 +144,12 @@ describe("AppStackObserverService (PGlite)", () => {
         calls.push({ method: "syncAppStackLinks", stackId: req.stackId });
         const links = req.consumerStackIds.map((consumerStackId) => ({ consumerStackId, outcome: "connected" }));
         return Promise.resolve({ container: true, links, disconnected: [] });
+      },
+      backups: (req: { action: string; jobId: string }) => {
+        calls.push({ method: "backups" });
+        if (discardFails) return Promise.reject(new Error("executor down"));
+        discarded.push(req.jobId);
+        return Promise.resolve({ discarded: true });
       },
       getCertificateStatus: (req: { failuresSince: string }) => {
         calls.push({ method: "getCertificateStatus" });
@@ -292,7 +302,8 @@ describe("AppStackObserverService (PGlite)", () => {
     stackId: string,
     status: "unknown" | "failed" | "succeeded",
     completedAt: Date | null,
-    kind: "stack.deploy" | "stack.stop" = "stack.deploy",
+    kind: "stack.deploy" | "stack.stop" | "stack.prune" | "stack.download" = "stack.deploy",
+    submittedAt: Date = at(-30),
   ) {
     counter += 1;
     await db()
@@ -305,7 +316,7 @@ describe("AppStackObserverService (PGlite)", () => {
         resourceType: "stack",
         resourceId: stackId,
         lockKey: `stack:${stackId}`,
-        submittedAt: at(-30),
+        submittedAt,
         completedAt,
       });
   }
@@ -387,9 +398,12 @@ describe("AppStackObserverService (PGlite)", () => {
     sizes = new Map();
     sizesFail = new Set();
     onSizesRead = () => undefined;
+    discarded = [];
+    discardFails = false;
   });
 
   afterEach(async () => {
+    await db().delete(appStackBackups);
     await db().delete(appStacks);
     await db().delete(outboxEvents);
     await db().delete(operations);
@@ -930,6 +944,162 @@ describe("AppStackObserverService (PGlite)", () => {
       }
       expect(statusReads()).toHaveLength(1);
       expect(sizeReads()).toEqual([]);
+    });
+  });
+
+  describe("the archive of a deleted application (#357)", () => {
+    /** A good backup of the application; `archive` is the job whose tar the executor holds for it. */
+    async function backup(stackId: string, archive: { readonly job: string; readonly status: "preparing" | "ready" | "failed" } | null) {
+      counter += 1;
+      const id = `abk_obs_${String(counter)}`;
+      await db()
+        .insert(appStackBackups)
+        .values({
+          id,
+          stackId,
+          organizationId: ORG,
+          kind: "manual",
+          status: "succeeded",
+          operationId: `op_obs_bk_${String(counter)}`,
+          volumeKeys: ["data"],
+          ...(archive === null
+            ? {}
+            : { archiveOperationId: archive.job, archiveStatus: archive.status, archiveReadyUntil: archive.status === "ready" ? at(30) : null }),
+        });
+      return id;
+    }
+    const markOf = async (backupId: string) =>
+      (await db().select({ job: appStackBackups.archiveOperationId, status: appStackBackups.archiveStatus }).from(appStackBackups).where(eq(appStackBackups.id, backupId)))[0]!;
+
+    it("the first pass releases the archive of an application deleted while no one released it", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      const kept = await backup(gone.id, { job: "arc_gone", status: "ready" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(discarded).toEqual(["arc_gone"]);
+      // The executor answered: the row stops naming a file that is no longer there, so the next start does not ask again.
+      expect(await markOf(kept)).toEqual({ job: null, status: null });
+    });
+
+    it("asks once: the next pass, and the next start, find nothing to release", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_once", status: "ready" });
+      const first = observer();
+
+      await first.reconcileOnce(NOW);
+      await first.reconcileOnce(at(1));
+      await observer().reconcileOnce(at(2));
+
+      expect(discarded).toEqual(["arc_once"]);
+    });
+
+    it("a preparing or a failed archive is released too: the executor may hold its file", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_prep", status: "preparing" });
+      await backup(gone.id, { job: "arc_fail", status: "failed" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect([...discarded].sort()).toEqual(["arc_fail", "arc_prep"]);
+    });
+
+    it("never touches a live application's archive, a deleted one's backup without one, or a backup of an application it does not know", async () => {
+      const live = await seedStack({ status: "running" });
+      await backup(live.id, { job: "arc_live", status: "ready" });
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, null);
+      await backup("stk_obs_unknown", { job: "arc_orphan", status: "ready" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(discarded).toEqual([]);
+      expect(calls.filter((c) => c.method === "backups")).toEqual([]);
+    });
+
+    it("an executor that refuses does not stop the pass, and the mark stays for the next start", async () => {
+      discardFails = true;
+      const gone = await seedStack({ status: "deleted" });
+      const kept = await backup(gone.id, { job: "arc_refused", status: "ready" });
+      const live = await seedStack({ status: "running" });
+
+      await expect(observer().reconcileOnce(NOW)).resolves.toBeUndefined();
+
+      // The health pass ran after the refusal.
+      expect(statusReads()).toContain(live.id);
+      expect(await markOf(kept)).toEqual({ job: "arc_refused", status: "ready" });
+
+      discardFails = false;
+      await observer().reconcileOnce(at(1));
+      expect(discarded).toEqual(["arc_refused"]);
+      expect(await markOf(kept)).toEqual({ job: null, status: null });
+    });
+
+    it("a refusal on one application does not keep the others' archives", async () => {
+      const first = await seedStack({ status: "deleted" });
+      await backup(first.id, { job: "arc_a", status: "ready" });
+      const second = await seedStack({ status: "deleted" });
+      await backup(second.id, { job: "arc_b", status: "ready" });
+      let asked = 0;
+      const base = executor();
+      const flaky = { ...base, backups: (req: { jobId: string }) => (asked++ === 0 ? Promise.reject(new Error("once")) : (base.backups as (r: unknown) => Promise<unknown>)(req)) };
+
+      await new AppStackObserverService(
+        client,
+        flaky as unknown as DockerExecutorPort,
+        dns,
+        { runtimeBackend: "local-simulator", domainReconcileIntervalMs: null } as ControlPlaneRuntimeConfig,
+        { triggerAsync } as unknown as OutboxWorkerService,
+      ).reconcileOnce(NOW);
+
+      expect(asked).toBe(2);
+      expect(discarded).toHaveLength(1);
+    });
+
+    it("comes last in the pass: an executor slow to discard delays no observation", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_last", status: "ready" });
+      const live = await seedStack({ status: "running" });
+
+      await observer().reconcileOnce(NOW);
+
+      expect(statusReads()).toContain(live.id);
+      const order = calls.map((c) => c.method);
+      const first = order.indexOf("backups");
+      expect(first).toBeGreaterThan(order.lastIndexOf("getAppStackStatus"));
+      expect(order.slice(first).every((method) => method === "backups")).toBe(true);
+      expect(discarded).toEqual(["arc_last"]);
+    });
+
+    it("starts no release once the pass's 45 seconds are used; the next pass asks", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_late", status: "ready" });
+      await seedStack({ status: "running" });
+      const once = observer();
+      let clock = Date.now();
+      const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+      onStatusRead = () => {
+        clock += 50_000;
+      };
+      try {
+        await once.reconcileOnce(NOW);
+      } finally {
+        spy.mockRestore();
+        onStatusRead = () => undefined;
+      }
+      expect(discarded).toEqual([]);
+
+      await once.reconcileOnce(at(1));
+      expect(discarded).toEqual(["arc_late"]);
+    });
+
+    it("nothing is asked when the runtime is disabled", async () => {
+      const gone = await seedStack({ status: "deleted" });
+      await backup(gone.id, { job: "arc_off", status: "ready" });
+
+      await observer({ runtimeBackend: "disabled" }).reconcileOnce(NOW);
+
+      expect(discarded).toEqual([]);
     });
   });
 
@@ -1519,6 +1689,44 @@ describe("AppStackObserverService (PGlite)", () => {
         expect((await health(stack.id)).find((h) => h.componentKey === "cache")!.health).toBe(state);
       }
       expect(mutatingCalls()).toEqual([]);
+    });
+
+    // The platform queues a prune every night and a customer a download: neither touches the containers or the routes, so a
+    // finished one is not the last action on the application. After a stop that failed it would hide the stop, and the routes
+    // of an application the customer asked to stop would be published again.
+    it.each(["stack.prune", "stack.download"] as const)(
+      "a finished %s does not hide a stop that did not finish: the routes of that application stay withdrawn",
+      async (kind) => {
+        const seed = async (name: string) => {
+          const hostnames = [`keep-${name}.example.com`, `gone-${name}.example.com`];
+          const stack = await seedStack({ status: "running", domains: hostnames.map((hostname) => ({ hostname })) });
+          await db().update(appStacks).set({ appliedRoutesHash: await routesOf(stack.id, hostnames) }).where(eq(appStacks.id, stack.id));
+          await db().delete(appStackDomains).where(eq(appStackDomains.hostname, hostnames[1]!));
+          return stack;
+        };
+        const stopped = await seed("stopped");
+        await insertOperation(stopped.id, "failed", at(-20), "stack.stop", at(-20));
+        await insertOperation(stopped.id, "succeeded", at(-10), kind, at(-10));
+        // The same read with no stop before it: the finished one is no action, so the removed address is withdrawn.
+        const alone = await seed("alone");
+        await insertOperation(alone.id, "succeeded", at(-10), kind, at(-10));
+
+        await observer().reconcileOnce(NOW);
+
+        expect(await deploys(stopped.id)).toEqual([]);
+        expect(await deploys(alone.id)).toHaveLength(1);
+      },
+    );
+
+    it.each(["stack.prune", "stack.download"] as const)("a %s still open stays an action in progress: no refresh is queued behind it", async (kind) => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: `open-${kind}.example.com` }, { hostname: `open-gone-${kind}.example.com` }] });
+      await db().update(appStacks).set({ appliedRoutesHash: await routesOf(stack.id, [`open-${kind}.example.com`, `open-gone-${kind}.example.com`]) }).where(eq(appStacks.id, stack.id));
+      await db().delete(appStackDomains).where(eq(appStackDomains.hostname, `open-gone-${kind}.example.com`));
+      await insertOperation(stack.id, "unknown", null, kind, at(-10));
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await deploys(stack.id)).toEqual([]);
     });
 
     it("an address added while its target reads unhealthy queues nothing; the pass after it reads healthy queues the refresh", async () => {

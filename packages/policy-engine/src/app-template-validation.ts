@@ -41,6 +41,7 @@ import {
   type AppSecretGenerate,
   type AppSecretGenerateKind,
   type AppStackRunProfile,
+  type AppTemplateHealthcheck,
   type AppTemplateIssue,
   type AppTemplateIssueCode,
   type AppTemplateParameter,
@@ -53,6 +54,7 @@ import {
 } from "@hosting-panel/contracts";
 import { appTemplateKeyVerdict, type AppTemplateKeyLevelName, type AppTemplateRefusalCode } from "./app-template-keys.js";
 import { orderAppTemplateServices } from "./app-template-graph.js";
+import { APP_PLATFORM_VALUE_MAX_LENGTH, isAppPlatformValueName } from "./app-template-platform.js";
 import { parseImageReference } from "./image-reference.js";
 import { envNameProblem, envValueProblem, isClosedSetting } from "./site-template-env.js";
 import { scanInterpolation, type InterpolationPiece } from "./site-template-interpolation.js";
@@ -455,10 +457,11 @@ function validateService(ctx: Context, key: string, raw: unknown): ServiceResult
   const volumes = validateMounts(ctx, own(raw, "volumes"), [...path, "volumes"]);
   const expose = validateExpose(issues, own(raw, "expose"), [...path, "expose"]);
   const dependsOn = validateDependsOn(ctx, key, own(raw, "depends_on"), [...path, "depends_on"]);
-  const healthcheck = validateHealthcheck(issues, own(raw, "healthcheck"), [...path, "healthcheck"], expose);
+  const healthcheck = validateHealthcheck(ctx, own(raw, "healthcheck"), [...path, "healthcheck"], expose);
   const limits = validateLimits(issues, own(raw, "deploy"), path);
   const base = image && limits ? { key, image, command, environment, volumes, expose, dependsOn, healthcheck, limits } : null;
-  let service: AppTemplateService | null = base;
+  // A check by a command exists in a v2 source only (validateHealthcheck): a v1 service never holds one.
+  let service: AppTemplateService | null = base && healthcheck?.kind !== "exec" ? { ...base, healthcheck } : null;
   if (ctx.version === APP_TEMPLATE_SPEC_VERSION_2) {
     const profile = validateProfile(issues, own(raw, "x-hp-profile"), [...path, "x-hp-profile"]);
     service = base && profile ? { ...base, profile } : null;
@@ -527,10 +530,11 @@ function checkVariable(ctx: Context, name: string, path: TemplatePath): Paramete
 const PROCESS_MARKS_TEXT = APP_STACK_PROCESS_MARKS.map((mark) => `${mark}=`).join(", ");
 
 /**
- * The command of a component, or of a task when `fixed`: a task takes no placeholder, and what comes back is then the
- * arguments as they are run (a "$$" already "$"), not the raw items.
+ * The command of a component, or of a task or a health check when `fixed`: such a command takes no placeholder, and what
+ * comes back is then the arguments as they are run (a "$$" already "$"), not the raw items. `subject` names the owner of a
+ * fixed command in a message.
  */
-function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed = false): string[] | null {
+function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed = false, subject: "task" | "health check" = "task"): string[] | null {
   const { issues } = ctx;
   if (raw === undefined) return null;
   if (!Array.isArray(raw)) {
@@ -538,7 +542,7 @@ function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed =
     return null;
   }
   if (raw.length === 0) {
-    issues.add("ARGV_EMPTY", path, fixed ? "A task needs at least one command item." : "Remove 'command' to use the image's own, or give at least one item.");
+    issues.add("ARGV_EMPTY", path, fixed ? `A ${subject} needs at least one command item.` : "Remove 'command' to use the image's own, or give at least one item.");
   }
   const literals: string[] = [];
   if (raw.length > LIMITS.argvItems) issues.add("ARGV_TOO_MANY", path, `At most ${LIMITS.argvItems} command items are allowed.`);
@@ -552,7 +556,7 @@ function validateCommand(ctx: Context, raw: unknown, path: TemplatePath, fixed =
     if (!scan.ok) return issues.add(scan.code, itemPath, scan.message);
     const variables = scan.pieces.flatMap((piece) => ("variable" in piece ? [piece.variable] : []));
     if (fixed && variables.length > 0) {
-      return issues.add("TASK_COMMAND_PLACEHOLDER", itemPath, "A task command takes no placeholder: the template fixes every argument (write '$$' for a dollar sign).");
+      return issues.add("TASK_COMMAND_PLACEHOLDER", itemPath, `A ${subject} command takes no placeholder: the template fixes every argument (write '$$' for a dollar sign).`);
     }
     if (variables.length > 0 && scan.pieces.length !== 1) {
       issues.add("ARGV_PLACEHOLDER_NOT_WHOLE", itemPath, "A placeholder must be a whole command item, alone: split the item.");
@@ -704,6 +708,10 @@ function validateEnvValue(ctx: Context, name: string, value: unknown, entryPath:
   let worstCase = 0;
   for (const piece of scan.pieces) {
     if ("literal" in piece) worstCase += piece.literal.length;
+    // The application's own address (v2, an environment value only): a closed platform value, never a parameter.
+    else if (ctx.version === APP_TEMPLATE_SPEC_VERSION_2 && isAppPlatformValueName(piece.variable)) {
+      worstCase += APP_PLATFORM_VALUE_MAX_LENGTH[piece.variable];
+    }
     // A secret counts as nothing here: its own size is bounded where it is set.
     else if (secretReferences === 0 || !isSecret(piece.variable)) worstCase += checkVariable(ctx, piece.variable, path)?.maxLength ?? 0;
   }
@@ -782,7 +790,8 @@ function validateDependsOn(ctx: Context, self: string, raw: unknown, path: Templ
   return dependsOn;
 }
 
-function validateHealthcheck(issues: Issues, raw: unknown, path: TemplatePath, expose: readonly number[]): AppTemplateService["healthcheck"] {
+function validateHealthcheck(ctx: Context, raw: unknown, path: TemplatePath, expose: readonly number[]): AppTemplateHealthcheck | null {
+  const { issues } = ctx;
   if (raw === undefined) return null;
   if (!isMapping(raw)) {
     issues.mismatch(path, "a mapping");
@@ -793,16 +802,36 @@ function validateHealthcheck(issues: Issues, raw: unknown, path: TemplatePath, e
   const kind = own(raw, "kind");
   const port = own(raw, "port");
   const probePath = own(raw, "path");
+  const command = own(raw, "command");
   const interval = ownOr(raw, "intervalSeconds", LIMITS.healthIntervalDefault);
   const timeout = ownOr(raw, "timeoutSeconds", LIMITS.healthTimeoutDefault);
   const before = issues.list.length;
-  if (kind !== "tcp" && kind !== "http") issues.add("HEALTH_KIND_INVALID", at("kind"), "kind is 'tcp' or 'http'.");
-  if (!isSafeInt(port) || !expose.includes(port)) issues.add("HEALTH_PORT_NOT_EXPOSED", at("port"), "port must be one of the service's exposed ports.");
+  /** A check by a command is a v2 power (ADR-0036 section 2.12): in a v1 source "exec" is an unknown kind. */
+  const exec = kind === "exec" && ctx.version === APP_TEMPLATE_SPEC_VERSION_2;
+  if (kind !== "tcp" && kind !== "http" && !exec) {
+    const kinds = ctx.version === APP_TEMPLATE_SPEC_VERSION_2 ? "'tcp', 'http' or 'exec'" : "'tcp' or 'http'";
+    issues.add("HEALTH_KIND_INVALID", at("kind"), `kind is ${kinds}.`);
+  }
+  if (exec) {
+    if (port !== undefined) issues.add("HEALTH_PORT_NOT_EXPOSED", at("port"), "A health check by a command probes no port: remove 'port'.");
+  } else if (!isSafeInt(port) || !expose.includes(port)) {
+    issues.add("HEALTH_PORT_NOT_EXPOSED", at("port"), "port must be one of the service's exposed ports.");
+  }
   if (kind === "http" && probePath === undefined) issues.add("HEALTH_PATH_MISSING", path, "An http health check needs a path such as '/health'.");
   if (kind === "http" && probePath !== undefined && (typeof probePath !== "string" || appStackHealthPathProblem(probePath) !== null)) {
     issues.add("HEALTH_PATH_INVALID", at("path"), "The path starts with '/' and uses letters, digits, '.', '_', '~', '-' and '/' (no '//', '.' or '..' segment).");
   }
-  if (kind === "tcp" && probePath !== undefined) issues.add("HEALTH_PATH_NOT_ALLOWED", at("path"), "A tcp health check has no path.");
+  if ((kind === "tcp" || exec) && probePath !== undefined) {
+    issues.add("HEALTH_PATH_NOT_ALLOWED", at("path"), `A ${exec ? "health check by a command" : "tcp health check"} has no path.`);
+  }
+  // The command is run as written, under the rule of the command of a task (ADR-0042): no shell, no placeholder.
+  let argv: string[] | null = null;
+  if (exec) {
+    if (command === undefined) issues.add("ARGV_EMPTY", path, "A health check by a command needs a 'command': a list of the arguments, with no shell.");
+    else argv = validateCommand(ctx, command, [...path, "command"], true, "health check");
+  } else if (command !== undefined && ctx.version === APP_TEMPLATE_SPEC_VERSION_2) {
+    issues.add("KEY_UNSUPPORTED", [...path, "command"], "A command belongs to a health check of kind 'exec'.", "key");
+  }
   const intervalOk = isSafeInt(interval) && interval >= LIMITS.healthIntervalMin && interval <= LIMITS.healthIntervalMax;
   if (interval === null) issues.mismatch(at("intervalSeconds"), "a whole number of seconds");
   else if (!intervalOk) {
@@ -818,6 +847,7 @@ function validateHealthcheck(issues: Issues, raw: unknown, path: TemplatePath, e
   }
   if (issues.list.length > before) return null;
   const timing = { intervalSeconds: interval as number, timeoutSeconds: timeout as number };
+  if (exec) return { kind: "exec", command: argv as string[], ...timing };
   return kind === "http"
     ? { kind, port: port as number, path: probePath as string, ...timing }
     : { kind: "tcp", port: port as number, ...timing };

@@ -85,7 +85,9 @@ export const AppStackDomainRoutingDtoShape = {
 } as const;
 /**
  * Replaces every option of the address. `protection.password` is write-only; leave it out to keep the password already
- * set (refused when none is).
+ * set (refused when none is). `primary: true` also makes it the primary address of the application, the one a template
+ * reads as HP_APP_HOST (ADR-0037 R14); left out, the primary stays as it is. It is never `false`: the primary changes by
+ * choosing another address, and an address that redirects cannot be chosen.
  */
 export const UpdateAppStackDomainInputSchema = z
   .object({
@@ -97,11 +99,15 @@ export const UpdateAppStackDomainInputSchema = z
       .superRefine(refineNewRoutePassword)
       .nullable(),
     pathRoutes: z.array(AppStackDomainPathRouteSchema).max(MAX_APP_ROUTE_PATHS),
+    primary: z.literal(true).optional(),
   })
   .strict()
   .superRefine((input, ctx) => {
     if (input.redirectToDomainId !== null && (input.protection !== null || input.pathRoutes.length > 0)) {
       ctx.addIssue({ code: "custom", path: ["redirectToDomainId"], message: "A redirecting address takes no other option." });
+    }
+    if (input.redirectToDomainId !== null && input.primary === true) {
+      ctx.addIssue({ code: "custom", path: ["primary"], message: "A redirecting address cannot be the primary one." });
     }
     if (!uniquePrefixes(input.pathRoutes)) ctx.addIssue({ code: "custom", path: ["pathRoutes"], message: "Each path once." });
   });

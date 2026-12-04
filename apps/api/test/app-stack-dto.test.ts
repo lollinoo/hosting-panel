@@ -27,6 +27,7 @@ import {
   appStackDeploymentDto,
   appStackDetailDto,
   appStackDomainDto,
+  appStackDomainDtos,
   appStackSummaryDto,
 } from "../src/app-stacks/app-stack-dto.js";
 import { appStackAddressesHash, appStackRoutePlan, appStackRoutesHash } from "../src/app-stacks/app-stack-runtime-policy.js";
@@ -51,6 +52,7 @@ const compiled = compileAppStackPlan(
     parameters: [],
     secretVersions: new Map([["app_secret", 2]]),
     ids: { stackId: STACK, organizationId: ORG, hostAllocationId: "alloc_1", templateVersionId: "atv_1", revisionId: REVISION },
+    platform: { applicationHost: null },
   },
   options,
 );
@@ -92,6 +94,7 @@ const component = (
   writableBytes: null,
   writableObservedAt: null,
   bodyCurrent,
+  unhealthySince: null,
   appliedRevisionId: REVISION,
   createdAt: NOW,
   updatedAt: NOW,
@@ -125,6 +128,7 @@ const domain = (id: string, hostname: string, status: AppStackDomainRow["status"
   createdAt: NOW,
   updatedAt: NOW,
   removalRequestedAt: null,
+  isPrimary: false,
 });
 const revision: AppStackRevisionRow = {
   id: REVISION,
@@ -237,11 +241,20 @@ describe("appStackSummaryDto", () => {
     }
   });
 
-  it("primary hostname: the first active one by name, else the first one, else none", () => {
-    expect(summary([], [domain("d1", "z.example.test", "active"), domain("d2", "c.example.test", "pending"), domain("d3", "b.example.test", "active")]).primaryHostname).toBe(
-      "b.example.test",
-    );
-    expect(summary([], [domain("d1", "z.example.test", "failed"), domain("d2", "c.example.test", "pending")]).primaryHostname).toBe("c.example.test");
+  it("primary hostname: the one the page marks (ADR-0037 R14), whatever its state; none when no address qualifies", () => {
+    const row = (id: string, hostname: string, status: AppStackDomainRow["status"], over: Partial<AppStackDomainRow> = {}) => ({ ...domain(id, hostname, status), ...over });
+    // The flagged address wins over an active one that sorts before it.
+    expect(summary([], [row("d1", "z.example.test", "pending", { isPrimary: true }), row("d2", "b.example.test", "active")]).primaryHostname).toBe("z.example.test");
+    // Nothing is flagged: the oldest, and the name decides between two of the same instant.
+    expect(summary([], [row("d1", "z.example.test", "failed"), row("d2", "c.example.test", "pending")]).primaryHostname).toBe("c.example.test");
+    const old = new Date("2025-01-01T00:00:00Z");
+    expect(summary([], [row("d1", "a.example.test", "active"), row("d2", "z.example.test", "pending", { createdAt: old })]).primaryHostname).toBe("z.example.test");
+    // An address that redirects or is being removed is never the primary, flagged or not.
+    expect(
+      summary([], [row("d1", "a.example.test", "active", { isPrimary: true, removalRequestedAt: NOW }), row("d2", "b.example.test", "active", { redirectToDomainId: "d3" }), row("d3", "c.example.test", "pending")])
+        .primaryHostname,
+    ).toBe("c.example.test");
+    expect(summary([], [row("d1", "a.example.test", "active", { removalRequestedAt: NOW })]).primaryHostname).toBeNull();
     expect(summary([]).primaryHostname).toBeNull();
   });
 });
@@ -532,6 +545,26 @@ describe("issue #108: the detail says whether the application is a database", ()
   });
 });
 
+describe("issue #46: the detail says whether the template reads the application's own address", () => {
+  // notes-demo as a v2 source whose app reads the address in one environment value.
+  const READER = SOURCE.replace("schemaVersion: 1", "schemaVersion: 2").replace(
+    "      - name: CACHE_HOST\n        value: cache\n",
+    '      - name: CACHE_HOST\n        value: cache\n      - name: SITE_URL\n        value: "${HP_APP_URL}"\n',
+  );
+  const specOf = (source: string): AppTemplateSpec => {
+    const result = validateAppTemplateSource(source, options);
+    if (!result.ok) throw new Error(JSON.stringify(result.errors));
+    return result.spec;
+  };
+
+  it("is true for a template that reads it and false for one that does not, as the contract requires", () => {
+    const reads = appStackDetailDto(detailInput({ spec: specOf(READER) }));
+    const plain = appStackDetailDto(detailInput());
+    expect([reads.readsAddress, plain.readsAddress]).toEqual([true, false]);
+    for (const dto of [reads, plain]) expect(AppStackDetailDtoSchema.strict().parse(dto)).toEqual(dto);
+  });
+});
+
 describe("issue #172: the detail says when an application runs with settings of an earlier release", () => {
   const rows = (...bodies: (boolean | null)[]) => PLAN.components.map((c, i) => component(c.key, "healthy", FRESH, bodies[i] ?? null));
   const older = (input: Parameters<typeof appStackDetailDto>[0]) => {
@@ -636,12 +669,37 @@ describe("row mappers", () => {
       protection: null,
       pathRoutes: [],
       removing: false,
+      isPrimary: false,
     });
     expect(AppStackDomainDtoSchema.strict().parse(dto)).toEqual(dto);
     // Issue #112: an address being removed says so, in no proxy word.
     const going = appStackDomainDto({ ...domain("sdom_2", "old.example.test", "active"), removalRequestedAt: NOW });
     expect(going.removing).toBe(true);
     expect(AppStackDomainDtoSchema.strict().parse(going)).toEqual(going);
+  });
+
+  it("says which address is the primary: the one the repository finds, whatever the stored flags say (ADR-0037 R14)", () => {
+    const flagged = { ...domain("sdom_1", "b.example.test", "active"), isPrimary: true };
+    expect(appStackDomainDto(flagged).isPrimary).toBe(true);
+    expect(appStackDomainDto(domain("sdom_2", "a.example.test", "active")).isPrimary).toBe(false);
+    // A list is asked for who is the primary: an address the previous release wrote carries no flag.
+    const rows = [domain("sdom_3", "c.example.test", "active"), { ...domain("sdom_4", "d.example.test", "active"), createdAt: new Date(NOW.getTime() + 1000) }];
+    expect(appStackDomainDtos(rows).map((d) => [d.hostname, d.isPrimary])).toEqual([
+      ["c.example.test", true],
+      ["d.example.test", false],
+    ]);
+    // A flag on an address that redirects, or that is being removed, is no primary: the next that qualifies is.
+    const stale = [
+      { ...domain("sdom_5", "a.example.test", "active"), isPrimary: true, redirectToDomainId: "sdom_6" },
+      domain("sdom_6", "b.example.test", "active"),
+      { ...domain("sdom_7", "c.example.test", "active"), removalRequestedAt: NOW },
+    ];
+    expect(appStackDomainDtos(stale).map((d) => [d.hostname, d.isPrimary])).toEqual([
+      ["a.example.test", false],
+      ["b.example.test", true],
+      ["c.example.test", false],
+    ]);
+    expect(appStackDomainDtos([])).toEqual([]);
   });
 
   it("maps the routing options of a domain row: the user name, never the verifier of the password", () => {

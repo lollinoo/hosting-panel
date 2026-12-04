@@ -68,13 +68,16 @@ export function scanComposeValue(text: string): ComposeScan {
 }
 
 export type ComposeVariableClass =
-  /** `SERVICE_FQDN_X` or `SERVICE_URL_X`, with an optional `_<PORT>`: the public address of the service that carries it. */
-  | { readonly kind: "ingress"; readonly port: number | null }
+  /**
+   * `SERVICE_FQDN_<NAME>` or `SERVICE_URL_<NAME>`, with an optional `_<PORT>`: the public address of the service `<NAME>` names,
+   * as the variable spells it (upper case, '_' where a service name has '-'). The importer compares it with the services of the file.
+   */
+  | { readonly kind: "ingress"; readonly name: string; readonly port: number | null }
   /** `SERVICE_PASSWORD_X` and its relatives: a secret the platform makes. `adjusted` says what the name asked for and is not kept. */
   | { readonly kind: "generated"; readonly generate: AppSecretGenerate; readonly adjusted: "kind" | "length" | null }
   | { readonly kind: "ordinary" };
 
-const INGRESS_VARIABLE = /^SERVICE_(?:FQDN|URL)_[A-Za-z0-9_]+?(?:_([0-9]{1,5}))?$/;
+const INGRESS_VARIABLE = /^SERVICE_(?:FQDN|URL)_([A-Za-z0-9_]+?)(?:_([0-9]{1,5}))?$/;
 const GENERATED_VARIABLE = /^SERVICE_(PASSWORDWITHSYMBOLS|PASSWORD|USER|REALBASE64|BASE64|HEX)(?:_([0-9]{1,4}))?_[A-Za-z0-9_]+$/;
 
 /** What each word of the convention becomes. A kind the platform does not make is the nearest one it does. */
@@ -90,9 +93,11 @@ const GENERATED_KINDS: Readonly<Record<string, { readonly kind: AppSecretGenerat
 export function classifyComposeVariable(name: string): ComposeVariableClass {
   const ingress = INGRESS_VARIABLE.exec(name);
   if (ingress !== null) {
-    const port = ingress[1] === undefined ? null : Number(ingress[1]);
+    const port = ingress[2] === undefined ? null : Number(ingress[2]);
+    const name = ingress[1] ?? "";
+    if (port !== null && port >= 1 && port <= 65_535) return { kind: "ingress", name, port };
     // A number that is not a port is part of the name.
-    return { kind: "ingress", port: port !== null && port >= 1 && port <= 65_535 ? port : null };
+    return { kind: "ingress", name: ingress[2] === undefined ? name : `${name}_${ingress[2]}`, port: null };
   }
   const generated = GENERATED_VARIABLE.exec(name);
   const rule = generated?.[1] === undefined || !Object.hasOwn(GENERATED_KINDS, generated[1]) ? undefined : GENERATED_KINDS[generated[1]];

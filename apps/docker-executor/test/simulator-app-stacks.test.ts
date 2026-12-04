@@ -5,6 +5,7 @@ import {
   AppStackStatusIpcResultSchema,
   AppStackWritableSizesIpcResultSchema,
   type ApprovedStackPlan,
+  type ApprovedStackPlanV1,
   type AppStackRouteWire,
 } from "@hosting-panel/contracts";
 import { isStackExecutor } from "@hosting-panel/executor-contracts";
@@ -21,7 +22,7 @@ import { ExecutorIpcClientError, InMemoryDockerSimulatorAdapter, type InMemoryDo
 import { TEST_ALLOWLIST, appStackTestPlan, rehash } from "./support/app-stack-plans.js";
 
 const plan = appStackTestPlan();
-const [web, worker] = plan.components as [ApprovedStackPlan["components"][number], ApprovedStackPlan["components"][number]];
+const [web, worker] = plan.components as [ApprovedStackPlanV1["components"][number], ApprovedStackPlanV1["components"][number]];
 const ID = plan.stackId;
 const ref = { stackId: ID, organizationId: plan.organizationId };
 const SECRET = { parameterKey: "shared_key", version: 1, content: "s3cr3t-content" };
@@ -756,5 +757,46 @@ describe("SimulatedAppStacks on disk", () => {
     await deploy(virtual);
     expect((await virtual.publishAppStackRoutes({ plan, routes: ROUTES })).changed).toBe(true);
     expect(virtual.appStacks.getAppStackSnapshot(ID)?.routes).toHaveLength(1);
+  });
+});
+
+describe("SimulatedAppStacks recreating one component (#352)", () => {
+  const marked = async (promise: Promise<unknown>) => ((await failure(promise)) as { beforeChange?: unknown }).beforeChange === true;
+
+  it("replaces the one component even when it is current, and its writable layer is gone with it; the sibling is not touched", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "web", 3_000_000_000);
+    sim.appStacks.setAppStackComponentWritableBytes(ID, "worker", 7);
+    const before = sim.appStacks.appStackMutations.length;
+
+    expect(await sim.createAppStackComponents({ plan, recreate: "web" })).toEqual({
+      components: [
+        { componentKey: "web", outcome: "replaced" },
+        { componentKey: "worker", outcome: "unchanged" },
+      ],
+      removedComponents: [],
+    });
+    expect(sim.appStacks.appStackMutations.slice(before).map((m) => m.kind)).toEqual(["container_remove", "container_create"]);
+    expect(await sim.getAppStackWritableSizes(ref)).toEqual({
+      components: [{ componentKey: "web", writableBytes: null }, { componentKey: "worker", writableBytes: 7 }],
+    });
+    const status = AppStackStatusIpcResultSchema.parse(await sim.getAppStackStatus(ref));
+    expect(status.volumes).toEqual(["data"]);
+    expect(status.components.map((c) => [c.componentKey, c.state])).toEqual([["web", "created"], ["worker", "running"]]);
+  });
+
+  it("refuses a key the plan does not name before any change, and never pulls a missing image", async () => {
+    const sim = simulator();
+    await deploy(sim);
+    const before = sim.appStacks.appStackMutations.length;
+    expect(await marked(sim.createAppStackComponents({ plan, recreate: "cache" }))).toBe(true);
+    expect(await failure(sim.createAppStackComponents({ plan, recreate: "cache" }))).toMatchObject({ reason: "STACK_PLAN_INVALID" });
+    expect(sim.appStacks.appStackMutations).toHaveLength(before);
+
+    const bare = simulator();
+    await bare.prepareAppStack({ plan });
+    expect(await failure(bare.createAppStackComponents({ plan, recreate: "web" }))).toMatchObject({ reason: "STACK_IMAGE_MISSING" });
+    expect(bare.appStacks.appStackMutations.map((m) => m.kind)).not.toContain("pull");
   });
 });
