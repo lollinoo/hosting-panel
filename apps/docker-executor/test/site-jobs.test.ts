@@ -1159,6 +1159,25 @@ describe("DockerEngineSocketAdapter.runSiteJob", () => {
     expect(await readdir(secretsRootDir)).toEqual([]);
   });
 
+  it("cleanupOrphanJobs sweeps the backup staging volumes after a files helper that cannot be removed, then reports the first failure", async () => {
+    const { adapter, mockDaemon } = await setup();
+    for (const [name, role] of [["site_helper", "site_files"], ["app_helper", "app_files"]] as const) {
+      mockDaemon.containers.set(name, {
+        id: name, name, image: "registry.test/files:1", env: [], labels: { "io.hostingpanel.role": role },
+        running: true, status: "running", restartCount: 0, hostConfig: {}, networks: {},
+      });
+    }
+    const staging = `hp_bk_${"a".repeat(32)}`;
+    mockDaemon.volumeLabels.set(staging, { "io.hostingpanel.role": "backup_staging" });
+    // The site's helper fails first, the application's after it: the site's is the one reported.
+    mockDaemon.failDeletes.remaining = 2;
+    await expect(adapter.cleanupOrphanJobs()).rejects.toMatchObject({
+      code: "DOCKER_ENGINE_UNAVAILABLE",
+      message: expect.stringContaining("site files helper"),
+    });
+    expect(mockDaemon.deletedVolumes).toEqual([staging]);
+  });
+
   describe("WordPress tools kinds", () => {
     const stateLine = JSON.stringify({
       coreVersion: "6.8.1",

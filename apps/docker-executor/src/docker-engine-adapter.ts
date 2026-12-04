@@ -3398,10 +3398,15 @@ export class DockerEngineSocketAdapter implements DockerExecutorPort, StackExecu
         await purgeServiceSecrets(this.secretsRootDir, entry.name);
       }
     }
-    await this.siteFilesHelpers.removeAll();
+    // The same rule for the sweeps: one that fails does not skip the next, and the first failure is the one reported.
+    const sweep = (run: () => Promise<void>): Promise<void> =>
+      run().catch((err: unknown) => {
+        failure ??= err;
+      });
+    await sweep(() => this.siteFilesHelpers.removeAll());
     // No file operation survives a restart either: every helper of an application's volume is stale.
-    await this.appStackFilesHelpers.removeAll();
-    await this.backupRunner.removeOrphans();
+    await sweep(() => this.appStackFilesHelpers.removeAll());
+    await sweep(() => this.backupRunner.removeOrphans());
     if (failure !== null) throw failure;
   }
 
