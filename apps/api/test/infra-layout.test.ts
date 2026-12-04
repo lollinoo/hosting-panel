@@ -182,14 +182,31 @@ describe("per-service env files and wrappers", () => {
 
 describe("release workflow and docs", () => {
   const read = (p: string) => readFileSync(join(root, p), "utf8");
-  it("release workflow and docs are consistent", () => {
-    // devflow publishes a draft release tagged v<version>; the archive job attaches the build and publishes it.
-    const config = read(".devflow/config");
-    for (const s of ["RELEASE_TAG='v{version}'", "RELEASE_DRAFT=true"]) expect(config).toContain(s);
-    const wf = read(".github/workflows/devflow-release.yml");
-    for (const s of ["release-main.sh", "build_sha", "release:build", "release:smoke", "gh release upload", "--draft=false --latest"]) {
-      expect(wf).toContain(s);
+  it("runs tests on main pushes and dispatches releases manually on one runner", () => {
+    const checks = read(".github/workflows/devflow-pr.yml");
+    expect(checks).toMatch(/^ {2}push:\n {4}branches: \[main\]/m);
+    expect(checks).toContain("pnpm run test");
+    expect(checks).not.toContain("release-main.sh");
+
+    const workflow = read(".github/workflows/devflow-release.yml");
+    expect(workflow).toMatch(/^on:\n {2}workflow_dispatch:/m);
+    expect(workflow).not.toMatch(/^ {2}push:/m);
+    expect(workflow).toContain("github.ref == 'refs/heads/main'");
+    expect(workflow).toMatch(/^concurrency:\n {2}group: devflow-release\n {2}cancel-in-progress: false/m);
+    expect(workflow.match(/^ {4}runs-on:/gm)).toHaveLength(1);
+    for (const step of ["release-main.sh prepare", "release:build", "pnpm run test", "release:smoke"]) {
+      expect(workflow).toContain(step);
+      expect(workflow.indexOf(step)).toBeLessThan(workflow.indexOf("release-main.sh publish"));
     }
+  });
+
+  it("uploads the archive before marking the versioned release as latest", () => {
+    expect(read(".devflow/config")).toContain("RELEASE_TAG='v{version}'");
+    const script = read("scripts/devflow/release-main.sh");
+    expect(script).toContain("gh release upload");
+    expect(script).toContain("--draft=false --latest");
+    expect(script.indexOf("gh release upload")).toBeLessThan(script.indexOf("--draft=false --latest"));
+
     const readme = read("README.md");
     for (const s of ["install.sh", "hp-update", "sha256sum -c", "hp-accounts"]) expect(readme).toContain(s);
     expect(readme).not.toContain("export DATABASE_URL=");
