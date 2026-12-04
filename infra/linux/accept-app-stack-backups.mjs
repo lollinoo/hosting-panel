@@ -84,8 +84,11 @@ const VOLUME_KEYS = ["data", "media"];
 const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp_ token
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
 const TARGET = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
+// The second destination (#63): the copy of an operation that goes there is the job `<op>-t2` (ADR-0038).
+const TARGET2 = { kind: "local", targetId: `bkt_${randomBytes(16).toString("hex")}` };
 const TEST_NAME = /^hp_bk_test_[0-9a-f]{16}$/;
-const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-apply|-forget)?)_(repo|up|drop|forget|rs|ls|tar)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
+// The job ids of BACKUP_JOB_ID_PATTERN: the first copy is op_x, the second op_x-t2, a write-back op_x-apply, a forget op_x-forget[-tN].
+const JOB_NAME = /^hp_bk_(op_[0-9a-f]{32}(?:-t2|-apply|-forget(?:-t[2-9])?)?)_(repo|up|drop|forget|rs|ls|tar)(?:_([a-z][a-z0-9-]*|[0-9]+))?$/;
 const newJobId = () => `op_${hex}${randomBytes(12).toString("hex")}`;
 
 // ---- plan: one component, two data volumes, no address (so no edge network) ----
@@ -218,8 +221,8 @@ let localRoot = null;
 let ingressRoot = null;
 const ownIds = new Set(); // container ids the gate saw created, and the name of the destination test container
 const isOwn = (ref) => ref.includes(marker) || ref.includes(jobMarker) || ownIds.has(ref);
-const targetDir = () => path.join(localRoot, TARGET.targetId);
-const repoDirOf = (stackId) => path.join(targetDir(), "stacks", stackId);
+const targetDir = (target = TARGET) => path.join(localRoot, target.targetId);
+const repoDirOf = (stackId, target = TARGET) => path.join(targetDir(target), "stacks", stackId);
 /** The executor's folder of finished archives: the adapter option backupWorkDir, then archives. */
 const archivesDir = () => path.join(tmpDir, "backup", "archives");
 
@@ -252,12 +255,12 @@ function observe(what, { caps = [], mounts, script, args = [] }) {
   ]);
 }
 /** restic run by this script as this user, reading the application's repository through a read-only mount. */
-function resticRead(what, args) {
+function resticRead(what, args, target = TARGET) {
   observers += 1;
   return docker([
     "run", "--rm", "--name", `${runPrefix}_${String(observers)}_${what}`, ...HARDENED, "--user", `${String(UID)}:${String(GID)}`,
     "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
-    "-v", `${repoDirOf(A)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
+    "-v", `${repoDirOf(A, target)}:/repo:ro`, "-v", `${path.join(tmpDir, "backup.key")}:/run/secrets/backup.key:ro`,
     "-e", "RESTIC_PASSWORD_FILE=/run/secrets/backup.key", "-e", "RESTIC_CACHE_DIR=/tmp/cache", "-e", "RESTIC_REPOSITORY=/repo",
     "--entrypoint", "/usr/bin/restic", RESTIC_IMAGE, ...args,
   ]);
@@ -414,6 +417,7 @@ const ownNames = (s) => ({
 // ---- gate ----
 let gateServer = null;
 let expectTest = false; // true only while this script asks the adapter for the destination test
+let testTarget = TARGET; // the destination that test is for
 const gateLog = [];
 const gateDenied = [];
 const created = []; // { name, body } of every container create the gate forwarded
@@ -445,7 +449,7 @@ function componentBodyProblem(body) {
 function jobBodyProblem(name, body) {
   const h = body.HostConfig ?? {};
   const labels = body.Labels ?? {};
-  const [, , kind, key] = name.match(JOB_NAME) ?? [];
+  const [, opId, kind, key] = name.match(JOB_NAME) ?? [];
   const stackId = labels[BACKUP_OF_LABEL];
   if (kind === undefined || (kind === "rs" || kind === "ls") !== (key !== undefined) || (kind === "ls" && !/^[0-9]+$/.test(key))) {
     return "job name";
@@ -470,10 +474,13 @@ function jobBodyProblem(name, body) {
           : volumeBinds.length === 0;
   if (!bindsOk) return "bind";
   const [mount, ...more] = h.Mounts ?? [];
+  // A job that writes (copy, drop, forget, init) works on the destination its job id names: `-t2` is the second, any other is the first.
+  // A job that only reads (restore, listing, download) may read either, because a restore falls back to the second copy.
+  const dirs = (kind === "rs" || kind === "ls" || kind === "tar" ? [TARGET, TARGET2] : /-t[2-9]$/.test(opId) ? [TARGET2] : [TARGET]).map((t) => repoDirOf(stackId, t));
   const mountOk =
     more.length === 0 &&
     mount?.Type === "bind" &&
-    mount.Source === repoDirOf(stackId) &&
+    dirs.includes(mount.Source) &&
     mount.Target === `/backup/repository/stacks/${stackId}` &&
     mount.ReadOnly === (kind === "rs" || kind === "tar");
   if (!mountOk) return "mount";
@@ -491,7 +498,7 @@ function testBodyProblem(body) {
   if (labels["io.hostingpanel.role"] !== "site_job" || labels[STACK_ID_LABEL] !== undefined) return "labels";
   if ((h.Binds ?? []).some((b) => !isSecretBind(b))) return "bind";
   const [mount, ...more] = h.Mounts ?? [];
-  const mountOk = more.length === 0 && mount?.Type === "bind" && mount.Source === path.join(targetDir(), "panel") && mount.Target === "/backup/repository/panel";
+  const mountOk = more.length === 0 && mount?.Type === "bind" && mount.Source === path.join(targetDir(testTarget), "panel") && mount.Target === "/backup/repository/panel";
   if (!mountOk) return "mount";
   return same(h.GroupAdd, [String(GID)]) ? null : "groups";
 }
