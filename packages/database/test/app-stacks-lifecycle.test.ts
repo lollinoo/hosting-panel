@@ -817,6 +817,50 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect(await keysOf(stack.id)).toEqual(unchanged);
   });
 
+  // Issue #366: an address given to an application never installed queues nothing and holds nothing, so the install that was
+  // compiled a moment before meets it only at the lock of the stack row, where the primary address is read again.
+  it("a plan compiled with another primary address than the application has now is refused PLAN_CHANGED and queues nothing (issue #366)", async () => {
+    const draft = (await create(orgA, { draft: true })).stack;
+    const state = async (stackId: string) => ({
+      ...(await keysOf(stackId)),
+      operations: (await db().select().from(operations).where(eq(operations.resourceId, stackId))).length,
+      stack: (({ status, desiredRevisionId }) => ({ status, desiredRevisionId }))(await stackOf(stackId)),
+    });
+    const untouched = await state(draft.id);
+    await domain(draft, "late.install.example", "web", 8080);
+
+    // Compiled before the address existed, or with an address that is not the primary one: nothing is queued.
+    for (const host of [null, "other.install.example"]) {
+      const stale = await enqueue(draft, "stack.deploy", { applicationHost: host }).catch((e: unknown) => e);
+      expect(stale, String(host)).toBeInstanceOf(AppStackRepositoryError);
+      expect(stale, String(host)).toMatchObject({ code: "PLAN_CHANGED" });
+      expect(await state(draft.id), String(host)).toEqual(untouched);
+    }
+    // The address the plan was compiled with is the primary one: queued as it always was.
+    const queued = await enqueue(draft, "stack.deploy", { applicationHost: "late.install.example" });
+    expect(queued.revision?.revisionNumber).toBe(1);
+    expect(queued.stack.desiredRevisionId).toBe(queued.revision?.id);
+
+    // An upgrade and a way back are installs of a plan too, compiled with the address of their own time.
+    const running = await ready(draft.id);
+    for (const kind of ["stack.upgrade", "stack.rollback"] as const) {
+      const before = await state(running.id);
+      const stale = await enqueue(running, kind, { applicationHost: null }).catch((e: unknown) => e);
+      expect(stale, kind).toMatchObject({ name: "AppStackRepositoryError", code: "PLAN_CHANGED" });
+      expect(await state(running.id), kind).toEqual(before);
+      expect((await enqueue(running, kind, { applicationHost: "late.install.example" })).revision?.revisionNumber, kind).toBeGreaterThan(1);
+      await ready(running.id);
+    }
+
+    // The primary address that went away is a change too: an application left with none refuses a plan compiled with one.
+    await db().delete(appStackDomains).where(eq(appStackDomains.stackId, draft.id));
+    const gone = await enqueue(await stackOf(draft.id), "stack.upgrade", { applicationHost: "late.install.example" }).catch((e: unknown) => e);
+    expect(gone).toMatchObject({ code: "PLAN_CHANGED" });
+
+    // A request that names no address compares nothing: the plan does not read one.
+    expect((await enqueue(await ready(draft.id), "stack.upgrade", {})).revision).not.toBeNull();
+  });
+
   it("delete with destroyData marks every volume for destruction", async () => {
     const stack = await ready((await create(orgA, { volumes: ["data", "logs"] })).stack.id);
     const result = await enqueue(stack, "stack.delete", { destroyData: true });
