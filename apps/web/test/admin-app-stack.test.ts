@@ -987,7 +987,7 @@ describe("recreating one component of the application (#352)", () => {
   const row = (out: string, key: string) => out.split("<tr").find((r) => r.includes(`>${key}<`))!.split("</tr>")[0]!;
 
   it.each(locales)("a standard component has a Recreate button next to its terminal, a strict one has none (%s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve();
     getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
     const out = html(m, (await AdminAppStackPage({ params: Promise.resolve({ stackId: STACK }), searchParams: Promise.resolve({}) })) as ReactElement);
     const web = row(out, "web");
