@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   NOTIFICATION_CHANNEL_KINDS,
   NOTIFICATION_DELIVERY_STATUSES,
+  CUSTOMER_NOTIFICATION_KINDS,
+  NOTIFICATION_GROUP_OF,
   NOTIFICATION_GROUPS_OF_AUDIENCE,
   NOTIFICATION_PROBLEMS,
   findForbiddenPublicDtoKeys,
@@ -587,6 +589,26 @@ describe("where the pages are linked", () => {
 });
 
 describe("notification copy", () => {
+  it("the intro and the groups that hold alerts about applications name applications as well as sites, in both languages (BUG-245)", () => {
+    const sites = /\b(sites?|sit[oi])\b/i;
+    const apps = /\b(applications?|applicazion[ei])\b/i;
+    // From the contract: the groups of the customer's alerts that are about applications.
+    const groups = new Set(CUSTOMER_NOTIFICATION_KINDS.filter((kind) => kind.startsWith("app_")).map((kind) => NOTIFICATION_GROUP_OF[kind]));
+    expect([...groups].sort()).toEqual(["availability", "certificates"]);
+    for (const m of [en, itMsgs]) {
+      const t = m.notifications;
+      const texts: Array<[string, string]> = [
+        ["intro", t.intro],
+        ["server availability", t.group.server.availability],
+        ...[...groups].map((group): [string, string] => [`customer ${group}`, t.group.customer[group as keyof typeof t.group.customer]]),
+      ];
+      for (const [name, text] of texts) {
+        expect(text, `${name} names sites`).toMatch(sites);
+        expect(text, `${name} names applications`).toMatch(apps);
+      }
+    }
+  });
+
   it("every channel, group, outcome and problem of the contract has its own text in both languages", () => {
     for (const m of [en, itMsgs]) {
       const t = m.notifications;

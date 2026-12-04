@@ -3314,7 +3314,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifiche",
     intro:
-      "Ti scriviamo quando uno dei tuoi siti ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
+      "Ti scriviamo quando uno dei tuoi siti o una delle tue applicazioni ha un problema e quando il problema è risolto. Scegli dove ricevere i messaggi e per che cosa.",
     back: "Torna al tuo account",
     notAllowed: "Solo un proprietario dell'account può impostare le notifiche.",
     mailNotReady: {
@@ -3328,15 +3328,15 @@ x-hp-ingress:
     groupsLegend: "Avvisami per",
     group: {
       server: {
-        availability: "Parti del pannello o siti fermi",
+        availability: "Parti del pannello, siti o applicazioni fermi",
         backups: "Backup e ripristini non riusciti o incompleti, destinazione piena o mancante",
         certificates: "Certificati in scadenza o non emessi",
         server: "Disco quasi pieno, operazioni bloccate o dall'esito incerto",
       },
       customer: {
-        availability: "Un sito è fermo",
+        availability: "Un sito o un'applicazione non funziona",
         backups: "Un backup o un ripristino non è riuscito",
-        certificates: "Il certificato di un sito (il lucchetto https) sta per scadere o non è stato emesso",
+        certificates: "Il certificato di un sito o dell'indirizzo di un'applicazione (il lucchetto https) sta per scadere o non è stato emesso",
       },
     },
     email: {

@@ -3287,7 +3287,7 @@ x-hp-ingress:
   notifications: {
     title: "Notifications",
     intro:
-      "We write to you when one of your sites has a problem and when the problem is solved. Choose where to receive the messages and what for.",
+      "We write to you when one of your sites or applications has a problem and when the problem is solved. Choose where to receive the messages and what for.",
     back: "Back to your account",
     notAllowed: "Only an account owner can set up notifications.",
     mailNotReady: {
@@ -3301,15 +3301,15 @@ x-hp-ingress:
     groupsLegend: "Tell me about",
     group: {
       server: {
-        availability: "Parts of the panel or sites that are down",
+        availability: "Parts of the panel, sites or applications that are down",
         backups: "Backups and restores that failed or are incomplete, a destination that is full or missing",
         certificates: "Certificates about to expire or not issued",
         server: "Disk almost full, operations stuck or with an uncertain outcome",
       },
       customer: {
-        availability: "A site is down",
+        availability: "A site or an application is down",
         backups: "A backup or a restore failed",
-        certificates: "The certificate of a site (the https padlock) is about to expire or was not issued",
+        certificates: "The certificate of a site or of an application's address (the https padlock) is about to expire or was not issued",
       },
     },
     email: {
