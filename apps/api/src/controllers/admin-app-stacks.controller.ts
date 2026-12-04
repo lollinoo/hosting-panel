@@ -10,6 +10,7 @@ import {
   type AdminAppStackBackupsDto,
   type AdminAppStackDownloadAcceptedDto,
   type AdminAppStackDto,
+  type AdminAppStackRecreateAcceptedDto,
   type AdminAppStacksDto,
   type AppStackArchiveChunkDto,
   type AppStackBackupTargetsDto,
@@ -33,10 +34,11 @@ const ArchiveReadQuerySchema = SiteFileReadQuerySchema.omit({ path: true });
 
 /**
  * The server administrator's routes on customers' applications. The list and the page of one application only read;
- * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041), download one
- * backup as a tar archive (ADR-0038 K13) and choose the destinations its backups go to (ADR-0038 K14). Nothing here
- * deploys, stops, changes or deletes an application: that stays with its customer, and the download reads the copy in
- * the repository, never the application.
+ * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041), download one backup
+ * as a tar archive (ADR-0038 K13), choose the destinations its backups go to (ADR-0038 K14) and recreate one
+ * component, which is the one change they make to an application: the container of that component alone is replaced
+ * and its dependants restart, nothing is deployed, stopped or deleted here, and that stays with its customer. The
+ * download reads the copy in the repository, never the application.
  */
 @Controller("v1/admin/app-stacks")
 export class AdminAppStacksController {
@@ -137,6 +139,41 @@ export class AdminAppStacksController {
     const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
     requireAppFeature(this.gate, "applicationStacksAvailable");
     return { data: await this.terminal.openInComponent(auth, req, stackId, componentKey, body) };
+  }
+
+  /**
+   * Replaces the container of one standard component of a running application, after the administrator typed its key.
+   * Only this press queues it (HARNESS L13): the observer and the reconciler never recreate anything.
+   */
+  @Post(":stackId/components/:componentKey/recreate")
+  @HttpCode(202)
+  public async recreate(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("componentKey") componentKey: string,
+    @Body() rawBody?: unknown,
+  ): Promise<{ data: AdminAppStackRecreateAcceptedDto }> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    const idempotencyKey = requireIdempotencyKey(req.headers as Record<string, string | string[] | undefined>);
+    const { organizationId, replay, data } = await this.stacks.recreate(stackId, componentKey, rawBody, {
+      userId: auth.user.id,
+      idempotencyKey,
+      // The operation's own row (`app.stack.recreate_component`), in the customer's organisation and in its transaction.
+      audit: (orgId) => (tx, event) => this.authz.recordAudit(auth, req, { organizationId: orgId, ...event }, tx),
+    });
+    if (!replay) {
+      // Ids of the panel's own rows only: never a container, a path or a value.
+      await this.authz.recordAudit(auth, req, {
+        organizationId,
+        action: "admin.app_stack.component.recreate",
+        targetType: "app_stack",
+        targetId: stackId,
+        details: { componentKey, operationId: data.operationId },
+      });
+      this.outboxWorker.triggerAsync();
+    }
+    return { data };
   }
 
   /** The application's good backups, newest first, with what the archive of each one is doing. */

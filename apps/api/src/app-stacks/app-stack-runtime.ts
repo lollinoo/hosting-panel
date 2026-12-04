@@ -169,6 +169,8 @@ interface StackContext {
   readonly deploymentId: string;
   readonly revisionId: string | null;
   readonly port: StackExecutorPort | null;
+  /** `stack.recreate_component` only: the one component to replace (#352). */
+  readonly recreate: string | undefined;
   current: AppStackStepKey;
   /** Rows of the latest readiness poll. */
   lastHealth?: HealthRows;
@@ -213,7 +215,8 @@ export class AppStackRuntime {
     // Backups have their own payload and no deployment row (ADR-0038).
     if (isAppStackBackupKind(op.kind)) return this.#backups.apply(op);
     const parsed = AppStackOperationPayloadSchema.safeParse(payload);
-    if (!parsed.success || parsed.data.stackId !== op.resourceId) {
+    // A recreation without the component it names is as unusable as a payload that does not parse.
+    if (!parsed.success || parsed.data.stackId !== op.resourceId || (op.kind === "stack.recreate_component" && parsed.data.componentKey === undefined)) {
       const failure = APP_STACK_FAILURE.STACK_TEMPLATE_INVALID;
       const { db } = this.#deps;
       // The deployment is found from the operation, as recovery does, so it is closed too.
@@ -238,6 +241,7 @@ export class AppStackRuntime {
       deploymentId: parsed.data.deploymentId,
       revisionId: parsed.data.revisionId,
       port: appStackPort(this.#deps),
+      recreate: op.kind === "stack.recreate_component" ? parsed.data.componentKey : undefined,
       current: "validate",
     };
     switch (op.kind) {
@@ -251,6 +255,8 @@ export class AppStackRuntime {
         return this.#rollout(ctx, false);
       case "stack.restart":
         return this.#rollout(ctx, true);
+      case "stack.recreate_component":
+        return this.#rollout(ctx, false);
       case "stack.stop":
         return this.#stop(ctx);
       case "stack.delete":
@@ -392,16 +398,27 @@ export class AppStackRuntime {
       deploy ? (ctx.revisionId ?? st.stack.desiredRevisionId) : (st.stack.appliedRevisionId ?? st.stack.desiredRevisionId),
     );
     if (!st.plan) throw new AppStackStepRefusal("STACK_TEMPLATE_INVALID");
+    // A recreation replaces a container of what is installed: nothing applied, or no such component in it, is no request.
+    if (ctx.recreate !== undefined && (st.stack.appliedRevisionId === null || !st.plan.components.some((c) => c.key === ctx.recreate))) {
+      throw new AppStackStepRefusal("STACK_TEMPLATE_INVALID");
+    }
     if (appStackPlanImageProblems(st.plan, APP_IMAGE_ALLOWLIST).length > 0) throw new AppStackStepRefusal("STACK_IMAGE_NOT_ALLOWED");
     if (!ctx.port) throw new AppStackStepRefusal("STACK_UNSUPPORTED_FEATURE");
     await this.#secretFiles(ctx, st.plan);
   }
 
-  /** stack.deploy|upgrade|rollback (restart null), stack.start (false), stack.restart (true). */
+  /** stack.deploy|upgrade|rollback (restart null), stack.start (false), stack.restart (true), stack.recreate_component (false). */
   async #rollout(ctx: StackContext, restart: boolean | null): Promise<void> {
     const { db, clock } = this.#deps;
     const deploy = restart === null;
+    const { recreate } = ctx;
     const st: RolloutState = { stack: null, plan: null, previous: null, created: null, createAsked: false, createRefusedBeforeChange: false };
+    // A container the create made or replaced is a new one, so the size measured in the old one is not kept (#352, #357).
+    // A recreation names its component before the create answers: a create that failed halfway may have replaced it.
+    const forgotten = () => {
+      const componentKeys = recreate !== undefined ? [recreate] : (st.created ?? []);
+      return componentKeys.length === 0 ? {} : { clearedWritable: { observedAt: this.#now(), componentKeys } };
+    };
     const body = async () => {
       await this.#step(ctx, "validate", () => this.#validate(ctx, st, deploy));
       const stack = st.stack!;
@@ -422,6 +439,9 @@ export class AppStackRuntime {
           const prepared = await port.prepareAppStack({ plan });
           await setAppStackVolumeStatusTransactional(db, { ...ctx.ref, volumeKeys: prepared.volumes.map((v) => v.volumeKey), status: "present" });
         });
+      }
+      // A recreation has no reserve, pull or prepare: the image is there or the executor refuses, and the volumes stay.
+      if (deploy || recreate !== undefined) {
         await this.#step(ctx, "create", async () => {
           // Only a plan with environment secrets carries values to the creation, and only those: a version 1 request
           // stays the one it was.
@@ -433,7 +453,11 @@ export class AppStackRuntime {
           st.createAsked = true;
           let result;
           try {
-            result = await port.createAppStackComponents(wanted.length === 0 ? { plan } : { plan, secretContents });
+            result = await port.createAppStackComponents({
+              plan,
+              ...(wanted.length === 0 ? {} : { secretContents }),
+              ...(recreate === undefined ? {} : { recreate }),
+            });
           } catch (err) {
             st.createRefusedBeforeChange = appStackCreateRefusedBeforeChange(err);
             throw err;
@@ -452,7 +476,12 @@ export class AppStackRuntime {
         }
       };
       // The components that are restarted rather than started: all of them for a restart, the dependents of what changed for a deploy.
-      const again = deploy ? (st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])) : restart ? plan.components.map((c) => c.key) : [];
+      // A recreation restarts what depends on the replaced component, whatever the executor reported (#352).
+      const again = deploy
+        ? st.previous === null ? [] : appStackRestartSet(plan, st.created ?? [])
+        : recreate !== undefined
+          ? appStackRestartSet(plan, [recreate])
+          : restart ? plan.components.map((c) => c.key) : [];
       // The components the start step did not reach inside the budget: the ones whose dependencies never got ready.
       const skipped = await this.#step(
         ctx,
@@ -469,7 +498,8 @@ export class AppStackRuntime {
           // A component waits for its own dependencies only (ADR-0035 DV16): one whose dependencies are not ready is passed
           // over, and so is whatever depends on it, while the others start, in plan order. The passes share the one budget;
           // a pass that starts nothing waits for the next reading, and the ones left when the budget is spent stay stopped.
-          const waiting = [...plan.components];
+          // A recreation starts the new container and restarts its dependants; every other component keeps running as it is.
+          const waiting = plan.components.filter((c) => recreate === undefined || c.key === recreate || again.includes(c.key));
           for (;;) {
             // The reading is taken again after every start: a restarted dependency is not ready until it is read ready.
             let observed: ObservedAppStack | null | undefined;
@@ -525,6 +555,7 @@ export class AppStackRuntime {
         problem: status === "degraded" ? "STACK_HEALTH_TIMEOUT" : null,
         stackStatus: status,
         ...(deploy ? { appliedRevisionId: plan.revisionId } : {}),
+        ...forgotten(),
         appliedRoutesHash: routesHash,
         // What the routes were made from, read before they were written (with no address too: an address added next differs).
         appliedAddressesHash: appStackAddressesHash(domains, routesHash),
@@ -544,10 +575,10 @@ export class AppStackRuntime {
         });
       if (step === "publish") {
         // The containers are healthy and the old route file is still in place.
-        return settle({ stackStatus: "degraded", ...(deploy ? { appliedRevisionId: st.plan!.revisionId } : {}) }, ctx.lastHealth);
+        return settle({ stackStatus: "degraded", ...(deploy ? { appliedRevisionId: st.plan!.revisionId } : {}), ...forgotten() }, ctx.lastHealth);
       }
       const createChangedNothing = step === "create" && (!st.createAsked || st.createRefusedBeforeChange);
-      if (step === "validate" || (deploy && (step === "reserve" || step === "pull" || step === "prepare" || createChangedNothing))) {
+      if (step === "validate" || ((deploy || recreate !== undefined) && (step === "reserve" || step === "pull" || step === "prepare" || createChangedNothing))) {
         // Pre-flight: create was never called (a create step that failed in the API before the executor was asked is
         // the same, and so is a create the executor refused saying that it had removed and created nothing), so no
         // container was touched; the stack keeps the status the plan that runs shows, and an upgrade or a rollback
@@ -579,7 +610,7 @@ export class AppStackRuntime {
       const plan = st.plan!;
       if (!deploy || st.previous === null) {
         // A first deploy keeps every container so its logs stay readable.
-        return settle({ stackStatus: "failed", ...(deploy && st.created !== null ? { appliedRevisionId: plan.revisionId } : {}) }, ctx.lastHealth);
+        return settle({ stackStatus: "failed", ...(deploy && st.created !== null ? { appliedRevisionId: plan.revisionId } : {}), ...forgotten() }, ctx.lastHealth);
       }
       // A new revision failed after create: remove only the containers it created or replaced for a changed hash;
       // volumes stay. A container replaced only for its body version carries the applied hash and stays (a rollback
@@ -608,7 +639,7 @@ export class AppStackRuntime {
         removed.includes(h.componentKey) ? { ...h, health: "missing" as const, bodyCurrent: null } : h,
       );
       try {
-        await settle({ stackStatus: "failed" }, health);
+        await settle({ stackStatus: "failed", ...forgotten() }, health);
       } catch (err) {
         // The close cannot be written, so the `apply` below never runs, and the removal that worked left the links `active`
         // for a container that is gone: they go back to `pending` for the observer to read (ADR-0039, #263). The guard

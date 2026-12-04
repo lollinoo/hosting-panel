@@ -87,7 +87,10 @@ describe("application stack statuses", () => {
         const accepted = appStackEnqueueTarget(kind, status) !== null;
         expect(appStackEnqueueRefusal(kind, status, false), `${kind} ${status}`).toBe(accepted ? null : "status");
         expect(appStackEnqueueRefusal(kind, status, true), `${kind} ${status} locked`).toBe("locked");
-        expect(appStackAllowedActions(status, false, all).includes(kind), `${kind} ${status}`).toBe(accepted);
+        // The recreation is accepted by its enqueue (an administrator presses it) but is never on offer to a customer.
+        expect((appStackAllowedActions(status, false, all) as readonly string[]).includes(kind), `${kind} ${status}`).toBe(
+          accepted && kind !== "stack.recreate_component",
+        );
       }
       // A backup and a restore: the refusal their own enqueue throws with (ADR-0038).
       const backup = appStackBackupEnqueueTarget(status) !== null;

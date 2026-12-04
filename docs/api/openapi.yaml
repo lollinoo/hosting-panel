@@ -6372,6 +6372,76 @@ paths:
           description: The logs are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
           $ref: "#/components/responses/ErrorResponse"
 
+  /v1/admin/app-stacks/{stackId}/components/{componentKey}/recreate:
+    post:
+      tags: [App Stacks]
+      operationId: adminRecreateAppStackComponent
+      summary: Recreate one component of a customer's application from its own image, leaving the rest alone (server administrator only; audited as admin.app_stack.component.recreate and app.stack.recreate_component, 202 Accepted)
+      description: >-
+        Replaces the one named component's container with a fresh one made from the same image: whatever the
+        component wrote into its own root file system since it was created is gone, its named volumes and its
+        settings are kept, and no image is downloaded (an image that is no longer on the server ends the
+        operation with `STACK_IMAGE_MISSING`, which asks the customer to contact the administrator). Only a
+        component that runs with a writable root file system can be recreated; one that runs with a read-only
+        root (the `profile` of the component on `AdminAppStackDto`) is refused, as it has nothing to free.
+        Every other component is left running as it is. The components that depend on the target are restarted
+        after it, in order, so a short interruption of the application is expected. The application shows
+        `updating` while the operation runs, its progress card and its history list the operation, and the
+        measured size of the component's files is cleared when it ends, so the alert on a full layer ends at
+        once; the next reading measures it again. A stopped application is refused: ask the customer to start it
+        first. The action is never offered to the customer (`allowedActions` never holds it) and no notification
+        is sent in this version. The request body repeats the component key as `confirmComponentKey`; it must
+        equal the path's key. `Idempotency-Key` is required: asking again with the same key answers the same
+        operation and queues and audits nothing more. Returns 422 NOT_SUPPORTED (reason
+        STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackComponentKeyParam"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminAppStackRecreateInput"
+      responses:
+        "202":
+          description: Accepted; the application shows `updating` and the operation can be followed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminAppStackRecreateAcceptedDto"
+        "400":
+          description: >-
+            A missing or invalid `Idempotency-Key`, a body with a field this route does not know, or a
+            `confirmComponentKey` that is not the path's component key (`VALIDATION_ERROR`, `details[0].field:
+            confirmComponentKey`, reason `confirmation_mismatch`); queues nothing and writes no audit row
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`); a customer's owner is refused too
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, or a component the application does not have (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Another operation holds the application (`RESOURCE_LOCKED`, retryable), or its status does not allow
+            it (`RESOURCE_LOCKED`, `details[0].field: status`, `reason` the status: `stopped`, a draft, or one that
+            is changing), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: >-
+            The component runs with a read-only root and has nothing to free (`NOT_SUPPORTED`, `details[0].reason:
+            component_strict`), or applications are not available yet (`NOT_SUPPORTED`, `details[0].reason:
+            STACK_UNSUPPORTED_FEATURE`)
+          $ref: "#/components/responses/ErrorResponse"
+
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/terminal:
     post:
       tags: [Admin Terminal]
@@ -14919,7 +14989,7 @@ components:
           description: The validator's problem code
         reason:
           type: string
-          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL]
+          enum: [STACK_TEMPLATE_INVALID, STACK_TEMPLATE_UNPUBLISHED, STACK_IMAGE_NOT_ALLOWED, STACK_QUOTA_EXCEEDED, STACK_DEPENDENCY_CYCLE, STACK_HEALTH_TIMEOUT, STACK_PORT_UNAVAILABLE, STACK_SECRET_MISSING, STACK_VOLUME_IN_USE, STACK_UNSUPPORTED_FEATURE, STACK_PARAMETER_INVALID, STACK_IMAGE_VOLUME_UNCOVERED, STACK_BUSY, STACK_NAMESPACE_CONFLICT, STACK_IMAGE_DIGEST_MISMATCH, STACK_PLAN_HASH_MISMATCH, STACK_SAFETY_REFUSED, STACK_NETWORK_RANGE_FULL, STACK_IMAGE_MISSING]
         message:
           type: string
           minLength: 1
@@ -15763,12 +15833,18 @@ components:
           description: In the order of the customer's own page
           items:
             type: object
-            required: [key, health]
+            required: [key, health, profile]
             properties:
               key:
                 $ref: "#/components/schemas/AppStackKey"
               health:
                 $ref: "#/components/schemas/AppStackComponentHealth"
+              profile:
+                type: string
+                enum: [strict, standard]
+                description: >-
+                  How the component runs: `standard` has a writable root file system, so it can be recreated
+                  (`POST .../recreate`); `strict` has a read-only root and cannot
 
     CustomerAppTemplateSummaryDto:
       type: object
@@ -16497,7 +16573,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete]
+          enum: [stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component]
         revisionNumber:
           type: integer
           minimum: 1
@@ -16531,6 +16607,10 @@ components:
             (the operation fails with `HOST_POLICY_DENIED`, nothing was changed); the customer is told that the server
             has no room left for another application or site, that the action was not done, and to contact the server
             administrator. A site whose setup or change meets the same limit fails with the same code and sentence.
+            `STACK_IMAGE_MISSING` (issue #352): a recreation of one component never downloads software, and the server no
+            longer holds the image of that component (the operation fails with `HOST_POLICY_DENIED`, nothing was
+            changed); the customer is told that the software is not on the server, that the action was not done, and to
+            contact the server administrator, who puts the software back before asking again.
             A delete refused at its stop with one of these four problems has already withdrawn the web addresses, one
             refused at its removal has already stopped the application, and one refused at a private network has
             already removed the containers: it ends `delete_failed` and the customer is told that the delete did not finish, that the
@@ -16633,6 +16713,29 @@ components:
           $ref: "#/components/schemas/AppEntityId"
         backupId:
           $ref: "#/components/schemas/AppEntityId"
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    AdminAppStackRecreateInput:
+      type: object
+      additionalProperties: false
+      required: [confirmComponentKey]
+      properties:
+        # The component's key, typed again by the administrator; it must equal the path's `componentKey`.
+        confirmComponentKey:
+          $ref: "#/components/schemas/AppStackKey"
+
+    AdminAppStackRecreateAcceptedDto:
+      type: object
+      additionalProperties: false
+      required: [stackId, componentKey, operationId]
+      properties:
+        stackId:
+          $ref: "#/components/schemas/AppEntityId"
+        componentKey:
+          $ref: "#/components/schemas/AppStackKey"
         operationId:
           type: string
           minLength: 1
@@ -18288,7 +18391,7 @@ components:
               required: [operationId, kind, siteId, siteName]
               properties:
                 operationId: { type: string }
-                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
+                kind: { type: string, enum: [service.deploy, service.restart, service.stop, site.deploy, site.provision, site.delete, site.reassign, site.domains, site.files.archive, site.files.extract, host.maintenance, host.security, host.allocate, site.backups.create, site.backups.prune, site.backups.restore, site.backups.download, panel.backups.create, panel.container.restart, site.wordpress.inspect, site.wordpress.update, site.wordpress.import, host.job, panel.container.apply, site.tls.apply, stack.deploy, stack.start, stack.stop, stack.restart, stack.upgrade, stack.rollback, stack.delete, stack.recreate_component, stack.backup, stack.restore, stack.download, stack.prune, stack.task] }
                 siteId: { type: string, nullable: true }
                 siteName: { type: string, nullable: true }
             - title: app_backup_failed
@@ -18973,6 +19076,7 @@ components:
             - stack.upgrade
             - stack.rollback
             - stack.delete
+            - stack.recreate_component
             - stack.backup
             - stack.restore
             - stack.download

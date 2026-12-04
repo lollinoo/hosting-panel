@@ -173,7 +173,7 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
     return { stackId, write };
   }
 
-  function enqueueStack(stackId: string, kind: AppStackOperationKind) {
+  function enqueueStack(stackId: string, kind: AppStackOperationKind, componentKey?: string) {
     n += 1;
     return enqueueAppStackOperationTransactional(db(), {
       organizationId: ORG,
@@ -184,11 +184,12 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
       requestHash: hex(`enqueue ${String(n)}`),
       revision: null,
       destroyData: false,
+      ...(componentKey === undefined ? {} : { componentKey }),
     });
   }
 
   /** What the worker does: processing, the handler, and on OPERATION_AMBIGUOUS the operation parked unknown. */
-  async function applyStack(write: AppStackWriteResult): Promise<string | undefined> {
+  async function applyStack(write: AppStackWriteResult, componentKey?: string): Promise<string | undefined> {
     const op = write.operation!;
     await transitionOperation(db(), op.id, "processing");
     try {
@@ -197,6 +198,7 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
         stackId: write.stack.id,
         deploymentId: write.deployment!.id,
         revisionId: write.deployment!.revisionId,
+        ...(componentKey === undefined ? {} : { componentKey }),
       });
       return undefined;
     } catch (err) {
@@ -206,8 +208,8 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
     }
   }
 
-  async function parkedStack(write: AppStackWriteResult): Promise<void> {
-    expect(await applyStack(write)).toBe("OPERATION_AMBIGUOUS");
+  async function parkedStack(write: AppStackWriteResult, componentKey?: string): Promise<void> {
+    expect(await applyStack(write, componentKey)).toBe("OPERATION_AMBIGUOUS");
     expect((await opOf(write.operation!.id)).status).toBe("unknown");
     fake.calls.length = 0;
   }
@@ -454,6 +456,26 @@ describe("the break-glass unlock settles the resource of its operation (issue #2
       expect(fake.calls).toEqual([]);
       await expect(enqueueStack(stackId, "stack.start")).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
       expect((await enqueueStack(stackId, "stack.delete")).operation).toMatchObject({ status: "queued" });
+    });
+
+    it("a stack recreation becomes unknown like any stack action: nothing is sent, the revision is untouched, and the lock is free (#352)", async () => {
+      const { stackId, write } = await createStack();
+      expect(await applyStack(write)).toBeUndefined();
+      const applied = (await stackOf(stackId)).appliedRevisionId;
+      expect(applied).not.toBeNull();
+      fake.calls.length = 0;
+      const recreate = await enqueueStack(stackId, "stack.recreate_component", "web");
+      expect((await stackOf(stackId)).status).toBe("updating");
+      fake.failNext("createAppStackComponents", "ambiguous");
+      await parkedStack(recreate, "web");
+
+      await unlock(recreate.operation!.id);
+
+      await expectClosedByHand(recreate.operation!.id);
+      expect(await deploymentOf(recreate.deployment!.id)).toMatchObject({ status: "failed", problem: "OPERATION_AMBIGUOUS" });
+      expect(await stackOf(stackId)).toMatchObject({ status: "unknown", appliedRevisionId: applied });
+      expect(fake.calls).toEqual([]);
+      expect((await enqueueStack(stackId, "stack.restart")).operation).toMatchObject({ status: "queued" });
     });
 
     it("a site provision becomes degraded: the customer is offered Try again, and the lock is free", async () => {

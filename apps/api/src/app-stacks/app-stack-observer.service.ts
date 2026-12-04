@@ -35,6 +35,7 @@ import {
   isNull,
   listAppStackComponents,
   listAppStackDomains,
+  listDeletedAppStacksWithArchive,
   not,
   operations,
   or,
@@ -62,6 +63,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { discardAppStackArchives } from "./app-stack-archive-discard.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import {
@@ -83,6 +85,8 @@ import {
 } from "./app-stack-runtime-policy.js";
 
 const FAILURE_WINDOW_MS = 10 * 60_000;
+/** The deleted applications whose download archive the first pass releases; the rest follow the next start (#357). */
+const ARCHIVE_RELEASE_BATCH = 50;
 const OBSERVED_STATUSES: AppStackStatus[] = ["running", "degraded", "failed", "unknown"];
 const noActiveOperation = sql`NOT EXISTS (SELECT 1 FROM ${operations} WHERE ${operations.lockKey} = 'stack:' || ${appStacks.id} AND ${inArray(operations.status, [...ACTIVE_OPERATION_LOCK_STATUSES])})`;
 /** What makes a stack worth reading; the write checks it again, because the read in between takes seconds. */
@@ -125,6 +129,8 @@ export class AppStackObserverService {
   #serial: Promise<unknown> = Promise.resolve();
   /** A full pass queued and not started yet: a call meanwhile joins it, so a long pass is followed by one pass, not one per tick. */
   #waitingPass: Promise<void> | null = null;
+  /** The release of the archives a delete left behind ran in this process (#357). */
+  #archivesReleased = false;
   readonly #certSeenAt = new Map<string, number>();
   /** Stack id → when its last route refresh was queued, and the fingerprint of its saved addresses and options then. */
   readonly #routesQueuedAt = new Map<string, { readonly at: number; readonly addresses: string }>();
@@ -204,6 +210,27 @@ export class AppStackObserverService {
     await this.#enqueueRefresh(tx, { ...ref, appliedRevisionId: stack.appliedRevisionId });
     this.#routesQueuedAt.set(stack.id, { at: now.getTime(), addresses: appStackAddressesHash(domains, null) });
     return true;
+  }
+
+  /**
+   * Once per start (#357): a delete that the recovery or an unlock settled released no download archive (the runtime's own
+   * delete does), so the executor may still hold one for an application that is gone. It asks for each of them again, outside
+   * any transaction. Best effort: a refusal leaves the mark for the next start and the archive expires by itself (ADR-0038 K13);
+   * it never stops the pass. Only deleted applications are looked at. It runs at the end of a full pass, within what is
+   * left of the pass budget: what the budget leaves is asked by the next pass.
+   */
+  async #releaseDeletedArchives(passStart: number): Promise<void> {
+    if (this.#archivesReleased) return;
+    try {
+      const stackIds = await listDeletedAppStacksWithArchive(this.dbClient.db, ARCHIVE_RELEASE_BATCH);
+      for (const stackId of stackIds) {
+        if (Date.now() - passStart >= APP_STACK_OBSERVE_PASS_BUDGET_MS) return;
+        await discardAppStackArchives(this.dbClient.db, this.executor, stackId);
+      }
+      this.#archivesReleased = true;
+    } catch {
+      // The archives expire by themselves; the next pass tries to list them again.
+    }
   }
 
   #queue(work: () => Promise<void>): Promise<void> {
@@ -289,7 +316,11 @@ export class AppStackObserverService {
     if (enqueued) this.outboxWorker.triggerAsync();
     // Last, within what is left of the pass budget: a size read can take up to the IPC timeout on the very layers it
     // looks for, and the links, the DNS, the certificates and the routes must not wait behind it.
-    if (only === null) await this.#measureWritable(now, passStart);
+    if (only === null) {
+      await this.#measureWritable(now, passStart);
+      // Last of all: up to ARCHIVE_RELEASE_BATCH calls to an executor that may be slow must delay no observation.
+      await this.#releaseDeletedArchives(passStart);
+    }
   }
 
   /**

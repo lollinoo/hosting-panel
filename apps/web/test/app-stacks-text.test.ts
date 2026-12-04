@@ -209,6 +209,24 @@ describe("application refusal texts", () => {
     expect(admin.STACK_NETWORK_RANGE_FULL).not.toBe(admin.STACK_SAFETY_REFUSED);
   });
 
+  it.each(locales)("%s: a recreation that finds the software gone says so, nothing was done, and who to contact (#352)", (name, m) => {
+    const reasons = m.apps.reasons as Record<string, string>;
+    const text = appStackProblemText(m, "STACK_IMAGE_MISSING", "stack.recreate_component") ?? "";
+    expect(text).toBe(reasons.STACK_IMAGE_MISSING);
+    expect(text).toMatch(name === "en" ? /is not on this server/i : /non è presente sul server/i);
+    expect(text).toMatch(name === "en" ? /this action was not done/i : /l'azione non è stata eseguita/i);
+    expect(text).toMatch(name === "en" ? /contact the server administrator/i : /contatta l'amministratore del server/i);
+    // Nothing the customer does puts the software back, and the sentence names no Docker term.
+    expect(text).not.toMatch(name === "en" ? /try again|not allowed|not approved/i : /riprova|non consentit|non è approvato/i);
+    expect(text).not.toMatch(/docker|container|contenitor|image|immagin|digest|pull/i);
+    for (const other of ["STACK_NAMESPACE_CONFLICT", "STACK_IMAGE_DIGEST_MISMATCH", "STACK_SAFETY_REFUSED", "STACK_NETWORK_RANGE_FULL"] as const) {
+      expect(text).not.toBe(reasons[other]);
+    }
+    const admin = m.admin.appTemplates.reasons as Record<string, string>;
+    expect(admin.STACK_IMAGE_MISSING).toBeTruthy();
+    expect(admin.STACK_IMAGE_MISSING).not.toBe(admin.STACK_IMAGE_NOT_ALLOWED);
+  });
+
   it.each(locales)("%s: appTemplateRefusalText has its own sentence for every APP_STACK_REASONS value and the admin reasons", (_n, m) => {
     const generic = errorMessage(m, "VALIDATION_ERROR");
     const reasons = m.admin.appTemplates.reasons as Record<string, string>;

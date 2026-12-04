@@ -3,13 +3,13 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  APP_STACK_OPERATION_KINDS,
+  APP_STACK_ALLOWED_ACTION_KINDS,
   APP_STACK_PROCESS_MARKS,
   APP_STACK_SECRET_ENV_LIMITS,
   APP_STACK_SECRET_MIN_LENGTH,
   APP_STACK_STATUSES,
   appStackEnqueueTarget,
-  type AppStackOperationKind,
+  type AppStackAllowedAction,
   type AppStackPlanDiffDto,
   type AppStackStatus,
   type OperationDto,
@@ -111,7 +111,9 @@ const accepted = { ok: true, data: { data: { stackId: "stk_a1", operationId: "op
 const UPGRADE = { templateVersionId: "atv_notes_3", versionNumber: 3 };
 const ROLLBACK = { revisionId: "srev_a1", revisionNumber: 1, templateVersionNumber: 1 };
 /** What the API lists for an owner when nothing holds the application and its stored status is `status`. */
-const acceptedFrom = (status: AppStackStatus): AppStackOperationKind[] => APP_STACK_OPERATION_KINDS.filter((k) => appStackEnqueueTarget(k, status) !== null);
+// The kinds a customer is offered: the seven of the application, never the backup ones (their own table) or the administrator's.
+const acceptedFrom = (status: AppStackStatus): AppStackAllowedAction[] =>
+  APP_STACK_ALLOWED_ACTION_KINDS.filter((k) => k !== "stack.backup" && k !== "stack.restore" && appStackEnqueueTarget(k, status) !== null);
 const actionProps = (status: AppStackStatus, over: Record<string, unknown> = {}) => ({
   orgId: ORG,
   stackId: "stk_a1",
@@ -163,7 +165,7 @@ describe("stackActionEnabled", () => {
   it("follows the list of actions the API accepts, whatever the status shown", () => {
     for (const a of actions) {
       expect(stackActionEnabled(a, [`stack.${a}`]), a).toBe(true);
-      expect(stackActionEnabled(a, APP_STACK_OPERATION_KINDS.filter((k) => k !== `stack.${a}`)), a).toBe(false);
+      expect(stackActionEnabled(a, APP_STACK_ALLOWED_ACTION_KINDS.filter((k) => k !== `stack.${a}`)), a).toBe(false);
     }
     expect(actions.map((a) => stackActionEnabled(a, []))).toEqual(actions.map(() => false));
   });
@@ -973,7 +975,7 @@ describe("upgrade and rollback plan dialog", () => {
 });
 
 describe("AppStackDelete", () => {
-  const props = (hasData = true, status: AppStackStatus = "running", actions: readonly AppStackOperationKind[] = acceptedFrom(status)) => ({
+  const props = (hasData = true, status: AppStackStatus = "running", actions: readonly AppStackAllowedAction[] = acceptedFrom(status)) => ({
     orgId: ORG,
     stackId: "stk_a1",
     csrfToken: "csrf",

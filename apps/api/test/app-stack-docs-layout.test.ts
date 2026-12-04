@@ -174,7 +174,7 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
         "deploy-creates-exact-set", "image-folder-uncovered-refused", "container-standard-profile",
         "secrets-reach-only-their-component", "network-shape", "no-control-plane-reach", "route-published-after-health", "first-setup-needs-the-password", "wordpress-installs",
         "protection-removed-after-setup", "logs-mask-environment-secrets",
-        "data-survives-stop-and-start", "idempotent-reapply", "upgrade-keeps-data", "recovery-reads-only",
+        "data-survives-stop-and-start", "idempotent-reapply", "upgrade-keeps-data", "recreate-frees-layer", "recovery-reads-only",
         "remove-keeps-volumes", "destroy-data-removes-volume", "host-nft-metadata-drop-on-stack-net", "gate-clean", "nothing-left",
         // The steps of the `--imported` run (the draft the Compose importer writes).
         "compose-imports-to-draft", "plan-compiles-from-draft", "registry-lookup-reads-only"

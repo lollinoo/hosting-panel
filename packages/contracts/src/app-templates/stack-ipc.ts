@@ -28,7 +28,7 @@ export const APP_STACK_LOG_TAIL_MAX = 500;
 export const APP_STACK_NETWORK_ROLES = ["app_internal", "app_edge"] as const;
 export type AppStackNetworkRole = (typeof APP_STACK_NETWORK_ROLES)[number];
 
-/** details[0].reason of every executor refusal of the stack routes. Ten names are in APP_STACK_REASONS. */
+/** details[0].reason of every executor refusal of the stack routes. Eleven names are in APP_STACK_REASONS. */
 export const APP_STACK_EXECUTOR_REASONS = [
   "STACK_PLAN_INVALID",
   "STACK_PLAN_HASH_MISMATCH",
@@ -103,9 +103,10 @@ export const AppStackSecretFileContentsSchema = z
 export const AppStackPlanIpcRequestSchema = z.object({ plan: ApprovedStackPlanSchema }).strict();
 export type AppStackPlanIpcRequest = z.infer<typeof AppStackPlanIpcRequestSchema>;
 /** create. `secretContents` is sent only for a plan with environment secrets (version 2): one entry per secret the
- *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed. */
+ *  environment of some component references. Transient like `secretFileContents`: never persisted, logged or echoed.
+ *  `recreate` names one component: only it is replaced, even when current, and no other container is touched (#352). */
 export const AppStackCreateIpcRequestSchema = z
-  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional() })
+  .object({ plan: ApprovedStackPlanSchema, secretContents: AppStackSecretFileContentsSchema.optional(), recreate: AppStackKeySchema.optional() })
   .strict();
 export type AppStackCreateIpcRequest = z.infer<typeof AppStackCreateIpcRequestSchema>;
 /** Tag to digest for the Compose importer and for the test of a registry login: "[registry/]repository[:tag]", no digest,

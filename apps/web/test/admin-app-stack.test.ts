@@ -11,12 +11,15 @@ import {
   type AdminAppStackBackupsDto,
   type AdminAppStackDto,
   type AdminBackupTargetDto,
+  APP_STACK_STATUSES,
+  appStackEnqueueTarget,
 } from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
 import { I18nProvider } from "@/i18n/provider";
 
+const router = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }));
 const fetchUpstream = vi.fn();
 const getSessionFromRequest = vi.fn();
 const getServerSession = vi.fn();
@@ -31,6 +34,19 @@ vi.mock("@/lib/server-session", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...a: unknown[]) => getRequestLocale(...a) }));
+// Radix renders its content through a portal, which static markup skips: a stand-in that honours `open`.
+vi.mock("@/components/ui/dialog", async () => {
+  const { createElement: h } = await import("react");
+  const part = (tag: string) => ({ children }: { children?: React.ReactNode }) => h(tag, null, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) => (open ? children : null),
+    DialogContent: part("section"),
+    DialogHeader: part("header"),
+    DialogFooter: part("footer"),
+    DialogTitle: part("h2"),
+    DialogDescription: part("p"),
+  };
+});
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT:${url}`);
@@ -38,7 +54,7 @@ vi.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error("NOT_FOUND");
   },
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => router,
   usePathname: () => "/admin/sites",
 }));
 
@@ -46,6 +62,7 @@ import AdminAppStackPage from "@/app/admin/apps/[stackId]/page";
 import AdminAppStackTerminalPage from "@/app/admin/apps/[stackId]/terminal/[componentKey]/page";
 import * as backupTargetsRoute from "@/app/api/admin/app-stacks/[stackId]/backup-targets/route";
 import * as logsRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/logs/route";
+import * as recreateRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/recreate/route";
 import * as terminalRoute from "@/app/api/admin/app-stacks/[stackId]/components/[componentKey]/terminal/route";
 import { AppStackBackupDestinations } from "@/components/admin/app-stack-backup-destinations";
 import { TerminalConsole } from "@/components/admin/terminal-console";
@@ -56,6 +73,7 @@ import {
   adminAppStackBackupsBusy,
   withArchivePreparing,
 } from "@/components/app-stacks/admin-app-stack-backups";
+import { AdminAppStackRecreate, canConfirmRecreate } from "@/components/app-stacks/admin-app-stack-recreate";
 import { AppStackLogs } from "@/components/app-stacks/app-stack-logs";
 import { appStackBackupProblemText } from "@/components/app-stacks/app-stack-view";
 import { formatTime } from "@/components/shared/local-time";
@@ -133,8 +151,8 @@ const stack = (over: Partial<AdminAppStackDto> = {}): AdminAppStackDto => ({
   primaryHostname: "notes.apps.example.test",
   olderSettings: false,
   components: [
-    { key: "web", health: "healthy" },
-    { key: "cache", health: "unhealthy" },
+    { key: "web", health: "healthy", profile: "standard" },
+    { key: "cache", health: "unhealthy", profile: "strict" },
   ],
   ...over,
 });
@@ -197,6 +215,8 @@ beforeEach(() => {
   getServerSession.mockReset().mockResolvedValue({ accessToken: "tok", csrfToken: "csrf", user: { isServerAdmin: true } });
   getRequestLocale.mockReset().mockResolvedValue("en");
   fetchMock.mockReset();
+  router.push.mockReset();
+  router.refresh.mockReset();
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -944,6 +964,175 @@ describe("the destinations of one application", () => {
   it("the two sentences of a component have the same keys in both languages and name no site", () => {
     expect(Object.keys(itMsgs.admin.appStack.destinations).sort()).toEqual(Object.keys(en.admin.appStack.destinations).sort());
     for (const text of Object.values(en.admin.appStack.destinations)) expect(text).not.toMatch(/\bsites?\b/i);
+  });
+});
+
+describe("recreating one component of the application (#352)", () => {
+  const OPEN = 0;
+  const TYPED = 1;
+  const BUSY = 2;
+  const ERROR = 3;
+  const STARTED = 4;
+  const URL_OF = (key: string) => `/api/admin/app-stacks/${STACK}/components/${key}/recreate`;
+  type Props = Parameters<typeof AdminAppStackRecreate>[0];
+  const props = (over: Partial<Props> = {}): Props => ({ stackId: STACK, componentKey: "web", csrfToken: "csrf", status: "running", ...over });
+  const render = (m: Messages = en, state: Record<number, unknown> = {}, over: Partial<Props> = {}) => callHooks(AdminAppStackRecreate, props(over), m, state);
+  const submit = async (m: Messages, state: Record<number, unknown>) => {
+    const { tree, sets } = render(m, state);
+    const form = els(tree).find((e) => e.type === "form")!;
+    await (form.props.onSubmit as (e: typeof ev) => Promise<void>)(ev);
+    return sets;
+  };
+  const sentCalls = () => fetchMock.mock.calls as Array<[string, RequestInit]>;
+  const row = (out: string, key: string) => out.split("<tr").find((r) => r.includes(`>${key}<`))!.split("</tr>")[0]!;
+
+  it.each(locales)("a standard component has a Recreate button next to its terminal, a strict one has none (%s)", async (_l, m) => {
+    serve(ok(stack()));
+    getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
+    const out = html(m, (await AdminAppStackPage({ params: Promise.resolve({ stackId: STACK }), searchParams: Promise.resolve({}) })) as ReactElement);
+    const web = row(out, "web");
+    expect(web).toContain(`>${m.admin.appStack.recreate.open}<`);
+    expect(web).toContain(`aria-label="${format(m.admin.appStack.recreate.openAria, { component: "web" })}"`);
+    expect(web).toContain(`href="/admin/apps/${STACK}/terminal/web"`);
+    const cache = row(out, "cache");
+    expect(cache).not.toContain(m.admin.appStack.recreate.open);
+    expect(cache).toContain(`href="/admin/apps/${STACK}/terminal/cache"`);
+    expect(out).toContain(m.admin.appStack.recreate.hint);
+  });
+
+  it("the button is enabled exactly where the API accepts the kind", () => {
+    for (const status of APP_STACK_STATUSES) {
+      const { tree } = render(en, {}, { status });
+      const open = els(tree).find((e) => e.type === Button && textOf(e) === en.admin.appStack.recreate.open)!;
+      expect(open.props.disabled, status).toBe(appStackEnqueueTarget("stack.recreate_component", status) === null);
+    }
+    // A stopped application is the customer's to start (ADR-0041): never offered from `stopped`.
+    expect(appStackEnqueueTarget("stack.recreate_component", "stopped")).toBeNull();
+    expect(appStackEnqueueTarget("stack.recreate_component", "running")).toBe("updating");
+  });
+
+  it.each(locales)("the dialog names the component and what follows, and asks the key to be typed (%s)", (_l, m) => {
+    const t = m.admin.appStack.recreate;
+    const { tree } = render(m, { [OPEN]: true });
+    const markup = html(m, tree);
+    expect(markup).toContain(format(t.title, { component: "web" }));
+    for (const w of [t.lostFiles, t.dependants, t.onlyThis, t.noDownload, t.customerSees]) expect(markup).toContain(w);
+    expect(markup).toContain(format(t.typeKey, { component: "web" }));
+    expect(markup.match(/<input[^>]*id="recreate-key-web"[^>]*>/)![0]).toMatch(/autocomplete="off"/i);
+    // No TOTP, no checkbox: the typed key is the one confirmation (ADR-0041).
+    expect(markup).not.toContain('type="checkbox"');
+    const confirm = els(tree).find((e) => e.type === Button && e.props.type === "submit")!;
+    expect(textOf(confirm)).toBe(t.confirm);
+    expect(confirm.props.disabled).toBe(true);
+  });
+
+  it("canConfirmRecreate: the exact key, case-sensitive, untrimmed, never while busy", () => {
+    expect(canConfirmRecreate("web", "web", false)).toBe(true);
+    for (const typed of ["", "Web", " web", "web ", "we"]) expect(canConfirmRecreate(typed, "web", false), typed).toBe(false);
+    expect(canConfirmRecreate("web", "web", true)).toBe(false);
+  });
+
+  it("the typed key is sent with the administrator's token and an Idempotency-Key, and the page is read again", async () => {
+    fetchMock.mockImplementation(async () => answer(202, { data: { stackId: STACK, componentKey: "web", operationId: "op_1" } }));
+    const sets = await submit(en, { [OPEN]: true, [TYPED]: "web" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = sentCalls()[0]!;
+    expect(url).toBe(URL_OF("web"));
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ confirmComponentKey: "web" });
+    const headers = new Headers(init.headers);
+    expect(headers.get("X-CSRF-Token")).toBe("csrf");
+    expect(headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sets).toContainEqual([OPEN, false]);
+    expect(sets).toContainEqual([STARTED, true]);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a key that is not the component's sends nothing", async () => {
+    const sets = await submit(en, { [OPEN]: true, [TYPED]: "cache" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sets).toEqual([]);
+  });
+
+  it.each(locales)("a refusal is a sentence in the dialog, which stays open, and nothing is refreshed (%s)", async (_l, m) => {
+    const t = m.admin.appStack.recreate;
+    const cases: Array<[number, string, string | undefined, string]> = [
+      [422, "NOT_SUPPORTED", "component_strict", t.refusal.strict],
+      [409, "RESOURCE_LOCKED", "stopped", t.refusal.stopped],
+      [400, "VALIDATION_ERROR", "confirmation_mismatch", t.refusal.mismatch],
+      [409, "RESOURCE_LOCKED", undefined, m.apps.codes.RESOURCE_LOCKED],
+      [422, "HOST_POLICY_DENIED", "STACK_IMAGE_MISSING", m.apps.reasons.STACK_IMAGE_MISSING],
+    ];
+    for (const [status, code, reason, text] of cases) {
+      fetchMock.mockReset().mockImplementation(async () => answer(status, err(code, reason === undefined ? [] : [{ field: "x", message: "m", reason }])));
+      const sets = await submit(m, { [OPEN]: true, [TYPED]: "web" });
+      expect(sets, `${code} ${reason}`).toContainEqual([ERROR, text]);
+      expect(sets.some(([k, v]) => k === OPEN && v === false)).toBe(false);
+      expect(sets).toContainEqual([BUSY, false]);
+    }
+    expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("the sentences of the dialog have the same keys in both languages, and the customer's page names the operation", () => {
+    const keys = (o: unknown, p = ""): string[] =>
+      Object.entries(o as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "object" && v !== null ? keys(v, `${p}${k}.`) : [`${p}${k}`]));
+    expect(keys(itMsgs.admin.appStack.recreate).sort()).toEqual(keys(en.admin.appStack.recreate).sort());
+    for (const m of [en, itMsgs]) {
+      expect(m.apps.progress.title.recreate_component).toBeTruthy();
+      expect(m.apps.history.kind.recreate_component).toBeTruthy();
+    }
+  });
+});
+
+describe("the route that recreates one component (#352)", () => {
+  type Handler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+  const call = (over: { headers?: Record<string, string>; params?: Partial<{ stackId: string; componentKey: string }>; body?: unknown } = {}) => {
+    const all: Record<string, string> = {
+      Host: "localhost:3000",
+      Origin: "http://localhost:3000",
+      "X-CSRF-Token": "csrf",
+      "Content-Type": "application/json",
+      "Idempotency-Key": "key-1",
+      ...over.headers,
+    };
+    for (const [k, v] of Object.entries(all)) if (v === "") delete all[k];
+    return (recreateRoute.POST as unknown as Handler)(
+      new Request("http://localhost:3000/api/x", { method: "POST", headers: all, body: JSON.stringify(over.body ?? { confirmComponentKey: "web" }) }),
+      { params: Promise.resolve({ stackId: STACK, componentKey: "web", ...over.params }) },
+    );
+  };
+
+  it("is POST only, and forwards the key and the typed component to the administrator's route of the API", async () => {
+    expect(Object.keys(recreateRoute).filter((k) => /^(GET|POST|PUT|PATCH|DELETE)$/.test(k))).toEqual(["POST"]);
+    fetchUpstream.mockResolvedValue({ ok: true, status: 202, data: { data: { stackId: STACK, componentKey: "web", operationId: "op_1" } } });
+    const res = await call();
+    expect(res.status).toBe(202);
+    const [path, opts] = fetchUpstream.mock.calls[0] as [string, { method: string; accessToken?: string; idempotencyKey?: string; body?: unknown }];
+    expect(path).toBe(`v1/admin/app-stacks/${STACK}/components/web/recreate`);
+    expect(opts).toMatchObject({ method: "POST", accessToken: "tok", idempotencyKey: "key-1", body: { confirmComponentKey: "web" } });
+  });
+
+  it("refuses before the API: no Idempotency-Key, no CSRF token, another origin, a body of another shape, a segment of a wrong shape", async () => {
+    expect((await call({ headers: { "Idempotency-Key": "" } })).status).toBe(400);
+    expect((await call({ headers: { "X-CSRF-Token": "other" } })).status).toBe(403);
+    expect((await call({ headers: { Origin: "http://evil.example.test" } })).status).toBe(403);
+    for (const body of [{}, { confirmComponentKey: "Web 1" }, { confirmComponentKey: "web", extra: 1 }, { confirmComponentKey: 1 }, [{ confirmComponentKey: "web" }]]) {
+      expect((await call({ body })).status, JSON.stringify(body)).toBe(400);
+    }
+    for (const bad of ["a.b", "../x", "a/b", "", "<script>"]) {
+      expect((await call({ params: { stackId: bad } })).status, bad).toBe(400);
+      expect((await call({ params: { componentKey: bad } })).status, bad).toBe(400);
+    }
+    getSessionFromRequest.mockResolvedValue(null);
+    expect((await call()).status).toBe(401);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("passes the API's refusal on with its status and its reason", async () => {
+    fetchUpstream.mockResolvedValue({ ok: false, status: 422, error: err("NOT_SUPPORTED", [{ field: "componentKey", message: "m", reason: "component_strict" }]) });
+    const res = await call();
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { error: { details: Array<{ reason: string }> } }).error.details[0]!.reason).toBe("component_strict");
   });
 });
 

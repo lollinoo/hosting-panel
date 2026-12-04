@@ -90,7 +90,7 @@ Un amministratore che vuole più spazio, o che non vuole che la sua VPN o la sua
 - **L'ordine nella ricreazione di un sito.** La rete edge di un sito che si raggiunge per la prima volta da HTTP si crea ora **prima** di toccare il contenitore che gira, insieme alla rete del sito: se l'intervallo è pieno, il rifiuto arriva con il contenitore vecchio ancora in funzione, e non dopo la sua rimozione.
 - **Le reti già esistenti restano come sono**, con un blocco `/16` o `/20` di Docker: continuano a consumare i gruppi di Docker. Lo spazio dei gruppi non si libera, ma non serve più alle reti nuove.
 - **Il rifiuto di un intervallo pieno compare in due punti** (applicazioni e siti) con la stessa frase per il cliente e per l'amministratore: «il server non ha più spazio per un'altra applicazione o un altro sito».
-- **Nessuna migrazione, nessuna rotta nuova.** L'elenco dei motivi dei rifiuti delle applicazioni cresce di uno (`STACK_NETWORK_RANGE_FULL`): il contratto OpenAPI lo nomina.
+- **Nessuna migrazione, nessuna rotta nuova.** L'elenco dei motivi dei rifiuti delle applicazioni cresce di uno (`STACK_NETWORK_RANGE_FULL`): il contratto OpenAPI lo nomina. Dalla issue #352 ne ha uno in più, `STACK_IMAGE_MISSING` (`ADR-0041` T13), con lo stesso codice `HOST_POLICY_DENIED`.
 
 ## 4. Come è stato costruito
 

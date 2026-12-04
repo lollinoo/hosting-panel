@@ -154,6 +154,8 @@ export interface EnqueueAppStackOperationInput {
   readonly privateValuesOnly?: boolean;
   /** stack.delete: sets retention_policy of every volume of the stack (true → 'destroy', false → 'retain'); ignored otherwise. */
   readonly destroyData: boolean;
+  /** stack.recreate_component: the one component to replace; carried in the outbox payload, ignored for the other kinds. */
+  readonly componentKey?: string;
 }
 
 interface StackScope {
@@ -381,6 +383,7 @@ async function enqueueDeployment(
     requestedByUserId: string | null;
     idempotencyKey: string;
     requestHash: string;
+    componentKey?: string;
   },
 ): Promise<{ deployment: AppStackDeploymentRow; operation: OperationRow }> {
   const deploymentId = newAppEntityId("sdep");
@@ -393,7 +396,12 @@ async function enqueueDeployment(
     idempotencyKey: input.idempotencyKey,
     requestHash: input.requestHash,
     lockKey: appStackLockKey(input.stackId),
-    outboxPayload: { stackId: input.stackId, deploymentId, revisionId: input.revisionId },
+    outboxPayload: {
+      stackId: input.stackId,
+      deploymentId,
+      revisionId: input.revisionId,
+      ...(input.componentKey === undefined ? {} : { componentKey: input.componentKey }),
+    },
     steps: appStackOperationSteps(input.kind),
   });
   const [deployment] = await tx
@@ -594,7 +602,9 @@ export async function enqueueAppStackOperationTransactional(
     if (refused === "status" || target === null) {
       throw new AppStackRepositoryError("INVALID_TRANSITION", `This action is not available while the application is ${stack.status}.`, stack.status);
     }
-    const redeployed = input.kind === "stack.deploy" && input.routesOnly === true ? stack.appliedRevisionId : stack.desiredRevisionId;
+    // A route refresh and a recreation act on what runs, not on a version asked for and not applied.
+    const onApplied = (input.kind === "stack.deploy" && input.routesOnly === true) || input.kind === "stack.recreate_component";
+    const redeployed = onApplied ? stack.appliedRevisionId : stack.desiredRevisionId;
     if (revisionKind && next === null && (input.kind !== "stack.deploy" || redeployed === null)) {
       throw new AppStackRepositoryError("NO_REVISION", "There is no version of this application to install.");
     }
@@ -694,6 +704,7 @@ export async function enqueueAppStackOperationTransactional(
       requestedByUserId: input.requestedByUserId,
       idempotencyKey: input.idempotencyKey,
       requestHash: input.requestHash,
+      ...(input.kind === "stack.recreate_component" && input.componentKey !== undefined ? { componentKey: input.componentKey } : {}),
     });
     const [updated] = await tx
       .update(appStacks)

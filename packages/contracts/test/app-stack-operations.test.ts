@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   APP_FOREIGN_ID_PATTERN,
   APP_ID_PREFIXES,
+  APP_AUDIT_ACTIONS,
+  APP_STACK_ALLOWED_ACTION_KINDS,
   APP_STACK_BACKUP_OPERATION_KINDS,
+  APP_STACK_ENQUEUE_TRANSITIONS,
   APP_STACK_ID_PATTERN,
   APP_STACK_OPERATION_KINDS,
   APP_STACK_STEP_KEYS,
@@ -28,8 +31,30 @@ const guards = (value: unknown): string[][] => [
 describe("application stack operations", () => {
   it("the stack kinds and resource type are operation kinds and resource types", () => {
     for (const kind of APP_STACK_OPERATION_KINDS) expect(OPERATION_KINDS).toContain(kind);
-    expect(OPERATION_KINDS.slice(-12)).toEqual([...APP_STACK_OPERATION_KINDS, ...APP_STACK_BACKUP_OPERATION_KINDS, "stack.task"]);
+    expect(OPERATION_KINDS.slice(-13)).toEqual([...APP_STACK_OPERATION_KINDS, ...APP_STACK_BACKUP_OPERATION_KINDS, "stack.task"]);
     expect(OPERATION_RESOURCE_TYPES).toContain("stack");
+  });
+
+  it("recreating one component is a kind of its own: its steps, its audit action, the states it starts from", () => {
+    expect(APP_STACK_OPERATION_KINDS).toContain("stack.recreate_component");
+    expect(APP_STACK_STEPS_BY_KIND["stack.recreate_component"]).toEqual(["validate", "create", "start", "health", "publish", "settle"]);
+    expect(APP_AUDIT_ACTIONS.stackRecreateComponent).toBe("app.stack.recreate_component");
+    // A stopped application is refused: the customer is asked to start it first.
+    expect(APP_STACK_ENQUEUE_TRANSITIONS["stack.recreate_component"]).toEqual({
+      running: "updating",
+      degraded: "updating",
+      failed: "updating",
+      unknown: "updating",
+    });
+  });
+
+  it("no customer is ever offered the recreation: it is not an allowed action", () => {
+    // Written out, not derived from the stack kinds: a kind added there must not reach a customer's page by itself.
+    expect(APP_STACK_ALLOWED_ACTION_KINDS).toEqual([
+      "stack.deploy", "stack.start", "stack.stop", "stack.restart", "stack.upgrade", "stack.rollback", "stack.delete",
+      "stack.backup", "stack.restore",
+    ]);
+    expect(APP_STACK_ALLOWED_ACTION_KINDS).not.toContain("stack.recreate_component");
   });
 
   it("steps by kind are step keys; deploy runs the nine steps in order", () => {
@@ -70,6 +95,9 @@ describe("application stack operations", () => {
     expect(guards(payload)).toEqual([[], [], []]);
     expect(AppStackOperationPayloadSchema.parse(payload)).toEqual(business);
     expect(AppStackOperationPayloadSchema.safeParse({ ...business, stackId: "Stk-1" }).success).toBe(false);
+    // A recreation names its component; the other kinds carry none.
+    expect(AppStackOperationPayloadSchema.parse({ ...payload, componentKey: "web" })).toEqual({ ...business, componentKey: "web" });
+    expect(AppStackOperationPayloadSchema.safeParse({ ...business, componentKey: "Web 1" }).success).toBe(false);
     const foreign = { ...payload, organizationId: "org_3984baf6-928d-40dd-b388-bfac50b5e54f" };
     expect(AppStackOperationPayloadSchema.parse(foreign)).toEqual(business);
   });
