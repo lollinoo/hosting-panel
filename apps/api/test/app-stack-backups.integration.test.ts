@@ -685,7 +685,8 @@ describe("application backups HTTP API (ADR-0038)", () => {
 
     const scheduler = h.app.nestApp.get(BackupSchedulerService);
     const pruneOps = async (stackId: string) => (await opsOf(stackId)).filter((op) => op.kind === "stack.prune");
-    const night = (days: number) => new Date(Math.floor(Date.now() / DAY) * DAY + days * DAY + 23 * 3_600_000);
+    const today = Math.floor(Date.now() / DAY) * DAY;
+    const night = (days: number) => new Date(today + days * DAY + 23 * 3_600_000);
     const runs = () => db().select().from(auditEvents).where(eq(auditEvents.action, "backups.nightly_run"));
 
     await scheduler.tick(night(0));
@@ -720,7 +721,8 @@ describe("application backups HTTP API (ADR-0038)", () => {
 
   describe("the nightly clean-up asks once per application and day, with or without a destination (issue #64)", () => {
     const scheduler = () => h.app.nestApp.get(BackupSchedulerService);
-    const midnight = (days: number) => Math.floor(Date.now() / DAY) * DAY + days * DAY;
+    const today = Math.floor(Date.now() / DAY) * DAY;
+    const midnight = (days: number) => today + days * DAY;
     const night = (days: number) => new Date(midnight(days) + 23 * 3_600_000);
     const day = (at: Date) => at.toISOString().slice(0, 10);
     const pruneOps = async (stackId: string) => (await opsOf(stackId)).filter((op) => op.kind === "stack.prune");

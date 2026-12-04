@@ -1508,7 +1508,7 @@ describe("site backups API and outbox execution", () => {
     expect(siteA2RemainingIds).toContain(siteA2OldId);
   });
 
-  it("renews operation lease across multiple poll rounds while running beyond one lease duration, then settles", async () => {
+  it("renews operation lease across multiple poll rounds, so a recovery after the first lease ended leaves it alone, then settles", async () => {
     applier.leaseMs = 180;
     applier.pollMs = 35;
 
@@ -1547,9 +1547,36 @@ describe("site backups API and outbox execution", () => {
 
     const runPromise = app.outboxWorker.processPendingOnce();
 
-    // Wait longer than a single 180ms lease before checking recovery.
-    await new Promise((resolve) => setTimeout(resolve, 260));
-    const midRecovery = await app.outboxWorker.recoverUnknownOperations();
+    // The renewal is proved by the lease end, not by the wall clock: the lease end read from the operation moves forward
+    // between poll rounds, however fast or slow the machine is. The claim gives a longer lease than the applier's, so the
+    // first read may be higher than the next one: only a read higher than the one before it counts as a renewal. Wait (by
+    // a deadline in time) for two of them and for three poll rounds.
+    let previousLeaseEnd: number | null = null;
+    let renewals = 0;
+    let latestRenewedLeaseEnd = 0;
+    await vi.waitFor(
+      async () => {
+        const [row] = await dbClient.db
+          .select({ leaseExpiresAt: operations.leaseExpiresAt })
+          .from(operations)
+          .where(eq(operations.id, operationId));
+        const at = row?.leaseExpiresAt?.getTime();
+        if (at !== undefined) {
+          if (previousLeaseEnd !== null && at > previousLeaseEnd) {
+            renewals += 1;
+            latestRenewedLeaseEnd = at;
+          }
+          previousLeaseEnd = at;
+        }
+        expect(renewals, "the lease end did not move forward twice").toBeGreaterThanOrEqual(2);
+        expect(pollCount, "the operation was not polled three times").toBeGreaterThanOrEqual(3);
+      },
+      { timeout: 10_000, interval: 5 },
+    );
+
+    // A recovery one millisecond before the latest lease end: the lease the operation held before it was renewed has
+    // ended by then (as in R68(a)), so only a renewed lease keeps the operation from being marked unknown.
+    const midRecovery = await app.outboxWorker.recoverUnknownOperations(new Date(latestRenewedLeaseEnd - 1));
     expect(midRecovery.markedUnknown).toBe(0);
 
     const [midOp] = await dbClient.db
@@ -1558,7 +1585,7 @@ describe("site backups API and outbox execution", () => {
       .where(eq(operations.id, operationId));
     expect(midOp?.status).toBe("processing");
     expect(midOp?.leaseExpiresAt).not.toBeNull();
-    expect(pollCount).toBeGreaterThanOrEqual(3);
+    expect(midOp!.leaseExpiresAt!.getTime()).toBeGreaterThanOrEqual(latestRenewedLeaseEnd);
 
     running = false;
     await runPromise;

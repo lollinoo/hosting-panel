@@ -752,6 +752,9 @@ describe("notifications (ADR-0040)", () => {
       await tick(at(34));
       expect(outbound.calls).toHaveLength(4);
 
+      // The page lists the deliveries of the last 30 days by the clock: read it on the clock that stamped them.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(at(34));
       const page = await call("GET", ADMIN_BASE, adminToken);
       expect(page.body.data.deliveries).toHaveLength(1);
       expect(page.body.data.deliveries[0]).toMatchObject({ channel: "webhook", status: "failed", problem: "rejected", httpStatus: 410, attempts: 4, test: false, opened: 1, closed: 0 });

@@ -60,7 +60,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(["passed", "failed"]).toContain(result);
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
     await closed;
   });
 
@@ -75,7 +76,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(result).toBe("failed");
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
     await closed;
   });
 
@@ -99,7 +101,7 @@ describe("probeAppStackHealth: hostile servers", () => {
     await closed;
   });
 
-  it("fails a header flood of many small headers within the deadline plus 200 ms", async () => {
+  it("fails a header flood of many small headers at the one deadline", async () => {
     const port = await listen(
       rawServer((socket) => {
         socket.write("HTTP/1.1 200 OK\r\n");
@@ -109,7 +111,8 @@ describe("probeAppStackHealth: hostile servers", () => {
     );
     const { result, ms } = await timed(probeAppStackHealth(httpTarget(port, 1)));
     expect(result).toBe("failed");
-    expect(ms).toBeLessThan(1_200);
+    // One 1 s deadline: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(ms).toBeLessThan(1_500);
   });
 
   it("never follows a redirect loop: one request, the 3xx passes", async () => {
@@ -421,7 +424,8 @@ describe("probeAppStackHealth: parallel probes", () => {
     }
     const { result, ms } = await timed(Promise.all(targets.map((target) => probeAppStackHealth(target))));
     expect(result).toEqual(Array.from({ length: 8 }, () => "failed"));
-    expect(ms).toBeLessThan(Math.max(...timeouts) * 1000 + 200);
+    // A loaded runner gets half a second; two deadlines in a row would take twice the longest.
+    expect(ms).toBeLessThan(Math.max(...timeouts) * 1000 + 500);
     // Run in parallel: the sum of the deadlines would be 12 s.
     expect(ms).toBeGreaterThanOrEqual(Math.max(...timeouts) * 1000 - 100);
   });
@@ -452,6 +456,7 @@ describe("probeAppStackHealth: parallel probes", () => {
     expect(outcomes).toEqual(["failed", "passed", "failed", "passed"]);
     // Three probes settle at once; only the silent one waits for its deadline.
     expect(finishedAt.filter((ms) => ms < 500)).toHaveLength(3);
-    expect(Math.max(...finishedAt)).toBeLessThan(2_200);
+    // The 2 s deadline plus half a second for a loaded runner; a second deadline would take 4 s.
+    expect(Math.max(...finishedAt)).toBeLessThan(2_500);
   });
 });

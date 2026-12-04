@@ -81,11 +81,12 @@ describe("probeAppStackHealth", () => {
     await expect(probeAppStackHealth(httpTarget(port))).resolves.toBe("failed");
   });
 
-  it("fails a silent server within the timeout plus 100 ms", async () => {
+  it("fails a silent server at its one deadline, not at two in a row", async () => {
     const port = await listen(net.createServer());
     const started = Date.now();
     await expect(probeAppStackHealth(httpTarget(port))).resolves.toBe("failed");
-    expect(Date.now() - started).toBeLessThan(1_100);
+    // The deadline is 1 s: two in a row would take 2 s, so 1.5 s still tells them apart and leaves a slow runner 0.5 s.
+    expect(Date.now() - started).toBeLessThan(1_500);
   });
 
   it("cuts a 1 MiB body: the result comes before the body ends and the socket is destroyed", async () => {

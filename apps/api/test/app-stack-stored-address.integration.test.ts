@@ -233,9 +233,10 @@ describe("an application installed from a version whose address the rule now ref
         expect(listed.body.data).toEqual({ tasks: [], run: { allowed: true, reason: null } });
         expect((await post(`/${installed}/tasks/ping/runs`, {})).status).toBe(404);
 
-        const slot = (Math.floor(Date.now() / HOUR) + 1) * HOUR;
         const [schedule] = await h.dbClient.db.select().from(appStackTaskSchedules).where(eq(appStackTaskSchedules.stackId, installed));
         expect(schedule).toMatchObject({ taskKey: "ping", servedSlotAt: null });
+        // The first hour after the change the database stamped, not one read later from this process's clock.
+        const slot = (Math.floor(schedule!.changedAt.getTime() / HOUR) + 1) * HOUR;
         const none = { queued: 0, refused: 0, skipped: 0 };
         expect(await scheduler.tick(new Date(slot + 60_000))).toEqual(none);
         expect((await h.dbClient.db.select().from(appStackTaskSchedules).where(eq(appStackTaskSchedules.stackId, installed)))[0]!.servedSlotAt).toEqual(

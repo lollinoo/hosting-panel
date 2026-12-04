@@ -1174,6 +1174,9 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       snapshot: null,
     });
     await waitUntil(() => errSpy.mock.calls.length > 0);
+    // The error is logged in the middle of the clean-up: the restore still removes the leftover's containers and secrets,
+    // writes its ended note and only then frees the site. The test's folder is removed after that, not before.
+    await waitForSiteFree(ctxLog.runner, "site1");
     expect(errSpy).toHaveBeenCalled();
     ctxLog.harness.assertCp01AndNoLeaks(errSpy.mock.calls.flat().map(String));
   });
@@ -1514,19 +1517,6 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       endedAt: "2026-11-15T01:00:00.000Z",
     });
     const succeeded = (jobId: string) => ({ jobId, state: "succeeded", failure: null, snapshot: null });
-    const freeLane = async (ctx: Awaited<ReturnType<typeof setupRestoreRunner>>, jobId: string) => {
-      // The lane is free once a new restore of the site is accepted.
-      for (let i = 0; i < 500; i += 1) {
-        try {
-          await ctx.runner.run(restoreReq(jobId));
-          return;
-        } catch {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-      }
-      throw new Error("The site's lane was not freed");
-    };
-
     for (const viaSettle of [false, true]) {
       const leftover = jobHex(viaSettle ? 346 : 344);
       const job = jobHex(viaSettle ? 347 : 345);
@@ -1558,7 +1548,10 @@ describe("BackupRunner restore, settle, archive, and forgetSite", () => {
       await expect(ctx.runner.run(restoreReq(next))).rejects.toMatchObject({ code: "RESOURCE_LOCKED" });
 
       ctx.harness.resolvePendingWait(`hp_bk_${leftover}_rs_finish`, 0);
-      await freeLane(ctx, next);
+      // The lane is freed only after the clean-up: wait for it by time (the clean-up ends with fsyncs, whose time depends
+      // on the disk), then the next restore is accepted at its first try.
+      await waitForSiteFree(ctx.runner, "site1");
+      await expect(ctx.runner.run(restoreReq(next))).resolves.toMatchObject({ jobId: next });
       expect(await waitForSettled(ctx.runner, next)).toEqual(succeeded(next));
       expect(await readRestoreNote(ctx.restoresDir, leftover)).toBeNull();
     }
