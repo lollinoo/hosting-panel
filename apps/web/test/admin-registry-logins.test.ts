@@ -373,6 +373,30 @@ describe("adding a login", () => {
     }
   });
 
+  it("an add retried after a lost answer is refused as already there: the sentence stays and the list is read again", async () => {
+    keyedSend.mockResolvedValue({ ok: false, code: "ALREADY_EXISTS", field: "host" });
+    const fetchMock = vi.fn(async () => respond(200, { data: { logins: [login()] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { out, sets } = callHooks(RegistryLogins, props(), en, {}, loginRefs());
+    const add = els(out).find((e) => e.type === AddLoginForm)!;
+    expect(await call(add.props.onAdd, { host: "ghcr.io", username: "bot", token: TOKEN })).toBe(false);
+    expect(sets).toContainEqual([5, en.admin.registryLogins.errors.exists]);
+    expect(sets).not.toContainEqual([2, en.admin.registryLogins.add.done]);
+    expect(fetchMock).toHaveBeenCalledWith(BASE, expect.anything());
+    expect(sets).toContainEqual([0, { logins: [login()] }]);
+  });
+
+  it("a refusal that says nothing about the list does not read it again", async () => {
+    const fetchMock = vi.fn(async () => respond(200, { data: LOGINS }));
+    vi.stubGlobal("fetch", fetchMock);
+    for (const refusal of [{ ok: false, code: "VALIDATION_ERROR", field: "host" }, { ok: false, code: "" }]) {
+      keyedSend.mockResolvedValue(refusal);
+      const { out } = callHooks(RegistryLogins, props(), en, {}, loginRefs());
+      await call(els(out).find((e) => e.type === AddLoginForm)!.props.onAdd, { host: "ghcr.io", username: "bot", token: "t" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("a reload that cannot be read asks the server for the page again", async () => {
     keyedSend.mockResolvedValue({ ok: true, data: { data: login() } });
     vi.stubGlobal("fetch", vi.fn(async () => respond(502, null)));
@@ -535,11 +559,26 @@ describe("removing a login", () => {
     expect(sets).toContainEqual([0, { logins: [LOGINS.logins[1]] }]);
   });
 
-  it("a login that is already gone is told, and the dialog stays open on the reason", async () => {
+  it("a removal retried after a lost answer is refused as not found: it counts as done, the dialog closes and the list is read again", async () => {
     keyedSend.mockResolvedValue({ ok: false, code: "NOT_FOUND" });
+    const fetchMock = vi.fn(async () => respond(200, { data: { logins: [LOGINS.logins[1]] } }));
+    vi.stubGlobal("fetch", fetchMock);
     const { sets } = await confirm();
-    expect(sets).toContainEqual([4, en.admin.registryLogins.errors.gone]);
+    expect(sets).toContainEqual([3, null]);
+    expect(sets).toContainEqual([2, en.admin.registryLogins.remove.done]);
+    expect(sets).not.toContainEqual([4, en.admin.registryLogins.errors.gone]);
+    expect(fetchMock).toHaveBeenCalledWith(BASE, expect.anything());
+    expect(sets).toContainEqual([0, { logins: [LOGINS.logins[1]] }]);
+  });
+
+  it("any other refusal of a removal keeps the dialog open on its reason and reads nothing", async () => {
+    const fetchMock = vi.fn(async () => respond(200, { data: LOGINS }));
+    vi.stubGlobal("fetch", fetchMock);
+    keyedSend.mockResolvedValue({ ok: false, code: "" });
+    const { sets } = await confirm();
+    expect(sets).toContainEqual([4, en.admin.registryLogins.errors.lost]);
     expect(sets).not.toContainEqual([3, null]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(locales)("the confirmation names the registry and counts the published template versions that use it (%s)", (_l, m) => {
