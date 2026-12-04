@@ -1,10 +1,15 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Inject, Param, Post, Put, Query, Req } from "@nestjs/common";
 import {
   APP_STACK_LOG_TAIL_DEFAULT,
   AdminAppStacksQuerySchema,
   AppStackLogsQuerySchema,
   PrepareAppStackDownloadInputSchema,
+  SiteFileDeleteRequestSchema,
+  SiteFileFolderRequestSchema,
+  SiteFileListQuerySchema,
+  SiteFileMoveRequestSchema,
   SiteFileReadQuerySchema,
+  SiteFileWriteRequestSchema,
   type AdminAppStackBackupsDto,
   type AdminAppStackDownloadAcceptedDto,
   type AdminAppStackDto,
@@ -12,13 +17,17 @@ import {
   type AppStackArchiveChunkDto,
   type AppStackComponentLogsDto,
   type AppTerminalSessionDto,
+  type SiteFileChunkDto,
+  type SiteFileListDto,
+  type SiteFileWriteResultDto,
 } from "@hosting-panel/contracts";
 import type { FastifyRequest } from "fastify";
 import { AdminAppStacksService } from "../app-stacks/admin-app-stacks.service.js";
 import { APP_FEATURE_GATE_TOKEN, requireAppFeature, type AppFeatureGate } from "../app-stacks/app-feature-gate.js";
 import { AppStackDownloadsService } from "../app-stacks/app-stack-downloads.service.js";
+import { AppStackFilesService } from "../app-stacks/app-stack-files.service.js";
 import { AppTemplatesService } from "../app-templates/app-templates.service.js";
-import { AuthzContextService } from "../auth/authz-context.service.js";
+import { AuthzContextService, type AuthenticatedRequestContext } from "../auth/authz-context.service.js";
 import { requireServerAdmin } from "../auth/server-admin.guard.js";
 import { requireIdempotencyKey } from "../common/control-plane.error.js";
 import { OutboxWorkerService } from "../runtime/outbox-worker.service.js";
@@ -30,9 +39,10 @@ const ArchiveReadQuerySchema = SiteFileReadQuerySchema.omit({ path: true });
 
 /**
  * The server administrator's routes on customers' applications. The list and the page of one application only read;
- * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041) and download one
- * backup as a tar archive (ADR-0038 K13). Nothing here deploys, stops, changes or deletes an application: that stays
- * with its customer, and the download reads the copy in the repository, never the application.
+ * what an administrator can do is read the logs of a component, open a terminal in it (ADR-0041), download one
+ * backup as a tar archive (ADR-0038 K13) and open the files of a volume of a stopped application (ADR-0045). Nothing
+ * here deploys, stops, changes or deletes an application: that stays with its customer, the download reads the copy
+ * in the repository, and the files are written only while every container of the application is at rest.
  */
 @Controller("v1/admin/app-stacks")
 export class AdminAppStacksController {
@@ -43,6 +53,7 @@ export class AdminAppStacksController {
     @Inject(AdminAppStacksService) private readonly stacks: AdminAppStacksService,
     @Inject(AdminTerminalService) private readonly terminal: AdminTerminalService,
     @Inject(AppStackDownloadsService) private readonly downloads: AppStackDownloadsService,
+    @Inject(AppStackFilesService) private readonly files: AppStackFilesService,
     @Inject(OutboxWorkerService) private readonly outboxWorker: OutboxWorkerService,
   ) {}
 
@@ -158,5 +169,90 @@ export class AdminAppStacksController {
       });
     }
     return { data };
+  }
+
+  /** The entries of one folder of a volume of a stopped application. */
+  @Get(":stackId/volumes/:volumeKey/files")
+  @HttpCode(HttpStatus.OK)
+  public async listFiles(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Query() rawQuery?: RawQuery,
+  ): Promise<{ data: SiteFileListDto }> {
+    await this.#authorizeFiles(req, stackId);
+    const query = SiteFileListQuerySchema.parse(rawQuery ?? {});
+    return { data: await this.files.list(stackId, volumeKey, query) };
+  }
+
+  /** One range of a file; the first one leaves an audit row. */
+  @Get(":stackId/volumes/:volumeKey/files/content")
+  @HttpCode(HttpStatus.OK)
+  public async readFile(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Query() rawQuery?: RawQuery,
+  ): Promise<{ data: SiteFileChunkDto }> {
+    const auth = await this.#authorizeFiles(req, stackId);
+    const query = SiteFileReadQuerySchema.parse(rawQuery ?? {});
+    return { data: await this.files.read(auth, req, stackId, volumeKey, query) };
+  }
+
+  /** One chunk of an upload or of an edited file; the last one leaves an audit row. */
+  @Put(":stackId/volumes/:volumeKey/files/content")
+  @HttpCode(HttpStatus.OK)
+  public async writeFile(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Body() rawBody?: unknown,
+  ): Promise<{ data: SiteFileWriteResultDto }> {
+    const auth = await this.#authorizeFiles(req, stackId);
+    const body = SiteFileWriteRequestSchema.parse(rawBody ?? {});
+    return { data: await this.files.write(auth, req, stackId, volumeKey, body) };
+  }
+
+  @Post(":stackId/volumes/:volumeKey/files/folders")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async createFolder(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Body() rawBody?: unknown,
+  ): Promise<void> {
+    const auth = await this.#authorizeFiles(req, stackId);
+    await this.files.mkdir(auth, req, stackId, volumeKey, SiteFileFolderRequestSchema.parse(rawBody ?? {}));
+  }
+
+  @Post(":stackId/volumes/:volumeKey/files/move")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async moveFile(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Body() rawBody?: unknown,
+  ): Promise<void> {
+    const auth = await this.#authorizeFiles(req, stackId);
+    await this.files.move(auth, req, stackId, volumeKey, SiteFileMoveRequestSchema.parse(rawBody ?? {}));
+  }
+
+  @Post(":stackId/volumes/:volumeKey/files/delete")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  public async deleteFiles(
+    @Req() req: FastifyRequest,
+    @Param("stackId") stackId: string,
+    @Param("volumeKey") volumeKey: string,
+    @Body() rawBody?: unknown,
+  ): Promise<void> {
+    const auth = await this.#authorizeFiles(req, stackId);
+    await this.files.remove(auth, req, stackId, volumeKey, SiteFileDeleteRequestSchema.parse(rawBody ?? {}));
+  }
+
+  /** The guard of every files route, as the logs' and the terminal's: a server administrator, and the applications feature on. */
+  async #authorizeFiles(req: FastifyRequest, stackId: string): Promise<AuthenticatedRequestContext> {
+    const auth = await requireServerAdmin(this.authz, req, stackId, "app_stack");
+    requireAppFeature(this.gate, "applicationStacksAvailable");
+    return auth;
   }
 }

@@ -30,7 +30,7 @@ export class AdminAppStacksService {
     return row;
   }
 
-  /** The page of one application: who it belongs to and its components; no parameter, secret, volume or plan. */
+  /** The page of one application: who it belongs to, its components and the keys of its volumes; no parameter, secret, volume name or plan. */
   public async detail(stackId: string): Promise<AdminAppStackDto> {
     const { stack, organizationName } = await this.require(stackId);
     // The administrator's page offers none of the customer's actions: no permission, so no action on offer.
@@ -47,6 +47,8 @@ export class AdminAppStacksService {
       primaryHostname: detail.primaryHostname,
       olderSettings: detail.olderSettings,
       components: detail.components.map((c) => ({ key: c.key, health: c.health })),
+      // The volumes the administrator may open (ADR-0045): the ones that exist, by key.
+      volumes: detail.volumes.filter((v) => v.status === "present").map((v) => ({ key: v.key })),
     };
   }
 
