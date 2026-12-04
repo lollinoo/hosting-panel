@@ -71,7 +71,7 @@ interface Script {
 
 async function setup(
   script: Script = {},
-  limits?: { readonly remembered?: number; readonly deadlineMs?: number; readonly killTimeoutMs?: number },
+  limits?: { readonly remembered?: number; readonly deadlineMs?: number; readonly killTimeoutMs?: number; readonly statusWaitMs?: number },
 ) {
   const holder: { daemon?: MockDockerDaemon } = {};
   const daemon = await startMockDockerDaemon({
@@ -437,7 +437,7 @@ describe("the interval", () => {
     expect(commandRuns(daemon)).toHaveLength(2);
   });
 
-  it("lets a read that arrives while the command runs wait for the same result, with one command in all", async () => {
+  it("lets a read that arrives while the command runs wait for the same result inside its wait, with one command in all", async () => {
     let release = (): void => undefined;
     let commandExec = "";
     const { daemon, runner } = await setup({
@@ -476,6 +476,116 @@ describe("the interval", () => {
     expect(await runner.check(request({ containerId: `${WEB}_0` }))).toBe("passed");
     expect(killRuns(daemon)).toHaveLength(before + 1);
     expect(runner.remembered()).toBe(3);
+  });
+});
+
+describe("a status read does not wait for a command that does not answer (#365)", () => {
+  /** The wait of a read, in real milliseconds; the limit of `slow` is 600 ms and its interval 1 200 ms. */
+  const WAIT_MS = 60;
+  const WAIT = { statusWaitMs: WAIT_MS };
+  const slow = request({ timeoutSeconds: 30, intervalSeconds: 60 });
+  const INTERVAL_MS = 60 * 20;
+
+  /** A command that runs until the test ends it: `end` ends the latest one. */
+  const held = () => {
+    const run = { end: (_exitCode: number): void => undefined, started: 0 };
+    const command = (call: ExecCall, d: MockDockerDaemon): MockExecPlan => {
+      run.started += 1;
+      run.end = (exitCode) => d.endExec(call.execId, exitCode);
+      return { stayOpen: true };
+    };
+    return { run, command };
+  };
+  const timed = async (read: Promise<unknown>): Promise<number> => {
+    const startedAt = Date.now();
+    await read;
+    return Date.now() - startedAt;
+  };
+
+  it("answers at its wait with the answer before a first result, and the run goes on", async () => {
+    const { run, command } = held();
+    const { daemon, runner } = await setup({ command }, WAIT);
+    let answer: string | undefined;
+    const took = await timed(runner.check(slow).then((outcome) => (answer = outcome)));
+    expect(answer).toBe("failed");
+    expect(took).toBeGreaterThanOrEqual(WAIT_MS - 20);
+    // Well before the command's own limit (600 ms): the read did not wait for the run.
+    expect(took).toBeLessThan(WAIT_MS + 250);
+    // The command is still running, and nothing was killed but the clean-up before it.
+    expect(run.started).toBe(1);
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+    // Its result serves the next read.
+    run.end(0);
+    await vi.waitFor(async () => expect(await runner.check(slow)).toBe("passed"));
+    expect(commandRuns(daemon)).toHaveLength(1);
+  });
+
+  it("starts no second command for a read that comes during the run, and answers it at its own wait", async () => {
+    const { run, command } = held();
+    const { daemon, runner } = await setup({ command }, WAIT);
+    const first = runner.check(slow);
+    await vi.waitFor(() => expect(commandRuns(daemon)).toHaveLength(1));
+    const took = await timed(Promise.all([runner.check(slow), runner.check(slow)]));
+    expect(took).toBeLessThan(WAIT_MS + 250);
+    expect(commandRuns(daemon)).toHaveLength(1);
+    expect(await first).toBe("failed");
+    run.end(0);
+    await vi.waitFor(async () => expect(await runner.check(slow)).toBe("passed"));
+    expect(commandRuns(daemon)).toHaveLength(1);
+  });
+
+  it("answers with the last finished result while the next run goes on, and the read after it gets the new one", async () => {
+    const { run, command } = held();
+    let calls = 0;
+    const { daemon, runner, clock } = await setup({ command: (call, d) => (calls++ === 0 ? { exitCode: 0 } : command(call, d)) }, WAIT);
+    expect(await runner.check(slow)).toBe("passed");
+    clock.ms += INTERVAL_MS;
+    // The second command does not answer: the read gets the last result, at its wait.
+    const took = await timed(runner.check(slow).then((outcome) => expect(outcome).toBe("passed")));
+    expect(took).toBeLessThan(WAIT_MS + 250);
+    expect(run.started).toBe(1);
+    expect(commandRuns(daemon)).toHaveLength(2);
+    // Another read while it runs: the same result, and no third command.
+    expect(await runner.check(slow)).toBe("passed");
+    expect(commandRuns(daemon)).toHaveLength(2);
+    // The run ends with a failure: the next read has it.
+    run.end(1);
+    await vi.waitFor(async () => expect(await runner.check(slow)).toBe("failed"));
+    expect(commandRuns(daemon)).toHaveLength(2);
+  });
+
+  it("still gives the fresh result of a run that ends inside the wait", async () => {
+    let exitCode = 0;
+    const { runner, clock } = await setup({ command: () => ({ exitCode }) }, { statusWaitMs: 2_000 });
+    expect(await runner.check(slow)).toBe("passed");
+    exitCode = 1;
+    clock.ms += INTERVAL_MS;
+    expect(await runner.check(slow)).toBe("failed");
+  });
+
+  it("still kills the run at its deadline when no read waits for it, and its result serves the next read", async () => {
+    let commandExec = "";
+    let calls = 0;
+    const { daemon, runner, clock } = await setup(
+      {
+        command: (call) => (calls++ === 0 ? { exitCode: 0 } : ((commandExec = call.execId), { stayOpen: true })),
+        kill: (call, d) => {
+          if (killOf(call) !== APP_STACK_HEALTH_EXEC_MARK_PREFIX) d.endExec(commandExec, 137);
+          return undefined;
+        },
+      },
+      { statusWaitMs: 30, deadlineMs: 150 },
+    );
+    expect(await runner.check(slow)).toBe("passed");
+    clock.ms += INTERVAL_MS;
+    // The read leaves after 30 ms with the last result; the run goes on alone to its deadline at 150 ms.
+    expect(await runner.check(slow)).toBe("passed");
+    expect(killRuns(daemon)).toEqual([APP_STACK_HEALTH_EXEC_MARK_PREFIX]);
+    await vi.waitFor(() => expect(killRuns(daemon)).toHaveLength(2));
+    expect(killRuns(daemon)[1]).toMatch(/^hchk_[0-9a-f]{24}$/);
+    // The deadline's result is the one the next read has: the command did not answer in its time.
+    await vi.waitFor(async () => expect(await runner.check(slow)).toBe("failed"));
+    expect(commandRuns(daemon)).toHaveLength(2);
   });
 });
 

@@ -32,6 +32,15 @@ export const APP_STACK_HEALTH_EXEC_REMEMBERED = 2_048;
  */
 export const APP_STACK_HEALTH_EXEC_DEADLINE_MS = 40_000;
 
+/**
+ * The longest a status read waits for the command check of a container: a command that does not answer must not hold
+ * the whole read (and with it the other components) for its deadline. The read then answers with the last result the
+ * container finished, or `failed` when none has finished yet (the executor has no word for "not yet answered", and
+ * the API reads `failed` as unhealthy and dates it from the start of its own read, so no alert comes sooner). The run
+ * goes on to its own deadline and its result serves the next read.
+ */
+export const APP_STACK_HEALTH_EXEC_STATUS_WAIT_MS = 5_000;
+
 export type AppStackHealthExecOutcome = "passed" | "failed";
 
 export interface AppStackHealthExecLimits {
@@ -42,6 +51,8 @@ export interface AppStackHealthExecLimits {
   readonly deadlineMs?: number;
   /** Containers remembered at once (tests lower it; default `APP_STACK_HEALTH_EXEC_REMEMBERED`). */
   readonly remembered?: number;
+  /** The longest a read waits for a running command, in real milliseconds (default `APP_STACK_HEALTH_EXEC_STATUS_WAIT_MS`). */
+  readonly statusWaitMs?: number;
 }
 
 export interface AppStackHealthExecRunnerDeps {
@@ -108,6 +119,7 @@ export class AppStackHealthExecRunner {
   private readonly killTimeoutMs: number;
   private readonly deadlineMs: number;
   private readonly rememberedMax: number;
+  private readonly statusWaitMs: number;
   private readonly nowMs: () => number;
 
   public constructor(private readonly deps: AppStackHealthExecRunnerDeps) {
@@ -115,6 +127,7 @@ export class AppStackHealthExecRunner {
     this.killTimeoutMs = deps.limits?.killTimeoutMs ?? APP_STACK_TASK_KILL_TIMEOUT_MS;
     this.deadlineMs = deps.limits?.deadlineMs ?? APP_STACK_HEALTH_EXEC_DEADLINE_MS;
     this.rememberedMax = deps.limits?.remembered ?? APP_STACK_HEALTH_EXEC_REMEMBERED;
+    this.statusWaitMs = deps.limits?.statusWaitMs ?? APP_STACK_HEALTH_EXEC_STATUS_WAIT_MS;
     this.nowMs = deps.nowMs ?? (() => performance.now());
   }
 
@@ -125,15 +138,17 @@ export class AppStackHealthExecRunner {
 
   /**
    * The result of the check of a container. At most one command runs in a container at a time, and none starts sooner
-   * than the interval after the last start: between two starts the last result is returned, and a read that comes
-   * while a command runs waits for the same result. A container with a kill that was not confirmed answers `failed`
-   * the same way, and at each due check it first tries its clean-up again (see `run`).
+   * than the interval after the last start: between two starts the last result is returned. A read that starts a
+   * command, or that comes while one runs, waits for its result at most `APP_STACK_HEALTH_EXEC_STATUS_WAIT_MS`; then
+   * it answers with the last result that finished (`failed` before the first), and the run goes on alone to its
+   * deadline, starting no second one, and serves the next read. A container with a kill that was not confirmed answers
+   * `failed` the same way, and at each due check it first tries its clean-up again (see `run`).
    */
   public check(req: AppStackHealthExecRequest): Promise<AppStackHealthExecOutcome> {
     const command = this.checked(req);
     if (command === null || req.intervalSeconds === undefined) return Promise.resolve("failed");
     const memory = this.memoryOf(`${req.containerId}:${req.startedAt ?? ""}`);
-    if (memory.running !== null) return memory.running;
+    if (memory.running !== null) return this.waited(memory, memory.running);
     if (memory.refused) return Promise.resolve("failed");
     const now = this.nowMs();
     if (memory.last !== null && memory.lastStartMs !== null && now - memory.lastStartMs < req.intervalSeconds * this.secondMs) {
@@ -149,7 +164,18 @@ export class AppStackHealthExecRunner {
         return outcome;
       });
     memory.running = running;
-    return running;
+    return this.waited(memory, running);
+  }
+
+  /** The outcome of a run, or at the wait of a status read the last result the container finished (`failed` before any). */
+  private waited(memory: ContainerMemory, running: Promise<AppStackHealthExecOutcome>): Promise<AppStackHealthExecOutcome> {
+    return new Promise<AppStackHealthExecOutcome>((resolve) => {
+      const timer = setTimeout(() => resolve(memory.last ?? "failed"), this.statusWaitMs);
+      void running.then((outcome) => {
+        clearTimeout(timer);
+        resolve(outcome);
+      });
+    });
   }
 
   /** The command, when the request holds every rule; null otherwise. The same rules the contract states. */
