@@ -24,16 +24,19 @@ let pg: PGlite;
 const ask = async (sql: string) => (await pg.query(sql)).rows.map((row) => Object.values(row as object));
 const address = () => ask(ADDRESS_SQL);
 
-/** What the gate answers with one template version of that source stored: the version is immutable, so it is rolled back. */
-async function answerWith(source: string): Promise<unknown[][]> {
+/**
+ * What the gate answers with one template version of that stored spec (JSON text, decoded by Postgres as jsonb) stored:
+ * the version is immutable, so it is rolled back. The source never names the address: the gate reads the spec alone.
+ */
+async function answerWith(compiled: string): Promise<unknown[][]> {
   const rolledBack = new Error("rolled back");
   let answer: unknown[][] = [];
   await pg
     .transaction(async (tx) => {
       await tx.query(
         `INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
-           VALUES ('atv_t_1', 'atpl_t', 1, $1, 2, '{}', $2)`,
-        [source, "1".repeat(64)],
+           VALUES ('atv_t_1', 'atpl_t', 1, 'services: {}', 2, $1::jsonb, $2)`,
+        [compiled, "1".repeat(64)],
       );
       answer = (await tx.query(ADDRESS_SQL)).rows.map((row) => Object.values(row as object));
       throw rolledBack;
@@ -43,7 +46,8 @@ async function answerWith(source: string): Promise<unknown[][]> {
     });
   return answer;
 }
-const reading = (name: string, rest = "") => `services:\n  app:\n    environment:\n      - name: SITE\n        value: "\${${name}}${rest}"\n`;
+const withEnv = (...environment: object[]) => JSON.stringify({ services: [{ key: "app", environment }] });
+const reading = (name: string, rest = "") => withEnv({ name: "SITE", value: `\${${name}}${rest}` });
 
 beforeAll(async () => {
   pg = new PGlite();
@@ -64,16 +68,33 @@ describe("hp-update downgrade gate app-address-values", () => {
     expect(files).toContain("0042_app_stack_primary_address.sql");
   });
 
-  it("does not hold with no template version, nor with one whose source does not read the address", async () => {
+  it("does not hold with no template version, nor with one whose environment values do not read the address", async () => {
     expect(await address()).toEqual([]);
-    expect(await answerWith("x-hp-stack:\n  schemaVersion: 2\nservices:\n  app:\n    environment:\n      - name: SITE\n        value: plain\n")).toEqual([]);
+    expect(await answerWith(withEnv({ name: "SITE", value: "plain" }))).toEqual([]);
     expect(await answerWith(reading("site_title"))).toEqual([]);
+    // the name outside an environment value (a label, a secret entry) is not a read of the address
+    expect(await answerWith(JSON.stringify({ parameters: [{ key: "note", label: "HP_APP_URL" }], services: [{ key: "app", environment: [] }] }))).toEqual([]);
+    expect(await answerWith(withEnv({ name: "SITE", secretParameter: "HP_APP_HOST" }))).toEqual([]);
+    // a spec of another shape is read as reading nothing, and the query does not fail on it
+    expect(await answerWith("{}")).toEqual([]);
+    expect(await answerWith(JSON.stringify({ services: { app: { environment: [{ value: "${HP_APP_URL}" }] } } }))).toEqual([]);
+    expect(await answerWith(JSON.stringify({ services: [{ key: "app", environment: [{ name: "SITE", value: 1 }] }, "app"] }))).toEqual([]);
     expect(await address()).toEqual([]);
   });
 
   it("holds for a template version that reads the host, or the URL, whatever surrounds the value", async () => {
     expect(await answerWith(reading("HP_APP_HOST"))).toEqual([["app-address-values"]]);
     expect(await answerWith(reading("HP_APP_URL", "/login"))).toEqual([["app-address-values"]]);
+    expect(
+      await answerWith(JSON.stringify({ services: [{ key: "db", environment: [] }, { key: "app", environment: [{ name: "A", value: "x" }, { name: "B", value: "${HP_APP_HOST}" }] }] })),
+    ).toEqual([["app-address-values"]]);
+  });
+
+  it("holds for a name written with an escape in the template text: the stored spec holds it decoded", async () => {
+    // JSON text whose value spells the name with a unicode escape; Postgres stores the decoded string
+    expect(await answerWith('{"services":[{"key":"app","environment":[{"name":"SITE","value":"${\\u0048P_APP_URL}"}]}]}')).toEqual([
+      ["app-address-values"],
+    ]);
   });
 
   it("names the schema and never schema_migrations (the psql stub of features-gate.test.ts)", () => {

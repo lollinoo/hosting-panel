@@ -414,15 +414,16 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     release settles the mark again; until then the readers choose the primary by rule (the oldest address that does not
     redirect and is not being removed).
     **Downgrade.** `hp-update --allow-downgrade` exits with **code 8** when the target release does not list the feature
-    `app-address-values` and a template version whose source reads `HP_APP_HOST` or `HP_APP_URL` exists: an older release
-    refuses those variables when it compiles, so every deploy, upgrade or new address of an application installed from
-    such a version would be refused. Template versions are never deleted, so the only way back is
-    `--allow-feature-loss`. See them:
+    `app-address-values` and a template version with an environment value that reads `HP_APP_HOST` or `HP_APP_URL`
+    exists: an older release refuses those variables when it compiles, so every deploy, upgrade or new address of an
+    application installed from such a version would be refused. Template versions are never deleted, so the only way
+    back is `--allow-feature-loss`. The check reads the stored spec, where a value is decoded, not the template text,
+    which may spell a name with an escape. See them:
     ```bash
-    cd / && sudo -u postgres psql -X -d hosting_panel -c "select v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id where strpos(v.source, 'HP_APP_HOST') > 0 or strpos(v.source, 'HP_APP_URL') > 0"
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select distinct v.id, t.slug, v.version_number from app_template_versions v join app_templates t on t.id = v.template_id cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0)"
     ```
-    The check also counts a version that only mentions the name, for example in a description: it errs on the side of
-    refusing.
+    A name outside an environment value (a description, a label) is not counted; a value that holds a longer name
+    starting with one of the two is, which errs on the side of refusing.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -1595,7 +1596,9 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    progress on the application (the customer tries again when it ends), and a refusal that names the status when the
    application is stopped (start it first). An application that failed or is of unknown state, with no action in progress,
    takes the change and its deploy is queued as for a running one: a template that was installed without an address exits on
-   the empty URL and settles failed, and its first address is what repairs it. An application that was never installed takes
+   the empty URL and settles failed, and its first address is what repairs it. Not when its last action was a stop (one
+   that failed, or whose answer was lost): the deploy would start what was stopped, so the change is refused with the
+   status. An application that was never installed takes
    the address and queues nothing, its first deploy reads it. An installed version that no longer compiles keeps the earlier
    behaviour: the address is changed and no revision is queued.
 5. **Install, redeploy, upgrade, way back.** Each of them reads the primary when it compiles, so a new revision always has the current

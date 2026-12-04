@@ -779,6 +779,21 @@ x-hp-ingress:
       expect(siteEnv(stackId)).toEqual([`SITE_HOST=${status}.reader.test`, `SITE_URL=https://${status}.reader.test`]);
     });
 
+    it.each(["failed", "unknown"] as const)("a %s application whose last action was a stop refuses the change and queues nothing: the deploy would start it", async (status) => {
+      const stackId = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stackId);
+      // a stop that failed, or whose answer was lost, leaves the application failed or unknown with the stop as its last action
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const before = await h.counts();
+      const revisions = await revisionsOf(stackId);
+
+      expectRefusal(await add(stackId, appDomain(`stopped-${status}.reader.test`)), 409, "RESOURCE_LOCKED", { field: "status", reason: status });
+      expect(await h.counts()).toEqual(before);
+      expect(await revisionsOf(stackId)).toEqual(revisions);
+      expect(await queuedByAddress(stackId)).toHaveLength(0);
+    });
+
     it("a failed application another operation holds refuses the change, and a stopped one still does", async () => {
       const stackId = await running();
       await h.dbClient.db.update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));

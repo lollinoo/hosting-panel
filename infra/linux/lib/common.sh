@@ -101,10 +101,11 @@ panel_features_in_use() { # <api.env>: prints the in-use gated feature names, on
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   if grep -qx '0042_app_stack_primary_address.sql' <<<"${applied}"; then
-    # a template version whose source reads the address of its application (ADR-0036 section 8.12, HP_APP_HOST or
-    # HP_APP_URL): an older release refuses those variables at compile, so every change of such an application
-    # (a deploy, an upgrade, a new address) would be refused after the downgrade
-    out="$(_hp_features_psql "${pw}" "select 'app-address-values' where exists (select 1 from public.app_template_versions where strpos(source, 'HP_APP_HOST') > 0 or strpos(source, 'HP_APP_URL') > 0)")" || return 1
+    # a template version with an environment value that reads the address of its application (ADR-0036 section 8.12,
+    # HP_APP_HOST or HP_APP_URL): an older release refuses those variables at compile, so every change of such an
+    # application (a deploy, an upgrade, a new address) would be refused after the downgrade. It reads the stored spec,
+    # where the values are decoded, never the source text, which may write a name with an escape
+    out="$(_hp_features_psql "${pw}" "select 'app-address-values' where exists (select 1 from public.app_template_versions v cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service) cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry) where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0))")" || return 1
     [[ -z "${out}" ]] || printf '%s\n' "${out}"
   fi
   return 0

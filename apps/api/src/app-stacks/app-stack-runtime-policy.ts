@@ -522,13 +522,16 @@ export function appStackRoutesFollowAddresses(
  * of the new value queued in the same transaction. The application runs (its routes follow the addresses), or it failed or
  * is unknown with nothing in progress on it: a template that was installed without an address exits on the empty URL and
  * settles failed, and the address is what repairs it, so a deploy queued as for a running one gives it the value. A stopped
- * application is not taken: its start compiles the new plan, and the customer starts it first.
+ * application is not taken: its start compiles the new plan, and the customer starts it first. Nor is one whose last action
+ * was a stop, whatever it left (a stop that failed, or whose answer was lost, leaves it failed or unknown): the deploy would
+ * start what was stopped.
  */
 export function appStackTakesAddressDeploy(
   stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
   last: { readonly kind: string; readonly status: OperationStatus } | undefined,
 ): boolean {
   if (appStackRoutesFollowAddresses(stack, last)) return true;
+  if (last?.kind === "stack.stop") return false;
   if (stack.status !== "failed" && stack.status !== "unknown") return false;
   return last === undefined || isTerminalOperationStatus(last.status);
 }

@@ -121,9 +121,13 @@ describe("panel_features_in_use", () => {
       "select 'app-backup-schedule' where exists (select 1 from public.app_stack_backup_schedules z join public.app_stacks s on s.id = z.stack_id where z.enabled and s.deleted_at is null)" +
         " or exists (select 1 from public.app_stack_backups where kind = 'scheduled')",
     );
-    // ADR-0036 section 8.12: a template version whose source reads the host or the URL of the application.
+    // ADR-0036 section 8.12: a template version with an environment value, in its stored spec, that reads the host or the URL
+    // of the application.
     expect(calls).toContain(
-      "select 'app-address-values' where exists (select 1 from public.app_template_versions where strpos(source, 'HP_APP_HOST') > 0 or strpos(source, 'HP_APP_URL') > 0)",
+      "select 'app-address-values' where exists (select 1 from public.app_template_versions v" +
+        " cross join lateral jsonb_array_elements(case when jsonb_typeof(v.compiled_schema -> 'services') = 'array' then v.compiled_schema -> 'services' else '[]'::jsonb end) s(service)" +
+        " cross join lateral jsonb_array_elements(case when jsonb_typeof(s.service -> 'environment') = 'array' then s.service -> 'environment' else '[]'::jsonb end) e(entry)" +
+        " where jsonb_typeof(e.entry -> 'value') = 'string' and (strpos(e.entry ->> 'value', 'HP_APP_HOST') > 0 or strpos(e.entry ->> 'value', 'HP_APP_URL') > 0))",
     );
   });
 
@@ -228,7 +232,7 @@ describe("panel_features_in_use", () => {
     expect(run({ failOn: "public.notification_channels", inUse: ["notifications"] }).code).not.toBe(0);
     expect(run({ failOn: "jsonb_array_length", inUse: ["app-tasks"] }).code).not.toBe(0);
     expect(run({ failOn: "z.enabled", inUse: ["app-backup-schedule"] }).code).not.toBe(0);
-    expect(run({ failOn: "strpos(source", inUse: ["app-address-values"] }).code).not.toBe(0);
+    expect(run({ failOn: "e.entry ->> 'value'", inUse: ["app-address-values"] }).code).not.toBe(0);
     const bad = run({ url: `postgresql://hosting_panel:${PW}@db.example.com:5432/hosting_panel` });
     expect(bad.code).not.toBe(0);
     expect(bad.calls).toBe("");
