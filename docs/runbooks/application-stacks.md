@@ -632,7 +632,8 @@ names only the key of a task, and the command is read from the template version 
    template of the extended format: it installs a real WordPress with two throw-away passwords, about 40 seconds when
    the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
    administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
-   links, and the move of an application from version 1 of a database template to the newest) and
+   links, the move of an application from version 1 of a database template to the newest, a client application that
+   logs in to MariaDB and PostgreSQL by the name of the link, and a simulated host reboot) and
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
    «Lavoro periodico con archivio» template on the machine: its `preflight` step fails and names the image when it is
@@ -688,6 +689,15 @@ names only the key of a task, and the command is read from the template version 
    `FAIL preflight: run corepack pnpm run build first`. The databases script downloads nothing: when the image of a
    built-in database is not on the server, its `preflight` step fails and names the missing images; fetch each first
    (`docker pull <repository>@sha256:<digest>`, the references are in `ADR-0039`) and run it again.
+   The client application of the databases script is made from the MariaDB and the PostgreSQL images (kept up with
+   `sleep infinity`; they hold `mariadb` and `psql`), so it needs no image of its own; when it does not deploy, its
+   other steps print `SKIP`. The simulated reboot stops every container of the run, removes the two databases'
+   password folders, starts the containers again with `docker start`, then presses **Avvia** and **Riavvia** through
+   the adapter. Docker makes the missing mount points again as folders of `root`, which the executor sets aside as
+   `.stale-*`: a run without root removes them with one throw-away container of its own (named `<prefix>_cleaner`,
+   no network, the Valkey image, only the run's secrets folder mounted), so that image must be local. The `INFO` lines
+   of that step say what Docker did with each database (running, restarting, exit code); they are notes, never a
+   failure. A real reboot and the firewall step (`HP_ACCEPT_ROOT_CASES=1`) are on the owner's checklist (#101).
 4. The last line is `RESULT <n>/<m> passed`, followed by `, <k> skipped (not counted in n/m)` when steps were skipped,
    and the time. The exit code is 0 only when every counted step passed.
 5. A `FAIL` of `gate-clean` means the script sent a Docker request the gate refused; that request never reached
