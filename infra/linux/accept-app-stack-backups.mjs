@@ -92,7 +92,7 @@ const STACKS = [A, B, C];
 const VOLUME_KEYS = ["data", "media"];
 // Stack C (#63) holds the special files: `special` what a restore must bring back, `limits` what it is documented not to.
 // Two volumes, so a restore of `limits` that fails cannot stop the restore of `special`.
-const C_KEYS = ["special", "limits"];
+const C_KEYS = ["limits", "special"]; // sorted: a plan lists its volumes by key and its mounts by path
 const keysOf = (stackId) => (stackId === C ? C_KEYS : VOLUME_KEYS);
 const BACKUP_KEY = randomBytes(32).toString("hex"); // hex: can never form an hp_ token
 const NEEDLE = `needle-${randomBytes(12).toString("hex")}`;
@@ -132,8 +132,8 @@ const rehash = (plan) => ({ ...plan, planHash: computeAppStackPlanHash(plan) });
 const appC = {
   ...app,
   volumes: [
-    { volumeKey: "special", containerPath: "/special", readOnly: false },
     { volumeKey: "limits", containerPath: "/limits", readOnly: false },
+    { volumeKey: "special", containerPath: "/special", readOnly: false },
   ],
 };
 const planA = rehash({
