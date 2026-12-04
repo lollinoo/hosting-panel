@@ -171,8 +171,10 @@ describe("0026 app_routing_options migration", () => {
 
     it("declares exactly the columns of app_stack_domains", () => {
       const present = colsAfter.filter((c) => c.table_name === "app_stack_domains").map((c) => c.column_name);
-      // 0033 adds removal_requested_at, checked with its migration in app-stacks-database.test.ts.
-      const declared = config.columns.map((c) => c.name).filter((name) => name !== "removal_requested_at");
+      // 0033 adds removal_requested_at, checked with its migration in app-stacks-database.test.ts; 0042 adds
+      // is_primary, checked with its migration in app-stack-primary-address-database.test.ts.
+      const later = new Set(["removal_requested_at", "is_primary"]);
+      const declared = config.columns.map((c) => c.name).filter((name) => !later.has(name));
       expect(declared.sort()).toEqual(present.sort());
     });
 

@@ -59,8 +59,9 @@ afterAll(async () => {
 });
 
 describe("0039 the archive of a backup of an application", () => {
-  it("is the last migration of the set and adds five columns to one table and nothing else", async () => {
-    expect(files.at(-1)).toBe(M0039);
+  it("is in the set and adds five columns to one table and nothing else", async () => {
+    // Later migrations (0040 onwards) follow it; this test applies only the ones before it, then 0039 alone.
+    expect(files).toContain(M0039);
     const before = await columns();
     await pg.exec(read(M0039));
     const after = await columns();
