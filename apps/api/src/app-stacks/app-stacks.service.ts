@@ -162,7 +162,7 @@ type Candidate = {
   readonly privateValuesOnly?: boolean;
   /**
    * The primary address the plan was compiled with (null: the application had none), read again when the plan is queued
-   * (issue #366). Absent: no address was read, as for a way back of a template that reads none.
+   * (issue #366). Absent: the plan holds no address, so none is compared (`addressOf`).
    */
   readonly host?: string | null;
 };
@@ -184,6 +184,9 @@ const damaged = (message: string) => new ControlPlaneError("INTERNAL_ERROR", mes
 function refusal(field: string, reason: string, message: string): ControlPlaneError {
   return appRefusal("VALIDATION_ERROR", message, { field, message, reason });
 }
+/** The host to compare when the plan is queued: only a plan that holds the address depends on it (issue #366). */
+const addressOf = (compiled: { readonly platformEnvironment: readonly unknown[] }, host: string | null): string | null | undefined =>
+  compiled.platformEnvironment.length > 0 ? host : undefined;
 function assertReviewed(candidate: Candidate, planHash: string): void {
   if (candidate.plan.planHash !== planHash) throw planChanged();
 }
@@ -872,7 +875,7 @@ export class AppStacksService {
         ? draftOutdated()
         : refusal("templateVersionId", "STACK_TEMPLATE_UNPUBLISHED", "Install the current version with an upgrade first.");
     }
-    return { version, ...c, newRevision, privateValuesOnly, host };
+    return { version, ...c, newRevision, privateValuesOnly, host: addressOf(c, host) };
   }
 
   async #upgradeCandidate(
@@ -913,7 +916,7 @@ export class AppStacksService {
       },
       this.validation,
     );
-    return { version, ...c, newRevision: true, generate, ask, stored, host };
+    return { version, ...c, newRevision: true, generate, ask, stored, host: addressOf(c, host) };
   }
 
   /** What an upgrade request carries must be exactly the private values its plan asks for, each under the route's rules. */
@@ -966,7 +969,7 @@ export class AppStacksService {
     if (appTemplateUsesPlatformValues(spec)) {
       const host = await this.#applicationHost(stack);
       const compiled = addressWayBack(this.validation, { source: version.source, old: old.data, parameters: revision.parameters, host });
-      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true, host };
+      return { version, plan: compiled.plan, revision: compiled.revision, entries: compiled.entries, newRevision: true, host: addressOf(compiled, host) };
     }
     const plan = { ...old.data, revisionId: newAppEntityId("srev") };
     return { version, plan, revision: revisionFromPlan(plan, revision.parameters), entries: revision.parameters, newRevision: true };

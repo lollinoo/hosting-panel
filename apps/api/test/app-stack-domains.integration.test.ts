@@ -989,6 +989,42 @@ x-hp-ingress:
       expect(planEnv(revisions[3]!)).toContainEqual({ name: "SITE_URL", value: "https://two.race.test" });
     });
 
+    // A plan that does not hold the address does not depend on it: a change of the primary address does not refuse it.
+    const QUIET_SOURCE = ADDRESS_SOURCE.replace('value: "${HP_APP_URL}"', 'value: "fixed-url"').replace('value: "${HP_APP_HOST}"', 'value: "fixed-host"');
+
+    it("a draft of a template that does not read the address installs while it is given its first address", async () => {
+      expect(QUIET_SOURCE).not.toContain("HP_APP_");
+      const quiet = await h.publish(QUIET_SOURCE, `address-quiet-${randomUUID().slice(0, 8)}`);
+      const stackId = (await createStack(h.a, quiet.versionId, false)).body.data.stackId as string;
+      const race = raceWith(async () => void expect((await add(stackId, appDomain("quiet.reader.test"))).status).toBe(201));
+      const queued = await queue(stackId, "deploy", {});
+      race.mockRestore();
+      expect(queued.status, queued.raw).toBe(202);
+      expect(await revisionsOf(stackId)).toHaveLength(1);
+      expect(await opsOf(stackId)).toHaveLength(1);
+    });
+
+    it("an upgrade of a template that does not read the address is queued while the application is given an address", async () => {
+      const quiet = await h.publish(QUIET_SOURCE, `address-quiet-up-${randomUUID().slice(0, 8)}`);
+      const stackId = await running(quiet.versionId);
+      const added = await h.call(h.adminToken, "POST", `/v1/admin/app-templates/${quiet.templateId}/versions`, {
+        source: QUIET_SOURCE.replace("memory: 256M", "memory: 320M"),
+        makeDefault: true,
+      });
+      expect(added.status, added.raw).toBe(201);
+      const body = { templateVersionId: added.body.data.versionId as string };
+      const shown = await planOf(stackId, body);
+      expect(shown.status, shown.raw).toBe(200);
+      const race = raceWith(async () => {
+        expect((await add(stackId, appDomain("quiet-up.reader.test"))).status).toBe(201);
+        await settle(stackId);
+      });
+      const queued = await queue(stackId, "upgrade", { ...body, planHash: shown.body.data.planHash });
+      race.mockRestore();
+      expect(queued.status, queued.raw).toBe(202);
+      expect((await revisionsOf(stackId)).map((r) => r.templateVersionId)).toEqual([quiet.versionId, body.templateVersionId]);
+    });
+
     it("an upgrade carries the primary address into the new version", async () => {
       const own = await h.publish(ADDRESS_SOURCE, `address-up-${randomUUID().slice(0, 8)}`);
       const stackId = await running(own.versionId);
