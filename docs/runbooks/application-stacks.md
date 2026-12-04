@@ -1086,10 +1086,14 @@ approval.
     - **Downgrade.** The migration `0039` adds five empty columns to `app_stack_backups`; an older release ignores
       them and no gate is added: an archive is transient.
 12. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping, no destination
-    per application (`ADR-0038` K12). Not tried on real Docker: hard links, extended attributes, file capabilities,
-    device files, an S3 destination, two destinations at once, the nightly phase, the download of step 11 (its three
-    steps in `infra/linux/accept-app-stack-backups.mjs` are written and wait for a run). A copy is taken with the application
-    stopped, so a database inside it is saved as its files on disk.
+    per application (`ADR-0038` K12). A restore does not bring back a device file or a file capability (the `security.capability`
+    attribute): the restore job holds the four capabilities of `ADR-0038` K4 and no `MKNOD` or `SETFCAP`, and it is never widened
+    for them. A volume that holds either may not come back identical. The script below checks that hard links, user extended
+    attributes and fifos do come back. The steps for this, two local destinations (one not mounted, then the restore from the other) and an S3 destination
+    on a RustFS stand-in, are in `infra/linux/accept-app-stack-backups.mjs`; the S3 steps are skipped with their reason
+    when the RustFS image is not on the machine, and a real bucket is for the owner to try (checklist #101). Not tried on real Docker: the
+    nightly phase, and the download of step 11 (its three steps in the same script are written and wait for a run). A copy is
+    taken with the application stopped, so a database inside it is saved as its files on disk.
 
 ## 12. Databases and private links
 
