@@ -1151,7 +1151,9 @@ approval.
       (`PUT /v1/admin/app-stacks/<stackId>/backup-targets`, body `{ "targetIds": null }` or
       `{ "targetIds": ["bkt_…", "bkt_…"] }`).
     - **A chosen destination is archived or switched off.** The choice is kept and the page marks that destination
-      («archiviata» or «disattivata») with a warning. When none of the chosen destinations can be used, the application is
+      («archiviata» or «disattivata») with a warning. An archived one stays in
+      its list, greyed out: it cannot be picked again, and a save that still names it is refused on the page, with its
+      name, until it is replaced or the default destinations are chosen. A switched-off one can be saved as it is. When none of the chosen destinations can be used, the application is
       **not saved anywhere**, and never on the default destinations: a backup by hand is refused (the customer reads that
       backups are not active yet and to contact the hosting provider), and the nightly run (switch on) does not stop the
       application, closes the night with the skip `no_destination` and raises the alert `app_backup_failed` with the
