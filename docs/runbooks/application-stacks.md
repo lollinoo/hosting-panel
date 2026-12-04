@@ -670,7 +670,8 @@ names only the key of a task, and the command is read from the template version 
    template of the extended format: it installs a real WordPress with two throw-away passwords, about 40 seconds when
    the images are local), `infra/linux/accept-app-stack-backups.mjs` (backup and restore of an application and the
    administrator's tar archive of a backup, `ADR-0038`), `infra/linux/accept-app-stack-databases.mjs` (the three built-in databases and their private
-   links, and the move of an application from version 1 of a database template to the newest) and
+   links, the move of an application from version 1 of a database template to the newest, a client application that
+   logs in to MariaDB and PostgreSQL by the name of the link, and a simulated host reboot) and
    `infra/linux/accept-app-terminal.mjs` (the terminal in a component, `ADR-0041`; its own
    prefix is `hp_swarmtest_term_<hex>`, it creates no proxy and no edge network, and it needs the image of the
    «Lavoro periodico con archivio» template on the machine: its `preflight` step fails and names the image when it is
@@ -726,6 +727,15 @@ names only the key of a task, and the command is read from the template version 
    `FAIL preflight: run corepack pnpm run build first`. The databases script downloads nothing: when the image of a
    built-in database is not on the server, its `preflight` step fails and names the missing images; fetch each first
    (`docker pull <repository>@sha256:<digest>`, the references are in `ADR-0039`) and run it again.
+   The client application of the databases script is made from the MariaDB and the PostgreSQL images (kept up with
+   `sleep infinity`; they hold `mariadb` and `psql`), so it needs no image of its own; when it does not deploy, its
+   other steps print `SKIP`. The simulated reboot stops every container of the run, removes the two databases'
+   password folders, starts the containers again with `docker start`, then presses **Avvia** and **Riavvia** through
+   the adapter. Docker makes the missing mount points again as folders of `root`, which the executor sets aside as
+   `.stale-*`: a run without root removes them with one throw-away container of its own (named `<prefix>_cleaner`,
+   no network, the Valkey image, only the run's secrets folder mounted), so that image must be local. The `INFO` lines
+   of that step say what Docker did with each database (running, restarting, exit code); they are notes, never a
+   failure. A real reboot and the firewall step (`HP_ACCEPT_ROOT_CASES=1`) are on the owner's checklist (#101).
 4. The last line is `RESULT <n>/<m> passed`, followed by `, <k> skipped (not counted in n/m)` when steps were skipped,
    and the time. The exit code is 0 only when every counted step passed.
 5. A `FAIL` of `gate-clean` means the script sent a Docker request the gate refused; that request never reached
@@ -1169,18 +1179,23 @@ approval.
       leaves those applications saved to the default destinations and the skipped night named `undefined` until a later
       night; an older release also cannot delete a destination an application chose (the foreign key refuses
       it). The migration `0040` is additive, so the automatic rollback of a failed update stays ungated.
-    - **The real-Docker check** (procedure 9) ends with a second local destination under the same root (the steps
-      `second-destination-init`, `chosen-second-destination-takes-the-backup` and
-      `cleared-choice-lands-in-the-default-destination`): a backup told to use the second writes only in its own
-      `stacks/<stackId>` folder, and the next one, with no choice, only in the default destination's. Which destination
-      the panel names (the choice itself) is the API's decision and is covered by its tests; an S3 destination cannot
-      run there.
+    - **The real-Docker check** (procedure 9) has, after the steps that remove a snapshot, a destination of an
+      application's choice under the same root (the steps `second-destination-init`,
+      `chosen-second-destination-takes-the-backup` and `cleared-choice-lands-in-the-default-destination`): a backup told
+      to use it writes only in its own `stacks/<stackId>` folder, and the next one, with no choice, only in the default
+      destination's. Those steps are written and wait for a run. Which destination the panel names (the choice itself)
+      is the API's decision and is covered by its tests; an S3 destination cannot run there.
 13. **Limits.** No restore into another application, no download of a backup by the customer, no backup without stopping,
-    and a destination per application only for the server administrator (step 12, `ADR-0038` K14). Not tried on real
-    Docker: hard links, extended attributes, file capabilities, device files, an S3 destination, two destinations at
-    once, the nightly phase, the download of step 11 (its three steps in `infra/linux/accept-app-stack-backups.mjs` are
-    written and wait for a run). A copy is taken with the application stopped, so a database inside it is saved as its
-    files on disk.
+    and a destination per application only for the server administrator (step 12, `ADR-0038` K14). A restore does not bring back a
+    device file or a file capability (the `security.capability` attribute): the restore job holds the four capabilities of
+    `ADR-0038` K4 and no `MKNOD` or `SETFCAP`, and it is never widened for them. A volume that holds either may not come back
+    identical. The script of procedure 9 checks that hard links, user extended attributes and fifos do come back. The steps for
+    this, two local destinations (one not mounted, then the restore from the other) and an S3 destination on a RustFS
+    stand-in, are in `infra/linux/accept-app-stack-backups.mjs`; the S3 steps are skipped with their reason when the RustFS
+    image is not on the machine, and a real bucket is for the owner to try (checklist #101). Not tried on real Docker: the
+    nightly phase, the download of step 11 (its three steps in the same script are written and wait for a run) and the
+    choice of step 12 (its three steps are written and wait for a run). A copy is taken with the application stopped, so a
+    database inside it is saved as its files on disk.
 
 ## 12. Databases and private links
 
