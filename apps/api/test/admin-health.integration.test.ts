@@ -15,6 +15,7 @@ import {
   type CertStatus,
 } from "@hosting-panel/contracts";
 import {
+  and,
   appStackBackups,
   appStackComponents,
   appStackDomains,
@@ -979,6 +980,8 @@ describe("admin health and alerts", () => {
       o: {
         health?: Readonly<Record<string, AppStackComponentHealth>>;
         changedAgo?: number;
+        /** A part that has flapped (issue #361): when its health last changed, and when its trouble began. Wins over `changedAgo`. */
+        flapped?: Readonly<Record<string, { changedAt: Date; unhealthySince: Date }>>;
         observedAgo?: number;
         status?: AppStackStatus;
         deleted?: boolean;
@@ -1018,10 +1021,12 @@ describe("admin health and alerts", () => {
       const changedAt = ago(o.changedAgo ?? 10 * MIN);
       for (const c of PLAN.components) {
         const health = o.health?.[c.key] ?? "healthy";
+        const flapped = o.flapped?.[c.key];
         await db.insert(appStackComponents).values({
           stackId, organizationId: orgId, componentKey: c.key, health, healthObservedAt: ago(o.observedAgo ?? 20_000),
           // The ones that are fine were last touched long ago: only the ones that are not give the time since.
-          updatedAt: health === "healthy" ? ago(2 * DAY) : changedAt, appliedRevisionId: revisionId,
+          updatedAt: flapped?.changedAt ?? (health === "healthy" ? ago(2 * DAY) : changedAt),
+          unhealthySince: flapped?.unhealthySince ?? null, appliedRevisionId: revisionId,
         });
       }
       return { stackId, name, orgId, orgName, changedAt };
@@ -1171,6 +1176,75 @@ describe("admin health and alerts", () => {
 
       const { alerts } = await both();
       expect(alerts.filter((a) => a.kind.startsWith("app_stack_") || a.kind.startsWith("app_certificate_"))).toEqual([]);
+    });
+
+    describe("a part that flaps (issue #361)", () => {
+      const QUIET = SITE_RESTART_QUIET_MS;
+      const flap = (changedAgo: number, began: Date) => ({ changedAt: ago(changedAgo), unhealthySince: began });
+
+      it("a part that changes health every minute for longer than the grace raises the alert once, from the first trouble", async () => {
+        await start();
+        const began = ago(SITE_CONTAINER_DOWN_GRACE_MS + 3 * MIN);
+        // Down again a minute ago, after being healthy for a minute: the last change is within the grace, the trouble is not.
+        const blog = await application({ health: { wordpress: "unhealthy" }, flapped: { wordpress: flap(MIN, began) } });
+
+        const alerts = await down();
+        expect(alerts.map((a) => [a.subject, a.severity, a.since, (a.details as { status: string }).status])).toEqual([
+          [blog.stackId, "critical", began.toISOString(), "failed"],
+        ]);
+        // Read again a minute later and the same alert is there, from the same time: it is not a second alert.
+        expect((await down()).map((a) => a.since)).toEqual(alerts.map((a) => a.since));
+      });
+
+      it("an alert that is open stays open, with its time and what it was, while the part has been healthy for less than the quiet period", async () => {
+        await start();
+        const began = ago(SITE_CONTAINER_DOWN_GRACE_MS + 3 * MIN);
+        const essential = await application({ flapped: { wordpress: flap(MIN, began) } });
+        const extra = await application({ flapped: { "object-cache": flap(MIN, began) } });
+
+        const rows = (await down()).map((a) => [a.subject, a.severity, a.since, (a.details as { status: string }).status]);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            [essential.stackId, "critical", began.toISOString(), "failed"],
+            [extra.stackId, "warning", began.toISOString(), "degraded"],
+          ]),
+        );
+      });
+
+      it("is resolved once the application has been healthy for the quiet period", async () => {
+        await start();
+        const began = ago(SITE_CONTAINER_DOWN_GRACE_MS + 3 * MIN);
+        const healed = await application({ flapped: { wordpress: flap(MIN, began) } });
+        expect((await down()).map((a) => a.subject)).toEqual([healed.stackId]);
+
+        // The part stays healthy: the minute it has been up becomes the quiet period.
+        await dbClient.db
+          .update(appStackComponents)
+          .set({ updatedAt: ago(QUIET + MIN) })
+          .where(and(eq(appStackComponents.stackId, healed.stackId), eq(appStackComponents.componentKey, "wordpress")));
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${healed.stackId}`);
+      });
+
+      it("a single blip shorter than the grace raises nothing, whether the part is still down or already back", async () => {
+        await start();
+        const down1 = await application({ health: { wordpress: "unhealthy" }, flapped: { wordpress: flap(MIN, ago(2 * MIN)) } });
+        const back = await application({ flapped: { wordpress: flap(30_000, ago(90_000)) } });
+
+        expect(await down()).toEqual([]);
+        // Neither is over: an alert that happened to be open is not closed by a part that is up for half a minute.
+        expect(await unseenKeys()).toEqual(expect.arrayContaining([`app_stack_down:${down1.stackId}`, `app_stack_down:${back.stackId}`]));
+      });
+
+      it("a blip that is long over is forgotten: the part healthy for the quiet period is not called over", async () => {
+        await start();
+        const calm = await application({ flapped: { wordpress: flap(QUIET + MIN, ago(4 * MIN)) } });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${calm.stackId}`);
+      });
     });
 
     describe("left stopped", () => {

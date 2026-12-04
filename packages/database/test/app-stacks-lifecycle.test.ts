@@ -1308,6 +1308,119 @@ describe("@hosting-panel/database — app stacks lifecycle", () => {
     expect((await changedAt()).get("web")).toBeGreaterThan(healed);
   });
 
+  it("the start of a component's trouble survives a flap and starts again after the quiet period (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 13, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const since = async () => (await web()).unhealthySince?.getTime() ?? null;
+    const read = (minutes: number, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), components: [{ componentKey: "web", health }] });
+    // Backdate the stored times, as if that long had passed since the last change of health and since the trouble began.
+    const ago = (minutes: number | null) => (minutes === null ? sql`NULL` : sql`now() - (${minutes}::int * interval '1 minute')`);
+    const aged = (changedMinutesAgo: number, troubleMinutesAgo: number | null) =>
+      db().execute(sql`UPDATE app_stack_components SET updated_at = ${ago(changedMinutesAgo)}, unhealthy_since = ${ago(troubleMinutesAgo)}
+        WHERE stack_id = ${stack.id} AND component_key = 'web'`);
+
+    // The first reading that is not healthy starts it, at the time the health changed.
+    await read(1, "unhealthy");
+    expect(await since()).toBe((await web()).updatedAt.getTime());
+
+    // It has been going on for 8 minutes; the part recovers and fails again within the quiet period: the start is kept.
+    await aged(8, 8);
+    const began = (await since())!;
+    await read(2, "healthy");
+    expect(await since()).toBe(began);
+    await read(3, "unhealthy");
+    expect(await since()).toBe(began);
+
+    // Healthy for 1 minute is not the quiet period: the trouble is not over.
+    await read(4, "healthy");
+    await aged(1, 8);
+    await read(5, "healthy");
+    expect(await since()).not.toBeNull();
+
+    // Healthy for the quiet period: the next healthy reading ends it ...
+    await aged(3, 8);
+    await read(6, "healthy");
+    expect(await since()).toBeNull();
+
+    // ... and a part that fails after being healthy that long starts a new trouble, not the old one: even a stale start
+    // that nothing cleared is not taken back.
+    await aged(3, 8);
+    await read(7, "unhealthy");
+    expect(await since()).toBe((await web()).updatedAt.getTime());
+    expect((await since())!).toBeGreaterThan(began);
+  });
+
+  it("only a reading that says the container is not up counts as trouble, and a row from before the column is dated by its last change (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 14, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const read = (minutes: number, health: AppStackComponentHealth) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), components: [{ componentKey: "web", health }] });
+
+    // A deployment waiting for its readiness budget (`starting`) and a reading that could not be made (`unknown`) are
+    // not trouble: nothing is dated, so a slow deployment does not look like a part that was down.
+    await read(1, "starting");
+    await read(2, "unknown");
+    await read(3, "healthy");
+    expect((await web()).unhealthySince).toBeNull();
+
+    // `missing` and `stopped` are trouble as much as `unhealthy`.
+    for (const [i, health] of (["missing", "stopped"] as const).entries()) {
+      await db().execute(sql`UPDATE app_stack_components SET health = 'healthy', updated_at = now() - interval '10 minutes', unhealthy_since = NULL WHERE stack_id = ${stack.id}`);
+      await read(4 + i, health);
+      expect((await web()).unhealthySince).not.toBeNull();
+    }
+
+    // A component that was already not healthy when the column came (no start stored) is dated by its last change.
+    await db().execute(sql`UPDATE app_stack_components SET health = 'unhealthy', updated_at = now() - interval '7 minutes', unhealthy_since = NULL WHERE stack_id = ${stack.id}`);
+    const changed = (await web()).updatedAt.getTime();
+    await read(7, "unhealthy");
+    expect((await web()).unhealthySince?.getTime()).toBe(changed);
+  });
+
+  it("what an operation writes never starts the trouble of a component and ends the one that was stored (#361)", async () => {
+    const { stack } = await create();
+    const scope = { organizationId: orgA, stackId: stack.id };
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 15, minutes));
+    const web = async () => (await listAppStackComponents(db(), scope)).find((c) => c.componentKey === "web")!;
+    const read = (minutes: number, health: AppStackComponentHealth, byOperation: boolean) =>
+      recordAppStackComponentHealthTransactional(db(), { ...scope, observedAt: at(minutes), byOperation, components: [{ componentKey: "web", health }] });
+    // A trouble that began 8 minutes ago, whatever the part reads now.
+    const troubled = (health: AppStackComponentHealth) =>
+      db().execute(sql`UPDATE app_stack_components SET health = ${health}, updated_at = now() - interval '8 minutes', unhealthy_since = now() - interval '8 minutes'
+        WHERE stack_id = ${stack.id} AND component_key = 'web'`);
+
+    // A stop (every part `stopped`) is a state the operation set on purpose: it is no trouble, and it ends any before it.
+    await read(1, "healthy", true);
+    await read(2, "stopped", true);
+    expect(await web()).toMatchObject({ health: "stopped", unhealthySince: null });
+    await troubled("unhealthy");
+    await read(3, "stopped", true);
+    expect((await web()).unhealthySince).toBeNull();
+
+    // The start that follows reads healthy: the trouble before the stop is not carried into the running application.
+    await troubled("stopped");
+    await read(4, "healthy", true);
+    expect(await web()).toMatchObject({ health: "healthy", unhealthySince: null });
+
+    // What an operation leaves not healthy (a start that did not come up) has no start of its own, so the next reading
+    // dates it by when its health changed, as it does a row from before the column.
+    await troubled("healthy");
+    await read(5, "unhealthy", true);
+    expect((await web()).unhealthySince).toBeNull();
+    await read(6, "unhealthy", false);
+    expect((await web()).unhealthySince?.getTime()).toBe((await web()).updatedAt.getTime());
+
+    // A reading between operations still starts it.
+    await troubled("healthy");
+    await read(7, "unhealthy", false);
+    expect((await web()).unhealthySince).not.toBeNull();
+  });
+
   it("keeps what a reading said about the settings of a container, only when it said it (#172)", async () => {
     const { stack } = await create();
     const scope = { organizationId: orgA, stackId: stack.id };

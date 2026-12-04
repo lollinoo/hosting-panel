@@ -134,7 +134,8 @@ export async function writeAppStackSettlement(
     });
   }
   if (s.health && target !== "deleted") {
-    await recordAppStackComponentHealthTransactional(tx, { ...scope, ...s.health });
+    // Written by an operation: a stop is no trouble, and the trouble before it does not carry over (issue #361).
+    await recordAppStackComponentHealthTransactional(tx, { ...scope, ...s.health, byOperation: true });
   }
   if (s.clearedWritable && target !== "deleted") {
     const { observedAt, componentKeys } = s.clearedWritable;

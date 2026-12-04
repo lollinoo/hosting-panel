@@ -847,6 +847,15 @@ describe("@hosting-panel/database — application backups", () => {
       });
     });
 
+    it("stopped: the trouble a part was in before is over, so the start that follows is not counted from it (issue #361)", async () => {
+      const stack = await installed();
+      await request(stack);
+      await db().execute(sql`UPDATE app_stack_components SET unhealthy_since = now() - interval '8 minutes' WHERE stack_id = ${stack.id}`);
+      await settleAppStackBackupStopTransactional(db(), { organizationId: orgA, stackId: stack.id, to: "stopped", routesWithdrawn: true });
+      const parts = await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stack.id));
+      expect(parts.map((p) => [p.health, p.unhealthySince])).toEqual([["stopped", null], ["stopped", null]]);
+    });
+
     it("withdrawn routes hold no name being removed: those addresses are deleted, unless the routes stayed (issue #112)", async () => {
       const stack = await installed();
       const scope = { organizationId: orgA, stackId: stack.id };

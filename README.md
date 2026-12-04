@@ -85,7 +85,7 @@ hosting-panel/
 │   ├── policy-engine/            # Ammissione Dedicated/Shared, gate dedicated->shared, validatore sicurezza stack, quote
 │   ├── executor-contracts/       # Contratti tipizzati ApprovedServiceSpec, resolvedSecrets IPC e DockerExecutorPort
 │   ├── host-agent-contracts/     # Contratti tipizzati HostAgentPort, enum manutenzione e profili sicurezza nftables
-│   └── database/                 # Schema Drizzle, migrazioni 0001..0042 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
+│   └── database/                 # Schema Drizzle, migrazioni 0001..0043 (encrypted_secrets, heartbeats, outbox, …), PGlite/pg
 ├── docs/
 │   ├── architecture/             # Specifica HCP-SPEC-003 Fase 2, audit Fase 1, diagrammi ER e confini di fiducia
 │   │   ├── adr/                  # Registro delle 44 Architectural Decision Records (ADR 0001..0044; ADR-011 OPEN)

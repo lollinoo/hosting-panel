@@ -18504,11 +18504,12 @@ components:
                 An application that is not deleted and has a version applied shows `failed` or `degraded` (the status its
                 own page shows, not the stored one) for longer than a site's grace (`SITE_CONTAINER_DOWN_GRACE_MS`, 5
                 minutes), or is `stopped` although nobody asked: the last thing that stopped it was a backup or a restore
-                that did not start it again. `subject` is the application's id, `since` is when its first part stopped being
-                healthy (the last change of status for a stored `failed`, the end of the action for `stopped`). `critical`
+                that did not start it again. `subject` is the application's id, `since` is when the trouble of its first part
+                began (a part that goes up and down keeps it, so the alert is raised once, after the grace; the last change of
+                status for a stored `failed`, the end of the action for `stopped`). `critical`
                 for `failed` and `stopped`, `warning` for `degraded`. Told to the application's own organisation too (group
                 `availability`). A deployment, an update or an observation too old to read keeps an open alert open and
-                raises none. It ends when the application is healthy again, is started, or is deleted
+                raises none. It ends when the application has been healthy for 2 minutes (`SITE_RESTART_QUIET_MS`, the quiet period of a site's container), is started, or is deleted
               properties:
                 stackId: { type: string }
                 stackName: { type: string }
