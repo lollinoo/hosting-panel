@@ -192,10 +192,10 @@ describe("the payload of an application files helper", () => {
   });
 
   it("leaves /files to its bind and /tmp to its tmpfs, and refuses a folder inside the volume or an odd name", () => {
-    const same = buildAppStackFilesHelperPayload({ ...input, imageFolders: ["/files", "/tmp"] }) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const same = buildAppStackFilesHelperPayload({ ...input, imageFolders: ["/files", "/tmp", "/files/", "/tmp/"] }) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
     expect(same.HostConfig.Tmpfs).toEqual({ "/tmp": "rw,noexec,nosuid,nodev,size=16m" });
-    // A mount made inside the bind would create a folder in the customer's volume.
-    for (const folder of ["/files/inner", "/files/a/b"]) {
+    // A mount made inside the bind (or over it, at the root) would create a folder in the customer's volume or hide it.
+    for (const folder of ["/files/inner", "/files/a/b", "/", "//files"]) {
       expect(() => buildAppStackFilesHelperPayload({ ...input, imageFolders: [folder] }), folder).toThrow(ExecutorCodedError);
     }
     for (const folder of ["", "data", "/a/../files/x", "/a b", "/a,b", "/a:b", "/a\0b", "/a=b", `/${"x".repeat(300)}`]) {
