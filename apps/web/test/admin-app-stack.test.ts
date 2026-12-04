@@ -283,7 +283,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("has a Files section between the logs and the backups that opens nothing while the application runs (ADR-0045, %s)", async (_l, m) => {
-    serve(ok(stack()));
+    serve({ stack: ok(stack()) });
     const out = await page(m);
     const files = out.split(`>${m.admin.appStack.files.title}<`)[1]!.split(`>${m.admin.appStack.backups.title}<`)[0]!;
     expect(out.indexOf(`>${m.admin.appStack.logsTitle}<`)).toBeLessThan(out.indexOf(`>${m.admin.appStack.files.title}<`));
@@ -295,7 +295,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("opens the file browser of a stopped application on its volume, through the administrator's routes (ADR-0045, %s)", async (_l, m) => {
-    serve(ok(stack({ status: "stopped", volumes: [{ key: "data" }, { key: "uploads" }] })));
+    serve({ stack: ok(stack({ status: "stopped", volumes: [{ key: "data" }, { key: "uploads" }] })) });
     const out = await page(m);
     const files = out.split(`>${m.admin.appStack.files.title}<`)[1]!.split(`>${m.admin.appStack.backups.title}<`)[0]!;
     expect(files).not.toContain(m.admin.appStack.files.notStopped);
@@ -307,7 +307,7 @@ describe("the page of one application", () => {
   });
 
   it.each(locales)("says there is no data folder to open for a stopped application without a volume (ADR-0045, %s)", async (_l, m) => {
-    serve(ok(stack({ status: "stopped", volumes: [] })));
+    serve({ stack: ok(stack({ status: "stopped", volumes: [] })) });
     expect(await page(m)).toContain(m.admin.appStack.files.noVolumes);
   });
 
