@@ -642,6 +642,8 @@ async function main() {
         await db(`BEGIN;\n${body}\n;INSERT INTO schema_migrations (filename) VALUES (${lit(f)});\nCOMMIT;\n`);
       }
       const M = marker;
+      // An application's id must match ^[a-z][a-z0-9_]{0,63}$ (app_stacks CHECK): the same marker, in lower case.
+      const SK = marker.toLowerCase();
       await db(`
 INSERT INTO platform_installations (id, name) VALUES ('pi_${M}', 'install ${M}');
 INSERT INTO hosts (id, platform_installation_id, name, hostname, ipv4_address, total_cpu_milli, total_memory_bytes, total_storage_bytes)
@@ -692,35 +694,35 @@ INSERT INTO app_templates (id, slug, name, category) VALUES ('tpl_${M}', 'swarmt
 INSERT INTO app_template_versions (id, template_id, version_number, source, spec_version, compiled_schema, spec_hash)
   VALUES ('atv_${M}', 'tpl_${M}', 1, 'x', 1, '{}', '${"d".repeat(64)}');
 INSERT INTO app_stacks (id, organization_id, host_allocation_id, template_id, template_version_id, name, status) VALUES
-  ('stk_${M}_c', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'consumer ${runHex}', 'running'),
-  ('stk_${M}_p', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'provider ${runHex}', 'running'),
-  ('stk_${M}_x', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'other ${runHex}', 'running');
+  ('stk_${SK}_c', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'consumer ${runHex}', 'running'),
+  ('stk_${SK}_p', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'provider ${runHex}', 'running'),
+  ('stk_${SK}_x', 'org_${M}', 'ha_${M}', 'tpl_${M}', 'atv_${M}', 'other ${runHex}', 'running');
 INSERT INTO app_stack_revisions (id, stack_id, organization_id, revision_number, template_version_id, plan, plan_hash, component_count, cpu_milli, memory_bytes)
-  VALUES ('rev_${M}_c', 'stk_${M}_c', 'org_${M}', 1, 'atv_${M}', '{}', '${"e".repeat(64)}', 1, 500, 1);
+  VALUES ('rev_${M}_c', 'stk_${SK}_c', 'org_${M}', 1, 'atv_${M}', '{}', '${"e".repeat(64)}', 1, 500, 1);
 INSERT INTO app_stack_deployments (id, stack_id, organization_id, operation_id, revision_id, status)
-  VALUES ('dep_${M}_c', 'stk_${M}_c', 'org_${M}', 'opdep_${M}', 'rev_${M}_c', 'running');
+  VALUES ('dep_${M}_c', 'stk_${SK}_c', 'org_${M}', 'opdep_${M}', 'rev_${M}_c', 'running');
 INSERT INTO app_stack_components (stack_id, organization_id, component_key, health, health_observed_at, applied_revision_id)
-  VALUES ('stk_${M}_c', 'org_${M}', 'app', 'healthy', now(), 'rev_${M}_c');
-INSERT INTO app_stack_volumes (stack_id, organization_id, volume_key, status) VALUES ('stk_${M}_c', 'org_${M}', 'data', 'present');
+  VALUES ('stk_${SK}_c', 'org_${M}', 'app', 'healthy', now(), 'rev_${M}_c');
+INSERT INTO app_stack_volumes (stack_id, organization_id, volume_key, status) VALUES ('stk_${SK}_c', 'org_${M}', 'data', 'present');
 INSERT INTO app_stack_links (id, organization_id, consumer_stack_id, provider_stack_id, state) VALUES
-  ('slnk_${M}_active', 'org_${M}', 'stk_${M}_c', 'stk_${M}_p', 'active'),
-  ('slnk_${M}_pending', 'org_${M}', 'stk_${M}_c', 'stk_${M}_x', 'pending'),
-  ('slnk_${M}_removing', 'org_${M}', 'stk_${M}_x', 'stk_${M}_p', 'removing');
+  ('slnk_${M}_active', 'org_${M}', 'stk_${SK}_c', 'stk_${SK}_p', 'active'),
+  ('slnk_${M}_pending', 'org_${M}', 'stk_${SK}_c', 'stk_${SK}_x', 'pending'),
+  ('slnk_${M}_removing', 'org_${M}', 'stk_${SK}_x', 'stk_${SK}_p', 'removing');
 INSERT INTO backup_targets (id, kind, name, local_root) VALUES ('bt1_${M}', 'local', 'local ${M}', '/var/lib/hosting-panel/local-repos/bt1_${M}');
-INSERT INTO backup_targets (id, kind, name, legacy_settings, s3_location_key) VALUES ('bt2_${M}', 's3', 'legacy ${M}', TRUE, 'https://s3.example.test/b-${runHex}');
+-- The second destination is the S3 target the backup_settings row above made (a trigger creates the one legacy target; a second one is refused).
 INSERT INTO app_stack_backups (id, stack_id, organization_id, kind, status, operation_id, volume_keys, size_bytes, finished_at,
   restore_operation_id, restore_status, restore_problem, restored_at) VALUES
-  ('sbk_${M}_run', 'stk_${M}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_run', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
-  ('sbk_${M}_half', 'stk_${M}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_half', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
-  ('sbk_${M}_opt', 'stk_${M}_c', 'org_${M}', 'pre_restore', 'running', 'opsb_${M}_opt', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
-  ('sbk_${M}_src', 'stk_${M}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_src', '["data"]', 70, now() - interval '1 day', 'opsb_${M}_opt', 'running', NULL, NULL),
-  ('sbk_${M}_done', 'stk_${M}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_done', '["data"]', 50, now() - interval '2 days', 'opsb_${M}_rdone', 'succeeded', NULL, now() - interval '47 hours');
+  ('sbk_${M}_run', 'stk_${SK}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_run', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_half', 'stk_${SK}_c', 'org_${M}', 'manual', 'running', 'opsb_${M}_half', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_opt', 'stk_${SK}_c', 'org_${M}', 'pre_restore', 'running', 'opsb_${M}_opt', '["data"]', NULL, NULL, NULL, NULL, NULL, NULL),
+  ('sbk_${M}_src', 'stk_${SK}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_src', '["data"]', 70, now() - interval '1 day', 'opsb_${M}_opt', 'running', NULL, NULL),
+  ('sbk_${M}_done', 'stk_${SK}_c', 'org_${M}', 'manual', 'succeeded', 'opsb_${M}_done', '["data"]', 50, now() - interval '2 days', 'opsb_${M}_rdone', 'succeeded', NULL, now() - interval '47 hours');
 INSERT INTO app_stack_backup_copies (id, backup_id, target_id, priority, required, status, snapshot_id, size_bytes, problem, finished_at) VALUES
   ('sbc_${M}_run', 'sbk_${M}_run', 'bt1_${M}', 1, TRUE, 'running', NULL, NULL, NULL, NULL),
   ('sbc_${M}_half_ok', 'sbk_${M}_half', 'bt1_${M}', 1, TRUE, 'succeeded', '${"a".repeat(64)}', 40, NULL, now() - interval '1 hour'),
-  ('sbc_${M}_half_run', 'sbk_${M}_half', 'bt2_${M}', 2, TRUE, 'running', NULL, NULL, NULL, NULL),
+  ('sbc_${M}_half_run', 'sbk_${M}_half', (SELECT id FROM backup_targets WHERE legacy_settings), 2, TRUE, 'running', NULL, NULL, NULL, NULL),
   ('sbc_${M}_opt_ok', 'sbk_${M}_opt', 'bt1_${M}', 1, TRUE, 'succeeded', '${"b".repeat(64)}', 30, NULL, now() - interval '1 hour'),
-  ('sbc_${M}_opt_run', 'sbk_${M}_opt', 'bt2_${M}', 2, FALSE, 'running', NULL, NULL, NULL, NULL),
+  ('sbc_${M}_opt_run', 'sbk_${M}_opt', (SELECT id FROM backup_targets WHERE legacy_settings), 2, FALSE, 'running', NULL, NULL, NULL, NULL),
   ('sbc_${M}_src', 'sbk_${M}_src', 'bt1_${M}', 1, TRUE, 'succeeded', '${"a".repeat(64)}', 70, NULL, now() - interval '1 day'),
   ('sbc_${M}_done', 'sbk_${M}_done', 'bt1_${M}', 1, TRUE, 'succeeded', '${"c".repeat(64)}', 50, NULL, now() - interval '2 days');
 `);
@@ -1137,7 +1139,7 @@ SELECT md5(string_agg(x, E'\\n' ORDER BY x)) FROM (
       );
       await expectEq(
         "application backups: a copy that did not finish is failed, its backup follows its copies",
-        `SELECT string_agg(split_part(id, '_', 4) || '=' || status || ':' || coalesce(problem, '-') || ':' || (finished_at IS NOT NULL)::text, ',' ORDER BY id) FROM app_stack_backups;`,
+        `SELECT string_agg(substr(id, length('sbk_${M}_') + 1) || '=' || status || ':' || coalesce(problem, '-') || ':' || (finished_at IS NOT NULL)::text, ',' ORDER BY id) FROM app_stack_backups;`,
         "done=succeeded:-:true,half=partial:interrupted:true,opt=succeeded:-:true,run=failed:interrupted:true,src=succeeded:-:true",
       );
       await expectEq(
