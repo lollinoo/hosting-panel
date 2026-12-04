@@ -1724,7 +1724,8 @@ async function main() {
           skip("snapshot-records-xattr", "restic answered the listing and not `cat tree`: the listing shows no extended attributes");
         } else {
           xattrKept = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
-          if (!xattrKept) skip("snapshot-records-xattr", "the snapshot holds no user xattr on xattr.txt: the engine or its filesystem dropped it at seed time, or restic did not read it");
+          // The engine took the xattr at seed time and `cat tree` answered: a backup that drops it is a failure, not a skip.
+          assert(xattrKept, "the snapshot records the user xattr set on xattr.txt", (by["xattr.txt"]?.xattrs ?? []).map((x) => x.name).join(",") || "none on xattr.txt");
         }
       } else {
         skip("snapshot-records-xattr", "the engine's docker cp did not set a user xattr here");
