@@ -1845,25 +1845,22 @@ async function main() {
       const nodes = await treeNodes(backupC.snapshotId, "/data/special");
       assert(nodes !== null, "restic, run apart from the adapter, reads the folder of the snapshot", "neither `cat` nor `ls` answered");
       treeSpecial = nodes;
+      // restic is pinned by digest, so its own record (`cat`) answers; the listing it falls back to shows no link count and no
+      // extended attributes, and a check that cannot see them is a failure of this script's read, never a skip.
+      assert(treeWhy === "", "restic's own record of the folder (cat) answers, with the link counts and the extended attributes", treeWhy || "no reason recorded");
       const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
-      if (by["base.txt"]?.links === undefined) {
-        skip("snapshot-records-hard-link", `restic answered the listing, which shows no link count (${treeWhy || "no reason recorded"})`);
-      } else {
-        assert(
-          by["base.txt"].links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
-          "the two names of one file are recorded as one file: two links, one inode",
-          nodes.map(nodeLine).join(" | "),
-        );
-      }
+      assert(
+        by["base.txt"]?.links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
+        "the two names of one file are recorded as one file: two links, one inode",
+        nodes.map(nodeLine).join(" | "),
+      );
       assert(by.fifo?.type === "fifo", "the fifo is recorded as a fifo", String(by.fifo?.type));
-      if (!kindsC.xattr) {
-        skip("snapshot-records-xattr", "the engine's docker cp did not set a user xattr here");
-      } else if (nodes.some((n) => n.xattrs === null)) {
-        skip("snapshot-records-xattr", `restic answered the listing and not \`cat\`: the listing shows no extended attributes (${treeWhy || "no reason recorded"})`);
-      } else {
+      if (kindsC.xattr) {
         // The engine took the xattr at seed time and restic's own record answered: a backup that drops it is a failure, not a skip.
         const xattrKept = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
         assert(xattrKept, "the snapshot records the user xattr set on xattr.txt", (by["xattr.txt"]?.xattrs ?? []).map((x) => x.name).join(",") || "none on xattr.txt");
+      } else {
+        skip("snapshot-records-xattr", "the engine's docker cp did not set a user xattr here");
       }
       const limits = await treeNodes(backupC.snapshotId, "/data/limits");
       info(`in the snapshot, limits: ${limits === null ? "not readable" : limits.map(nodeLine).join(" | ")}`);
@@ -1895,12 +1892,11 @@ async function main() {
       // restic's own record of the restored folder, read from a copy taken after the restore
       const nodes = await treeAfterCopy(["special"], "/data/special");
       assert(nodes !== null, "restic, run apart from the adapter, reads the copy taken after the restore", "no answer");
+      assert(treeWhy === "", "restic's own record of the copy taken after the restore (cat) answers", treeWhy || "no reason recorded");
       const treeDiff = lineDiff(treeSpecial.map(nodeLine), nodes.map(nodeLine));
       assert(treeDiff.length === 0, "restic records the restored folder as it recorded the backup: types, owners, modes, links and extended attributes", treeDiff.join(" | "));
       const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
-      if (by["base.txt"]?.links !== undefined) {
-        assert(by["base.txt"].links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
-      }
+      assert(by["base.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
       // The hard link and the fifo of the restored volume are proved above (links=2 and `H same` of the fingerprint, taken on the
       // volume itself, equal the seed's). The user xattr is read from a copy taken after the restore: it is a failure when the
       // engine took it at seed time and the restored file does not hold it.
