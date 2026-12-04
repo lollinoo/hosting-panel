@@ -35,7 +35,17 @@ function frame(stdout: string): DockerExecResult {
   return { exitCode: 0, exitUnknown: false, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), truncated: false };
 }
 
-function fake(opts: { volumeLabels?: Record<string, string> | null; images?: string[]; owner?: { uid: number; gid: number } } = {}) {
+// What the Engine says of the WordPress image (the helper's image): it declares one folder as a VOLUME.
+const IMAGE_VOLUMES = { "/var/www/html": {} };
+
+function fake(
+  opts: {
+    volumeLabels?: Record<string, string> | null;
+    images?: string[];
+    owner?: { uid: number; gid: number };
+    imageVolumes?: unknown;
+  } = {},
+) {
   const state = {
     containers: new Map<string, FakeContainer>(),
     volumes: new Map<string, { Name: string; Labels: Record<string, string> }>(),
@@ -94,7 +104,11 @@ function fake(opts: { volumeLabels?: Record<string, string> | null; images?: str
         return Promise.resolve(v === undefined ? json(404, {}) : json(200, { ...v, Driver: "local", Options: null }));
       }
       if (method === "GET" && (m = /^\/images\/([^/]+)\/json$/.exec(p))) {
-        return Promise.resolve(state.images.has(decodeURIComponent(m[1] ?? "")) ? json(200, {}) : json(404, {}));
+        return Promise.resolve(
+          state.images.has(decodeURIComponent(m[1] ?? ""))
+            ? json(200, { Config: { Volumes: "imageVolumes" in opts ? opts.imageVolumes : IMAGE_VOLUMES } })
+            : json(404, {}),
+        );
       }
       if (method === "POST" && p === "/containers/create") {
         const name = url.searchParams.get("name") ?? "";
@@ -159,6 +173,34 @@ describe("the payload of an application files helper", () => {
     expect(payload.HostConfig.Mounts).toBeUndefined();
     expect(payload.HostConfig.Tmpfs).toEqual({ "/tmp": "rw,noexec,nosuid,nodev,size=16m" });
     expect(JSON.stringify(payload)).not.toMatch(/docker\.sock|\/var\/lib|\/usr\/local\/lib|\/etc\/|\/home\//);
+  });
+
+  it("covers each folder its image declares as a VOLUME with a small tmpfs, so the Engine adds no anonymous volume", () => {
+    // The WordPress image declares /var/www/html. A container made without a mount there gets a hidden writable volume
+    // that outlives it and breaks "one mount". The Engine skips a folder that has a mount or a tmpfs.
+    const covered = buildAppStackFilesHelperPayload({ ...input, imageFolders: ["/var/www/html", "/srv/more"] }) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(covered.HostConfig.Tmpfs).toEqual({
+      "/tmp": "rw,noexec,nosuid,nodev,size=16m",
+      "/var/www/html": "rw,noexec,nosuid,nodev,size=4m",
+      "/srv/more": "rw,noexec,nosuid,nodev,size=4m",
+    });
+    expect(covered.HostConfig.Binds).toEqual([`${VOLUME}:/files:rw,nocopy`]);
+    expect(covered.Volumes).toBeUndefined();
+    expect(covered.HostConfig.Mounts).toBeUndefined();
+    // Nothing declared: nothing added.
+    expect(payload.HostConfig.Tmpfs).toEqual({ "/tmp": "rw,noexec,nosuid,nodev,size=16m" });
+  });
+
+  it("leaves /files to its bind and /tmp to its tmpfs, and refuses a folder inside the volume or an odd name", () => {
+    const same = buildAppStackFilesHelperPayload({ ...input, imageFolders: ["/files", "/tmp"] }) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(same.HostConfig.Tmpfs).toEqual({ "/tmp": "rw,noexec,nosuid,nodev,size=16m" });
+    // A mount made inside the bind would create a folder in the customer's volume.
+    for (const folder of ["/files/inner", "/files/a/b"]) {
+      expect(() => buildAppStackFilesHelperPayload({ ...input, imageFolders: [folder] }), folder).toThrow(ExecutorCodedError);
+    }
+    for (const folder of ["", "data", "/a/../files/x", "/a b", "/a,b", "/a:b", "/a\0b", "/a=b", `/${"x".repeat(300)}`]) {
+      expect(() => buildAppStackFilesHelperPayload({ ...input, imageFolders: [folder] }), folder).toThrow(ExecutorCodedError);
+    }
   });
 
   it("carries managed, role and the application it serves, and never the stack label of a component", () => {
@@ -335,6 +377,38 @@ describe("running an operation", () => {
     expect(g.state.containers.size).toBe(0);
   });
 
+  it("covers the folders the image declares, read from the image inspect it already makes, and adds no call", async () => {
+    const f = fake({ imageVolumes: { "/var/www/html": {}, "/var/lib/more": {} } });
+    await helpers(f).run(LIST);
+    const [only] = [...f.state.containers.values()];
+    expect((only?.payload?.HostConfig as { Tmpfs: Record<string, string> }).Tmpfs).toEqual({
+      "/tmp": "rw,noexec,nosuid,nodev,size=16m",
+      "/var/www/html": "rw,noexec,nosuid,nodev,size=4m",
+      "/var/lib/more": "rw,noexec,nosuid,nodev,size=4m",
+    });
+    expect(f.state.calls.filter((c) => c.startsWith("GET /images/"))).toHaveLength(1);
+
+    // The image of the site type today declares one folder, and the helper covers it.
+    const g = fake();
+    await helpers(g).run(LIST);
+    const [one] = [...g.state.containers.values()];
+    expect(Object.keys((one?.payload?.HostConfig as { Tmpfs: Record<string, string> }).Tmpfs).sort()).toEqual(["/tmp", "/var/www/html"]);
+  });
+
+  it("makes a helper for an image that declares nothing, and refuses one whose declaration it cannot read", async () => {
+    for (const imageVolumes of [undefined, null, {}]) {
+      const f = fake({ imageVolumes });
+      await helpers(f).run(LIST);
+      const [only] = [...f.state.containers.values()];
+      expect((only?.payload?.HostConfig as { Tmpfs: Record<string, string> }).Tmpfs).toEqual({ "/tmp": "rw,noexec,nosuid,nodev,size=16m" });
+    }
+    for (const imageVolumes of [["/var/www/html"], "/var/www/html", 7, { "/files/inner": {} }, { "relative": {} }]) {
+      const f = fake({ imageVolumes });
+      await expect(helpers(f).run(LIST), JSON.stringify(imageVolumes)).rejects.toBeInstanceOf(ExecutorCodedError);
+      expect(f.state.containers.size).toBe(0);
+    }
+  });
+
   it("replaces a helper whose binds are not exactly the one", async () => {
     const f = fake();
     f.state.containers.set("old", {
@@ -403,6 +477,18 @@ describe("removing helpers", () => {
     f.state.owner = { uid: 1000, gid: 1000 };
     await h.run(LIST);
     expect(userOps(f).at(-1)?.spec.user).toBe("1000:1000");
+  });
+
+  it("removes a helper with its volumes (v=true), as a second guard against a hidden volume left behind", async () => {
+    const f = fake();
+    const h = helpers(f);
+    await h.run(LIST);
+    await h.removeForStack(STACK);
+    await h.run(LIST);
+    await h.removeAll();
+    const removals = f.state.calls.filter((c) => c.startsWith("DELETE /containers/"));
+    expect(removals.length).toBeGreaterThanOrEqual(2);
+    for (const call of removals) expect(call, call).toMatch(/\?force=true&v=true$/);
   });
 
   it("removeAll removes every files helper of every application and nothing else", async () => {

@@ -66,6 +66,47 @@ const volumeKeyOf = (volumeKey: string): string => {
   return volumeKey;
 };
 
+const TMP_TMPFS = "rw,noexec,nosuid,nodev,size=16m";
+/** Small: a folder of the image that nothing reads or writes (the program works in /files and /tmp only). */
+const IMAGE_FOLDER_TMPFS = "rw,noexec,nosuid,nodev,size=4m";
+const IMAGE_FOLDER_PATTERN = /^\/[A-Za-z0-9._/-]{1,254}$/;
+
+/**
+ * The folders an image declares as a VOLUME, from the `Config.Volumes` of its inspect (the one the adapter already makes
+ * before it creates a helper). Nothing declared is none; a form this code does not know is an error, not a guess.
+ */
+function declaredImageFolders(volumes: unknown): string[] {
+  if (volumes === undefined || volumes === null) return [];
+  if (typeof volumes !== "object" || Array.isArray(volumes)) {
+    throw new ExecutorCodedError("Application files helper image declares its folders in a form that cannot be read", "DOCKER_ENGINE_UNAVAILABLE");
+  }
+  return Object.keys(volumes);
+}
+
+/**
+ * A small memory-only mount at each folder the helper's image declares as a VOLUME. The Engine gives a hidden, writable,
+ * unmarked volume to every such folder that no mount sits at, and it would outlive the helper and break "one mount". The
+ * WordPress image the helper is made from declares /var/www/html, and the helper has no mount there. The Engine counts a
+ * tmpfs as a mount, so it adds none. /files has its bind and /tmp its own tmpfs; a folder inside /files is refused: a mount
+ * there would make a folder in the customer's volume.
+ */
+function imageFolderMounts(folders: readonly string[]): Record<string, string> {
+  const mounts: Record<string, string> = {};
+  for (const declared of folders) {
+    // An image's declared folders come cleaned (`/a/b`, no `.`, `..` or empty step): anything else is refused, not repaired.
+    const folder = typeof declared === "string" ? declared.replace(/(?<=.)\/+$/, "") : "";
+    if (!IMAGE_FOLDER_PATTERN.test(folder) || folder.split("/").slice(1).some((step) => step === "" || step === "." || step === "..")) {
+      throw new ExecutorCodedError("Application files helper image declares a folder with an unusual name", "HOST_POLICY_DENIED");
+    }
+    if (folder === APP_STACK_FILES_ROOT || folder === "/tmp") continue;
+    if (folder.startsWith(`${APP_STACK_FILES_ROOT}/`)) {
+      throw new ExecutorCodedError("Application files helper image declares a folder inside the volume", "HOST_POLICY_DENIED");
+    }
+    mounts[folder] = IMAGE_FOLDER_TMPFS;
+  }
+  return mounts;
+}
+
 /** The one bind of the helper. `nocopy`: Docker never copies an image's folder (and its owner) into an empty volume. */
 function filesBinds(stackId: string, volumeKey: string): string[] {
   return [`${appStackVolumeName(stackId, volumeKey)}:${APP_STACK_FILES_ROOT}:rw,nocopy`];
@@ -75,6 +116,8 @@ export function buildAppStackFilesHelperPayload(input: {
   image: string;
   stackId: string;
   volumeKey: string;
+  /** The folders the image declares as a VOLUME (`declaredImageFolders`): each gets a tmpfs, so no hidden volume. */
+  imageFolders?: readonly string[];
 }): Record<string, unknown> {
   const rawInput = input as Record<string, unknown>;
   if (rawInput.extraBinds !== undefined || rawInput.binds !== undefined) {
@@ -83,6 +126,7 @@ export function buildAppStackFilesHelperPayload(input: {
   if (typeof input.image !== "string" || input.image.trim().length === 0 || /[\s\0]/.test(input.image)) {
     throw new ExecutorCodedError("Invalid application files helper container image", "HOST_POLICY_DENIED");
   }
+  const imageFolders = imageFolderMounts(input.imageFolders ?? []);
   const binds = filesBinds(input.stackId, input.volumeKey);
   if (binds.length !== 1 || binds.some((b) => b.includes("docker.sock"))) {
     throw new ExecutorCodedError("Application files helper binds failed allowlist check", "HOST_POLICY_DENIED");
@@ -108,7 +152,7 @@ export function buildAppStackFilesHelperPayload(input: {
       ReadonlyRootfs: true,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
-      Tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=16m" },
+      Tmpfs: { "/tmp": TMP_TMPFS, ...imageFolders },
       PidsLimit: 64,
       Memory: 536_870_912,
       MemorySwap: 536_870_912,
@@ -467,7 +511,9 @@ export class AppStackFilesHelpers {
         throw new ExecutorCodedError("Application files helper image is unavailable", "DOCKER_ENGINE_UNAVAILABLE");
       }
 
-      const payload = buildAppStackFilesHelperPayload({ image, stackId, volumeKey });
+      const inspected = parseDockerPayload<{ readonly Config?: { readonly Volumes?: unknown } | null } | null>(imgRes.body, "helper image inspect");
+      const imageFolders = declaredImageFolders(inspected?.Config?.Volumes);
+      const payload = buildAppStackFilesHelperPayload({ image, stackId, volumeKey, imageFolders });
       const createRes = await this.dockerRequest("POST", `/containers/create?name=${encodeURIComponent(helperName)}`, payload);
       if (createRes.statusCode === 409 && attempt === 0) continue;
       if (createRes.statusCode !== 201) {
