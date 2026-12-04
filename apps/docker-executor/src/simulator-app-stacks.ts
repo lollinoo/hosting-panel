@@ -33,7 +33,14 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
-import type { APP_STACK_EXECUTOR_METHODS, ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
+import type {
+  APP_STACK_EXECUTOR_METHODS,
+  AppStackFilesPort,
+  AppStackFilesRequest,
+  AppStackFilesResult,
+  ServiceLogLine,
+  StackExecutorPort,
+} from "@hosting-panel/executor-contracts";
 import {
   APP_STACK_LABELS,
   AppStackExecutorError,
@@ -62,7 +69,10 @@ import {
   writeAppStackComponentSecrets,
   type AppStackContainerCreatePayload,
 } from "./app-stacks/index.js";
+import { AppStackFileOps } from "./app-stack-file-ops.js";
 import { ExecutorIpcClientError } from "./client.js";
+import { SimulatedAppStackFiles } from "./simulator-app-stack-files.js";
+import type { SimSeedEntry } from "./simulator-files.js";
 import {
   ExecutorCodedError,
   buildAppStackDynamicTraefikYaml,
@@ -168,7 +178,7 @@ const OUTSIDE_BACKUPS: ReadonlySet<AppStackSimStep> = new Set(["create", "start"
 const WITHOUT_TASK: ReadonlySet<AppStackSimStep> = new Set(["create", "start", "restart", "stop", "remove", "remove_components"]);
 
 /** In-memory stack engine: the production plan check, names, labels and container builder over a simulated Engine. */
-export class SimulatedAppStacks implements StackExecutorPort {
+export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort {
   public readonly appStackCalls: Array<{
     readonly method: (typeof APP_STACK_EXECUTOR_METHODS)[number];
     readonly stackId: string;
@@ -189,6 +199,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
   private readonly probes = new Map<string, "passed" | "failed">();
   private readonly logs = new Map<string, readonly ServiceLogLine[]>();
   private readonly busy = new Set<string>();
+  /** The file operations of each application in progress, and the trees of its volumes (ADR-0045). */
+  private readonly fileOps = new AppStackFileOps();
+  private readonly volumeFiles = new SimulatedAppStackFiles();
   private readonly secretsRoot: string;
   private readonly now: () => Date;
 
@@ -199,7 +212,37 @@ export class SimulatedAppStacks implements StackExecutorPort {
 
   /** A call of this executor is changing the application (the simulated tasks ask before they start a run). */
   public isChanging(stackId: string): boolean {
-    return this.busy.has(stackId);
+    return this.busy.has(stackId) || this.fileOps.active(stackId) > 0;
+  }
+
+  /** Test hook: fills the tree of an application's volume (it exists once the volume does). */
+  public seedAppStackFiles(stackId: string, volumeKey: string, entries: SimSeedEntry[]): void {
+    this.volumeFiles.seed(stackId, volumeKey, entries);
+  }
+
+  /**
+   * One operation on a volume of an application (ADR-0045), with the real engine's refusals: another change or a task or
+   * a backup job of the application, any component not at rest. Its count is held while the operation runs.
+   */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    this.options.assertEngineAvailable();
+    const { stackId } = req;
+    if (this.busy.has(stackId)) throw new AppStackExecutorError("STACK_BUSY", "Another change of this application stack is running");
+    if (this.options.taskRunning?.(stackId) === true) throw new AppStackExecutorError("STACK_BUSY", "A task of this application stack is running");
+    const free = this.options.holdBackupLane?.(stackId);
+    if (free === null) throw new AppStackExecutorError("STACK_BUSY", "A backup or a restore of this application is running");
+    free?.();
+    const end = this.fileOps.begin(stackId);
+    try {
+      const stack = this.own(stackId, req.organizationId);
+      if ([...(stack?.containers.values() ?? [])].some((c) => c.state === "running")) {
+        throw new AppStackExecutorError("STACK_BUSY", "A component of this application is not stopped");
+      }
+      if (stack === undefined || !stack.volumes.has(req.volumeKey)) throw new ExecutorCodedError("Volume not found", "NOT_FOUND");
+      return await this.volumeFiles.handle(req);
+    } finally {
+      end();
+    }
   }
 
   public failNextAppStackStep(step: AppStackSimStep, fault: AppStackSimFault): void {
@@ -271,7 +314,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
     const stack = this.stacks.get(stackId);
     if (stack === undefined) return "volume_missing";
     if (stack.organizationId !== organizationId) return "foreign";
-    if ([...stack.containers.values()].some((c) => c.state === "running")) return "running";
+    if ([...stack.containers.values()].some((c) => c.state === "running") || this.fileOps.active(stackId) > 0) return "running";
     return volumeKeys.every((key) => stack.volumes.has(key)) ? "ready" : "volume_missing";
   }
 
@@ -545,6 +588,7 @@ export class SimulatedAppStacks implements StackExecutorPort {
           continue;
         }
         stack.volumes.delete(key);
+        this.volumeFiles.drop(req.stackId, key);
         this.mutate("volume_remove", appStackVolumeName(req.stackId, key));
         result.removedVolumes.push(key);
       }
@@ -670,6 +714,9 @@ export class SimulatedAppStacks implements StackExecutorPort {
     }
     if (mutating && this.busy.has(call.stackId)) {
       throw new AppStackExecutorError("STACK_BUSY", "Another change of this application stack is running");
+    }
+    if (OUTSIDE_BACKUPS.has(step) && this.fileOps.active(call.stackId) > 0) {
+      throw new AppStackExecutorError("STACK_BUSY", "A file operation of this application is running");
     }
     const hold = OUTSIDE_BACKUPS.has(step) ? this.options.holdBackupLane : undefined;
     const release = hold === undefined ? () => undefined : hold(call.stackId);
