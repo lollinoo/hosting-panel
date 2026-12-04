@@ -551,7 +551,7 @@ describe("AppStackRuntime (RT3)", () => {
         .set({ writableBytes: LAYER, writableObservedAt: new Date(START - 3_600_000) })
         .where(eq(appStackComponents.stackId, stackId));
 
-      expect(await run(await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponent[])))).toBeUndefined();
+      expect(await run(await enqueue(stackId, "stack.rollback", revision(stackId, rev.plan.components as AppStackPlanComponentV1[])))).toBeUndefined();
 
       expect(await sizesOf(stackId)).toEqual({ cache: LAYER, web: null });
     });
