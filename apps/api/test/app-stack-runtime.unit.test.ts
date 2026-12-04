@@ -31,6 +31,7 @@ import {
   operationSteps,
   organizations,
   platformInstallations,
+  recordAppStackComponentHealthTransactional,
   repairOrphanedAppStackStatusesTransactional,
   setAppStackSecretTransactional,
   sql,
@@ -43,6 +44,7 @@ import {
 import { Phase1DisabledDockerExecutor, type DockerExecutorPort } from "@hosting-panel/executor-contracts";
 import { computeAppStackComponentHash, computeAppStackPlanHash } from "@hosting-panel/hosting-domain";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAppStackAlerts } from "../src/app-stacks/app-stack-alerts.js";
 import type { AppStackLinksApplier } from "../src/app-stacks/app-stack-links-applier.js";
 import { AppStackRuntime } from "../src/app-stacks/app-stack-runtime.js";
 import {
@@ -1635,6 +1637,31 @@ describe("AppStackRuntime (RT3)", () => {
       expect((await stackOf(stackId)).status).toBe("running");
       expect((await stackOf(stackId)).appliedRoutesHash).toBe(routesHash);
       expect(await stepsOf(start)).toEqual(done("stack.start"));
+    });
+
+    it("a start after a stop longer than the grace of an alert is no trouble: the stop starts none, the start ends none (#361)", async () => {
+      const { stackId } = await running();
+      expect(await run(await enqueue(stackId, "stack.stop"))).toBeUndefined();
+      // It stays stopped for longer than a down alert waits.
+      await db().execute(sql`UPDATE app_stack_components SET updated_at = updated_at - interval '10 minutes',
+        health_observed_at = health_observed_at - interval '10 minutes', unhealthy_since = unhealthy_since - interval '10 minutes' WHERE stack_id = ${stackId}`);
+      expect(await run(await enqueue(stackId, "stack.start"))).toBeUndefined();
+      expect((await stackOf(stackId)).status).toBe("running");
+      const troubles = async () =>
+        (await db().select().from(appStackComponents).where(eq(appStackComponents.stackId, stackId))).map((c) => [c.componentKey, c.health, c.unhealthySince]);
+      expect(await troubles()).toEqual([["cache", "healthy", null], ["web", "healthy", null]]);
+
+      // The reading that follows, between operations, finds a healthy application and leaves it so.
+      await recordAppStackComponentHealthTransactional(db(), {
+        organizationId: ORG,
+        stackId,
+        observedAt: new Date(),
+        components: [{ componentKey: "cache", health: "healthy" }, { componentKey: "web", health: "healthy" }],
+      });
+      expect(await troubles()).toEqual([["cache", "healthy", null], ["web", "healthy", null]]);
+      const read = await readAppStackAlerts(db(), new Date());
+      expect(read.alerts.filter((a) => a.subject === stackId)).toEqual([]);
+      expect(read.unseen).not.toContain(`app_stack_down:${stackId}`);
     });
 
     it("stop withdraws the routes even when no routes hash is stored", async () => {

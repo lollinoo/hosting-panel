@@ -297,7 +297,7 @@ export class AppStackRuntime {
     const observed = await this.#status(ctx);
     if (!observed) return null;
     ctx.lastHealth = appStackHealthRows(plan, observed, phase);
-    await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), components: ctx.lastHealth });
+    await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), byOperation: true, components: ctx.lastHealth });
     return observed;
   }
 
