@@ -170,6 +170,9 @@ const INTERVAL = [{ key: "worker_interval_seconds", value: 5 }];
  * `sleep infinity`. The storage's healthcheck goes (the port it probes is not served), the worker keeps 64M. Each
  * replaced text is read from the seeds, so a new digest in a seed changes nothing here; a seed that no longer has the
  * shape throws, and `compile` answers like a plan that does not compile.
+ * The product refuses a plan in which a folder an image declares (`VOLUME`) has no volume mounted at exactly that
+ * folder (#98, `STACK_IMAGE_VOLUME_UNCOVERED`), so each stand-in mounts a volume of its plan where its database's own
+ * seed does: the storage's `data` volume at the PostgreSQL folder, a new `mariadb` volume at the MariaDB folder.
  */
 function clientEdit() {
   const seedLines = (slug) => {
@@ -192,11 +195,19 @@ function clientEdit() {
   const health = own.findIndex((l) => l === "    healthcheck:");
   const deployAt = own.findIndex((l, i) => i > health && l === "    deploy:");
   if (health < 0 || deployAt < 0) throw new Error("the worker-storage seed has no healthcheck before a deploy block");
+  /** `data:/var/lib/postgresql` of a database seed: the folder its image declares, covered the way the seed covers it. */
+  const mountOf = (slug) => {
+    const line = seedLines(slug).find((l) => /^ {6}- data:\/\S+$/.test(l));
+    if (line === undefined) throw new Error(`no data volume line in the ${slug} seed`);
+    return line.trim().slice(2).replace(/^data:/, "");
+  };
   const sleeping = (image) => `${image}\n    command: ["sleep", "infinity"]\n`;
   return [
     [imageAndCommand("valkey-server"), sleeping(imageOf("postgresql"))],
+    ["      - data:/data\n", `      - data:${mountOf("postgresql")}\n`],
     [`${own.slice(health, deployAt).join("\n")}\n`, ""],
-    [imageAndCommand("valkey-cli"), sleeping(imageOf("mariadb"))],
+    [imageAndCommand("valkey-cli"), `${sleeping(imageOf("mariadb"))}    volumes:\n      - mariadb:${mountOf("mariadb")}\n`],
+    ["volumes:\n  data: {}\n", "volumes:\n  data: {}\n  mariadb: {}\n"],
     ["          memory: 32M\n", "          memory: 64M\n"],
   ];
 }
@@ -699,11 +710,10 @@ async function main() {
     bridges.push(bridge);
   };
   /** Every component of the plan carries the designed hardening; `scratch` = its temporary areas, sorted (one list for
-   *  every component, or one list for each component key, "/tmp" alone where a key is missing). `imageVolumes`: true
-   *  where an image declares a volume (VOLUME) that the plan does not mount, as the database images do when one serves
-   *  as a client: Docker makes an anonymous volume there, the engine removes it with the container (`v=true`), and only
-   *  such a volume, at such a folder, is let through; every other mount must be the plan's. */
-  const hardening = async (plan, scratch = ["/tmp"], imageVolumes = false) => {
+   *  every component, or one list for each component key, "/tmp" alone where a key is missing). Every mount of a
+   *  container must be one of the plan: the product refuses a plan that leaves a folder an image declares (VOLUME)
+   *  without a volume of its own (#98), so no anonymous volume can appear. */
+  const hardening = async (plan, scratch = ["/tmp"]) => {
     for (const comp of plan.components) {
       const name = cName(plan.stackId, comp.key);
       const img = JSON.parse(await docker(["image", "inspect", comp.image]))[0];
@@ -711,10 +721,7 @@ async function main() {
       const h = c.HostConfig;
       const labels = c.Config.Labels ?? {};
       const memory = Number(comp.resources.memoryBytes);
-      const mountedAll = c.Mounts ?? [];
-      const declared = imageVolumes ? Object.keys(img.Config?.Volumes ?? {}) : [];
-      const anonymous = mountedAll.filter((mt) => mt.Type === "volume" && /^[0-9a-f]{64}$/.test(String(mt.Name)) && declared.includes(mt.Destination) && !comp.volumes.some((v) => v.containerPath === mt.Destination));
-      const mounted = mountedAll.filter((mt) => !anonymous.includes(mt));
+      const mounted = c.Mounts ?? [];
       const scratchOfComponent = Array.isArray(scratch) ? scratch : (scratch[comp.key] ?? ["/tmp"]);
       const volumes = mounted.filter((mt) => mt.Type === "volume").map((mt) => `${mt.Name}:${mt.Destination}:${String(mt.RW)}`).sort();
       const wantVolumes = comp.volumes.map((v) => `${appStackVolumeName(plan.stackId, v.volumeKey)}:${v.containerPath}:${String(!v.readOnly)}`).sort();
@@ -1303,7 +1310,6 @@ async function main() {
     const asClientM = (host, sql, value = PASSWORDS.mariadbApp) => mariadb(host, sql, value, clientWorker);
     const asClientP = (host, sql, value = PASSWORDS.postgresApp) => psql(host, sql, value, clientStorage);
     const clientOnlyMessage = (err) => (err === null ? "connected" : String(err.message).slice(0, 160));
-    let clientVolumes = [];
 
     const clientOk = await step("client-application-deploys", async () => {
       const mark = gateLog.length;
@@ -1311,16 +1317,15 @@ async function main() {
       assert(out.pulls.every((p) => p.pulled === false) && same(out.prepare.networks, [{ role: "app_internal", created: true }]), "local images, one private network, no edge network", JSON.stringify(out));
       assert(gateLog.slice(mark).every((l) => !l.includes("/images/create")), "no image request beyond an inspect", "an image create");
       assert(same(ownNames(await snapshot(), C), namesOf(plans.c)), `exactly the objects of ${C}`, JSON.stringify(ownNames(await snapshot(), C)));
-      await hardening(plans.c, { storage: ["/run/postgresql", "/tmp"], worker: ["/tmp"] }, true);
+      await hardening(plans.c, { storage: ["/run/postgresql", "/tmp"], worker: ["/tmp"] });
       await shape(C);
       for (const name of [clientStorage, clientWorker]) {
         assert(same(await netsOf(name), [netName(C)]), `${name} is on its own network only`, (await netsOf(name)).join(","));
-        clientVolumes.push(...((await inspectOf(name)).Mounts ?? []).filter((mt) => mt.Type === "volume" && /^[0-9a-f]{64}$/.test(String(mt.Name))).map((mt) => mt.Name));
       }
       const [psqlVersion, mariadbVersion] = [(await docker(["exec", clientStorage, "psql", "--version"])).trim(), (await docker(["exec", clientWorker, "mariadb", "--version"])).trim()];
       assert(/^psql /.test(psqlVersion) && /mariadb/i.test(mariadbVersion), "the stand-ins carry the clients: psql in the PostgreSQL image, mariadb in the MariaDB image", `${psqlVersion} | ${mariadbVersion}`);
       assert(leaked(JSON.stringify(await Promise.all([clientStorage, clientWorker].map(inspectOf)))) === 0, "the client's containers hold no part of a password", "leaked");
-      info(`client: ${psqlVersion}; ${mariadbVersion}; ${String(clientVolumes.length)} anonymous volume(s) made by the images' own VOLUME lines`);
+      info(`client: ${psqlVersion}; ${mariadbVersion}; a volume of the plan at each image's own folder`);
     });
     /** A step of the client block: it needs the client application, which is skipped with it when that did not deploy. */
     const clientStep = (name, fn) => (clientOk ? step(name, fn) : skip(name, "the client application did not deploy (see client-application-deploys)"));
@@ -1600,9 +1605,6 @@ async function main() {
         await adapter.removeAppStack({ stackId, organizationId, removeVolumes: true });
         await gone(stackId, "removal");
       }
-      // The images' own VOLUME lines made anonymous volumes under the client's containers: they go with the containers.
-      const keptVolumes = (await snapshot()).volumes.filter((v) => clientVolumes.includes(v));
-      assert(keptVolumes.length === 0, "the client's anonymous volumes are gone with its containers", keptVolumes.join(","));
       for (const dir of dirs) assert(!(await exists(dir)), "the password files are gone with their database", dir);
       const S2 = await snapshot();
       assert(same(ownNames(S2), NONE), "nothing of this run is left", JSON.stringify(ownNames(S2)));
