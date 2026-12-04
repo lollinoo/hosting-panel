@@ -395,9 +395,12 @@ describe("appStackStoredTextProblem: the reading of what is already stored", () 
     // `#appliedPlan`, keeps the whole rule), and the two comparisons of the runtime: a deploy reads the plan it replaces
     // (`st.previous`, issue #248) as stored, since that plan only decides what to replace, restart or remove and is never
     // sent, and the recovery of a deploy reads the applied revision the same way, since it only compares it with what the
-    // executor shows. What runs an application or reaches the executor (the plan a deploy sends, a start, a restart, a
-    // stop, a backup or a restore, the executor, the IPC requests, the domains and links) reads with the whole one.
+    // executor shows. The address deploy (issue #46) reads the desired plan the same way: it only compares it with the
+    // plan compiled again, to tell whether only private values differ; the compiled one is what a deploy sends. What runs
+    // an application or reaches the executor (the plan a deploy sends, a start, a restart, a stop, a backup or a restore,
+    // the executor, the IPC requests, the domains and links) reads with the whole one.
     expect(usersOf("StoredStackPlanSchema")).toEqual([
+      "api/src/app-stacks/app-stack-address-values.ts",
       "api/src/app-stacks/app-stack-display-status.ts",
       "api/src/app-stacks/app-stack-observer.service.ts",
       "api/src/app-stacks/app-stack-runtime.ts",

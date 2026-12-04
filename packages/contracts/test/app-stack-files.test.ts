@@ -84,7 +84,7 @@ describe("application files contract", () => {
     const dto = {
       id: STACK, name: "Shop", organizationId: ORG, organizationName: "Rossi", templateId: "atpl_0123456789abcdef01234567",
       templateName: "Shop", versionNumber: 1, status: "stopped", primaryHostname: null, olderSettings: false,
-      components: [{ key: "web", health: "stopped" }],
+      components: [{ key: "web", health: "stopped", profile: "standard" }],
       volumes: [{ key: "site" }, { key: "db" }],
     };
     expect(AdminAppStackDtoSchema.parse(dto)).toEqual(dto);
