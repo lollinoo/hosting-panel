@@ -410,27 +410,34 @@ async function fingerprint(volumeKey, stackId = A, script = FINGERPRINT_SCRIPT) 
   return { root: all.find((l) => l.startsWith("R ")) ?? "", entries: all.filter((l) => !l.startsWith("R ")) };
 }
 const specialFingerprint = (volumeKey) => fingerprint(volumeKey, C, SPECIAL_FINGERPRINT_SCRIPT);
+let treeWhy = ""; // why the last treeNodes call fell back to the listing ("" when it did not)
 /**
  * The nodes of one folder of a snapshot as restic itself records them (type, owner, mode, number of names, inode,
- * extended attributes), read by restic run apart from the adapter: `cat snapshot` gives the root tree and `cat tree`
- * each folder down the path. A restic that does not answer that is asked for the listing, which has no extended
- * attributes (then xattrs is null). null when neither answers.
+ * extended attributes), read by restic run apart from the adapter: `cat snapshot` gives the root tree and `cat blob`
+ * each tree down the path (restic 0.19 reads `cat tree` as `snapshot[:subfolder]`, so a tree id is a blob id for it;
+ * `cat tree <id>` is tried only for an older restic). A restic that does not answer that is asked for the listing, which
+ * has no link count and no extended attributes (then xattrs is null, treeWhy says why). null when neither answers.
  */
 async function treeNodes(snapshotId, folder, target = TARGET, stackId = C) {
+  treeWhy = "";
   try {
     const json = async (args) => {
       const out = await resticRead("cat", ["--quiet", "cat", ...args], target, stackId);
       return JSON.parse(out.slice(out.indexOf("{")));
     };
+    const treeOf = async (id) => json(["blob", id]).catch(() => json(["tree", id]));
     let treeId = (await json(["snapshot", snapshotId])).tree;
     for (const name of [...folder.split("/").filter(Boolean), null]) {
-      const nodes = (await json(["tree", treeId])).nodes;
+      const nodes = (await treeOf(treeId)).nodes;
       if (name === null) return nodes.map((n) => ({ ...n, xattrs: (n.extended_attributes ?? []).map((x) => ({ name: x.name, value: Buffer.from(x.value ?? "", "base64") })) }));
       treeId = nodes.find((n) => n.name === name && n.type === "dir")?.subtree;
-      if (typeof treeId !== "string") break;
+      if (typeof treeId !== "string") {
+        treeWhy = `no folder ${name} in the tree`;
+        break;
+      }
     }
-  } catch {
-    // fall through to the listing
+  } catch (err) {
+    treeWhy = String(err?.message ?? err).replaceAll(/\s+/g, " ").slice(0, 240);
   }
   try {
     const out = await resticRead("lsjson", ["--quiet", "ls", "--json", "--no-lock", snapshotId, folder], target, stackId);
@@ -454,6 +461,79 @@ async function s3Keys(target, prefix = "") {
     token = /<IsTruncated>true<\/IsTruncated>/.test(xml) ? /<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(xml)?.[1] : undefined;
     if (token === undefined) return keys;
   }
+}
+/** docker cp <container>:<dir> -: the tar of a directory of a container of this run (and of the volumes mounted in it), read by the engine as root. */
+function dockerCpOut(container, dir) {
+  if (!isOwn(container)) return Promise.reject(new Error(`refusing docker cp out of ${container}`));
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", ["cp", `${container}:${dir}`, "-"], { stdio: ["ignore", "pipe", "pipe"] });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    const out = [];
+    let err = "";
+    child.stdout.on("data", (c) => out.push(c));
+    child.stderr.on("data", (c) => {
+      err += String(c);
+    });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(Buffer.concat(out));
+      else reject(new Error(`docker cp out: ${err.trim() || `exit ${String(code)}`}`));
+    });
+  });
+}
+/**
+ * The entries of a tar (ustar with pax `x` records and GNU long names, which is what docker cp writes): path, typeflag
+ * ("1" = a hard link to `linkname`), and the extended attributes of the pax records `SCHILY.xattr.<name>` (Map name -> Buffer).
+ */
+function tarEntriesOf(buf) {
+  const text = (h, at, len) => {
+    const end = h.subarray(at, at + len).indexOf(0);
+    return h.subarray(at, end < 0 ? at + len : at + end).toString("utf8");
+  };
+  const entries = [];
+  let pax = new Map();
+  let longName = null;
+  for (let at = 0; at + 512 <= buf.length; ) {
+    const h = buf.subarray(at, at + 512);
+    if (h.every((b) => b === 0)) break;
+    const size = Number.parseInt(text(h, 124, 12).trim() || "0", 8);
+    const type = h[156] === 0 ? "0" : String.fromCharCode(h[156]);
+    const body = buf.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+    if (type === "x" || type === "g") {
+      const records = new Map();
+      for (let pos = 0; pos < body.length; ) {
+        const space = body.indexOf(0x20, pos);
+        const len = Number.parseInt(body.subarray(pos, space).toString("latin1"), 10);
+        if (space < 0 || !(len > 0)) break;
+        const record = body.subarray(space + 1, pos + len - 1);
+        const eq = record.indexOf(0x3d);
+        records.set(record.subarray(0, eq).toString("utf8"), record.subarray(eq + 1));
+        pos += len;
+      }
+      if (type === "x") pax = records;
+      continue;
+    }
+    if (type === "L") {
+      longName = body.toString("utf8").replace(/\0+$/, "");
+      continue;
+    }
+    const prefix = text(h, 345, 155);
+    const xattrs = new Map([...pax].filter(([k]) => k.startsWith("SCHILY.xattr.")).map(([k, v]) => [k.slice("SCHILY.xattr.".length), v]));
+    entries.push({
+      path: pax.get("path")?.toString("utf8") ?? longName ?? (prefix === "" ? text(h, 0, 100) : `${prefix}/${text(h, 0, 100)}`),
+      type,
+      linkname: pax.get("linkpath")?.toString("utf8") ?? text(h, 157, 100),
+      xattrs,
+    });
+    pax = new Map();
+    longName = null;
+  }
+  return entries;
 }
 /** docker cp -a - <container>:<dir>: the tar on stdin is extracted by the engine, as root, into a directory of a container of this run. */
 function dockerCpIn(container, dir, tar) {
@@ -1621,6 +1701,13 @@ async function main() {
     let backupC = null; // { jobId, snapshotId } of the first copy of C
     let treeSpecial = null; // the nodes of /data/special in that snapshot
     let xattrKept = false; // the snapshot holds the xattr set at seed time
+    let xattrSeeded = false; // the seeded volume itself shows the user xattr when the engine's docker cp reads it out
+    /** The user xattr of xattr.txt as the volume itself holds it, read out by the engine's own `docker cp <container>:/special -`
+     *  (a tar whose pax records `SCHILY.xattr.*` carry the xattrs): null when docker cp gave no such file. */
+    const xattrOnVolume = async () => {
+      const entry = tarEntriesOf(await dockerCpOut(APP_C, "/special")).find((e) => e.path.endsWith("/xattr.txt") && e.type === "0");
+      return entry === undefined ? null : (entry.xattrs.get(XATTR_NAME)?.toString("utf8") ?? "");
+    };
     const lineDiff = (before, after) => [...after.filter((l) => !before.includes(l)).map((l) => `+${l}`), ...before.filter((l) => !after.includes(l)).map((l) => `-${l}`)];
     /** A safety copy of C as it is, under a new operation, then the write-back of some volumes of one snapshot: the product's own order. */
     const restoreC = async (volumeKeys, snapshotId) => {
@@ -1685,7 +1772,17 @@ async function main() {
       };
       const bad = Object.keys(shape).filter((k) => !shape[k]);
       assert(bad.length === 0, "the special volume holds a file with two names, a fifo and the file the xattr was set on", `${bad.join(",")} | ${FPC.special.root} | ${sp.join(" | ")}`);
-      info(`seeded: hard link, fifo${kindsC.xattr ? ", user xattr" : ""} in special; ${["device", "capability"].filter((k) => kindsC[k]).join(", ") || "nothing"} in limits`);
+      // The engine accepting the tar does not prove the xattr is on the file (Docker ignores an xattr a filesystem does not take):
+      // read it back from the volume the way the restored one is read, so that its absence after a restore is a failure.
+      if (kindsC.xattr) {
+        const shown = await xattrOnVolume().catch((err) => {
+          info(`the seeded volume could not be read out with docker cp: ${String(err?.message ?? err).slice(0, 200)}`);
+          return null;
+        });
+        xattrSeeded = shown === XATTR_VALUE;
+        if (!xattrSeeded) info(`docker cp shows ${shown === null ? "no xattr.txt" : shown === "" ? "no user xattr on xattr.txt" : "another user xattr value on xattr.txt"} on the seeded volume`);
+      }
+      info(`seeded: hard link, fifo${xattrSeeded ? ", user xattr" : ""} in special; ${["device", "capability"].filter((k) => kindsC[k]).join(", ") || "nothing"} in limits`);
     });
 
     await step("special-files-backed-up", async () => {
@@ -1710,7 +1807,7 @@ async function main() {
       treeSpecial = nodes;
       const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
       if (by["base.txt"]?.links === undefined) {
-        skip("snapshot-records-hard-link", "restic answered the listing, which shows no link count");
+        skip("snapshot-records-hard-link", `restic answered the listing, which shows no link count (${treeWhy || "no reason recorded"})`);
       } else {
         assert(
           by["base.txt"].links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
@@ -1719,16 +1816,18 @@ async function main() {
         );
       }
       assert(by.fifo?.type === "fifo", "the fifo is recorded as a fifo", String(by.fifo?.type));
-      if (kindsC.xattr) {
-        if (nodes.some((n) => n.xattrs === null)) {
-          skip("snapshot-records-xattr", "restic answered the listing and not `cat tree`: the listing shows no extended attributes");
-        } else {
-          xattrKept = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
-          // The engine took the xattr at seed time and `cat tree` answered: a backup that drops it is a failure, not a skip.
-          assert(xattrKept, "the snapshot records the user xattr set on xattr.txt", (by["xattr.txt"]?.xattrs ?? []).map((x) => x.name).join(",") || "none on xattr.txt");
-        }
+      if (!kindsC.xattr) {
+        skip("snapshot-records-xattr", "the engine's docker cp did not take a user xattr here");
+      } else if (nodes.some((n) => n.xattrs === null)) {
+        skip("snapshot-records-xattr", `restic answered the listing and not \`cat\`: the listing shows no extended attributes (${treeWhy || "no reason recorded"})`);
       } else {
-        skip("snapshot-records-xattr", "the engine's docker cp did not set a user xattr here");
+        xattrKept = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
+        if (xattrSeeded) {
+          // The seeded volume shows the xattr and restic's own record answered: a backup that drops it is a failure, not a skip.
+          assert(xattrKept, "the snapshot records the user xattr set on xattr.txt", (by["xattr.txt"]?.xattrs ?? []).map((x) => x.name).join(",") || "none on xattr.txt");
+        } else if (!xattrKept) {
+          skip("snapshot-records-xattr", "the seed could not set a user xattr here: neither docker cp on the volume nor restic shows one");
+        }
       }
       const limits = await treeNodes(backupC.snapshotId, "/data/limits");
       info(`in the snapshot, limits: ${limits === null ? "not readable" : limits.map(nodeLine).join(" | ")}`);
@@ -1766,12 +1865,17 @@ async function main() {
       if (by["base.txt"]?.links !== undefined) {
         assert(by["base.txt"].links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
       }
-      if (xattrKept) {
-        const back = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
-        assert(back, "the user xattr is back on the restored file", nodes.map(nodeLine).join(" | "));
-      } else {
-        skip("restore-brings-xattr-back", "no user xattr was recorded at backup time, so none can come back");
+      // The hard link and the fifo of the restored volume are proved above (links=2 and `H same` of the fingerprint, taken on the
+      // volume itself, equal the seed's). The user xattr is read from the volume too, out of the tar of docker cp, and from a
+      // copy taken after the restore: it is a failure when the seed had it and the restored file does not.
+      if (xattrSeeded) {
+        const back = await xattrOnVolume();
+        assert(back === XATTR_VALUE, "the user xattr is back on the restored file, read from the volume itself", back === null ? "docker cp gave no xattr.txt" : back === "" ? "no user xattr on xattr.txt" : "another value");
       }
+      if (xattrKept) {
+        assert((by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE), "restic records the user xattr on the copy taken after the restore", nodes.map(nodeLine).join(" | "));
+      }
+      if (!xattrSeeded && !xattrKept) skip("restore-brings-xattr-back", "the seed could not set a user xattr here: neither docker cp on the volume nor restic shows one");
     });
 
     await step("special-limits-measured", async () => {
