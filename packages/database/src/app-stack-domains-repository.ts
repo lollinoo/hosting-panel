@@ -134,6 +134,27 @@ async function lockLiveStack(tx: DatabaseExecutor, organizationId: string, stack
 }
 
 /**
+ * Whether the application has a live address open to everyone: not being removed, not a redirect, and with no password.
+ * The same reading as the rule that adds the first address (#51), and the one a backup records (#374). The caller holds
+ * the stack row FOR UPDATE, so the answer cannot change under it.
+ */
+export async function appStackHasOpenAddress(db: DatabaseExecutor, stackId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: appStackDomains.id })
+    .from(appStackDomains)
+    .where(
+      and(
+        eq(appStackDomains.stackId, stackId),
+        isNull(appStackDomains.removalRequestedAt),
+        isNull(appStackDomains.redirectToDomainId),
+        isNull(appStackDomains.accessPasswordHash),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
  * Own transaction (a savepoint inside the create transaction). Skips hostnames already on this stack, then refuses
  * DOMAIN_LIMIT, DOMAIN_CONFLICT (a site, the panel host or another stack holds the name) and a manual-certificate
  * capture (`TlsCoverageError` passes through); the triggers close the race with a concurrent writer. Hostnames arrive

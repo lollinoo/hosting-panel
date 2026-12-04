@@ -1493,6 +1493,9 @@ export const appStackBackups = pgTable(
     archiveProblem: text("archive_problem").$type<BackupProblem>(),
     archiveReadyUntil: timestamp("archive_ready_until", { withTimezone: true }),
     archiveTargetId: text("archive_target_id").references(() => backupTargets.id, { onDelete: "set null" }),
+    // 0044 (#374): the application had a live address open to everyone (no password, no redirect, not being removed) when
+    // the backup was taken. NULL on a backup made before this column: it counts as "none open".
+    hadOpenAddress: boolean("had_open_address"),
   },
   (t) => [
     unique("uq_app_stack_backups_operation").on(t.operationId),
