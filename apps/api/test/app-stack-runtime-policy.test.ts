@@ -38,6 +38,7 @@ import {
   appStackReplacedComponents,
   appStackRestartSet,
   appStackRoutePlan,
+  appStackRoutePlanKeeping,
   appStackRoutesHash,
   appStackRoutesHealthOnly,
   appStackRoutesRefresh,
@@ -610,6 +611,53 @@ describe("routes", () => {
     expect(healthOnly([], routed([admin]))).toBe(false);
     expect(healthOnly([www, admin], routed([domain("www.example.com", "admin", 9000)]))).toBe(false);
     expect(healthOnly([domain("www.example.com", "web", 8080, { certStatus: "requested" })], routed([www]))).toBe(false);
+  });
+});
+
+describe("appStackRoutePlanKeeping (issue #377)", () => {
+  const p = plan([component("admin"), component("web")], [
+    { componentKey: "admin", port: 9000 },
+    { componentKey: "web", port: 8080 },
+  ]);
+  const www = domain("www.example.com", "web", 8080);
+  const admin = domain("admin.example.com", "admin", 9000);
+  const routed = (domains: AppStackDomainRow[], include: readonly string[]) =>
+    appStackRoutesHash(appStackRoutePlan({ plan: p, domains, include: new Set(include), now: NOW, acmeEnabled: true }).entries);
+  const keeping = (domains: AppStackDomainRow[], include: readonly string[], undecided: readonly string[], appliedRoutesHash: string | null) => {
+    const { entries } = appStackRoutePlanKeeping({
+      plan: p,
+      domains,
+      include: new Set(include),
+      undecided: new Set(undecided),
+      appliedRoutesHash,
+      now: NOW,
+      acmeEnabled: true,
+    });
+    return entries.map((e) => e.componentKey);
+  };
+
+  it("keeps the published routes of the targets whose check has not finished its first run, whichever of them were published", () => {
+    const both = [www, admin];
+    expect(keeping(both, [], ["web", "admin"], routed(both, ["web", "admin"]))).toEqual(["admin", "web"]);
+    expect(keeping(both, [], ["web", "admin"], routed(both, ["web"]))).toEqual(["web"]);
+    expect(keeping(both, ["admin"], ["web"], routed(both, ["web", "admin"]))).toEqual(["admin", "web"]);
+    expect(keeping(both, ["admin"], ["web"], routed(both, ["admin"]))).toEqual(["admin"]);
+  });
+
+  it("never publishes a target that was not published, and withdraws a target that is not undecided", () => {
+    const both = [www, admin];
+    expect(keeping(both, [], ["web"], null)).toEqual([]);
+    expect(keeping(both, [], ["web"], routed(both, ["admin"]))).toEqual([]);
+    expect(keeping(both, [], [], routed(both, ["web"]))).toEqual([]);
+    expect(keeping(both, ["admin"], [], routed(both, ["web", "admin"]))).toEqual(["admin"]);
+  });
+
+  it("does not hide a change of the addresses or of their options: the routes are those of the healthy targets then", () => {
+    const published = routed([www], ["web"]);
+    expect(keeping([www, domain("app.example.com", "web", 8080)], [], ["web"], published)).toEqual([]);
+    expect(keeping([], [], ["web"], published)).toEqual([]);
+    expect(keeping([{ ...www, compression: true }], [], ["web"], published)).toEqual([]);
+    expect(keeping([www], [], ["web"], published)).toEqual(["web"]);
   });
 });
 

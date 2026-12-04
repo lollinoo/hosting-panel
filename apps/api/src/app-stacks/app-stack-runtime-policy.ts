@@ -279,13 +279,19 @@ export function appStackComponentReady(observed: ObservedAppStackComponent | und
   return observed !== undefined && observed.state === "running" && observed.health === "healthy";
 }
 
+/** A running component whose command check has not finished its first run (probe `not_run`, which a running component has no other reason to carry, issue #365). */
+export function appStackCheckNotRun(observed: ObservedAppStackComponent | undefined): boolean {
+  return observed !== undefined && observed.state === "running" && observed.probe === "not_run";
+}
+
 /**
  * Health written to app_stack_components; inside the budget ("waiting") a running-but-unhealthy component is "starting".
  * A running component whose command check has not finished its first run (probe `not_run`, which a running component
  * has no other reason to carry) is not a failed one (issue #365): the waits keep reading it as `starting`, and a read
- * made outside them records `unknown`, as for a read that could not be made, so no trouble starts and no alert counts it,
- * unless its container is looping (restarted between each of the last passes of the observer, `looping`, issue #367): a
- * check that never gets to run is a failure then.
+ * made outside them records `unknown`, as for a read that could not be made, so no trouble starts, no alert counts it
+ * and the routes of its addresses stay as published (issue #377: `unknown` is no evidence of a change), unless its
+ * container is looping (restarted between each of the last passes of the observer, `looping`, issue #367): a check
+ * that never gets to run is a failure then.
  */
 export function appStackRecordedHealth(
   observed: ObservedAppStackComponent | undefined,
@@ -296,7 +302,7 @@ export function appStackRecordedHealth(
   if (appStackComponentReady(observed)) return "healthy";
   if (observed.state === "running" || observed.state === "restarting") {
     if (phase === "waiting") return "starting";
-    return observed.state === "running" && observed.probe === "not_run" && !looping ? "unknown" : "unhealthy";
+    return appStackCheckNotRun(observed) && !looping ? "unknown" : "unhealthy";
   }
   return "stopped";
 }
@@ -434,6 +440,28 @@ export function appStackRoutePlan(input: {
     a.componentKey === b.componentKey ? a.internalPort - b.internalPort : a.componentKey < b.componentKey ? -1 : 1,
   );
   return { entries, orphaned: input.domains.length - routed.length };
+}
+
+/**
+ * Issue #377. `appStackRoutePlan` of the `include` targets, except that published routes stay as they are: when they are
+ * those of `include` plus some of the `undecided` targets (a check that has not finished its first run is no evidence of
+ * a change), the entries that hash to `appliedRoutesHash` are returned, else those of `include` alone. A target that was
+ * never published is not added by this, and a change of the addresses or of their options is not hidden by it (the
+ * routes differ then whatever the targets).
+ */
+export function appStackRoutePlanKeeping(
+  input: Parameters<typeof appStackRoutePlan>[0] & { readonly undecided: ReadonlySet<string>; readonly appliedRoutesHash: string | null },
+): ReturnType<typeof appStackRoutePlan> {
+  const hashOf = (entries: readonly AppStackRouteEntry[]) => (entries.length > 0 ? appStackRoutesHash(entries) : null);
+  const base = appStackRoutePlan(input);
+  if (hashOf(base.entries) === input.appliedRoutesHash) return base;
+  const targets = [...new Set(input.plan.ingress.map((r) => r.componentKey))].filter((key) => input.undecided.has(key) && !input.include.has(key));
+  for (let mask = 1; mask < 2 ** targets.length; mask += 1) {
+    const include = new Set([...input.include, ...targets.filter((_, i) => (mask >> i) & 1)]);
+    const kept = appStackRoutePlan({ ...input, include });
+    if (hashOf(kept.entries) === input.appliedRoutesHash) return kept;
+  }
+  return base;
 }
 
 /** What an address that serves content asks for beyond its host, in the key order of the route request. */
