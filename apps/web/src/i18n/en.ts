@@ -3760,7 +3760,7 @@ x-hp-ingress:
       restoreLacksDataDatabase:
         "This backup was made before some of the database's data existed: that data is not in the backup and stays as it is now.",
       restoreNeedsPassword:
-        "This backup was made before the application was set up, and a web address of the application is open to everyone: the setup page would be open to whoever arrives first. Put a password on every web address of the application, then restore the backup.",
+        "This backup was made before the application was set up, and a web address of the application is open to everyone: the setup page would be open to whoever arrives first. Put a password on every web address of the application, then restore the backup. After the restore, go through the setup again before you remove the password.",
       restoreFailNote:
         "If the restore stops halfway, the application stays stopped: the backup made before the restore is in this list to go back.",
       typeName: "Type {name} to confirm",

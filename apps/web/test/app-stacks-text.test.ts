@@ -387,6 +387,8 @@ describe("application backup texts", () => {
     expect(text).not.toBe(m.apps.codes.RESOURCE_LOCKED);
     expect(text).not.toMatch(/proxy|caddy|traefik|docker|route|apr1|\{|\}/i);
     expect(text).toMatch(/password/i);
+    // The restored site is before its setup again: the password comes off only after it (ADR-0036 §8.11).
+    expect(text).toMatch(_n === "en" ? /setup again before you remove the password/ : /rifai la configurazione prima di togliere la password/);
     expect(appStackRestoreRefusalText(m, "VALIDATION_ERROR", "not_restorable")).toBe(m.apps.reasons.not_restorable);
     expect(appStackRestoreRefusalText(m, "RESOURCE_LOCKED", "updating", "running")).toBe(appStackRefusalText(m, "RESOURCE_LOCKED", "updating", "running"));
     expect(appStackRestoreRefusalText(m, "NOT_FOUND")).toBe(m.apps.codes.NOT_FOUND);
