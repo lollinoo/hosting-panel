@@ -328,6 +328,41 @@ describe("detail page", () => {
     expect(await page()).toMatch(open);
   });
 
+  it("an application being removed offers no change of its private values, connections or addresses, and shows them all (#381)", async () => {
+    const write = (name: string) => new RegExp(`<button[^>]*>${name}<`);
+    const writes = (h: string) => ({
+      secret: write(en.apps.secrets.replace).test(h),
+      disconnect: write(en.apps.links.disconnect).test(h),
+      connect: h.includes('id="app-link-database"'),
+      options: write(en.apps.domains.options.open).test(h),
+      remove: write(en.apps.domains.remove).test(h),
+      add: h.includes('id="app-domain-hostname"'),
+    });
+    const read = async (status: AppStackDetailDto["status"]) => {
+      answer({
+        [UP]: ok({ ...DETAIL, status }),
+        [`${UP}/deployments?limit=20`]: ok([]),
+        [`${UP}/domains`]: ok([DOMAIN]),
+        [`${UP}/links`]: ok(LINKS),
+      });
+      return page();
+    };
+    const all = { secret: true, disconnect: true, connect: true, options: true, remove: true, add: true };
+    const none = { secret: false, disconnect: false, connect: false, options: false, remove: false, add: false };
+    expect(writes(await read("running"))).toEqual(all);
+    for (const status of ["deleting", "delete_failed"] as const) {
+      const h = await read(status);
+      expect(writes(h), status).toEqual(none);
+      // What exists stays readable: the private value, the connection and its database, the address.
+      expect(h, status).toContain("Admin password");
+      expect(h, status).toContain(LINK.databaseName);
+      expect(h, status).toContain(DOMAIN.hostname);
+    }
+    // A caller who may not change the application sees none either, as before.
+    answer({ [UP]: ok({ ...DETAIL, can: { update: false, control: true } }), [`${UP}/deployments?limit=20`]: ok([]), [`${UP}/domains`]: ok([DOMAIN]), [`${UP}/links`]: ok(LINKS) });
+    expect(writes(await page())).toEqual(none);
+  });
+
   it("issue #106: a crashed application reads «Non riuscita» and offers restart, never a start the API refuses", async () => {
     const disabled = (label: string) => new RegExp(`<button[^>]*\\sdisabled=""[^>]*>${label}<`);
     for (const m of [en, itMsgs]) {

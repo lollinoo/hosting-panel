@@ -75,6 +75,9 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
   // An operation of the application itself is still open (the customer's own, never the platform's): the one rule for
   // the progress panel and for the text of an unconfirmed outcome. `changing` asks another thing: whether a version is moving.
   const openOperation = s.activeOperationId;
+  // The API refuses every change of a private value, a connection or an address while the application is being removed or
+  // its removal failed (the only thing left is to remove it again), so the page does not offer one (#381). What exists stays readable.
+  const canChange = s.can.update && s.status !== "deleting" && s.status !== "delete_failed";
 
   return (
     <div className="space-y-8">
@@ -153,13 +156,13 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
         <AppStackSecrets
           {...ids}
           secrets={s.secretParameters}
-          canUpdate={s.can.update}
+          canUpdate={canChange}
           database={s.isDatabase && s.status !== "draft"}
           suggest={s.isDatabase && s.status === "draft"}
         />
       </Section>
       <Section id="links" title={s.isDatabase ? d.section.connection : d.section.links}>
-        <AppStackLinks {...ids} initial={links} canUpdate={s.can.update} />
+        <AppStackLinks {...ids} initial={links} canUpdate={canChange} />
       </Section>
       <Section id="domains" title={d.section.domains}>
         <AppStackDomains
@@ -170,7 +173,7 @@ export default async function AppStackPage({ params }: { params: Promise<{ stack
           pending={s.routesPending}
           watchCertificates={s.status === "running" || s.status === "degraded" || stale}
           httpAddresses={s.httpAddresses}
-          canUpdate={s.can.update}
+          canUpdate={canChange}
           firstRunInBrowser={appFirstRunInBrowser(s.templateId)}
           readsAddress={s.readsAddress}
         />
