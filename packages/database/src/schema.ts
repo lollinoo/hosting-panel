@@ -526,6 +526,11 @@ export const appStackComponents = pgTable(
     writableObservedAt: timestamp("writable_observed_at", { withTimezone: true }),
     // The last reading of the container: false = built by an earlier release of the builder; null = not known (#172).
     bodyCurrent: boolean("body_current"),
+    /**
+     * Since when the component is in trouble, kept while it flaps: set by the first reading that is not healthy and cleared
+     * by the first healthy one after the quiet period (issue #361). Null = no trouble lately; then `updated_at` dates it.
+     */
+    unhealthySince: timestamp("unhealthy_since", { withTimezone: true }),
     appliedRevisionId: text("applied_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

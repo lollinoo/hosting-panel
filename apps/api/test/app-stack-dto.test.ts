@@ -92,6 +92,7 @@ const component = (
   writableBytes: null,
   writableObservedAt: null,
   bodyCurrent,
+  unhealthySince: null,
   appliedRevisionId: REVISION,
   createdAt: NOW,
   updatedAt: NOW,

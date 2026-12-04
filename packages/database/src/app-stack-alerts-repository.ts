@@ -51,6 +51,8 @@ export interface AppStackComponentHealthRow {
   readonly healthObservedAt: Date | null;
   /** When the health last changed (the recorder writes it only then), or when a deployment last settled. */
   readonly changedAt: Date;
+  /** Since when it is in trouble, kept while it flaps (issue #361); null = not in trouble lately, then `changedAt` dates it. */
+  readonly unhealthySince: Date | null;
 }
 
 export async function listAppStackComponentHealth(db: DatabaseExecutor, stackIds: readonly string[]): Promise<AppStackComponentHealthRow[]> {
@@ -62,6 +64,7 @@ export async function listAppStackComponentHealth(db: DatabaseExecutor, stackIds
       health: appStackComponents.health,
       healthObservedAt: appStackComponents.healthObservedAt,
       changedAt: appStackComponents.updatedAt,
+      unhealthySince: appStackComponents.unhealthySince,
     })
     .from(appStackComponents)
     .where(inArray(appStackComponents.stackId, [...stackIds]))
