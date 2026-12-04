@@ -3786,6 +3786,8 @@ x-hp-ingress:
         "Questo backup è stato fatto prima che esistessero alcuni dati dell'applicazione: quei dati non sono nel backup e restano come sono ora.",
       restoreLacksDataDatabase:
         "Questo backup è stato fatto prima che esistessero alcuni dati del database: quei dati non sono nel backup e restano come sono ora.",
+      restoreNeedsPassword:
+        "Questo backup è stato fatto prima della configurazione dell'applicazione e un indirizzo web dell'applicazione è aperto a tutti: la pagina di configurazione sarebbe aperta a chiunque arrivi per primo. Metti una password su ogni indirizzo web dell'applicazione, poi ripristina il backup.",
       restoreFailNote:
         "Se il ripristino si interrompe a metà, l'applicazione resta ferma: il backup fatto prima del ripristino è in questo elenco per tornare indietro.",
       typeName: "Scrivi {name} per confermare",
