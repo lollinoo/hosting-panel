@@ -444,6 +444,17 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     ```
     A name outside an environment value (a description, a label) is not counted; a value that holds a longer name
     starting with one of the two is, which errs on the side of refusing.
+13. **A component being recreated (issue #352, procedure 13a).** Before installing an older release, wait until no
+    recreation is open. No gate checks it. Release `0.19.0` does not know the kind of operation
+    `stack.recreate_component`: it cancels one that is still queued, fails one it finds interrupted, and its emergency
+    unlock cannot close one that stays open. The application, which the recreation had set to `updating`, is then
+    repaired to `failed`, and its customer sees it failed until it is started again; if the old container had already
+    been removed, the component stays down until then. See what is open (an operation is open until it is
+    `succeeded`, `failed` or `cancelled`, so `unknown` counts):
+    ```bash
+    cd / && sudo -u postgres psql -X -d hosting_panel -c "select id, resource_id as stack_id, status, submitted_at from operations where kind = 'stack.recreate_component' and status not in ('succeeded', 'failed', 'cancelled') order by submitted_at"
+    ```
+    Install the older release when the query lists nothing. A row in `unknown` is settled by procedure 2 first.
 
 ## 4a. Tasks of an application (ADR-0042)
 
@@ -1394,6 +1405,8 @@ application is touched: the other components are not replaced or removed, and th
    ```bash
    cd / && sudo -u postgres psql -X -d hosting_panel -c "select timestamp, actor_id, organization_id, target_id, details from audit_events where action in ('admin.app_stack.component.recreate', 'app.stack.recreate_component') order by timestamp desc limit 20"
    ```
+7. **Going back to an older release.** Wait until no recreation is open (procedure 4, step 13): `0.19.0` does not
+   know the operation and would leave the application `failed`.
 
 ## 14. Administrator: a terminal in a component
 

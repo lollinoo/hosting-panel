@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { APP_BUILT_IN_TEMPLATES, APP_DATABASE_TEMPLATE_CATEGORY } from "@hosting-panel/contracts";
+import { APP_BUILT_IN_TEMPLATES, APP_DATABASE_TEMPLATE_CATEGORY, OPERATION_KINDS, OPERATION_TERMINAL_STATUSES } from "@hosting-panel/contracts";
 
 const root = resolve(__dirname, "../../..");
 const read = (rel: string) => readFileSync(join(root, rel), "utf8");
@@ -331,6 +331,28 @@ describe("ADR-0038 docs and the application backups check", () => {
       expect(er, s).toContain(s);
     }
     expect(read(".agents/brain/decisions.md")).toContain("ADR-0038");
+  });
+
+  it("issue #373: the downgrade procedure says to wait for an open recreation, with a query that names real columns, and the recreation and the ADR point to it", () => {
+    const runbook = read("docs/runbooks/application-stacks.md");
+    const downgrade = between(runbook, "## 4. Downgrade while stacks exist", "## 4a. ");
+    const step = between(downgrade, "\n13. **A component being recreated (issue #352, procedure 13a).**");
+    const query = step.split("\n").filter((l) => l.includes("psql"));
+    expect(query).toHaveLength(1);
+    // The kind and the closed statuses are the contracts' own, and the columns are those of the operations table.
+    expect(OPERATION_KINDS).toContain("stack.recreate_component");
+    expect(query[0]).toContain("kind = 'stack.recreate_component'");
+    expect(query[0]).toContain(`status not in (${OPERATION_TERMINAL_STATUSES.map((st) => `'${st}'`).join(", ")})`);
+    const table = between(read("packages/database/migrations/0001_phase1_docker_native.sql"), "CREATE TABLE IF NOT EXISTS operations (", ");");
+    for (const column of ["kind", "status", "resource_id", "submitted_at"]) expect(table, column).toMatch(new RegExp(`^\\s+${column} `, "m"));
+    expect(query[0]).toContain("from operations ");
+    // The recreation's own procedure and the ADR give the same rule.
+    const recreate = between(runbook, "## 13a. Administrator: recreate one component", "## 14. ");
+    expect(recreate).toContain("(procedure 4, step 13)");
+    const adr = read("docs/architecture/adr/0041-application-terminal-and-logs.md");
+    const t13 = between(adr, "### T13 ", "### Alternative scartate");
+    expect(t13).toContain("Si torna indietro solo quando nessuna ricreazione è aperta.");
+    expect(t13).toContain("procedura 4, passo 13");
   });
 
   it("issue #269: the runbook and the ADR say that the data of a linked database are not in an application's backup", () => {
