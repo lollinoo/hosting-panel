@@ -1590,7 +1590,11 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    counts from: the first reading of `unhealthy`, `missing` or `stopped` sets it, a component that goes up and down keeps
    it, and the first healthy reading after 2 minutes of health clears it. So the alert's time is the oldest
    `coalesce(unhealthy_since, updated_at)` among the components that are not healthy, or that were and have been healthy
-   for less than 2 minutes; a row from before the column has no `unhealthy_since` and is dated by `updated_at`.
+   for less than 2 minutes; a row from before the column has no `unhealthy_since` and is dated by `updated_at`. Only the
+   observer's readings between operations set it. What an operation writes (the readiness polls, the end of a stop, a
+   start, a restart, a deploy, an update, a rollback or a recovery, and the stop of a backup or a restore) never sets it
+   and clears it for every component written, so a start after a long stop is not counted from the stop: an application
+   that was stopped and is healthy again shows an empty `unhealthy_since` and no alert.
 7. **Downgrade.** An older release does not know these three kinds, and nothing needs a gate or an exit code: it does not
    stop. A row of an announced alert of one of them (`notification_channel_alerts`) is forgotten by the older release
    without a message and without an error, because it has no group for the kind. A queued message that holds only such
