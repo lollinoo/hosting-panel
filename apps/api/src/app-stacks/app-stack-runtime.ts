@@ -21,6 +21,7 @@ import {
   getAppStack,
   getAppStackDeployment,
   getAppStackRevision,
+  listAppStackComponents,
   listAppStackDomains,
   listAppStackVolumes,
   readAppStackSecretFiles,
@@ -62,6 +63,7 @@ import {
   APP_STACK_UNCERTAIN_TEXT,
   appStackAddressesHash,
   appStackAggregate,
+  appStackCheckNotRun,
   appStackComponentReady,
   appStackCreateRefusedBeforeChange,
   appStackEssentialKeys,
@@ -71,7 +73,7 @@ import {
   appStackProblemOf,
   appStackReplacedComponents,
   appStackRestartSet,
-  appStackRoutePlan,
+  appStackRoutePlanKeeping,
   appStackRoutesHash,
   appStackRoutesRefresh,
   type AppStackRuntimeProblem,
@@ -317,6 +319,12 @@ export class AppStackRuntime {
     ctx.lastHealth = appStackHealthRows(plan, observed, phase);
     await recordAppStackComponentHealthTransactional(this.#deps.db, { ...ctx.ref, observedAt: this.#now(), byOperation, components: ctx.lastHealth });
     return observed;
+  }
+
+  /** The components stored unhealthy, read before a status read of the runtime records over them (what the observer judged, #377). */
+  async #storedUnhealthy(ctx: StackContext): Promise<ReadonlySet<string>> {
+    const rows = await listAppStackComponents(this.#deps.db, ctx.ref);
+    return new Set(rows.filter((c) => c.health === "unhealthy").map((c) => c.componentKey));
   }
 
   /** The certificate report is a POST that only reads: its failure is never in doubt. */
@@ -659,19 +667,35 @@ export class AppStackRuntime {
     });
   }
 
-  /** Routes of the addresses whose ingress target is ready in `observed`, written when they changed; returns their hash. */
+  /**
+   * Routes of the addresses whose ingress target is ready in `observed`, written when they changed; returns their hash. A
+   * target running with a command check that has not finished its first run keeps the route it has, and is never newly
+   * published (issue #377: it is no evidence of a change, as for the observer); `judged` is the keys the observer stored
+   * as unhealthy before this read, a restart loop among them (#367), and those are not kept.
+   */
   async #publishReady(
     ctx: StackContext,
     stack: AppStackRow,
     plan: ApprovedStackPlan,
     observed: ObservedAppStack,
     domains: DomainRows,
+    judged: ReadonlySet<string> = new Set(),
   ): Promise<string | null> {
     const port = ctx.port!;
-    const ready = new Set(plan.ingress.map((r) => r.componentKey).filter((key) => appStackComponentReady(appStackObservedComponent(observed, key))));
+    const targets = plan.ingress.map((r) => r.componentKey);
+    const ready = new Set(targets.filter((key) => appStackComponentReady(appStackObservedComponent(observed, key))));
+    const undecided = new Set(targets.filter((key) => !judged.has(key) && appStackCheckNotRun(appStackObservedComponent(observed, key))));
     // With no address nothing is published: no certificate read can block the withdrawal.
     const acmeEnabled = domains.length > 0 && (await this.#acmeEnabled());
-    const { entries } = appStackRoutePlan({ plan, domains, include: ready, now: this.#now(), acmeEnabled });
+    const { entries } = appStackRoutePlanKeeping({
+      plan,
+      domains,
+      include: ready,
+      undecided,
+      appliedRoutesHash: stack.appliedRoutesHash,
+      now: this.#now(),
+      acmeEnabled,
+    });
     const hash = entries.length > 0 ? appStackRoutesHash(entries) : null;
     if (hash !== stack.appliedRoutesHash) {
       await this.#renew(ctx);
@@ -704,9 +728,10 @@ export class AppStackRuntime {
       for (const key of ROUTES_NOT_NEEDED) await updateOperationStepTransactional(db, ctx.op.id, key, "skipped", APP_STACK_STEP_NOT_NEEDED_TEXT);
       const domains = await listAppStackDomains(db, ctx.ref);
       const routesHash = await this.#step(ctx, "publish", async () => {
+        const judged = await this.#storedUnhealthy(ctx);
         const observed = await this.#poll(ctx, plan, "final", false);
         if (!observed) throw new AppStackStepRefusal("DOCKER_ENGINE_UNAVAILABLE");
-        return this.#publishReady(ctx, stack, plan, observed, domains);
+        return this.#publishReady(ctx, stack, plan, observed, domains, judged);
       });
       ctx.current = "settle";
       const status = appStackAggregate({ plan, health: healthMap(ctx.lastHealth!), domainCount: domains.length, routesPublished: true });
@@ -787,11 +812,12 @@ export class AppStackRuntime {
     withdrawn: boolean,
   ): Promise<Pick<AppStackSettlement, "stackStatus" | "appliedRoutesHash"> | null> {
     try {
+      const judged = await this.#storedUnhealthy(ctx);
       const observed = await this.#poll(ctx, plan, "final", true);
       if (!observed) return null;
       const domains = await listAppStackDomains(this.#deps.db, ctx.ref);
       // The withdrawal took the file away whatever hash the row still holds, so the entries are written when there are any.
-      const hash = await this.#publishReady(ctx, withdrawn ? { ...stack, appliedRoutesHash: null } : stack, plan, observed, domains);
+      const hash = await this.#publishReady(ctx, withdrawn ? { ...stack, appliedRoutesHash: null } : stack, plan, observed, domains, judged);
       const stackStatus = appStackAggregate({ plan, health: healthMap(ctx.lastHealth!), domainCount: domains.length, routesPublished: true });
       return { stackStatus, appliedRoutesHash: hash };
     } catch {

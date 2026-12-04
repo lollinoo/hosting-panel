@@ -6,7 +6,7 @@ import {
   RegistryLoginsDtoSchema,
   type AppStackImageResolveIpcRequest,
 } from "@hosting-panel/contracts";
-import { auditEvents, decryptSecretAesGcm, registryLoginTokenAad, sql } from "@hosting-panel/database";
+import { auditEvents, decryptSecretAesGcm, registryLoginTokenAad, registryLogins, sql } from "@hosting-panel/database";
 import type { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
 import { afterAll, beforeAll, describe, expect, it, vi, type MockInstance } from "vitest";
 import { DOCKER_EXECUTOR_TOKEN } from "../src/tokens.js";
@@ -299,5 +299,66 @@ describe("v1/admin/registry-logins: one login per registry host, the token never
     const text = await storedText();
     expectNoSecret(text, "the audit log, the outbox and the operations");
     for (const name of [USER, NEW_USER]) expect(text).not.toContain(name);
+  });
+});
+
+// Issue #378: a server whose application templates are off has no use for a login: no image is ever pulled there.
+describe("v1/admin/registry-logins on a server without application templates (issue #378)", () => {
+  let h: AppStackHarness;
+  // The stacks flag stays on: the routes read the templates flag, and a read of the other one would let them through.
+  const admin = (method: string, path: string, body?: unknown, headers: Record<string, string> = { "Idempotency-Key": "registry-login-off" }) =>
+    h.call(h.adminToken, method, path, body, headers);
+  const logins = async (): Promise<number> => (await h.dbClient.db.select({ id: registryLogins.id }).from(registryLogins)).length;
+  const calls: [string, string, unknown][] = [
+    ["GET", ROUTE, undefined],
+    ["POST", ROUTE, { host: "ghcr.io", username: USER, token: TOKEN }],
+    ["PUT", `${ROUTE}/${MISSING}`, { username: USER, token: TOKEN }],
+    ["DELETE", `${ROUTE}/${MISSING}`, undefined],
+    ["POST", `${ROUTE}/${MISSING}/test`, { image: "ghcr.io/owner/app" }],
+  ];
+
+  beforeAll(async () => {
+    h = await startAppStackHarness({ appFeatures: { applicationTemplatesAvailable: false, applicationStacksAvailable: true } });
+  }, 120_000);
+
+  afterAll(async () => {
+    await h?.close();
+  }, 60_000);
+
+  it("answers a server administrator NOT_SUPPORTED on every route, whatever the key and the body, and writes nothing", async () => {
+    const before = await h.counts();
+    for (const [method, path, body] of calls) {
+      for (const [what, sent, headers] of [
+        ["a good request", body, undefined],
+        ["no Idempotency-Key", body, {}],
+        ["a body that does not validate", method === "GET" || method === "DELETE" ? undefined : { unexpected: true }, {}],
+      ] as const) {
+        const res = await admin(method, path, sent, headers);
+        expect(res.status, `${method} ${path}, ${what}`).toBe(422);
+        expect(res.body.error.code, `${method} ${path}, ${what}`).toBe("NOT_SUPPORTED");
+        expect(res.body.error.details, `${method} ${path}, ${what}`).toEqual([expect.objectContaining({ reason: "STACK_UNSUPPORTED_FEATURE" })]);
+        expect(res.raw, `${method} ${path}, ${what}`).not.toContain(TOKEN);
+      }
+    }
+    expect(await logins()).toBe(0);
+    expect(await h.counts()).toEqual(before);
+  });
+
+  it("still answers 401 without a session and 403 to a customer, with a denied row for the 403: the administrator check comes first", async () => {
+    const collaborator = await h.addMember(h.a.orgId, "role_customer_collaborator");
+    const seen = new Set((await h.dbClient.db.select({ id: auditEvents.id }).from(auditEvents)).map((row) => row.id));
+    for (const [method, path, body] of calls) {
+      for (const [who, token, status] of [
+        ["nobody", null, 401],
+        ["owner", h.a.token, 403],
+        ["collaborator", collaborator.token, 403],
+      ] as const) {
+        const res = await h.call(token, method, path, body);
+        expect(res.status, `${who} ${method} ${path}`).toBe(status);
+      }
+    }
+    const added = (await h.dbClient.db.select().from(auditEvents)).filter((row) => !seen.has(row.id));
+    expect(added.map((row) => (row.details as { outcome?: unknown }).outcome)).toEqual(Array.from({ length: 10 }, () => "denied"));
+    expect(await logins()).toBe(0);
   });
 });

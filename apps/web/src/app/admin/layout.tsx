@@ -12,13 +12,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session) redirect("/login");
   if (!session.user.isServerAdmin) redirect("/");
   if (session.user.mustChangePassword) redirect("/account/change-password");
-  await fetchServerMe(); // a revoked/expired API session redirects to login instead of rendering empty tables
+  const me = await fetchServerMe(); // a revoked/expired API session redirects to login instead of rendering empty tables
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
       <Header userName={session.user.name} email={session.user.email} csrfToken={session.csrfToken} />
       <div className="flex flex-1">
-        <SidebarNav />
+        <SidebarNav applicationTemplatesAvailable={me?.platformCapabilities?.applicationTemplatesAvailable === true} />
         <main className="flex-1 p-8 overflow-y-auto"><AlertLine />{children}</main>
       </div>
     </div>

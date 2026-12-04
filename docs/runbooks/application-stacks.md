@@ -60,7 +60,13 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    the last check, the domains, the history of every action with its reason, and each component's log (the last 1 to
    500 lines, secret values masked). A health observation older than 5 minutes reads as `unknown`, except the `stopped`
    reading of an application stored as `stopped`: its components keep reading `stopped` however long ago it was stopped,
-   with the time of that last check beside it.
+   with the time of that last check beside it. A running component whose command health check has not finished its first
+   run reads `unknown` too, for as long as that check takes (up to 50 seconds, and again after each restart of the
+   executor, for example a panel update): no trouble is counted and no alert raised, and the address that points to it
+   stays published meanwhile (issue #377). One exception: when the application's web addresses change during that
+   first run, the new routes leave that target out until its check passes, and putting it back can then wait up to
+   5 minutes. A check that fails, or a container that restarts again and again, is not `unknown`: its address is
+   withdrawn.
 2. The server administrator sees every live stack in **Applicazioni** (customer, template and version, status, web
    address; at most 200, read-only) and the stacks of one template in **Modelli** › the template › its usage list
    (organisation, name, version, status). The status of a row is the one the application page shows: for a `running` or
@@ -1775,7 +1781,11 @@ command prints is read and thrown away, never stored, logged or shown.
 
 An image of a private repository (on `ghcr.io`, on a company registry, or a private repository of Docker Hub) is
 downloaded only with a login. **Amministrazione › Accessi ai registri** keeps one login per registry host (`ADR-0036`
-§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`). A template, a plan, a
+§8.12). Only a server administrator sees the page and its routes (`/v1/admin/registry-logins`), and only where
+application templates are on (`applicationTemplatesAvailable`, see "Scope and limits"). Where it is `false` the menu has
+no **Accessi ai registri** entry, the page opened by its address shows only the notice that application templates are not
+enabled on this server, and every route answers `NOT_SUPPORTED` (`STACK_UNSUPPORTED_FEATURE`) to a server administrator
+and writes nothing, no login and no audit row; a customer gets the usual `403`. A template, a plan, a
 revision or a customer never names a login: the server picks the one whose host starts the image name, and sends it
 only on the two calls that need it, the download of the image and the lookup of its digest (the Compose import and the
 test below). The token is stored encrypted with the secrets key and is never shown again, not even to an administrator;

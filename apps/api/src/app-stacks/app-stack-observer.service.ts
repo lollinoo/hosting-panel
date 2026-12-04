@@ -74,7 +74,7 @@ import {
   APP_STACK_ROUTES_KEY_PREFIX,
   appStackAddressesHash,
   appStackHealthRows,
-  appStackRoutePlan,
+  appStackRoutePlanKeeping,
   appStackRoutesFollowAddresses,
   appStackRoutesHash,
   appStackRoutesHealthOnly,
@@ -651,18 +651,20 @@ export class AppStackObserverService {
     ) {
       return false;
     }
-    // The refresh publishes the addresses of the targets that are healthy.
-    const healthy = await db
-      .select({ componentKey: appStackComponents.componentKey })
+    // The refresh publishes the addresses of the targets that are healthy. A target stored `unknown` (its check has not
+    // finished its first run, or it could not be read) is no evidence of a change: the routes published with or without
+    // it are left as they are, so no refresh withdraws them for the minutes the check takes to pass (issue #377).
+    const stored = await db
+      .select({ componentKey: appStackComponents.componentKey, health: appStackComponents.health })
       .from(appStackComponents)
-      .where(
-        and(
-          eq(appStackComponents.stackId, stack.stackId),
-          eq(appStackComponents.organizationId, stack.organizationId),
-          eq(appStackComponents.health, "healthy"),
-        ),
-      );
-    const { entries } = appStackRoutePlan({ ...routes, include: new Set(healthy.map((c) => c.componentKey)) });
+      .where(and(eq(appStackComponents.stackId, stack.stackId), eq(appStackComponents.organizationId, stack.organizationId)));
+    const keysOf = (health: string) => new Set(stored.filter((c) => c.health === health).map((c) => c.componentKey));
+    const { entries } = appStackRoutePlanKeeping({
+      ...routes,
+      include: keysOf("healthy"),
+      undecided: keysOf("unknown"),
+      appliedRoutesHash: stack.appliedRoutesHash,
+    });
     // Routes that match the addresses but whose fingerprint is not the saved addresses' (published before the fingerprint
     // existed, issue #113, or a change the file does not show that a refresh missed or that failed, issue #275) are
     // refreshed once more, only to record it: the executor is called only when the routes differ. The refresh that

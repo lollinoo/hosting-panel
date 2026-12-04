@@ -2516,6 +2516,68 @@ describe("AppStackRuntime (RT3)", () => {
       expect(await stepsOf(op)).toEqual(refreshSteps());
     });
 
+    // Issue #377: after an executor restart a command check starts again, and a status read waits only a few seconds for it.
+    it("a published target whose check has not finished its first run keeps its route: one status read, no publish and no unpublish (issue #377)", async () => {
+      const { stackId } = await running();
+      const before = await stackOf(stackId);
+      const published = routedHosts(stackId);
+      expect(published).toHaveLength(1);
+      fake.holdNotRun("web");
+      const op = await refresh(stackId);
+
+      expect(await run(op)).toBeUndefined();
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(routedHosts(stackId)).toEqual(published);
+      expect(await stackOf(stackId)).toMatchObject({ appliedRoutesHash: before.appliedRoutesHash, appliedRevisionId: before.appliedRevisionId });
+      // It is recorded as not known yet, and the address it serves stays live.
+      expect(await healthOf(stackId)).toEqual({ cache: "healthy", web: "unknown" });
+      expect(await domainStatus(published[0]!)).toBe("active");
+      expect(await stepsOf(op)).toEqual(refreshSteps());
+    });
+
+    it("a target whose check has not finished its first run is never newly published: its address waits for a read that finds it healthy (issue #377)", async () => {
+      const { stackId } = await running();
+      await db().delete(appStackDomains).where(eq(appStackDomains.stackId, stackId));
+      expect(await run(await refresh(stackId))).toBeUndefined();
+      expect(fake.stack(stackId).routes).toEqual([]);
+      expect((await stackOf(stackId)).appliedRoutesHash).toBeNull();
+      const added = `fresh${String(n)}.example.test`;
+      await addHost(stackId, added);
+      fake.holdNotRun("web");
+      fake.calls.length = 0;
+
+      expect(await run(await refresh(stackId))).toBeUndefined();
+
+      expect(trace()).toEqual(["getAppStackStatus"]);
+      expect(fake.stack(stackId).routes).toEqual([]);
+      expect(await domainStatus(added)).toBe("pending");
+      expect((await stackOf(stackId)).appliedRoutesHash).toBeNull();
+
+      fake.holdNotRun("web", 0);
+      fake.calls.length = 0;
+      expect(await run(await refresh(stackId))).toBeUndefined();
+      expect(trace()).toEqual(["getAppStackStatus", "publishAppStackRoutes"]);
+      expect(routedHosts(stackId)).toEqual([added]);
+    });
+
+    it("a published target the observer found looping (stored unhealthy) is withdrawn although its check has not run (issue #377, #367)", async () => {
+      const { stackId } = await running();
+      await recordAppStackComponentHealthTransactional(db(), {
+        organizationId: ORG,
+        stackId,
+        observedAt: new Date(clock.now()),
+        components: [{ componentKey: "cache", health: "healthy" }, { componentKey: "web", health: "unhealthy" }],
+      });
+      fake.holdNotRun("web");
+
+      expect(await run(await refresh(stackId))).toBeUndefined();
+
+      expect(trace()).toEqual(["getAppStackStatus", "unpublishAppStackRoutes"]);
+      expect(fake.stack(stackId).routes).toEqual([]);
+      expect((await stackOf(stackId)).appliedRoutesHash).toBeNull();
+    });
+
     it("an address added while its target is unhealthy stays pending; a later refresh publishes it once the target reads healthy", async () => {
       const { stackId } = await running();
       const added = `added${String(n)}.example.test`;

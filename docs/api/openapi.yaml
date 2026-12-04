@@ -4965,7 +4965,10 @@ paths:
       description: >-
         `maxAppStacks: null` removes the limit. A limit below the applications the customer already holds
         keeps them and only refuses new ones (`QUOTA_EXCEEDED`, `details[0].reason: STACK_QUOTA_EXCEEDED`).
-        Deleted applications do not count. The platform-ops organization has no limit (`NOT_FOUND`).
+        Deleted applications do not count. The platform-ops organization has no limit (`NOT_FOUND`). On a server where
+        applications are not available the route answers `NOT_SUPPORTED` (422) to a server administrator, after the
+        role check and before the body is read, and writes nothing. The processor and memory maxima
+        (`resource-limits`) are not behind this check: the quota reservation route and the customer's quota read them too.
       parameters:
         - $ref: "#/components/parameters/OrgIdParam"
       requestBody:
@@ -4994,6 +4997,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Customer not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/organizations/{orgId}/resource-limits:
@@ -5815,7 +5821,9 @@ paths:
       description: >-
         One login per registry host. A row has the host, the username, `tokenSet` (always `true`: the token is
         write-only and no route answers it) and `publishedTemplateVersions`, the number of published template versions
-        (the default version of an enabled, not archived template) that have an image on that host.
+        (the default version of an enabled, not archived template) that have an image on that host. Every route of the
+        registry logins answers `NOT_SUPPORTED` (422) to a server administrator on a server where application templates
+        are not available, after the role check and before the key and the body, and writes nothing.
       responses:
         "200":
           description: The logins, by host
@@ -5830,6 +5838,9 @@ paths:
         "401":
           $ref: "#/components/responses/ErrorResponse"
         "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Admin Registry Logins]
@@ -5872,6 +5883,9 @@ paths:
         "409":
           description: The installation already has a login for this host (`ALREADY_EXISTS`, `details[0].field` is `host`); replace it instead
           $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/registry-logins/{loginId}:
     put:
@@ -5911,6 +5925,9 @@ paths:
         "404":
           description: Login not found (`NOT_FOUND`)
           $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [Admin Registry Logins]
       operationId: adminRemoveRegistryLogin
@@ -5943,6 +5960,9 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "404":
           description: Login not found (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available on this server (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/registry-logins/{loginId}/test:

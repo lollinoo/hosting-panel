@@ -6,7 +6,8 @@ import { Archive, Bell, Blocks, BrickWall, FileText, Globe, HeartPulse, KeyRound
 import { cn } from "@/lib/utils";
 import { useMessages } from "@/i18n/provider";
 
-export function SidebarNav() {
+/** `applicationTemplatesAvailable`: the registry logins serve application images, so their entry is there only where those templates are on. */
+export function SidebarNav({ applicationTemplatesAvailable = false }: { applicationTemplatesAvailable?: boolean }) {
   const pathname = usePathname();
   const t = useMessages().admin.nav;
   const items = [
@@ -14,7 +15,7 @@ export function SidebarNav() {
     { href: "/admin/hosts", label: t.server, icon: Server },
     { href: "/admin/sites", label: t.sites, icon: Globe },
     { href: "/admin/templates", label: t.templates, icon: Blocks },
-    { href: "/admin/registry-logins", label: t.registryLogins, icon: KeyRound },
+    ...(applicationTemplatesAvailable ? [{ href: "/admin/registry-logins", label: t.registryLogins, icon: KeyRound }] : []),
     { href: "/admin/certificates", label: t.certificates, icon: ShieldCheck },
     { href: "/admin/mail", label: t.mail, icon: Mail },
     { href: "/admin/notifications", label: t.notifications, icon: Bell },

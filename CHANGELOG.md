@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### An address stays up while a health check first runs, registry logins need applications (2026-12-04)
+*hosting-panel v0.20.2*
+
+**Bug Fixes & Stability**
+- **apps**: An address stays up while a health check first runs, registry logins need applications
+
+---
+
 ### A pre-setup backup waits for a password, a status read never hangs and more fixes (2026-12-04)
 *hosting-panel v0.20.1*
 

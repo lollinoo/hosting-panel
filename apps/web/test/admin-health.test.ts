@@ -360,6 +360,26 @@ describe("alert line (d, h)", () => {
     expect(await loadAlerts()).toBeNull();
   });
 
+  it("the admin layout tells the menu whether application templates are on, from the account it reads", async () => {
+    const menuOf = async (me: unknown) => {
+      upstream({ "v1/me": me });
+      const tree = await AdminLayout({ children: createElement("p") });
+      const found: ReactElement[] = [];
+      const walk = (n: ReactNode): void => {
+        if (Array.isArray(n)) return n.forEach(walk);
+        if (!isValidElement(n)) return;
+        if (n.type === SidebarNav) found.push(n);
+        walk((n.props as { children?: ReactNode }).children);
+      };
+      walk(tree);
+      expect(found).toHaveLength(1);
+      return (found[0]!.props as { applicationTemplatesAvailable?: boolean }).applicationTemplatesAvailable;
+    };
+    expect(await menuOf({ id: "u1", platformCapabilities: { applicationTemplatesAvailable: true } })).toBe(true);
+    expect(await menuOf({ id: "u1", platformCapabilities: { applicationTemplatesAvailable: false } })).toBe(false);
+    expect(await menuOf({ id: "u1" })).toBe(false);
+  });
+
   it("(h) the admin layout mounts AlertLine inside main, before the page", async () => {
     upstream({ "v1/me": { id: "u1" } });
     const tree = await AdminLayout({ children: createElement("p", { id: "page" }) });

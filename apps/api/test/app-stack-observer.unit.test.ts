@@ -1842,6 +1842,46 @@ describe("AppStackObserverService (PGlite)", () => {
       expect(mutatingCalls()).toEqual([]);
     });
 
+    // Issue #377: a check that has not finished its first run (after an executor restart) is stored `unknown`, which is no evidence
+    // of a change: the route that was published stays, instead of being withdrawn for the minutes the check takes to pass.
+    it("a published target whose check has not finished its first run keeps its route; a target that fails is still withdrawn (issue #377)", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "first-run.example.com" }] });
+      const appliedRoutesHash = await routesOf(stack.id, ["first-run.example.com"]);
+      await db().update(appStacks).set({ appliedRoutesHash, appliedAddressesHash: await fingerprintOf(stack.id, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      const app = async () => (await health(stack.id)).find((h) => h.componentKey === "app")!.health;
+
+      appNotRun = true;
+      for (const minute of [0, 1, 6, 30]) {
+        await observer().reconcileOnce(at(minute));
+        expect(await app()).toBe("unknown");
+      }
+      expect(await allDeploys(stack.id)).toEqual([]);
+      expect(triggerAsync).not.toHaveBeenCalled();
+
+      // The same stack with a check that ran and failed: the target is withdrawn as before.
+      appNotRun = false;
+      appHealth = "unhealthy";
+      await observer().reconcileOnce(at(31));
+      expect(await app()).toBe("unhealthy");
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
+    it("a target that reads unknown holds back a change of health only: an address added or removed meanwhile is refreshed at once (issue #377)", async () => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: "kept.example.com" }, { hostname: "gone.example.com" }] });
+      const appliedRoutesHash = await routesOf(stack.id, ["kept.example.com", "gone.example.com"]);
+      const rows = await db().select().from(appStackDomains).where(eq(appStackDomains.stackId, stack.id));
+      await db().update(appStacks).set({ appliedRoutesHash, appliedAddressesHash: appStackAddressesHash(rows, appliedRoutesHash) }).where(eq(appStacks.id, stack.id));
+      appNotRun = true;
+      await observer().reconcileOnce(NOW);
+      expect(await allDeploys(stack.id)).toEqual([]);
+
+      await db().delete(appStackDomains).where(eq(appStackDomains.hostname, "gone.example.com"));
+      await observer().reconcileOnce(at(1));
+      expect(await allDeploys(stack.id)).toHaveLength(1);
+      expect(mutatingCalls()).toEqual([]);
+    });
+
     it("a flapping target queues at most one refresh per five minutes; a removed or added address is never delayed", async () => {
       const obs = observer();
       const stack = await seedStack({ status: "running", domains: [{ hostname: "a.example.com" }, { hostname: "b.example.com" }] });
