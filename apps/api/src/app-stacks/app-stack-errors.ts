@@ -218,6 +218,12 @@ function mapBackupError(err: AppStackBackupRepositoryError): ControlPlaneError {
       const message = "This backup cannot be restored.";
       return appRefusal("VALIDATION_ERROR", message, { field: "backupId", message, reason: "not_restorable" });
     }
+    case "PROTECTION_REQUIRED": {
+      // The restore would bring back the data of an application that was not set up yet (#374): a state conflict that ends
+      // when a password is put on its addresses, not a mistake in the request.
+      const message = "Put a password on every web address of this application, then restore this backup.";
+      return appRefusal("RESOURCE_LOCKED", message, { field: "backupId", message, reason: "protection_required" }, false);
+    }
     case "TOO_MANY": {
       const retryAt = err.retryAt ?? new Date();
       const iso = retryAt.toISOString();

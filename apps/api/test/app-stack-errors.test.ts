@@ -1,5 +1,6 @@
 import { ERROR_CODE_HTTP_STATUS, IPC_NONCE_REFUSED_REASON, type AppTemplateIssue } from "@hosting-panel/contracts";
 import {
+  AppStackBackupRepositoryError,
   AppStackDomainError,
   AppStackLinkError,
   AppStackQuotaError,
@@ -176,6 +177,14 @@ describe("mapAppStackError", () => {
       "A web address this version no longer serves is still being removed. Try again in a few minutes. If it is still not possible, restart the application (or stop it, if it does not start), then try again.";
     expect(mapped(new AppStackRepositoryError("ADDRESS_REMOVING", "x"))).toMatchObject({
       ...one(409, "RESOURCE_LOCKED", message, { field: "domains", reason: "address_removing" }),
+      retryable: false,
+    });
+  });
+
+  it("a backup made before the first-time setup is not restored while an address is open to all, and the customer is told what to do (issue #374)", () => {
+    const message = "Put a password on every web address of this application, then restore this backup.";
+    expect(mapped(new AppStackBackupRepositoryError("PROTECTION_REQUIRED", "x"))).toMatchObject({
+      ...one(409, "RESOURCE_LOCKED", message, { field: "backupId", reason: "protection_required" }),
       retryable: false,
     });
   });
