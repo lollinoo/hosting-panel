@@ -1292,8 +1292,9 @@ async function main() {
     // the client off and leaves the first application attached, as the steps after it expect.
     const clientWorker = cName(C, "worker");
     const clientStorage = cName(C, "storage");
-    /** What a connection that never got to a password says: the name is unknown, or nothing answers. */
-    const NOT_CONNECTED = /Unknown server host|Can't connect|\b200[25]\b|could not translate|Name or service not known|Temporary failure|timeout expired|timed out|No route|Connection refused|could not connect/i;
+    /** What a connection that never got to a password says: the name is unknown, or nothing answers (psql 18 on a network with no route:
+     *  `connection to server at "…" failed: Network is unreachable`; mariadb: `ERROR 2002 Can't connect to server … (101)`). */
+    const NOT_CONNECTED = /Unknown server host|Can't connect|\b200[25]\b|could not translate|Name or service not known|Temporary failure|timeout expired|timed out|No route|(?:Network|Host) is unreachable|Connection refused|could not connect/i;
     const CLIENT_NOTE = "from-client";
     const SQL_CLIENT_WRITE_MARIADB = `CREATE TABLE IF NOT EXISTS client_probe (id INT PRIMARY KEY, note VARCHAR(32)); REPLACE INTO client_probe VALUES (1, '${CLIENT_NOTE}')`;
     const SQL_CLIENT_WRITE_POSTGRES = `CREATE TABLE IF NOT EXISTS client_probe (id int PRIMARY KEY, note text); INSERT INTO client_probe VALUES (1, '${CLIENT_NOTE}') ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note`;
