@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   APP_WRITABLE_CRITICAL_BYTES,
   APP_WRITABLE_WARN_BYTES,
@@ -8,9 +9,16 @@ import {
   PLATFORM_OPS_ORG_ID,
   SITE_CONTAINER_DOWN_GRACE_MS,
   SITE_RESTART_QUIET_MS,
+  type AppStackComponentHealth,
+  type AppStackStatus,
+  type CertProblem,
+  type CertStatus,
 } from "@hosting-panel/contracts";
 import {
+  appStackBackups,
   appStackComponents,
+  appStackDomains,
+  appStackRevisions,
   appStacks,
   appTemplates,
   appTemplateVersions,
@@ -41,6 +49,7 @@ import {
   siteBackups,
   sites,
   upsertHostAgentHeartbeat,
+  users,
   type DatabaseClient,
 } from "@hosting-panel/database";
 import { InMemoryDockerSimulatorAdapter } from "@hosting-panel/docker-executor";
@@ -930,6 +939,356 @@ describe("admin health and alerts", () => {
       const mine = await call("GET", "/v1/admin/alerts", adminToken);
       expect(mine.status).toBe(200);
       expect(executorCalls).toEqual([]);
+    });
+  });
+
+  describe("an application that is down or whose certificate fails (issue #356)", () => {
+    const HOUR = 60 * MIN;
+    const DAY = 24 * HOUR;
+    // The stored plan of a WordPress application: the site answers behind the address, the database is what it depends on, the cache is an extra.
+    const NOTES = JSON.parse(
+      readFileSync(new URL("../../../packages/contracts/test/fixtures/app-stack-notes-demo/plan.json", import.meta.url), "utf8"),
+    ) as { components: { key: string; dependsOn: string[]; environment: unknown[] }[] } & Record<string, unknown>;
+    const part = (key: string) => NOTES.components.find((c) => c.key === key)!;
+    const PLAN = {
+      ...NOTES,
+      components: [
+        { ...part("cache"), key: "database" },
+        { ...part("cache"), key: "object-cache" },
+        { ...part("app"), key: "wordpress", dependsOn: ["database"], environment: [] },
+      ],
+      ingress: [{ componentKey: "wordpress", port: 8080 }],
+    };
+    const ago = (ms: number) => new Date(Date.now() - ms);
+    let seeded = 0;
+    let siteOrganizations = 0;
+
+    interface Seeded {
+      readonly stackId: string;
+      readonly name: string;
+      readonly orgId: string;
+      readonly orgName: string;
+      readonly changedAt: Date;
+    }
+
+    /**
+     * An application of a customer with the plan above. The components named in `health` show it (the others are healthy);
+     * the ones not healthy changed to it `changedAgo` ago, and every reading is a few seconds old unless `observedAgo` says so.
+     */
+    async function application(
+      o: {
+        health?: Readonly<Record<string, AppStackComponentHealth>>;
+        changedAgo?: number;
+        observedAgo?: number;
+        status?: AppStackStatus;
+        deleted?: boolean;
+        applied?: boolean;
+        organization?: { id: string; name: string };
+      } = {},
+    ): Promise<Seeded> {
+      seeded += 1;
+      const n = String(seeded);
+      const db = dbClient.db;
+      const orgId = o.organization?.id ?? `org_dn_${n}`;
+      const orgName = o.organization?.name ?? `Customer ${n}`;
+      if (o.organization === undefined) {
+        const [installation] = await db.select({ id: platformInstallations.id }).from(platformInstallations).limit(1);
+        await db.insert(organizations).values({ id: orgId, platformInstallationId: installation!.id, name: orgName, slug: `dn-${n}` });
+        await db.insert(hostAllocations).values({ id: `alloc_dn_${n}`, hostId, organizationId: orgId, status: "active" });
+      }
+      const allocationId = o.organization === undefined ? `alloc_dn_${n}` : (await db.select({ id: hostAllocations.id }).from(hostAllocations).where(eq(hostAllocations.organizationId, orgId)))[0]!.id;
+      await db.insert(appTemplates).values({ id: `atpl_dn_${n}`, slug: `dn-${n}`, name: "WordPress", category: "web" });
+      await db.insert(appTemplateVersions).values({
+        id: `atv_dn_${n}`, templateId: `atpl_dn_${n}`, versionNumber: 1, source: "x", specVersion: 1, compiledSchema: {}, specHash: "a".repeat(64),
+      });
+      const stackId = `stk_dn_${n}`;
+      const name = `Blog ${n}`;
+      const revisionId = `rev_dn_${n}`;
+      await db.insert(appStacks).values({
+        id: stackId, organizationId: orgId, hostAllocationId: allocationId, templateId: `atpl_dn_${n}`, templateVersionId: `atv_dn_${n}`,
+        name, status: o.status ?? "running", appliedRoutesHash: HASH, updatedAt: ago(DAY),
+        ...(o.deleted === true ? { status: "deleted" as const, deletedAt: new Date() } : {}),
+      });
+      await db.insert(appStackRevisions).values({
+        id: revisionId, stackId, organizationId: orgId, revisionNumber: 1, templateVersionId: `atv_dn_${n}`,
+        plan: { ...PLAN, stackId, organizationId: orgId, hostAllocationId: allocationId, templateVersionId: `atv_dn_${n}`, revisionId },
+        planHash: "b".repeat(64), componentCount: 3, cpuMilli: 3000, memoryBytes: 1_610_612_736,
+      });
+      if (o.applied !== false) await db.update(appStacks).set({ appliedRevisionId: revisionId, desiredRevisionId: revisionId }).where(eq(appStacks.id, stackId));
+      const changedAt = ago(o.changedAgo ?? 10 * MIN);
+      for (const c of PLAN.components) {
+        const health = o.health?.[c.key] ?? "healthy";
+        await db.insert(appStackComponents).values({
+          stackId, organizationId: orgId, componentKey: c.key, health, healthObservedAt: ago(o.observedAgo ?? 20_000),
+          // The ones that are fine were last touched long ago: only the ones that are not give the time since.
+          updatedAt: health === "healthy" ? ago(2 * DAY) : changedAt, appliedRevisionId: revisionId,
+        });
+      }
+      return { stackId, name, orgId, orgName, changedAt };
+    }
+
+    async function person(): Promise<string> {
+      siteOrganizations += 1;
+      const id = `usr_dn_${String(siteOrganizations)}`;
+      await dbClient.db.insert(users).values({ id, email: `person-${String(siteOrganizations)}@example.test`, name: "Person" });
+      return id;
+    }
+
+    /** A finished `stack.stop`, asked by someone. */
+    async function stopped(stack: Seeded, by: string | null, completedAgo: number): Promise<void> {
+      await dbClient.db.insert(operations).values({
+        id: `op_dn_${randomUUID()}`, organizationId: stack.orgId, kind: "stack.stop", status: "succeeded", resourceType: "stack",
+        resourceId: stack.stackId, requestedByUserId: by, submittedAt: ago(completedAgo + MIN), startedAt: ago(completedAgo + 30_000), completedAt: ago(completedAgo),
+      });
+    }
+
+    /** A backup the panel ran on an application it stopped (`resumeAfter`), or on one that was stopped already; `resumed` queues what follows it. */
+    async function backedUp(
+      stack: Seeded,
+      o: { resumeAfter: boolean; completedAgo: number; resumed?: boolean; running?: boolean; kind?: "stack.backup" | "stack.restore" },
+    ): Promise<{ completedAt: Date }> {
+      const operationId = `op_dn_${randomUUID()}`;
+      const completedAt = ago(o.completedAgo);
+      await dbClient.db.insert(operations).values({
+        id: operationId, organizationId: stack.orgId, kind: o.kind ?? "stack.backup", status: o.running === true ? "processing" : "succeeded", resourceType: "stack",
+        resourceId: stack.stackId, requestedByUserId: null, submittedAt: ago(o.completedAgo + 5 * MIN), startedAt: ago(o.completedAgo + 4 * MIN),
+        ...(o.running === true ? {} : { completedAt }),
+      });
+      await dbClient.db.insert(appStackBackups).values({
+        id: `sbak_dn_${randomUUID()}`, stackId: stack.stackId, organizationId: stack.orgId, kind: "manual", status: o.running === true ? "running" : "succeeded",
+        operationId, volumeKeys: ["data"], resumeAfter: o.resumeAfter, startedAt: ago(o.completedAgo + 4 * MIN), ...(o.running === true ? {} : { finishedAt: completedAt }),
+      });
+      if (o.resumed === true) {
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: stack.orgId, kind: "stack.start", status: "succeeded", resourceType: "stack", resourceId: stack.stackId,
+          idempotencyKey: `resume:${operationId}`, submittedAt: completedAt, completedAt: new Date(completedAt.getTime() + MIN),
+        });
+      }
+      return { completedAt };
+    }
+
+    async function address(
+      stack: Seeded,
+      o: { hostname: string; certStatus: CertStatus; certProblem?: CertProblem | null; certAttempts?: number; certExpiresAt?: Date | null; removing?: boolean },
+    ): Promise<void> {
+      await dbClient.db.insert(appStackDomains).values({
+        id: `dom_dn_${randomUUID()}`, stackId: stack.stackId, organizationId: stack.orgId, componentKey: "wordpress", internalPort: 8080,
+        hostname: o.hostname, status: "active", certStatus: o.certStatus, certProblem: o.certProblem ?? null, certAttempts: o.certAttempts ?? 0,
+        certExpiresAt: o.certExpiresAt ?? null, ...(o.removing === true ? { removalRequestedAt: new Date() } : {}),
+      });
+    }
+
+    const raised = async (kind: string) => (await both()).alerts.filter((a) => a.kind === kind);
+    const down = () => raised("app_stack_down");
+    const unseenKeys = async () => [...(await app.nestApp.get(AdminHealthService).observe()).unseen];
+
+    it("a stopped wordpress component raises the alert once it is past the grace, with what the customer sees", async () => {
+      await start();
+      const blog = await application({ health: { wordpress: "stopped" }, changedAgo: SITE_CONTAINER_DOWN_GRACE_MS + MIN });
+
+      const alerts = await down();
+
+      expect(alerts).toEqual([
+        {
+          kind: "app_stack_down",
+          severity: "critical",
+          subject: blog.stackId,
+          since: blog.changedAt.toISOString(),
+          details: { stackId: blog.stackId, stackName: blog.name, organizationName: blog.orgName, status: "failed" },
+        },
+      ]);
+    });
+
+    it("a stopped database shows the application failed, and raises the alert as such", async () => {
+      await start();
+      const blog = await application({ health: { database: "stopped" } });
+
+      expect((await down()).map((a) => [a.subject, (a.details as { status: string }).status])).toEqual([[blog.stackId, "failed"]]);
+    });
+
+    it("an extra that is not healthy leaves the application degraded: a warning, not a critical alert", async () => {
+      await start();
+      const blog = await application({ health: { "object-cache": "unhealthy" } });
+
+      expect((await down()).map((a) => [a.subject, a.severity, (a.details as { status: string }).status])).toEqual([[blog.stackId, "warning", "degraded"]]);
+    });
+
+    it("waits for the grace the sites wait for: a minute short of it nothing is raised, a minute past it is", async () => {
+      await start();
+      await application({ health: { wordpress: "unhealthy" }, changedAgo: SITE_CONTAINER_DOWN_GRACE_MS - MIN });
+      expect(await down()).toEqual([]);
+
+      const late = await application({ health: { wordpress: "unhealthy" }, changedAgo: SITE_CONTAINER_DOWN_GRACE_MS + MIN });
+      expect((await down()).map((a) => a.subject)).toEqual([late.stackId]);
+    });
+
+    it("counts from the first part that stopped being healthy, not from the last reading", async () => {
+      await start();
+      const blog = await application({ health: { "object-cache": "unhealthy" }, changedAgo: 3 * HOUR });
+      // A fresh reading says the same thing again: the time does not move.
+      await recordAppStackReading(blog, "object-cache", "unhealthy");
+
+      expect((await down()).map((a) => a.since)).toEqual([blog.changedAt.toISOString()]);
+    });
+
+    async function recordAppStackReading(stack: Seeded, componentKey: string, health: AppStackComponentHealth): Promise<void> {
+      const { recordAppStackComponentHealthTransactional } = await import("@hosting-panel/database");
+      await recordAppStackComponentHealthTransactional(dbClient.db, {
+        organizationId: stack.orgId, stackId: stack.stackId, observedAt: new Date(), components: [{ componentKey, health }],
+      });
+    }
+
+    it("a healthy application, one whose reading is old, and one being changed raise nothing, and the last two are not called over", async () => {
+      await start();
+      const fine = await application();
+      const old = await application({ health: { wordpress: "unhealthy" }, observedAgo: 20 * MIN });
+      const busy = await application({ status: "starting", health: { wordpress: "unhealthy" } });
+
+      expect(await down()).toEqual([]);
+      const keys = await unseenKeys();
+      expect(keys).toEqual(expect.arrayContaining([`app_stack_down:${old.stackId}`, `app_stack_down:${busy.stackId}`]));
+      expect(keys).not.toContain(`app_stack_down:${fine.stackId}`);
+    });
+
+    it("an application that was deleted raises nothing, however its parts and addresses were left", async () => {
+      await start();
+      const gone = await application({ health: { wordpress: "stopped" }, deleted: true });
+      await address(gone, { hostname: "gone.example.test", certStatus: "failed", certAttempts: 3 });
+
+      const { alerts } = await both();
+      expect(alerts.filter((a) => a.kind.startsWith("app_stack_") || a.kind.startsWith("app_certificate_"))).toEqual([]);
+    });
+
+    describe("left stopped", () => {
+      it("a stop the customer asked for raises nothing", async () => {
+        await start();
+        const blog = await application({ status: "stopped", health: { database: "stopped", wordpress: "stopped", "object-cache": "stopped" } });
+        await stopped(blog, await person(), 3 * HOUR);
+
+        expect(await down()).toEqual([]);
+      });
+
+      it("a stop the administrator asked for raises nothing", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        const [admin] = await dbClient.db.select({ id: users.id }).from(users).where(eq(users.email, "admin@example.test"));
+        await stopped(blog, admin!.id, 3 * HOUR);
+
+        expect(await down()).toEqual([]);
+      });
+
+      it("a stop a backup made, whose resume was not queued, is raised as stopped", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        await stopped(blog, await person(), 2 * DAY);
+        const backup = await backedUp(blog, { resumeAfter: true, completedAgo: 3 * HOUR });
+
+        expect(await down()).toEqual([
+          {
+            kind: "app_stack_down",
+            severity: "critical",
+            subject: blog.stackId,
+            since: backup.completedAt.toISOString(),
+            details: { stackId: blog.stackId, stackName: blog.name, organizationName: blog.orgName, status: "stopped" },
+          },
+        ]);
+      });
+
+      it("a restore that left it stopped is raised too", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        await backedUp(blog, { resumeAfter: true, completedAgo: HOUR, kind: "stack.restore" });
+
+        expect((await down()).map((a) => (a.details as { status: string }).status)).toEqual(["stopped"]);
+      });
+
+      it("raises nothing when the resume was queued, when the application was stopped already, or while the backup runs", async () => {
+        await start();
+        const resumed = await application({ status: "stopped" });
+        await backedUp(resumed, { resumeAfter: true, completedAgo: HOUR, resumed: true });
+        const already = await application({ status: "stopped" });
+        await backedUp(already, { resumeAfter: false, completedAgo: HOUR });
+        const running = await application({ status: "stopped" });
+        await backedUp(running, { resumeAfter: true, completedAgo: 2 * MIN, running: true });
+
+        expect(await down()).toEqual([]);
+      });
+
+      it("a stop asked for after the backup is the customer's again", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        await backedUp(blog, { resumeAfter: true, completedAgo: 5 * HOUR });
+        await stopped(blog, await person(), HOUR);
+
+        expect(await down()).toEqual([]);
+      });
+
+      it("an application that runs again is no longer raised", async () => {
+        await start();
+        const blog = await application({ status: "stopped" });
+        await backedUp(blog, { resumeAfter: true, completedAgo: HOUR });
+        expect(await down()).toHaveLength(1);
+
+        await dbClient.db.update(appStacks).set({ status: "running" }).where(eq(appStacks.id, blog.stackId));
+        expect(await down()).toEqual([]);
+      });
+    });
+
+    describe("certificates", () => {
+      it("an address whose certificate failed twice raises app_certificate_not_issued", async () => {
+        await start();
+        const blog = await application();
+        await address(blog, { hostname: "blog.example.test", certStatus: "failed", certAttempts: 2, certProblem: "not_pointing" });
+
+        expect(await raised("app_certificate_not_issued")).toEqual([
+          {
+            kind: "app_certificate_not_issued",
+            severity: "warning",
+            subject: `${blog.stackId}:blog.example.test`,
+            since: null,
+            details: { stackId: blog.stackId, stackName: blog.name, hostname: "blog.example.test", problem: "not_pointing" },
+          },
+        ]);
+      });
+
+      it("a problem that always means the certificate cannot be issued raises it at the first attempt", async () => {
+        await start();
+        const blog = await application();
+        await address(blog, { hostname: "a.example.test", certStatus: "requested", certProblem: "port_80_blocked", certAttempts: 1 });
+        await address(blog, { hostname: "b.example.test", certStatus: "failed", certProblem: "rate_limited", certAttempts: 1 });
+
+        expect((await raised("app_certificate_not_issued")).map((a) => a.subject)).toEqual([`${blog.stackId}:a.example.test`]);
+      });
+
+      it("an active certificate inside the 14 days raises app_certificate_expiring, one outside raises nothing", async () => {
+        await start();
+        const blog = await application();
+        const soon = new Date(Date.now() + 10 * DAY);
+        await address(blog, { hostname: "soon.example.test", certStatus: "active", certExpiresAt: soon });
+        await address(blog, { hostname: "later.example.test", certStatus: "active", certExpiresAt: new Date(Date.now() + 60 * DAY) });
+
+        expect(await raised("app_certificate_expiring")).toEqual([
+          {
+            kind: "app_certificate_expiring",
+            severity: "warning",
+            subject: `${blog.stackId}:soon.example.test`,
+            since: null,
+            details: { stackId: blog.stackId, stackName: blog.name, hostname: "soon.example.test", expiresAt: soon.toISOString(), problem: null },
+          },
+        ]);
+      });
+
+      it("an active certificate whose renewal fails is expiring too, and an address being removed raises nothing", async () => {
+        await start();
+        const blog = await application();
+        await address(blog, { hostname: "renew.example.test", certStatus: "active", certProblem: "other", certExpiresAt: new Date(Date.now() + 60 * DAY) });
+        await address(blog, { hostname: "leaving.example.test", certStatus: "failed", certAttempts: 5, removing: true });
+
+        const { alerts } = await both();
+        expect(alerts.filter((a) => a.kind.startsWith("app_certificate_")).map((a) => [a.kind, a.subject])).toEqual([
+          ["app_certificate_expiring", `${blog.stackId}:renew.example.test`],
+        ]);
+      });
     });
   });
 

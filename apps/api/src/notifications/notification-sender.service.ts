@@ -82,7 +82,7 @@ export class NotificationSenderService {
         events: [...message.events],
         omitted: message.omitted,
         test: message.test,
-        link: await this.#link(audience),
+        link: await this.#link(audience, message.events),
       };
       if (channel.kind === "email") {
         if (message.recipient === null) return failed("channel_changed");
@@ -124,9 +124,14 @@ export class NotificationSenderService {
     }
   }
 
-  /** Where a message sends its reader: the panel's saved host name, never a name from a request. */
-  async #link(audience: NotificationAudience): Promise<string | null> {
+  /**
+   * Where a message sends its reader: the panel's saved host name, never a name from a request. A customer is sent to the
+   * applications when every event of the message is about one, and to the sites otherwise.
+   */
+  async #link(audience: NotificationAudience, events: readonly NotificationEvent[]): Promise<string | null> {
     const [host] = await this.dbClient.db.select({ hostname: hosts.hostname }).from(hosts).limit(1);
-    return host ? `https://${host.hostname}${audience === "server" ? "/admin/health" : "/sites"}` : null;
+    if (!host) return null;
+    const aboutApplications = events.length > 0 && events.every((event) => event.kind.startsWith("app_"));
+    return `https://${host.hostname}${audience === "server" ? "/admin/health" : aboutApplications ? "/apps" : "/sites"}`;
   }
 }

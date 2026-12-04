@@ -13,7 +13,6 @@ import {
   siteDatabasePrefix,
   type AdminSitesListDto,
   type CertificateAlertDto,
-  type CertProblem,
   type CreateManagedSiteInput,
   type ManagedSiteDto,
   type PhpVersion,
@@ -90,6 +89,7 @@ import {
   DOCKER_EXECUTOR_TOKEN,
   type ControlPlaneRuntimeConfig,
 } from "../tokens.js";
+import { CERTIFICATE_ALERT_WINDOW_MS, certificateAlertKind } from "./certificate-alert-rule.js";
 import { assertNoDeleteAsked, deleteRequested } from "./delete-requested.js";
 import { LogReadGate } from "./log-read-gate.js";
 import { coverageError, heldNameError, restoreCertificateThrottle } from "./site-domains.service.js";
@@ -105,9 +105,6 @@ import {
   withoutOldAdminDefaults,
   type TemplateAudience,
 } from "./site-template-runtime.js";
-
-const ALERT_WINDOW_MS = 14 * 24 * 3600_000;
-const NOT_ISSUED_PROBLEMS: ReadonlySet<CertProblem | null> = new Set(["port_80_blocked", "caa_blocked", "dns_provider", "other"]);
 
 const isUniqueViolation = (err: unknown): boolean => {
   const e = err as { code?: string; cause?: { code?: string } } | null;
@@ -990,7 +987,6 @@ export class ManagedSitesService {
   public async certificateAlerts(): Promise<CertificateAlertDto[]> {
     const db = this.dbClient.db;
     const now = Date.now();
-    const soon = (at: Date | null) => at !== null && at.getTime() < now + ALERT_WINDOW_MS;
     const rows = await db
       .select({ d: domains, siteName: sites.name })
       .from(domains)
@@ -1005,14 +1001,7 @@ export class ManagedSitesService {
       .orderBy(asc(sites.name), asc(domains.hostname));
     const alerts: CertificateAlertDto[] = [];
     for (const { d, siteName } of rows) {
-      const kind =
-        d.certStatus === "active"
-          ? soon(d.certExpiresAt) || d.certProblem !== null
-            ? "expiring" // a problem on an active certificate means its renewal is failing
-            : null
-          : (d.certStatus === "failed" && d.certAttempts >= 2) || NOT_ISSUED_PROBLEMS.has(d.certProblem)
-            ? "not_issued"
-            : null;
+      const kind = certificateAlertKind(d, now);
       if (kind) {
         alerts.push({
           kind,
@@ -1032,7 +1021,7 @@ export class ManagedSitesService {
       .limit(1);
     const snap = row?.snap as { hostname?: unknown; notAfter?: unknown } | undefined;
     const notAfter = typeof snap?.notAfter === "string" ? new Date(snap.notAfter) : null;
-    if (typeof snap?.hostname === "string" && notAfter && !Number.isNaN(notAfter.getTime()) && soon(notAfter)) {
+    if (typeof snap?.hostname === "string" && notAfter && !Number.isNaN(notAfter.getTime()) && notAfter.getTime() < now + CERTIFICATE_ALERT_WINDOW_MS) {
       alerts.push({ kind: "panel_expiring", siteId: null, siteName: null, hostname: snap.hostname, expiresAt: notAfter.toISOString(), problem: null });
     }
     return alerts;

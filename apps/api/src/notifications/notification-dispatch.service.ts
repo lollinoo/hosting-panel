@@ -29,6 +29,7 @@ import {
   pruneNotificationDeliveries,
   putNotificationChannelAlert,
   recordNotificationDelivery,
+  appStacks,
   sites,
   tlsCertificates,
   type DatabaseClient,
@@ -163,12 +164,13 @@ export class NotificationDispatchService {
     await pruneNotificationDeliveries(db, new Date(now.getTime() - NOTIFICATION_KEEP_DELIVERIES_MS));
   }
 
-  /** The customer of every alert that names a site, or a certificate the panel keeps. */
+  /** The customer of every alert that names a site, an application, or a certificate the panel keeps. */
   async #owners(alerts: readonly AdminAlertDto[]): Promise<Map<AdminAlertDto, string>> {
     const db = this.dbClient.db;
     const ids = (of: (alert: AdminAlertDto) => string | null) => [...new Set(alerts.map(of).filter((id): id is string => id !== null))];
     const siteIds = ids(siteOf);
     const certificateIds = ids(certificateOf);
+    const stackIds = ids(stackOf);
     const siteRows =
       siteIds.length === 0 ? [] : await db.select({ id: sites.id, organizationId: sites.organizationId }).from(sites).where(inArray(sites.id, siteIds));
     const certificateRows =
@@ -178,14 +180,21 @@ export class NotificationDispatchService {
             .select({ id: tlsCertificates.id, organizationId: tlsCertificates.organizationId })
             .from(tlsCertificates)
             .where(inArray(tlsCertificates.id, certificateIds));
+    const stackRows =
+      stackIds.length === 0
+        ? []
+        : await db.select({ id: appStacks.id, organizationId: appStacks.organizationId }).from(appStacks).where(inArray(appStacks.id, stackIds));
     const ofSite = new Map(siteRows.map((row) => [row.id, row.organizationId]));
+    const ofStack = new Map(stackRows.map((row) => [row.id, row.organizationId]));
     const ofCertificate = new Map(certificateRows.map((row) => [row.id, row.organizationId]));
     const owners = new Map<AdminAlertDto, string>();
     for (const alert of alerts) {
       const site = siteOf(alert);
+      const stack = stackOf(alert);
       const certificate = certificateOf(alert);
       // A certificate shared by several sites names none of them, but it is of one customer, and so is every site it is on.
-      const owner = site !== null ? ofSite.get(site) : certificate !== null ? ofCertificate.get(certificate) : undefined;
+      const owner =
+        site !== null ? ofSite.get(site) : stack !== null ? ofStack.get(stack) : certificate !== null ? ofCertificate.get(certificate) : undefined;
       if (owner !== undefined) owners.set(alert, owner);
     }
     return owners;
@@ -267,6 +276,12 @@ export class NotificationDispatchService {
 function siteOf(alert: AdminAlertDto): string | null {
   const details = alert.details as { siteId?: unknown };
   return typeof details.siteId === "string" ? details.siteId : null;
+}
+
+/** The application an alert names (`app_stack_down`, and the certificate alerts of an application's addresses), issue #356. */
+function stackOf(alert: AdminAlertDto): string | null {
+  const details = alert.details as { stackId?: unknown };
+  return typeof details.stackId === "string" ? details.stackId : null;
 }
 
 /** Only the alert of an imported certificate names a row of `tls_certificates`. */
