@@ -61,10 +61,12 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
    500 lines, secret values masked). A health observation older than 5 minutes reads as `unknown`, except the `stopped`
    reading of an application stored as `stopped`: its components keep reading `stopped` however long ago it was stopped,
    with the time of that last check beside it. A running component whose command health check has not finished its first
-   run reads `unknown` too, for as long as that check takes (up to 40 seconds, and again after each restart of the
+   run reads `unknown` too, for as long as that check takes (up to 50 seconds, and again after each restart of the
    executor, for example a panel update): no trouble is counted and no alert raised, and the address that points to it
-   stays published meanwhile (issue #377). A check that fails, or a container that restarts again and again, is not
-   `unknown`: its address is withdrawn.
+   stays published meanwhile (issue #377). One exception: when the application's web addresses change during that
+   first run, the new routes leave that target out until its check passes, and putting it back can then wait up to
+   5 minutes. A check that fails, or a container that restarts again and again, is not `unknown`: its address is
+   withdrawn.
 2. The server administrator sees every live stack in **Applicazioni** (customer, template and version, status, web
    address; at most 200, read-only) and the stacks of one template in **Modelli** › the template › its usage list
    (organisation, name, version, status). The status of a row is the one the application page shows: for a `running` or
