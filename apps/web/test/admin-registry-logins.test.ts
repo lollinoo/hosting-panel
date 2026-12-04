@@ -12,6 +12,7 @@ const getServerSession = vi.hoisted(() => vi.fn());
 const getRequestLocale = vi.hoisted(() => vi.fn());
 const redirect = vi.hoisted(() => vi.fn());
 const fetchLogins = vi.hoisted(() => vi.fn());
+const fetchMe = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/keyed-send", () => ({ keyedSend: (...a: unknown[]) => keyedSend(...a) }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -20,7 +21,10 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/server-session", () => ({ getServerSession: (...a: unknown[]) => getServerSession(...a) }));
 vi.mock("@/i18n/server", () => ({ getRequestLocale: (...a: unknown[]) => getRequestLocale(...a) }));
-vi.mock("@/lib/server-api", () => ({ fetchServerAdminRegistryLogins: (...a: unknown[]) => fetchLogins(...a) }));
+vi.mock("@/lib/server-api", () => ({
+  fetchServerAdminRegistryLogins: (...a: unknown[]) => fetchLogins(...a),
+  fetchServerMe: (...a: unknown[]) => fetchMe(...a),
+}));
 // Radix renders its content through a portal, which static markup skips: a stand-in that honours `open`.
 vi.mock("@/components/ui/dialog", async () => {
   const { createElement: h } = await import("react");
@@ -143,6 +147,7 @@ beforeEach(() => {
   getRequestLocale.mockReset();
   redirect.mockReset();
   fetchLogins.mockReset();
+  fetchMe.mockReset();
   redirect.mockImplementation((url: string) => {
     throw new Error(`REDIRECT:${url}`);
   });
@@ -153,6 +158,7 @@ beforeEach(() => {
   });
   getRequestLocale.mockResolvedValue("en");
   fetchLogins.mockResolvedValue(LOGINS);
+  fetchMe.mockResolvedValue({ platformCapabilities: { applicationTemplatesAvailable: true } });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -626,6 +632,29 @@ describe("the page", () => {
     expect(text).toContain(m.admin.registryLogins.subtitle);
   });
 
+  it.each(locales)("a server without application templates shows the notice and reads no list, so no form is offered (%s)", async (_l, m) => {
+    getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
+    for (const capabilities of [{ applicationTemplatesAvailable: false }, {}]) {
+      fetchMe.mockResolvedValue({ platformCapabilities: capabilities });
+      const tree = await AdminRegistryLoginsPage();
+      expect(fetchLogins).not.toHaveBeenCalled();
+      expect(els(tree).some((e) => e.type === RegistryLogins)).toBe(false);
+      const alert = els(tree).find((e) => e.type === Alert)!;
+      expect(alert.props.role).toBe("status");
+      expect(textOf(alert)).toBe(m.admin.appTemplates.notAvailable);
+      expect(textOf(alert)).not.toBe(m.admin.registryLogins.loadFailed);
+    }
+  });
+
+  it.each(locales)("an account that cannot be read is a load error, not a server without applications (%s)", async (_l, m) => {
+    getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
+    fetchMe.mockResolvedValue(null);
+    const markup = wrap(m, (await AdminRegistryLoginsPage()) as ReactElement);
+    expect(markup).toContain(m.shell.loadErrorTitle);
+    expect(markup).not.toContain(m.admin.appTemplates.notAvailable);
+    expect(fetchLogins).not.toHaveBeenCalled();
+  });
+
   it.each(locales)("a list that cannot be read shows one alert and no form that would write blind (%s)", async (_l, m) => {
     getRequestLocale.mockResolvedValue(m === en ? "en" : "it");
     fetchLogins.mockResolvedValue(null);
@@ -648,11 +677,24 @@ describe("the page", () => {
 });
 
 describe("the administration menu", () => {
-  it.each(locales)("lists the registry logins right after the templates, with its own label (%s)", (_l, m) => {
-    const markup = wrap(m, createElement(SidebarNav));
+  it.each(locales)("lists the registry logins right after the templates, with its own label, where application templates are on (%s)", (_l, m) => {
+    const markup = wrap(m, createElement(SidebarNav, { applicationTemplatesAvailable: true }));
     const hrefs = [...markup.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
     expect(hrefs.indexOf("/admin/registry-logins")).toBe(hrefs.indexOf("/admin/templates") + 1);
     expect(markup).toContain(`>${m.admin.nav.registryLogins}<`);
+  });
+
+  it.each(locales)("has no registry logins entry where application templates are off, or when the server did not say (%s)", (_l, m) => {
+    for (const markup of [
+      wrap(m, createElement(SidebarNav, { applicationTemplatesAvailable: false })),
+      wrap(m, createElement(SidebarNav)),
+    ]) {
+      expect(markup).not.toContain("/admin/registry-logins");
+      expect(markup).not.toContain(`>${m.admin.nav.registryLogins}<`);
+      // The rest of the menu is whole.
+      expect(markup).toContain('href="/admin/templates"');
+      expect(markup).toContain('href="/admin/certificates"');
+    }
   });
 
   it("is named in both languages, in words of its own", () => {
