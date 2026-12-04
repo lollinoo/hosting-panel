@@ -38,7 +38,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -389,14 +389,23 @@ async function fingerprint(volumeKey, stackId = A, script = FINGERPRINT_SCRIPT) 
 const specialFingerprint = (volumeKey) => fingerprint(volumeKey, C, SPECIAL_FINGERPRINT_SCRIPT);
 /**
  * The nodes of one folder of a snapshot as restic itself records them (type, owner, mode, number of names, inode,
- * extended attributes), read by restic run apart from the adapter. `cat tree` is asked first; a restic that does not
- * answer it is asked for the listing, which has no extended attributes (then xattrs is null). null when neither answers.
+ * extended attributes), read by restic run apart from the adapter: `cat snapshot` gives the root tree and `cat tree`
+ * each folder down the path. A restic that does not answer that is asked for the listing, which has no extended
+ * attributes (then xattrs is null). null when neither answers.
  */
 async function treeNodes(snapshotId, folder, target = TARGET, stackId = C) {
   try {
-    const out = await resticRead("tree", ["--quiet", "cat", "tree", "--no-lock", `${snapshotId}:${folder}`], target, stackId);
-    const nodes = JSON.parse(out.slice(out.indexOf("{"))).nodes;
-    if (Array.isArray(nodes)) return nodes.map((n) => ({ ...n, xattrs: (n.extended_attributes ?? []).map((x) => ({ name: x.name, value: Buffer.from(x.value ?? "", "base64") })) }));
+    const json = async (args) => {
+      const out = await resticRead("cat", ["--quiet", "cat", ...args], target, stackId);
+      return JSON.parse(out.slice(out.indexOf("{")));
+    };
+    let treeId = (await json(["snapshot", snapshotId])).tree;
+    for (const name of [...folder.split("/").filter(Boolean), null]) {
+      const nodes = (await json(["tree", treeId])).nodes;
+      if (name === null) return nodes.map((n) => ({ ...n, xattrs: (n.extended_attributes ?? []).map((x) => ({ name: x.name, value: Buffer.from(x.value ?? "", "base64") })) }));
+      treeId = nodes.find((n) => n.name === name && n.type === "dir")?.subtree;
+      if (typeof treeId !== "string") break;
+    }
   } catch {
     // fall through to the listing
   }
@@ -1024,6 +1033,10 @@ async function main() {
         ["POST", `/v1.45/containers/create?name=${APP}`, component()],
         ...["repo", "up", "drop", "forget", "ls_0", "rs_data", "rs_media"].map((kind) => ["POST", jobName(kind), job(kind)]),
         ...["special", "limits"].map((key) => ["POST", jobName("up"), jobOfC(key)]),
+        // the second destination: its copy is the job `<op>-t2`, and a restore may read either destination
+        ["POST", jobName("up", `${jobId}-t2`), job("up", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2) }) })],
+        ["POST", jobName("repo", `${jobId}-t2`), job("repo", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2) }) })],
+        ["POST", jobName("rs_data"), job("rs_data", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2), ReadOnly: true }) })],
       ].filter(([method, url, body]) => judge(method, url, body).kind !== "forward");
       assert(good.length === 0, "judge() forwards the well-formed creates of this run", good.map(([, url]) => url).join(" | "));
       assert(judge("POST", createTest, test()).kind === "deny", "a destination test nobody asked for is denied", "forwarded");
@@ -1093,6 +1106,13 @@ async function main() {
         ["POST", jobName("up"), job("up", {}, {}, { [BACKUP_OF_LABEL]: "stk_other" })],
         // a volume key the other application has, on the application that does not
         ["POST", jobName("up"), jobOfC("data")],
+        // a copy writes the destination its job id names: the first copy never the second, the second copy never the first
+        ["POST", jobName("up"), job("up", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2) }) })],
+        ["POST", jobName("up", `${jobId}-t2`), job("up")],
+        ["POST", jobName("repo", `${jobId}-t2`), job("repo")],
+        ["POST", jobName("up", `${jobId}-t2`), job("up", { Mounts: repoMount({ Source: repoDirOf(B, TARGET2) }) })],
+        ["POST", jobName("up", `${jobId}-t2`), job("up", { Mounts: repoMount({ Source: path.join(targetDir(TARGET2), "panel") }) })],
+        ["POST", jobName("rs_data"), job("rs_data", { Mounts: repoMount({ Source: repoDirOf(A, TARGET2), ReadOnly: false }) })],
         ["POST", jobName("up"), job("up", {}, {}, { [BACKUP_OF_LABEL]: C })],
         ["POST", jobName("repo"), job("repo", { CapAdd: COPY_CAPS })],
         ["POST", jobName("repo"), job("up", { CapAdd: undefined })],
@@ -1634,14 +1654,18 @@ async function main() {
     await step("snapshot-records-special-files", async () => {
       assert(backupC !== null, "a backup of C exists", "none");
       const nodes = await treeNodes(backupC.snapshotId, "/data/special");
-      assert(nodes !== null, "restic, run apart from the adapter, reads the folder of the snapshot", "neither `cat tree` nor `ls` answered");
+      assert(nodes !== null, "restic, run apart from the adapter, reads the folder of the snapshot", "neither `cat` nor `ls` answered");
       treeSpecial = nodes;
       const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
-      assert(
-        by["base.txt"]?.links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
-        "the two names of one file are recorded as one file: two links, one inode",
-        nodes.map(nodeLine).join(" | "),
-      );
+      if (by["base.txt"]?.links === undefined) {
+        skip("snapshot-records-hard-link", "restic answered the listing, which shows no link count");
+      } else {
+        assert(
+          by["base.txt"].links === 2 && by["hardlink.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"].inode,
+          "the two names of one file are recorded as one file: two links, one inode",
+          nodes.map(nodeLine).join(" | "),
+        );
+      }
       assert(by.fifo?.type === "fifo", "the fifo is recorded as a fifo", String(by.fifo?.type));
       if (kindsC.xattr) {
         if (nodes.some((n) => n.xattrs === null)) {
@@ -1686,7 +1710,9 @@ async function main() {
       const treeDiff = lineDiff(treeSpecial.map(nodeLine), nodes.map(nodeLine));
       assert(treeDiff.length === 0, "restic records the restored folder as it recorded the backup: types, owners, modes, links and extended attributes", treeDiff.join(" | "));
       const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
-      assert(by["base.txt"]?.links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
+      if (by["base.txt"]?.links !== undefined) {
+        assert(by["base.txt"].links === 2 && by["base.txt"].inode === by["hardlink.txt"]?.inode, "the hard link is one file again", nodes.map(nodeLine).join(" | "));
+      }
       if (xattrKept) {
         const back = (by["xattr.txt"]?.xattrs ?? []).some((x) => x.name === XATTR_NAME && x.value.toString("utf8") === XATTR_VALUE);
         assert(back, "the user xattr is back on the restored file", nodes.map(nodeLine).join(" | "));
@@ -1717,6 +1743,140 @@ async function main() {
         "special-file-capability",
         kindsC.capability ? `${limit}; observed: ${capability === null ? "not readable" : capability ? "the capability is back" : "the capability did not come back"}` : "no file capability could be seeded here",
       );
+    });
+
+    // ---- two destinations (#63): the second copy of an operation is the job `<op>-t2` on the second destination ----
+    const markerOf = (target) => path.join(targetDir(target), ".hp-local-target");
+    const asideOf = (target) => `${markerOf(target)}.aside`;
+    const markerAside = new Set(); // destinations whose marker this script moved away: an unmounted disk has none
+    const unmount = async (target) => {
+      await rename(markerOf(target), asideOf(target));
+      markerAside.add(target);
+    };
+    const remount = async (target) => {
+      if (!markerAside.has(target)) return;
+      await rename(asideOf(target), markerOf(target));
+      markerAside.delete(target);
+    };
+    /** restic's own list of the snapshots of C on one destination, read apart from the adapter: [{ id, tags }]. */
+    const snapshotsOn = async (target) => JSON.parse(await resticRead("snaps", ["--quiet", "snapshots", "--json", "--no-lock"], target, C));
+    let both = null; // { first: { jobId, snapshotId }, second: { jobId, snapshotId } } of one operation on both destinations
+
+    await step("second-target-init", async () => {
+      const mark = created.length;
+      expectTest = true;
+      testTarget = TARGET2;
+      let r;
+      try {
+        r = await bk({ action: "localInit", target: TARGET2 });
+      } finally {
+        expectTest = false;
+        testTarget = TARGET;
+      }
+      assert(r.outcome === "ok" && r.problem === null, "the second destination is created and its test passes", JSON.stringify(r));
+      const tests = created.slice(mark);
+      assert(tests.length === 1 && TEST_NAME.test(tests[0].name), "exactly one test container ran", tests.map((c) => c.name).join(","));
+      const own = await readFile(markerOf(TARGET2), "utf8").catch(() => null);
+      const first = await readFile(markerOf(TARGET), "utf8").catch(() => null);
+      assert(own === `hosting-panel local backup target ${TARGET2.targetId}\n`, "the second destination carries a marker that names it", JSON.stringify(own));
+      assert(first === `hosting-panel local backup target ${TARGET.targetId}\n`, "the first destination's marker is still its own", JSON.stringify(first));
+      assert(TARGET.targetId !== TARGET2.targetId && targetDir(TARGET) !== targetDir(TARGET2), "the two destinations are two folders", "same");
+    });
+
+    await step("backup-copies-to-both", async () => {
+      const op = newJobId();
+      const runs = [];
+      for (const [jobId, target] of [[op, TARGET], [`${op}-t2`, TARGET2]]) {
+        const accepted = await bk(startReq(jobId, C, target));
+        assert(accepted.jobId === jobId && ["running", "succeeded"].includes(accepted.state), `the copy ${jobId.slice(-6)} is accepted`, JSON.stringify(accepted));
+        const done = await settled(jobId);
+        assert(done.state === "succeeded" && done.failure === null && /^[0-9a-f]{64}$/.test(String(done.snapshot?.snapshotId)), `the copy ${jobId.slice(-6)} succeeded`, JSON.stringify(done));
+        const jobs = createdOf(jobId);
+        assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_repo`, `hp_bk_${jobId}_up`]), "a repository step, then one copy", jobs.map((c) => c.name).join(","));
+        assert(
+          jobs.every((c) => c.body.HostConfig.Mounts?.[0]?.Source === repoDirOf(C, target)),
+          "both job containers mount the repository of C on the destination the job id names, and no other",
+          jobs.map((c) => c.body.HostConfig.Mounts?.[0]?.Source).join(","),
+        );
+        runs.push({ jobId, snapshotId: done.snapshot.snapshotId });
+      }
+      both = { first: runs[0], second: runs[1] };
+      const [onFirst, onSecond] = [await snapshotsOn(TARGET), await snapshotsOn(TARGET2)];
+      const tagged = (list, jobId) => list.filter((sn) => (sn.tags ?? []).includes(jobId)).length;
+      assert(tagged(onFirst, both.first.jobId) === 1 && tagged(onFirst, both.second.jobId) === 0, "the first destination holds the snapshot of the first copy and not of the second", JSON.stringify(onFirst.map((sn) => sn.tags)));
+      assert(tagged(onSecond, both.second.jobId) === 1 && tagged(onSecond, both.first.jobId) === 0, "the second destination holds the snapshot of the second copy and not of the first", JSON.stringify(onSecond.map((sn) => sn.tags)));
+      assert(onSecond.length === 1, "the second destination holds nothing else: its repository is its own", `${String(onSecond.length)} snapshots`);
+      const [a, b] = [await treeNodes(both.first.snapshotId, "/data/special", TARGET), await treeNodes(both.second.snapshotId, "/data/special", TARGET2)];
+      assert(a !== null && b !== null && same(a.map(nodeLine).sort(), b.map(nodeLine).sort()), "the two copies of the operation record the same files", `${(a ?? []).map(nodeLine).join(" | ")} <> ${(b ?? []).map(nodeLine).join(" | ")}`);
+    });
+
+    await step("one-destination-fails", async () => {
+      assert(both !== null, "a copy on both destinations exists", "none");
+      const before = (await readdir(targetDir(TARGET))).sort();
+      await unmount(TARGET);
+      try {
+        const op = newJobId();
+        const aside = (await readdir(targetDir(TARGET))).sort();
+        await bk(startReq(op, C, TARGET));
+        const failed = await settled(op);
+        assert(failed.state === "failed" && failed.failure === "local_target_unmounted", "the copy to the destination without its marker fails, named as an unmounted destination", JSON.stringify(failed));
+        assert(createdOf(op).length === 0, "no container ran for it: the guard refused before any job", createdOf(op).map((c) => c.name).join(","));
+        assert(same((await readdir(targetDir(TARGET))).sort(), aside), "and the folder was not written to", "changed");
+        const other = await bk(startReq(`${op}-t2`, C, TARGET2));
+        assert(other.jobId === `${op}-t2`, "the copy to the other destination is accepted", JSON.stringify(other));
+        const done = await settled(`${op}-t2`);
+        assert(done.state === "succeeded" && done.failure === null, "and the other destination is not held back by the one that failed", JSON.stringify(done));
+      } finally {
+        await remount(TARGET);
+      }
+      assert(same((await readdir(targetDir(TARGET))).sort(), before), "the folder of the first destination is as before once its marker is back", "changed");
+    });
+
+    await step("restore-falls-back", async () => {
+      assert(both !== null && FPC !== null, "a copy on both destinations exists", "none");
+      const restoreOf = async (suffix, fallback) => {
+        // The safety copy goes to the second destination: the first is unmounted.
+        const op = newJobId();
+        await bk(startReq(`${op}-t2`, C, TARGET2));
+        const safety = await settled(`${op}-t2`);
+        assert(safety.state === "succeeded" && safety.snapshot !== null, `the safety copy of the data as they are succeeded (${suffix})`, JSON.stringify(safety));
+        const jobId = `${op}-apply`;
+        const accepted = await bk({ ...restoreReq(jobId, both.first.snapshotId, C, TARGET, ["special"]), ...(fallback === undefined ? {} : { fallback }) });
+        assert(accepted.jobId === jobId, `the restore is accepted (${suffix})`, JSON.stringify(accepted));
+        return { jobId, done: await settled(jobId) };
+      };
+      await observe("damages", { caps: ["CHOWN", "DAC_OVERRIDE", "FOWNER"], mounts: [`${appStackVolumeName(C, "special")}:/special`], script: SPECIAL_DAMAGE_SCRIPT });
+      const damaged = await specialFingerprint("special");
+      assert(!same(damaged.entries, FPC.special.entries), "the volume no longer holds what was backed up", damaged.entries.join(" | "));
+      await unmount(TARGET);
+      try {
+        // Control: with nothing else to read, the restore from the unmounted destination fails and touches nothing.
+        const bare = await restoreOf("without a fallback", undefined);
+        assert(bare.done.state === "failed" && bare.done.failure === "local_target_unmounted", "without a second source the restore fails as an unmounted destination", JSON.stringify(bare.done));
+        assert(createdOf(bare.jobId).length === 0, "and no container ran for it", createdOf(bare.jobId).map((c) => c.name).join(","));
+        assert(same((await specialFingerprint("special")).entries, damaged.entries), "the volume is as damaged as before: nothing was written", "changed");
+        // The same restore with the second copy as its fallback.
+        const { jobId, done } = await restoreOf("with a fallback", { snapshotId: both.second.snapshotId, target: TARGET2 });
+        assert(done.state === "succeeded" && done.failure === null, "with the second copy as fallback the same job succeeds", JSON.stringify(done));
+        const jobs = createdOf(jobId);
+        assert(same(jobs.map((c) => c.name), [`hp_bk_${jobId}_rs_special`]), "one container for the one volume asked, and none for the failed source", jobs.map((c) => c.name).join(","));
+        const mount = jobs[0].body.HostConfig.Mounts?.[0];
+        assert(mount?.Source === repoDirOf(C, TARGET2) && mount.ReadOnly === true, "it reads the repository of the second destination, read-only", JSON.stringify(mount));
+        assert(same(jobs[0].body.HostConfig.CapAdd, RESTORE_CAPS) && same(jobs[0].body.HostConfig.CapDrop, ["ALL"]), "with the four capabilities of every restore", JSON.stringify(jobs[0].body.HostConfig.CapAdd));
+        const after = await specialFingerprint("special");
+        const diff = lineDiff(FPC.special.entries, after.entries);
+        assert(diff.length === 0 && after.root === FPC.special.root, "the volume holds what the backup held, as after a restore from the first destination", `${diff.join(" | ")} ${after.root}`);
+      } finally {
+        await remount(TARGET);
+      }
+    });
+
+    await step("destination-is-back-with-its-marker", async () => {
+      assert(!(markerAside.size > 0), "no marker is still set aside", [...markerAside].map((t) => t.targetId).join(","));
+      const jobId = newJobId();
+      await bk(startReq(jobId, C, TARGET));
+      const done = await settled(jobId);
+      assert(done.state === "succeeded" && done.failure === null, "the first destination takes a copy again once its marker is back", JSON.stringify(done));
     });
 
     await step("special-stack-removed", async () => {
