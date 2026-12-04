@@ -3999,6 +3999,11 @@ x-hp-ingress:
       removeTitle: "Rimuovere l'indirizzo?",
       removeBody: "{hostname} smetterà di rispondere.",
       removing: "In rimozione",
+      check: "Controlla ora",
+      checkNamed: "Controlla ora {hostname}",
+      checkFailed: "Impossibile controllare l’indirizzo. Riprova tra poco.",
+      temporaryHttp: "Per ora raggiungibile via HTTP, in attesa di HTTPS.",
+      certificateDnsHint: "Verifica che i record DNS di questo indirizzo puntino a questo server, poi controlla di nuovo.",
       removingHint: "Resta riservato a questa applicazione finché non smette di rispondere.",
       firstRun: {
         why: "La pagina di configurazione di un nuovo WordPress è aperta a chiunque arrivi per primo, quindi il suo primo indirizzo si apre protetto da una password che conosci solo tu. Fai la configurazione, poi togli la password.",

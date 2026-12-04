@@ -3971,6 +3971,11 @@ x-hp-ingress:
       removeTitle: "Remove the address?",
       removeBody: "{hostname} will stop answering.",
       removing: "Being removed",
+      check: "Check now",
+      checkNamed: "Check {hostname} now",
+      checkFailed: "Could not check the address. Try again in a moment.",
+      temporaryHttp: "Currently reachable over HTTP while HTTPS is unavailable.",
+      certificateDnsHint: "Check that the DNS records for this address point to this server, then check again.",
       removingHint: "It stays reserved to this application until it stops answering.",
       firstRun: {
         why: "The setup page of a new WordPress is open to whoever arrives first, so its first address opens behind a password that only you know. Do the setup, then remove the password.",

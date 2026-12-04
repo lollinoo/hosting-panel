@@ -16957,6 +16957,13 @@ components:
                 and the desired one (the routing options refuse any other with `unknown_ingress`)
               items:
                 $ref: "#/components/schemas/AppStackPlanIngress"
+            httpAddresses:
+              type: array
+              maxItems: 8
+              description: Hostnames whose DNS check passed and whose published route serves HTTP without redirecting to HTTPS
+              items:
+                type: string
+                format: hostname
             routesPending:
               type: boolean
               description: >-

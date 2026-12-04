@@ -246,6 +246,7 @@ export const AppStackDetailDtoSchema = AppStackSummaryDtoSchema.extend({
   ),
   ingress: z.array(AppStackPlanIngressSchema),
   pathTargets: z.array(AppStackPlanIngressSchema), // ADR-0037: what a path rule may point at now (the plan that runs and the desired one)
+  httpAddresses: z.array(SiteDomainSchema).max(MAX_APP_STACK_DOMAINS).optional(), // publication confirms HTTP without an HTTPS redirect
   routesPending: z.boolean(), // ADR-0037: the saved addresses/options are not what the last published route file holds
   cpuMilli: z.number().int().nonnegative(),
   memoryBytes: MemoryBytesText,

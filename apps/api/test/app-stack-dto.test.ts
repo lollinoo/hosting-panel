@@ -439,6 +439,26 @@ describe("appStackDetailDto", () => {
     expect(appStackDetailDto(detailInput({ domains: [protectedShop] })).routesPending).toBe(false);
   });
 
+  it("only identifies temporary HTTP from a matching published route plan", () => {
+    const waiting = { ...domain("sdom_1", "shop.example.test", "active"), dnsStatus: "ok" as const, certStatus: "requested" as const };
+    const secure = { ...domain("sdom_2", "secure.example.test", "active"), certStatus: "active" as const, certExpiresAt: new Date("2027-01-01") };
+    const unpublished = { ...domain("sdom_3", "new.example.test", "pending"), componentKey: "cache" };
+    const domains = [waiting, secure, unpublished];
+    const { entries } = appStackRoutePlan({ plan: PLAN, domains, include: new Set(["app"]), now: NOW, acmeEnabled: true });
+    const hash = appStackRoutesHash(entries);
+    const http = (appliedRoutesHash: string | null, currentDomains = domains) =>
+      appStackDetailDto(deployed([component("app", "healthy", FRESH)], {
+        stack: stackRow({ status: "running", desiredRevisionId: REVISION, appliedRevisionId: REVISION, appliedRoutesHash }),
+        domains: currentDomains,
+      })).httpAddresses;
+
+    expect(http(hash)).toEqual([waiting.hostname]);
+    expect(http(hash, [{ ...waiting, dnsStatus: "points_elsewhere" }, secure, unpublished])).toEqual([]);
+    expect(http(null)).toEqual([]);
+    expect(http("0".repeat(64))).toEqual([]);
+    expect(http(hash, [...domains, domain("sdom_4", "another.example.test", "active")])).toEqual([]);
+  });
+
   it("a routes hash without its fingerprint, or written after it by a release that does not know it, reads pending", () => {
     const shop = domain("sdom_1", "shop.example.test", "active");
     const { entries } = appStackRoutePlan({ plan: PLAN, domains: [shop], include: new Set(["app"]), now: NOW, acmeEnabled: false });
