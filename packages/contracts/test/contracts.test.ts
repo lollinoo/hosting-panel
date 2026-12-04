@@ -1204,6 +1204,20 @@ describe("@hosting-panel/contracts — Admin health and alerts", () => {
     expect(AdminAlertDtoSchema.safeParse({ ...alert, details: { targetId: "bkt_x" } }).success).toBe(false);
   });
 
+  it("accepts the alert of an application's nightly backup for each of its four reasons and for no other", () => {
+    const alert = {
+      kind: "app_backup_failed",
+      severity: "warning",
+      subject: "stk_1",
+      since: SAMPLE_TIMESTAMP,
+      details: { stackId: "stk_1", stackName: "Storage", organizationName: "Acme", at: SAMPLE_TIMESTAMP, reason: "failed" },
+    };
+    for (const reason of ["failed", "partial", "no_space", "no_destination"]) {
+      expect(AdminAlertDtoSchema.safeParse({ ...alert, details: { ...alert.details, reason } }).success, reason).toBe(true);
+    }
+    expect(AdminAlertDtoSchema.safeParse({ ...alert, details: { ...alert.details, reason: "half" } }).success).toBe(false);
+  });
+
   it("accepts a manual certificate alert per tier with either severity and nothing else", () => {
     const manual = {
       kind: "manual_certificate_expiring",

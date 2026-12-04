@@ -154,16 +154,17 @@ export interface AppStackBackupAlertRow {
   readonly stackId: string;
   readonly stackName: string;
   readonly organizationName: string | null;
-  readonly reason: "failed" | "no_space" | "no_destination";
+  readonly reason: "failed" | "partial" | "no_space" | "no_destination";
   readonly at: Date;
 }
 
 /**
- * The switched-on applications whose last night went wrong: the newest backup the night made ended failed, or the night
- * was skipped for lack of space or because none of the destinations chosen for it can be used. A failed backup counts only when it started at or after the moment the switch last went
- * on, so turning the switch off and on again does not raise what its owner already turned it off for. A failed backup
- * clears only with a backup that succeeds; a skipped night, only with a night that queues the application. When both are
- * true the later of the two names the reason.
+ * The switched-on applications whose last night went wrong: the newest backup the night made ended failed, or ended
+ * partial (it reached some of the destinations and not all), or the night was skipped for lack of space or because none
+ * of the destinations chosen for it can be used. A failed or partial backup counts only when it started at or after the
+ * moment the switch last went on, so turning the switch off and on again does not raise what its owner already turned it
+ * off for. A failed or partial backup clears only with a backup that succeeds; a skipped night, only with a night that
+ * queues the application. When both are true the later of the two names the reason.
  */
 export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<AppStackBackupAlertRow[]> {
   const live = await db
@@ -204,7 +205,7 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
       ),
     )
     .orderBy(asc(appStackBackups.stackId), desc(appStackBackups.startedAt));
-  const failed = new Map(newest.filter((row) => row.status === "failed").map((row) => [row.stackId, row]));
+  const failed = new Map(newest.filter((row) => row.status === "failed" || row.status === "partial").map((row) => [row.stackId, row]));
   const alerts: AppStackBackupAlertRow[] = [];
   for (const row of live) {
     const failure = failed.get(row.stackId);
@@ -221,7 +222,7 @@ export async function listAppStackBackupAlerts(db: DatabaseExecutor): Promise<Ap
       stackId: row.stackId,
       stackName: row.stackName,
       organizationName: row.organizationName,
-      reason: skipIsLater ? skipReason! : "failed",
+      reason: skipIsLater ? skipReason! : failure?.status === "partial" ? "partial" : "failed",
       at: skipIsLater ? skippedAt : failedAt!,
     });
   }
