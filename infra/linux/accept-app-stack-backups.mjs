@@ -363,7 +363,7 @@ let localRoot = null;
 let ingressRoot = null;
 const ownIds = new Set(); // container ids the gate saw created, and the name of the destination test container
 const isOwn = (ref) => ref.includes(marker) || ref.includes(jobMarker) || ownIds.has(ref);
-const destinations = [TARGET]; // the destinations a plain (not `-t2`) job may write; the choice's steps add TARGET_CHOICE
+const destinations = [TARGET]; // the destinations a plain (not `-t2`) job may write; the choice's steps add TARGET_CHOICE, and remove it again
 const targetDir = (target = TARGET) => path.join(localRoot, target.targetId);
 const repoDirOf = (stackId, target = TARGET) => path.join(targetDir(target), "stacks", stackId);
 const panelDirOf = (target) => path.join(targetDir(target), "panel");
@@ -1061,78 +1061,85 @@ async function main() {
       return { jobId, snapshotId };
     };
 
-    await step("second-destination-init", async () => {
-      destinations.push(TARGET_CHOICE);
-      const mark = created.length;
-      expectTest = true;
-      testTarget = TARGET_CHOICE;
-      let r;
-      try {
-        r = await bk({ action: "localInit", target: TARGET_CHOICE });
-      } finally {
-        expectTest = false;
-        testTarget = TARGET;
-      }
-      assert(r.outcome === "ok" && r.problem === null, "the second destination is created and its test passes", JSON.stringify(r));
-      const tests = created.slice(mark);
-      assert(tests.length === 1 && TEST_NAME.test(tests[0].name), "exactly one test container ran", tests.map((c) => c.name).join(","));
-      assert(same((tests[0].body.HostConfig.Mounts ?? []).map((m) => m.Source), [panelDirOf(TARGET_CHOICE)]), "the test touched the panel folder of the second destination only", "other");
-      assert(await exists(path.join(targetDir(TARGET_CHOICE), ".hp-local-target")), "the second destination carries its marker file", "absent");
-      const top = (await readdir(targetDir(TARGET_CHOICE))).sort();
-      assert(same(top, [".hp-local-target", "panel", "sites"]), "no folder for applications there yet", top.join(","));
-      assert(await exists(repoDirOf(A)), "the default destination still holds the repository of the application", "absent");
-    });
+    // The gate reads `destinations` at every request: the second one must not stay allowed for the steps of the
+    // applications after this one, a failed step included (none of them has it as a destination).
+    try {
+      await step("second-destination-init", async () => {
+        destinations.push(TARGET_CHOICE);
+        const mark = created.length;
+        expectTest = true;
+        testTarget = TARGET_CHOICE;
+        let r;
+        try {
+          r = await bk({ action: "localInit", target: TARGET_CHOICE });
+        } finally {
+          expectTest = false;
+          testTarget = TARGET;
+        }
+        assert(r.outcome === "ok" && r.problem === null, "the second destination is created and its test passes", JSON.stringify(r));
+        const tests = created.slice(mark);
+        assert(tests.length === 1 && TEST_NAME.test(tests[0].name), "exactly one test container ran", tests.map((c) => c.name).join(","));
+        assert(same((tests[0].body.HostConfig.Mounts ?? []).map((m) => m.Source), [panelDirOf(TARGET_CHOICE)]), "the test touched the panel folder of the second destination only", "other");
+        assert(await exists(path.join(targetDir(TARGET_CHOICE), ".hp-local-target")), "the second destination carries its marker file", "absent");
+        const top = (await readdir(targetDir(TARGET_CHOICE))).sort();
+        assert(same(top, [".hp-local-target", "panel", "sites"]), "no folder for applications there yet", top.join(","));
+        assert(await exists(repoDirOf(A)), "the default destination still holds the repository of the application", "absent");
+      });
 
-    await step("stop-application-before-the-destination-backups", async () => {
-      const r = await call("stopAppStack", { stackId: A, organizationId: ORG });
-      assert(same(r.components.map((c) => `${c.componentKey}:${c.outcome}`), ["app:stopped"]), "the component stopped", JSON.stringify(r));
-      const state = (await inspectOf(APP)).State.Status;
-      assert(state === "exited", "the container is at rest", state);
-    });
+      await step("stop-application-before-the-destination-backups", async () => {
+        const r = await call("stopAppStack", { stackId: A, organizationId: ORG });
+        assert(same(r.components.map((c) => `${c.componentKey}:${c.outcome}`), ["app:stopped"]), "the component stopped", JSON.stringify(r));
+        const state = (await inspectOf(APP)).State.Status;
+        assert(state === "exited", "the container is at rest", state);
+      });
 
-    await step("chosen-second-destination-takes-the-backup", async () => {
-      const [target, ...others] = destinationsOf([TARGET_CHOICE]);
-      assert(target === TARGET_CHOICE && others.length === 0, "a choice of the second destination names the second only", JSON.stringify(destinationsOf([TARGET_CHOICE])));
-      const defaultFiles = await listingOf(repoDirOf(A));
-      const defaultSnapshots = (await snapshotsOn(TARGET)).map((s) => s.id);
-      assert(!(await exists(repoDirOf(A, TARGET_CHOICE))), "the second destination holds no repository of the application yet", "exists");
-      const { jobId, snapshotId } = await backUpTo(target);
-      const stacks = await readdir(path.join(targetDir(TARGET_CHOICE), "stacks"));
-      assert(same(stacks, [A]), "the second destination holds one repository, named after the application", stacks.join(","));
-      for (const dir of [path.join(targetDir(TARGET_CHOICE), "stacks"), repoDirOf(A, TARGET_CHOICE)]) {
-        const st = await stat(dir);
-        assert((st.mode & 0o7777) === 0o2770 && st.uid === UID && st.gid === GID, `${path.relative(localRoot, dir)} is 2770 and the executor's`, `${(st.mode & 0o7777).toString(8)} ${st.uid}:${st.gid}`);
-      }
-      const entries = await readdir(repoDirOf(A, TARGET_CHOICE), { recursive: true, withFileTypes: true });
-      const files = entries.filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
-      const rel = files.map((f) => path.relative(repoDirOf(A, TARGET_CHOICE), f));
-      assert(rel.includes("config") && ["data", "index", "keys", "snapshots"].every((d) => rel.some((f) => f.startsWith(`${d}/`))), "a restic repository", rel.slice(0, 8).join(","));
-      const bad = [];
-      for (const file of files) {
-        const st = await stat(file);
-        const content = await readFile(file);
-        if ((st.mode & 0o007) !== 0 || st.gid !== GID || content.includes(NEEDLE) || content.includes(BACKUP_KEY)) bad.push(path.relative(repoDirOf(A, TARGET_CHOICE), file));
-      }
-      assert(bad.length === 0, "every file there is the executor group's, closed to everyone else, and holds no plaintext", bad.slice(0, 5).join(","));
-      const onSecond = await snapshotsOn(TARGET_CHOICE);
-      assert(onSecond.length === 1 && onSecond[0].id === snapshotId && onSecond[0].tags.includes(jobId), "the second destination holds the one new snapshot, tagged with the job", JSON.stringify(onSecond).slice(0, 300));
-      assert(same(await listingOf(repoDirOf(A)), defaultFiles), "the default destination was not written to: no file added, changed or removed", "changed");
-      assert(same((await snapshotsOn(TARGET)).map((s) => s.id), defaultSnapshots), "and holds no new snapshot", "changed");
-    });
+      await step("chosen-second-destination-takes-the-backup", async () => {
+        const [target, ...others] = destinationsOf([TARGET_CHOICE]);
+        assert(target === TARGET_CHOICE && others.length === 0, "a choice of the second destination names the second only", JSON.stringify(destinationsOf([TARGET_CHOICE])));
+        const defaultFiles = await listingOf(repoDirOf(A));
+        const defaultSnapshots = (await snapshotsOn(TARGET)).map((s) => s.id);
+        assert(!(await exists(repoDirOf(A, TARGET_CHOICE))), "the second destination holds no repository of the application yet", "exists");
+        const { jobId, snapshotId } = await backUpTo(target);
+        const stacks = await readdir(path.join(targetDir(TARGET_CHOICE), "stacks"));
+        assert(same(stacks, [A]), "the second destination holds one repository, named after the application", stacks.join(","));
+        for (const dir of [path.join(targetDir(TARGET_CHOICE), "stacks"), repoDirOf(A, TARGET_CHOICE)]) {
+          const st = await stat(dir);
+          assert((st.mode & 0o7777) === 0o2770 && st.uid === UID && st.gid === GID, `${path.relative(localRoot, dir)} is 2770 and the executor's`, `${(st.mode & 0o7777).toString(8)} ${st.uid}:${st.gid}`);
+        }
+        const entries = await readdir(repoDirOf(A, TARGET_CHOICE), { recursive: true, withFileTypes: true });
+        const files = entries.filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
+        const rel = files.map((f) => path.relative(repoDirOf(A, TARGET_CHOICE), f));
+        assert(rel.includes("config") && ["data", "index", "keys", "snapshots"].every((d) => rel.some((f) => f.startsWith(`${d}/`))), "a restic repository", rel.slice(0, 8).join(","));
+        const bad = [];
+        for (const file of files) {
+          const st = await stat(file);
+          const content = await readFile(file);
+          if ((st.mode & 0o007) !== 0 || st.gid !== GID || content.includes(NEEDLE) || content.includes(BACKUP_KEY)) bad.push(path.relative(repoDirOf(A, TARGET_CHOICE), file));
+        }
+        assert(bad.length === 0, "every file there is the executor group's, closed to everyone else, and holds no plaintext", bad.slice(0, 5).join(","));
+        const onSecond = await snapshotsOn(TARGET_CHOICE);
+        assert(onSecond.length === 1 && onSecond[0].id === snapshotId && onSecond[0].tags.includes(jobId), "the second destination holds the one new snapshot, tagged with the job", JSON.stringify(onSecond).slice(0, 300));
+        assert(same(await listingOf(repoDirOf(A)), defaultFiles), "the default destination was not written to: no file added, changed or removed", "changed");
+        assert(same((await snapshotsOn(TARGET)).map((s) => s.id), defaultSnapshots), "and holds no new snapshot", "changed");
+      });
 
-    await step("cleared-choice-lands-in-the-default-destination", async () => {
-      const [target, ...others] = destinationsOf(null);
-      assert(target === TARGET && others.length === 0, "no choice names the default destination only", JSON.stringify(destinationsOf(null)));
-      const secondFiles = await listingOf(repoDirOf(A, TARGET_CHOICE));
-      const secondSnapshots = (await snapshotsOn(TARGET_CHOICE)).map((s) => s.id);
-      const defaultCount = (await snapshotsOn(TARGET)).length;
-      const { jobId, snapshotId } = await backUpTo(target);
-      const onDefault = await snapshotsOn(TARGET);
-      const added = onDefault.filter((s) => s.id === snapshotId);
-      assert(onDefault.length === defaultCount + 1 && added.length === 1 && added[0].tags.includes(jobId), "the default destination holds the new snapshot, tagged with the job", JSON.stringify(onDefault).slice(0, 300));
-      assert(same(await listingOf(repoDirOf(A, TARGET_CHOICE)), secondFiles), "the second destination was not written to: no file added, changed or removed", "changed");
-      assert(same((await snapshotsOn(TARGET_CHOICE)).map((s) => s.id), secondSnapshots), "and holds no new snapshot", "changed");
-    });
+      await step("cleared-choice-lands-in-the-default-destination", async () => {
+        const [target, ...others] = destinationsOf(null);
+        assert(target === TARGET && others.length === 0, "no choice names the default destination only", JSON.stringify(destinationsOf(null)));
+        const secondFiles = await listingOf(repoDirOf(A, TARGET_CHOICE));
+        const secondSnapshots = (await snapshotsOn(TARGET_CHOICE)).map((s) => s.id);
+        const defaultCount = (await snapshotsOn(TARGET)).length;
+        const { jobId, snapshotId } = await backUpTo(target);
+        const onDefault = await snapshotsOn(TARGET);
+        const added = onDefault.filter((s) => s.id === snapshotId);
+        assert(onDefault.length === defaultCount + 1 && added.length === 1 && added[0].tags.includes(jobId), "the default destination holds the new snapshot, tagged with the job", JSON.stringify(onDefault).slice(0, 300));
+        assert(same(await listingOf(repoDirOf(A, TARGET_CHOICE)), secondFiles), "the second destination was not written to: no file added, changed or removed", "changed");
+        assert(same((await snapshotsOn(TARGET_CHOICE)).map((s) => s.id), secondSnapshots), "and holds no new snapshot", "changed");
+      });
+    } finally {
+      const at = destinations.indexOf(TARGET_CHOICE);
+      if (at >= 0) destinations.splice(at, 1);
+    }
   }
 
   try {
