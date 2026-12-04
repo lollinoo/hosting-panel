@@ -18,12 +18,17 @@ import { appStackLinks, appStacks } from "./schema.js";
 export type AppStackLinkRow = typeof appStackLinks.$inferSelect;
 export type AppStackLinkErrorCode = "NOT_FOUND" | "STACK_BUSY" | "LINK_EXISTS" | "LINK_LIMIT_APPLICATION" | "LINK_LIMIT_DATABASE";
 
+/** The side of a link that refused: the application is the consumer, the database the provider. */
+export type AppStackLinkSide = "application" | "database";
+
 export class AppStackLinkError extends Error {
   constructor(
     readonly code: AppStackLinkErrorCode,
     message: string,
     /** STACK_BUSY: the status that refuses. */
     readonly status?: AppStackStatus,
+    /** STACK_BUSY: which of the two has that status (the first one found, in id order, when both do). */
+    readonly side?: AppStackLinkSide,
   ) {
     super(message);
     this.name = "AppStackLinkError";
@@ -31,17 +36,20 @@ export class AppStackLinkError extends Error {
 }
 
 const BUSY: readonly AppStackStatus[] = APP_STACK_BUSY_STATUSES;
-/** No new link while a change is queued or running, nor on an application whose deletion stopped half way. */
-const NO_NEW_LINK: readonly AppStackStatus[] = [...APP_STACK_BUSY_STATUSES, "delete_failed"];
+/**
+ * No new link while a change is queued or running, nor on an application whose deletion stopped half way. The one list
+ * for the write below and for the databases the connect form offers, so the form never offers what a connect refuses.
+ */
+export const APP_STACK_NO_NEW_LINK_STATUSES: readonly AppStackStatus[] = [...APP_STACK_BUSY_STATUSES, "delete_failed"];
 
 /**
  * Own transaction (a savepoint inside the caller's). Both applications are locked FOR UPDATE in id order, so a delete
  * of either and this insert never interleave: a database that is being deleted takes no new link, and the delete of a
  * database counts its links under the same lock. Refuses NOT_FOUND (either application missing, deleted or of another
- * customer), STACK_BUSY (a change of either is queued or running, or its deletion stopped half way), LINK_EXISTS and
- * the two caps (a link being disconnected still counts: it may still be there on the server). A pair the customer
- * disconnected and the server has not confirmed yet is taken back (same row, pending again). The caller has checked
- * which of the two is the database.
+ * customer), STACK_BUSY (a change of either is queued or running, or its deletion stopped half way; the error says
+ * which side refused), LINK_EXISTS and the two caps (a link being disconnected still counts: it may still be there on
+ * the server). A pair the customer disconnected and the server has not confirmed yet is taken back (same row, pending
+ * again). The caller has checked which of the two is the database.
  */
 export async function createAppStackLinkTransactional(
   db: HostingPanelDatabase,
@@ -60,8 +68,13 @@ export async function createAppStackLinkTransactional(
         .where(and(eq(appStacks.id, stackId), eq(appStacks.organizationId, input.organizationId), isNull(appStacks.deletedAt)))
         .for("update");
       if (!stack) throw new AppStackLinkError("NOT_FOUND", "The application was not found.");
-      if (NO_NEW_LINK.includes(stack.status)) {
-        throw new AppStackLinkError("STACK_BUSY", "One of the two applications cannot be connected in the state it is in.", stack.status);
+      if (APP_STACK_NO_NEW_LINK_STATUSES.includes(stack.status)) {
+        throw new AppStackLinkError(
+          "STACK_BUSY",
+          "One of the two applications cannot be connected in the state it is in.",
+          stack.status,
+          stackId === input.providerStackId ? "database" : "application",
+        );
       }
     }
     const rows = await tx
