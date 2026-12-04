@@ -1444,7 +1444,8 @@ async function main() {
       check(mounts.length === 1, `one mount (${String(mounts.length)})`);
       check(mounts[0]?.Type === "volume" && mounts[0]?.Name === VOLUME && mounts[0]?.Destination === FILES_ROOT && mounts[0]?.RW === true, "that mount is this run's volume at /files, read-write");
       // The image of the helper declares a folder as a VOLUME: a tmpfs sits there (and at /tmp), so the Engine adds no hidden volume.
-      const memory = (c.Mounts ?? []).filter((m) => m.Type === "tmpfs").map((m) => m.Destination).sort();
+      // A tmpfs asked through HostConfig.Tmpfs is not listed in Mounts: the inspect keeps it in HostConfig.Tmpfs.
+      const memory = Object.keys(c.HostConfig?.Tmpfs ?? {}).sort();
       check(same(memory, [...new Set(["/tmp", ...Object.keys(folderTmpfs(HELPER_IMAGE))])].sort()), `the memory-only folders are /tmp and each folder the image declares (${memory.join(",")})`);
       check(noteAnonymous(c).length === 0 && (c.Mounts ?? []).every((m) => m.Type !== "volume" || m.Name === VOLUME), "no hidden volume on the helper");
       check(same(c.HostConfig?.Binds, [`${VOLUME}:${FILES_ROOT}:rw,nocopy`]), "the one bind is the volume");
