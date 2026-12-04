@@ -13,9 +13,23 @@
  * A database application created on version 1 of its template (the source of the seed's `previousVersions`) and moved to
  * the newest version in place, the way the API does it (the container is made again on the same volume), keeps what it
  * held and starts; the newest version also starts on an empty volume (the steps that deploy it).
+ * A client application (stack c) logs in to a linked MariaDB and PostgreSQL at the name of the link, writes a row that the
+ * database's own container reads back, and is refused with a wrong password; unlinked, it can neither resolve nor reach
+ * them. It is the worker-storage seed with its two images replaced by the PostgreSQL and the MariaDB image, each running
+ * `sleep infinity` (no new image: `psql` and `mariadb` come with them, and both images are rows of the allowlist).
+ * A host reboot is simulated, without root (the pattern of accept-m7-secrets-reboot.mjs): every container of the run is
+ * stopped, the secret folders of the two databases are deleted (the tmpfs is empty at the next boot) and every container
+ * is started again by `docker start`, with no link pass and no secret write. Valkey has no password file: it answers at
+ * its name with no action. MariaDB and PostgreSQL find a directory where their password file was, and what they do is
+ * recorded (INFO); Avvia (MariaDB; the answer is `restarted` when the container runs or loops, `started` when Docker
+ * did not start it) and Riavvia (PostgreSQL) then write the files again and the logins from the client work. NOT proven here: Docker's own start order at boot, the order between systemd, the
+ * executor and Docker, the tmpfiles that make the secrets root again, the bridges and the nft rules after a boot (the
+ * real reboot is a line of the owner's checklist, #101). The folders Docker makes as root cannot be emptied by the
+ * script's user: one cleaner container (a name of this run, no network, mounted on the run's secrets folder only)
+ * removes what root owns there.
  *
  * Machine safety (this machine may run a live panel):
- *  - Every object is named after this run: stack ids stk_swarmtest_<hex>_a|b|v|m|p|n|x|u|w|y, so every container, network
+ *  - Every object is named after this run: stack ids stk_swarmtest_<hex>_a|b|c|v|m|p|n|x|u|w|y, so every container, network
  *    and volume name the engine derives contains swarmtest_<hex>; the script's own names and paths use
  *    hp_swarmtest_stk_<hex>; the names of the links contain swarmtest-<hex>.
  *  - The adapter talks only to a gate socket in the temp dir. Its default-deny judge() forwards a request to
@@ -41,7 +55,8 @@
  * mariadb-starts-hardened, postgresql-starts-hardened, valkey-starts-hardened, data-survives-restart,
  * mariadb-earlier-version-upgrades, valkey-earlier-version-upgrades, postgresql-earlier-version-upgrades, unlinked-application-cannot-reach, link-reaches-by-alias, link-idempotent, two-applications-stay-apart,
  * link-follows-a-replaced-database, application-stop-start-keeps-links,
- * application-removal-detaches-running-database,
+ * client-application-deploys, unlinked-client-cannot-login, link-client, login-from-application, reboot-simulated,
+ * client-detached, application-removal-detaches-running-database,
  * stopped-database-survives-application-removal, stale-attachment-repaired, refuses-foreign-targets,
  * detach-removes-reachability, remove-everything, host-nft-metadata-drop-on-stack-net (root only:
  * HP_ACCEPT_ROOT_CASES=1 as root), gate-clean, nothing-left.
@@ -49,7 +64,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readdir, rm, stat, statfs } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, rm, stat, statfs } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -103,10 +118,11 @@ const ORG = `org_swarmtest_${hex}`;
 const OTHER_ORG = `org_swarmtest_${hex}_other`;
 /** a, b: applications · v, m, p: the Valkey, MariaDB and PostgreSQL databases · n: an application that is only
  *  prepared (a private network and a volume, no container) · x: the same, of another customer · u, w, y: a MariaDB, a
- *  Valkey and a PostgreSQL that are created on their version 1 and moved to the newest version. */
-const [A, B, V, M, P, N, X, UM, UV, UP] = ["a", "b", "v", "m", "p", "n", "x", "u", "w", "y"].map((s) => `stk_swarmtest_${hex}_${s}`);
+ *  Valkey and a PostgreSQL that are created on their version 1 and moved to the newest version · c: the client application
+ *  that logs in to the MariaDB and the PostgreSQL. */
+const [A, B, V, M, P, N, X, UM, UV, UP, C] = ["a", "b", "v", "m", "p", "n", "x", "u", "w", "y", "c"].map((s) => `stk_swarmtest_${hex}_${s}`);
 /** Removal order of the cleanup: the databases first. */
-const STACKS = [[UM, ORG], [UV, ORG], [UP, ORG], [M, ORG], [P, ORG], [V, ORG], [A, ORG], [B, ORG], [N, ORG], [X, OTHER_ORG]];
+const STACKS = [[UM, ORG], [UV, ORG], [UP, ORG], [M, ORG], [P, ORG], [V, ORG], [C, ORG], [A, ORG], [B, ORG], [N, ORG], [X, OTHER_ORG]];
 // hex: can never form an hp_ token
 const PASSWORDS = { mariadbApp: randomBytes(16).toString("hex"), mariadbAdmin: randomBytes(16).toString("hex"), postgresApp: randomBytes(16).toString("hex") };
 const rootCasesEnabled = process.env.HP_ACCEPT_ROOT_CASES === "1" && process.getuid() === 0;
@@ -148,9 +164,53 @@ function compile(slug, stackId, { parameters = [], secretKeys = [], n = 1, edit 
   }
 }
 const INTERVAL = [{ key: "worker_interval_seconds", value: 5 }];
+/**
+ * The client application: the worker-storage seed with both images replaced, the storage by the PostgreSQL image of the
+ * postgresql seed (its `psql`) and the worker by the MariaDB image of the mariadb seed (its `mariadb`), each running
+ * `sleep infinity`. The storage's healthcheck goes (the port it probes is not served), the worker keeps 64M. Each
+ * replaced text is read from the seeds, so a new digest in a seed changes nothing here; a seed that no longer has the
+ * shape throws, and `compile` answers like a plan that does not compile.
+ */
+function clientEdit() {
+  const seedLines = (slug) => {
+    const seed = APP_BUILT_IN_TEMPLATES.find((t) => t.slug === slug);
+    if (seed === undefined) throw new Error(`no built-in template ${slug}`);
+    return seed.source.split("\n");
+  };
+  const imageOf = (slug) => {
+    const line = seedLines(slug).find((l) => /^ {4}image: \S+$/.test(l));
+    if (line === undefined) throw new Error(`no image line in the ${slug} seed`);
+    return line;
+  };
+  const own = seedLines("worker-storage");
+  /** The image line and the command line under it, to the end of the command line. */
+  const imageAndCommand = (commandStart) => {
+    const i = own.findIndex((l) => l.startsWith(`    command: ["${commandStart}"`));
+    if (i < 1 || !own[i - 1].startsWith("    image: ")) throw new Error(`the worker-storage seed has no ${commandStart} command under an image`);
+    return `${own[i - 1]}\n${own[i]}\n`;
+  };
+  const health = own.findIndex((l) => l === "    healthcheck:");
+  const deployAt = own.findIndex((l, i) => i > health && l === "    deploy:");
+  if (health < 0 || deployAt < 0) throw new Error("the worker-storage seed has no healthcheck before a deploy block");
+  const sleeping = (image) => `${image}\n    command: ["sleep", "infinity"]\n`;
+  return [
+    [imageAndCommand("valkey-server"), sleeping(imageOf("postgresql"))],
+    [`${own.slice(health, deployAt).join("\n")}\n`, ""],
+    [imageAndCommand("valkey-cli"), sleeping(imageOf("mariadb"))],
+    ["          memory: 32M\n", "          memory: 64M\n"],
+  ];
+}
+function compileClient() {
+  try {
+    return compile("worker-storage", C, { parameters: INTERVAL, edit: clientEdit() });
+  } catch (err) {
+    return { ok: false, issues: [String(err?.message ?? err)] };
+  }
+}
 const compiled = {
   a: compile("worker-storage", A, { parameters: INTERVAL }),
   b: compile("worker-storage", B, { parameters: INTERVAL }),
+  c: compileClient(),
   n: compile("worker-storage", N, { parameters: INTERVAL }),
   x: compile("worker-storage", X, { parameters: INTERVAL, organizationId: OTHER_ORG }),
   v: compile("valkey", V),
@@ -254,6 +314,32 @@ const ownNames = (s, id = null) => {
   };
 };
 const removedSince = (s0, s1) => KINDS.flatMap((k) => s0[k].filter((l) => !s1[k].includes(l)));
+
+/** After a reboot Docker makes a missing bind source, and the folder above it, as a root-owned folder (ADR-0039 §5). The
+ *  executor sets it aside inside its own 0700 root and cannot empty it; nor can this script's user. One cleaner
+ *  container removes the entries root owns in this run's secrets folder, and only those: the files the executor wrote
+ *  belong to the script's user and stay. It runs from an image of the run (the Valkey Alpine image has `find` and `rm`),
+ *  with a name of the run, no network, no capability but the one that lets root into a folder it does not own, and only
+ *  that folder mounted. A script run by root has nothing to remove: Docker's folders are its own. Returns how many
+ *  entries root owned. */
+const CLEANER_IMAGE = compiled.v.ok ? compiled.v.plan.components[0].image : null;
+async function sweepRootOwned() {
+  if (process.getuid() === 0 || CLEANER_IMAGE === null) return 0;
+  const owners = [];
+  for (const name of await readdir(secretsRoot).catch(() => [])) owners.push((await lstat(path.join(secretsRoot, name)).catch(() => null))?.uid);
+  const rootOwned = owners.filter((uid) => uid === 0).length;
+  if (rootOwned === 0) return 0;
+  await docker(
+    [
+      "run", "--rm", "--name", `${runPrefix}_cleaner`, "--pull", "never", "--network", "none", "--user", "0:0",
+      "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges:true", "--read-only",
+      "--entrypoint", "find", "--volume", `${secretsRoot}:/t`, CLEANER_IMAGE,
+      "/t", "-mindepth", "1", "-maxdepth", "1", "-user", "0", "-exec", "rm", "-rf", "{}", "+",
+    ],
+    60_000,
+  );
+  return rootOwned;
+}
 
 // ---- gate ----
 let tmpDir = null;
@@ -440,6 +526,8 @@ function cleanup() {
       gateServer.closeAllConnections?.();
       await new Promise((resolve) => gateServer.close(() => resolve()));
     }
+    // A run that failed between the deletion of a secret folder and its repair leaves folders only root can empty.
+    await sweepRootOwned().catch((err) => console.log(`INFO cleanup of the folders Docker made as root: ${reasonOf(err)}`));
     for (const dir of [tmpDir, secretsRoot]) {
       if (dir) await rm(dir, { recursive: true, force: true }).catch((err) => console.log(`INFO cleanup ${dir}: ${err.message}`));
     }
@@ -610,8 +698,12 @@ async function main() {
     assert(await exists(`/sys/class/net/${bridge}`), `host interface ${bridge} exists (matches iifname "br-*")`, "absent");
     bridges.push(bridge);
   };
-  /** Every component of the plan carries the designed hardening; `scratch` = its temporary areas, sorted. */
-  const hardening = async (plan, scratch = ["/tmp"]) => {
+  /** Every component of the plan carries the designed hardening; `scratch` = its temporary areas, sorted (one list for
+   *  every component, or one list for each component key, "/tmp" alone where a key is missing). `imageVolumes`: true
+   *  where an image declares a volume (VOLUME) that the plan does not mount, as the database images do when one serves
+   *  as a client: Docker makes an anonymous volume there, the engine removes it with the container (`v=true`), and only
+   *  such a volume, at such a folder, is let through; every other mount must be the plan's. */
+  const hardening = async (plan, scratch = ["/tmp"], imageVolumes = false) => {
     for (const comp of plan.components) {
       const name = cName(plan.stackId, comp.key);
       const img = JSON.parse(await docker(["image", "inspect", comp.image]))[0];
@@ -619,7 +711,11 @@ async function main() {
       const h = c.HostConfig;
       const labels = c.Config.Labels ?? {};
       const memory = Number(comp.resources.memoryBytes);
-      const mounted = c.Mounts ?? [];
+      const mountedAll = c.Mounts ?? [];
+      const declared = imageVolumes ? Object.keys(img.Config?.Volumes ?? {}) : [];
+      const anonymous = mountedAll.filter((mt) => mt.Type === "volume" && /^[0-9a-f]{64}$/.test(String(mt.Name)) && declared.includes(mt.Destination) && !comp.volumes.some((v) => v.containerPath === mt.Destination));
+      const mounted = mountedAll.filter((mt) => !anonymous.includes(mt));
+      const scratchOfComponent = Array.isArray(scratch) ? scratch : (scratch[comp.key] ?? ["/tmp"]);
       const volumes = mounted.filter((mt) => mt.Type === "volume").map((mt) => `${mt.Name}:${mt.Destination}:${String(mt.RW)}`).sort();
       const wantVolumes = comp.volumes.map((v) => `${appStackVolumeName(plan.stackId, v.volumeKey)}:${v.containerPath}:${String(!v.readOnly)}`).sort();
       const fileMounts = mounted.filter((mt) => mt.Type !== "volume");
@@ -631,7 +727,7 @@ async function main() {
         CapAdd: (h.CapAdd ?? []).length === 0,
         SecurityOpt: (h.SecurityOpt ?? []).includes("no-new-privileges:true"),
         ReadonlyRootfs: h.ReadonlyRootfs === true,
-        Tmpfs: same(Object.keys(h.Tmpfs ?? {}).sort(), scratch),
+        Tmpfs: same(Object.keys(h.Tmpfs ?? {}).sort(), scratchOfComponent),
         PidsLimit: h.PidsLimit === 256,
         Memory: h.Memory === memory && h.MemorySwap === memory,
         NanoCpus: h.NanoCpus === comp.resources.cpuMilli * 1_000_000,
@@ -877,6 +973,14 @@ async function main() {
       );
       assert(same(newP.volumes, [{ volumeKey: "data", containerPath: "/var/lib/postgresql", readOnly: false }]), "and the volume is still mounted at /var/lib/postgresql", JSON.stringify(newP.volumes));
       assert(plans.x.organizationId === OTHER_ORG, "the foreign application belongs to another customer", plans.x.organizationId);
+      const clientImages = plans.c.components.map((c) => `${c.key}:${c.image === PG_IMAGE ? "postgresql" : c.image === plans.m.components[0].image ? "mariadb" : "other"}`);
+      assert(
+        same(clientImages, ["storage:postgresql", "worker:mariadb"]) &&
+          plans.c.components.every((c) => same(c.argv, ["sleep", "infinity"]) && c.runAsUser === "999:999" && c.secretFiles.length === 0 && c.environment.length === 0 && c.healthcheck === null),
+        "the client application is a stand-in: the PostgreSQL and the MariaDB image, each running sleep, no secret, no environment, no health probe",
+        JSON.stringify({ clientImages, argv: plans.c.components.map((c) => c.argv) }),
+      );
+      assert(plans.c.ingress.length === 0 && same(plans.c.components.map((c) => c.dependsOn), [[], ["storage"]]), "with no address, the worker after the storage", JSON.stringify(plans.c.ingress));
       for (const stackId of [V, M, P]) {
         assert(aliasOf(stackId) === stackId.replaceAll("_", "-") && aliasOf(stackId).includes(aliasMarker), `the name of ${stackId} for its links`, String(aliasOf(stackId)));
       }
@@ -1182,6 +1286,195 @@ async function main() {
       assert(same(await Promise.all(ports.map(([stackId]) => runOf(DB(stackId)))), before), "the databases ran through all of it", "changed");
     });
 
+    // ---- the client application, and a host reboot simulated (#70) ----
+    // Both databases are linked to the first application and to the client together: `link` takes the whole list, so a
+    // pass with only the client would detach the first application. The block ends with `client-detached`, which takes
+    // the client off and leaves the first application attached, as the steps after it expect.
+    const clientWorker = cName(C, "worker");
+    const clientStorage = cName(C, "storage");
+    /** What a connection that never got to a password says: the name is unknown, or nothing answers. */
+    const NOT_CONNECTED = /Unknown server host|Can't connect|\b200[25]\b|could not translate|Name or service not known|Temporary failure|timeout expired|timed out|No route|Connection refused|could not connect/i;
+    const CLIENT_NOTE = "from-client";
+    const SQL_CLIENT_WRITE_MARIADB = `CREATE TABLE IF NOT EXISTS client_probe (id INT PRIMARY KEY, note VARCHAR(32)); REPLACE INTO client_probe VALUES (1, '${CLIENT_NOTE}')`;
+    const SQL_CLIENT_WRITE_POSTGRES = `CREATE TABLE IF NOT EXISTS client_probe (id int PRIMARY KEY, note text); INSERT INTO client_probe VALUES (1, '${CLIENT_NOTE}') ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note`;
+    const SQL_CLIENT_READ = "SELECT note FROM client_probe WHERE id = 1";
+    // The clients of the stand-in: `mariadb` in the container of the MariaDB image, `psql` in the one of the PostgreSQL image.
+    const asClientM = (host, sql, value = PASSWORDS.mariadbApp) => mariadb(host, sql, value, clientWorker);
+    const asClientP = (host, sql, value = PASSWORDS.postgresApp) => psql(host, sql, value, clientStorage);
+    const clientOnlyMessage = (err) => (err === null ? "connected" : String(err.message).slice(0, 160));
+    let clientVolumes = [];
+
+    const clientOk = await step("client-application-deploys", async () => {
+      const mark = gateLog.length;
+      const out = await deploy(plans.c);
+      assert(out.pulls.every((p) => p.pulled === false) && same(out.prepare.networks, [{ role: "app_internal", created: true }]), "local images, one private network, no edge network", JSON.stringify(out));
+      assert(gateLog.slice(mark).every((l) => !l.includes("/images/create")), "no image request beyond an inspect", "an image create");
+      assert(same(ownNames(await snapshot(), C), namesOf(plans.c)), `exactly the objects of ${C}`, JSON.stringify(ownNames(await snapshot(), C)));
+      await hardening(plans.c, { storage: ["/run/postgresql", "/tmp"], worker: ["/tmp"] }, true);
+      await shape(C);
+      for (const name of [clientStorage, clientWorker]) {
+        assert(same(await netsOf(name), [netName(C)]), `${name} is on its own network only`, (await netsOf(name)).join(","));
+        clientVolumes.push(...((await inspectOf(name)).Mounts ?? []).filter((mt) => mt.Type === "volume" && /^[0-9a-f]{64}$/.test(String(mt.Name))).map((mt) => mt.Name));
+      }
+      const [psqlVersion, mariadbVersion] = [(await docker(["exec", clientStorage, "psql", "--version"])).trim(), (await docker(["exec", clientWorker, "mariadb", "--version"])).trim()];
+      assert(/^psql /.test(psqlVersion) && /mariadb/i.test(mariadbVersion), "the stand-ins carry the clients: psql in the PostgreSQL image, mariadb in the MariaDB image", `${psqlVersion} | ${mariadbVersion}`);
+      assert(leaked(JSON.stringify(await Promise.all([clientStorage, clientWorker].map(inspectOf)))) === 0, "the client's containers hold no part of a password", "leaked");
+      info(`client: ${psqlVersion}; ${mariadbVersion}; ${String(clientVolumes.length)} anonymous volume(s) made by the images' own VOLUME lines`);
+    });
+    /** A step of the client block: it needs the client application, which is skipped with it when that did not deploy. */
+    const clientStep = (name, fn) => (clientOk ? step(name, fn) : skip(name, "the client application did not deploy (see client-application-deploys)"));
+
+    await clientStep("unlinked-client-cannot-login", async () => {
+      for (const [stackId, port, connect] of [[M, 3306, asClientM], [P, 5432, asClientP]]) {
+        const byName = await rejection(connect(aliasOf(stackId), SQL_READ));
+        assert(byName !== null && NOT_CONNECTED.test(byName.message) && !/denied|authentication failed/i.test(byName.message), `the client cannot resolve the name of ${stackId}`, clientOnlyMessage(byName));
+        const address = await addressOn(DB(stackId), stackId);
+        assert(address !== "", `${stackId} has an address on its own network`, "none");
+        const byAddress = await rejection(connect(address, SQL_READ));
+        assert(byAddress !== null && NOT_CONNECTED.test(byAddress.message) && !/denied|authentication failed/i.test(byAddress.message), `the client cannot reach ${stackId} at its own address (port ${String(port)})`, clientOnlyMessage(byAddress));
+        assert(same(await netsOf(DB(stackId)), [netName(A), netName(stackId)].sort()), `${stackId} is still on its own network and the first application's only`, (await netsOf(DB(stackId))).join(","));
+        assert((await endpointOf(DB(stackId), C)) === null, `${stackId} has no endpoint on the client's network`, "an endpoint");
+      }
+    });
+
+    await clientStep("link-client", async () => {
+      const mark = gateLog.length;
+      const before = await Promise.all([M, P].map((stackId) => runOf(DB(stackId))));
+      for (const stackId of [M, P]) {
+        const result = await link(stackId, [A, C]);
+        assert(result.container === true && outcomes(result) === "a:already_connected,c:connected" && result.disconnected.length === 0, `${stackId}: attached to the client, the first application is left alone`, JSON.stringify(result));
+        assert(!/[0-9a-f]{64}/.test(JSON.stringify(result)) && !JSON.stringify(result).includes("hp_"), `${stackId}: the answer names no Docker object`, JSON.stringify(result));
+        assert(same(await netsOf(DB(stackId)), [netName(A), netName(C), netName(stackId)].sort()), `${stackId}: on its own network and the two applications', nothing else`, (await netsOf(DB(stackId))).join(","));
+        const names = await namesOn(DB(stackId), C);
+        assert(names.includes(aliasOf(stackId)) && !names.includes("db"), `${stackId}: known to the client under its own name only`, names.join(","));
+        assert((await namesOn(DB(stackId), stackId)).includes("db"), `${stackId}: still db on its own network`, (await namesOn(DB(stackId), stackId)).join(","));
+      }
+      assert(attachesIn(mark).length === 2, "two attach requests, one for each database", attachesIn(mark).join(" | "));
+      assert(same(await Promise.all([M, P].map((stackId) => runOf(DB(stackId)))), before), "neither database was restarted or made again", "changed");
+      for (const [stackId, connect] of [[M, asClientM], [P, asClientP]]) {
+        const byAddress = await rejection(connect(await addressOn(DB(stackId), stackId), SQL_READ));
+        assert(byAddress !== null && NOT_CONNECTED.test(byAddress.message) && !/denied|authentication failed/i.test(byAddress.message), `${stackId}: its address on its own network stays out of reach of the client`, clientOnlyMessage(byAddress));
+      }
+      assert((await reach(worker, aliasOf(M), 3306)) === null && (await reach(worker, aliasOf(P), 5432)) === null, "the first application still reaches both by their names", "not reached");
+      const members = await membersOf(C);
+      assert(same(members, [...namesOf(plans.c).containers, DB(M), DB(P)].sort()), "the client's network holds its components and the two databases", members.join(","));
+    });
+
+    await clientStep("login-from-application", async () => {
+      assert((await asClientM(aliasOf(M), "SELECT CURRENT_USER()")).trim().startsWith("app@"), "the client signs in to MariaDB as app, at the name of the link", "another user");
+      assert((await asClientM(aliasOf(M), SQL_READ)).trim() === "kept", "and reads the row the database holds", "another value");
+      await asClientM(aliasOf(M), SQL_CLIENT_WRITE_MARIADB);
+      assert((await mariadb("db", SQL_CLIENT_READ)).trim() === CLIENT_NOTE, "a row the client wrote is read back by the database's own container", "another value");
+      const wrongM = await rejection(asClientM(aliasOf(M), "SELECT 1", "0".repeat(32)));
+      assert(wrongM !== null && /denied/i.test(wrongM.message), "MariaDB refuses the client with a wrong password", clientOnlyMessage(wrongM));
+      assert((await asClientP(aliasOf(P), "SELECT current_user")).trim() === "app", "the client signs in to PostgreSQL as app, at the name of the link", "another user");
+      assert((await asClientP(aliasOf(P), SQL_READ)).trim() === "kept", "and reads the row the database holds", "another value");
+      await asClientP(aliasOf(P), SQL_CLIENT_WRITE_POSTGRES);
+      assert((await psql("db", SQL_CLIENT_READ)).trim() === CLIENT_NOTE, "a row the client wrote is read back by the database's own container", "another value");
+      const wrongP = await rejection(asClientP(aliasOf(P), "SELECT 1", "0".repeat(32)));
+      assert(wrongP !== null && /password authentication failed/i.test(wrongP.message), "PostgreSQL refuses the client with a wrong password", clientOnlyMessage(wrongP));
+      assert(leaked(JSON.stringify(await Promise.all([clientStorage, clientWorker, DB(M), DB(P)].map(inspectOf)))) === 0, "no inspect of the client or of a database holds a part of a password", "leaked");
+    });
+
+    // A reboot of the host, simulated without root (the pattern of accept-m7-secrets-reboot.mjs): every container of the
+    // run is stopped, the secret folders of the two databases go (a tmpfs is empty at the next boot) and every container
+    // is started again by `docker start`, with no link pass and no write of a secret. A real reboot is a line of the
+    // owner's checklist (#101).
+    await clientStep("reboot-simulated", async () => {
+      const dirOf = (plan) => path.join(secretsRoot, appStackSecretDirKey(plan.stackId, "db"));
+      const order = [planV, plans.m, plans.p, plans.a, plans.b, plans.c].flatMap((plan) => plan.components.map((c) => cName(plan.stackId, c.key)));
+      const found = (await lines(["ps", "-a", "--format", "{{.Names}}"])).filter((n) => n.includes(marker));
+      assert(order.every((n) => found.includes(n)), "the databases and the three applications exist", found.join(","));
+      const all = [...order, ...found.filter((n) => !order.includes(n))];
+      for (const name of all) assert((await inspectOf(name)).State.Running === true, `${name} runs before the reboot`, "not running");
+      const dirs = [plans.m, plans.p].map(dirOf);
+      for (const dir of dirs) assert(await exists(dir), "the password files exist before the reboot", dir);
+      const ids = new Map();
+      for (const name of all) ids.set(name, (await inspectOf(name)).Id);
+      let started = false;
+      const refused = [];
+      try {
+        await docker(["stop", "-t", "10", ...all], 300_000);
+        for (const name of all) assert((await inspectOf(name)).State.Running === false, `${name} is stopped`, "running");
+        for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+        for (const dir of dirs) assert(!(await exists(dir)), "the password files are gone, as a tmpfs is empty at boot", dir);
+        // Docker may refuse to start a container whose file mount now finds a folder: that is recorded, and only the
+        // two databases may do it (the repair below starts them).
+        for (const name of all) {
+          try {
+            await docker(["start", name]);
+          } catch (err) {
+            refused.push(name);
+            info(`docker start ${name === DB(M) ? "MariaDB" : name === DB(P) ? "PostgreSQL" : name}: ${String(err.message).slice(0, 200)}`);
+          }
+        }
+        assert(refused.every((n) => n === DB(M) || n === DB(P)), "only a database whose password file is a folder may fail to start", refused.join(","));
+        started = true;
+      } finally {
+        // A failed step must not leave the run's containers stopped for the steps after it.
+        if (!started) for (const name of all) await docker(["start", name]).catch(() => undefined);
+      }
+      for (const name of all) assert((await inspectOf(name)).Id === ids.get(name), `${name} is the same container as before`, "made again");
+      // What Docker does with a bind source that is missing: it makes a folder where the file was (recorded, not asserted).
+      for (const plan of [plans.m, plans.p]) {
+        const entry = await lstat(path.join(dirOf(plan), plan.components[0].secretFiles[0].parameterKey)).catch(() => null);
+        info(`${plan.stackId}: the password file is ${entry === null ? "absent" : entry.isDirectory() ? `a folder of uid ${String(entry.uid)}` : "a file"} after the start (the script runs as uid ${String(process.getuid())})`);
+      }
+      await sleep(8_000);
+      for (const [label, name] of [["MariaDB", DB(M)], ["PostgreSQL", DB(P)]]) {
+        const c = await inspectOf(name);
+        info(`${label}, started again with a folder where its password file was: ${c.State.Status}, restarting ${String(c.State.Restarting)}, exit code ${String(c.State.ExitCode)}, ${String(c.RestartCount)} restart(s)`);
+      }
+      // Valkey has no password file: it answers its consumers by its name with no action.
+      await until("the first application reads Valkey by its name again", 120_000, async () => (await valkey(worker, aliasOf(V), "GET", "probe")) === "kept");
+      await until("the second application reads Valkey by its name again", 120_000, async () => (await valkey(workerB, aliasOf(V), "GET", "probe")) === "kept");
+      // Avvia on MariaDB: a container that runs, or loops, with no password file is restarted (the repair of #349); one
+      // that did not start is started.
+      const runningM = (await inspectOf(DB(M))).State.Running === true;
+      const avvia = await adapter.startAppStackComponent(startReq(plans.m, "db", mariadbContents));
+      assert(avvia.componentKey === "db" && avvia.outcome === (runningM ? "restarted" : "started"), `Avvia on MariaDB (${runningM ? "running" : "not running"}, no password file) writes the files again and ${runningM ? "restarts" : "starts"} it`, JSON.stringify(avvia));
+      assert(leaked(JSON.stringify(avvia)) === 0, "the answer holds no part of a password", "leaked");
+      await waitHealthy(M, ["db"], 180_000);
+      await passwordFiles(plans.m, mariadbContents);
+      // Riavvia on PostgreSQL does the same.
+      const riavvia = await adapter.restartAppStackComponent(startReq(plans.p, "db", postgresContents));
+      assert(riavvia.componentKey === "db" && riavvia.outcome === "restarted", "Riavvia on PostgreSQL writes the password files again and restarts it", JSON.stringify(riavvia));
+      await waitHealthy(P, ["db"], 180_000);
+      await passwordFiles(plans.p, postgresContents);
+      // The folders the executor set aside are root-owned and empty: only a root process can remove them.
+      const aside = (await readdir(secretsRoot)).filter((n) => n.startsWith(".stale-"));
+      info(`${String(aside.length)} folder(s) set aside inside the secrets root by the repair`);
+      const swept = await sweepRootOwned();
+      const left = (await readdir(secretsRoot)).filter((n) => n.startsWith(".stale-"));
+      assert(left.length === 0, "no folder set aside is left (a cleaner container of the run removes the root-owned ones)", `${left.join(",")} (root-owned entries seen: ${String(swept)})`);
+      // The logins from the client, over the links the reboot did not touch.
+      assert((await asClientM(aliasOf(M), SQL_READ)).trim() === "kept" && (await asClientM(aliasOf(M), SQL_CLIENT_READ)).trim() === CLIENT_NOTE, "the client logs in to MariaDB again and reads the data kept", "another value");
+      assert((await asClientP(aliasOf(P), SQL_READ)).trim() === "kept" && (await asClientP(aliasOf(P), SQL_CLIENT_READ)).trim() === CLIENT_NOTE, "the client logs in to PostgreSQL again and reads the data kept", "another value");
+      const wrongM = await rejection(asClientM(aliasOf(M), "SELECT 1", "0".repeat(32)));
+      assert(wrongM !== null && /denied/i.test(wrongM.message), "MariaDB still refuses a wrong password", clientOnlyMessage(wrongM));
+      const wrongP = await rejection(asClientP(aliasOf(P), "SELECT 1", "0".repeat(32)));
+      assert(wrongP !== null && /password authentication failed/i.test(wrongP.message), "PostgreSQL still refuses a wrong password", clientOnlyMessage(wrongP));
+      for (const stackId of [M, P]) assert(same(await netsOf(DB(stackId)), [netName(A), netName(C), netName(stackId)].sort()), `${stackId}: the links survived the reboot`, (await netsOf(DB(stackId))).join(","));
+      assert((await reach(worker, "storage", 6379)) === null, "the first application's own components talk again", "storage not reached");
+      assert((await reach(worker, aliasOf(M), 3306)) === null && (await reach(worker, aliasOf(P), 5432)) === null, "and it reaches both databases by their names", "not reached");
+    });
+
+    await clientStep("client-detached", async () => {
+      const before = await Promise.all([M, P].map((stackId) => runOf(DB(stackId))));
+      for (const stackId of [M, P]) {
+        const out = await link(stackId, [A]);
+        assert(out.container === true && outcomes(out) === "a:already_connected" && same(out.disconnected, [C]), `${stackId}: detached from the client, kept for the first application`, JSON.stringify(out));
+        assert(same(await netsOf(DB(stackId)), [netName(A), netName(stackId)].sort()), `${stackId}: on its own network and the first application's only`, (await netsOf(DB(stackId))).join(","));
+      }
+      assert(same(await Promise.all([M, P].map((stackId) => runOf(DB(stackId)))), before), "neither database was restarted or made again", "changed");
+      const byName = await rejection(asClientM(aliasOf(M), SQL_READ));
+      assert(byName !== null && NOT_CONNECTED.test(byName.message) && !/denied/i.test(byName.message), "the client can no longer resolve MariaDB", clientOnlyMessage(byName));
+      const byNameP = await rejection(asClientP(aliasOf(P), SQL_READ));
+      assert(byNameP !== null && NOT_CONNECTED.test(byNameP.message) && !/authentication failed/i.test(byNameP.message), "the client can no longer resolve PostgreSQL", clientOnlyMessage(byNameP));
+      assert(same(await membersOf(C), namesOf(plans.c).containers), "the client's network holds its own components only", (await membersOf(C)).join(","));
+      assert((await reach(worker, aliasOf(M), 3306)) === null && (await reach(worker, aliasOf(P), 5432)) === null, "the first application still reaches both databases", "not reached");
+    });
+
     await step("application-removal-detaches-running-database", async () => {
       const before = await runOf(DB(V));
       const out = await adapter.removeAppStack({ stackId: B, organizationId: ORG, removeVolumes: true });
@@ -1302,10 +1595,13 @@ async function main() {
       await gone(M, "database removal");
       assert(same(await membersOf(A), namesOf(plans.a).containers), "the application's network is still there, with its own components only", (await membersOf(A)).join(","));
       assert((await reach(worker, "storage", 6379)) === null, "and the application still works", "storage not reached");
-      for (const [stackId, organizationId] of [[P, ORG], [V, ORG], [A, ORG], [N, ORG], [X, OTHER_ORG]]) {
+      for (const [stackId, organizationId] of [[P, ORG], [V, ORG], [C, ORG], [A, ORG], [N, ORG], [X, OTHER_ORG]]) {
         await adapter.removeAppStack({ stackId, organizationId, removeVolumes: true });
         await gone(stackId, "removal");
       }
+      // The images' own VOLUME lines made anonymous volumes under the client's containers: they go with the containers.
+      const keptVolumes = (await snapshot()).volumes.filter((v) => clientVolumes.includes(v));
+      assert(keptVolumes.length === 0, "the client's anonymous volumes are gone with its containers", keptVolumes.join(","));
       for (const dir of dirs) assert(!(await exists(dir)), "the password files are gone with their database", dir);
       const S2 = await snapshot();
       assert(same(ownNames(S2), NONE), "nothing of this run is left", JSON.stringify(ownNames(S2)));
@@ -1321,7 +1617,7 @@ async function main() {
       await step("host-nft-metadata-drop-on-stack-net", async () => {
         const chain = await run("nft", ["list", "chain", "inet", "hp_dedicated_filter", "forward"], 20_000);
         assert(chain.includes('iifname "br-*" ip daddr 169.254.0.0/16 drop'), "the host drops metadata traffic from every br-* bridge", "rule absent");
-        assert(bridges.length === 4 && bridges.every((b) => b.startsWith("br-")), "the application's and the databases' bridges match br-*", bridges.join(","));
+        assert(bridges.length === (clientOk ? 5 : 4) && bridges.every((b) => b.startsWith("br-")), "the applications' and the databases' bridges match br-*", bridges.join(","));
       });
     }
 

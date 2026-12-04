@@ -182,7 +182,8 @@ describe("hcp-spec-005 docs and acceptance scripts", () => {
         "gate-self-test", "preflight", "snapshot-before", "plans-compile-from-seeds", "applications-deploy",
         "mariadb-starts-hardened", "postgresql-starts-hardened", "valkey-starts-hardened", "data-survives-restart",
         "mariadb-earlier-version-upgrades", "valkey-earlier-version-upgrades", "postgresql-earlier-version-upgrades", "unlinked-application-cannot-reach", "link-reaches-by-alias", "link-idempotent", "two-applications-stay-apart",
-        "link-follows-a-replaced-database", "application-removal-detaches-running-database",
+        "link-follows-a-replaced-database", "client-application-deploys", "unlinked-client-cannot-login", "link-client", "login-from-application", "reboot-simulated", "client-detached",
+        "application-removal-detaches-running-database",
         "stopped-database-survives-application-removal", "stale-attachment-repaired", "refuses-foreign-targets",
         "detach-removes-reachability", "remove-everything", "host-nft-metadata-drop-on-stack-net", "gate-clean", "nothing-left"
       ]
