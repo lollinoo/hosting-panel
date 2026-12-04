@@ -1565,7 +1565,7 @@ visit get nothing here.
    no unzip and no SFTP link. Every file belongs to whoever owns the volume's top folder, whatever user the
    application's image runs as.
 3. **What it never has.** The helper container (`hp_appfiles_<stackId>_<volumeKey>`) mounts the one volume at `/files`
-   and nothing of the host, has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
+   and nothing of the host (memory-only folders aside, and no hidden volume), has no network, no capability (a root-owned folder runs as `0:0` with none), a read-only
    root and no label `io.hostingpanel.stack_id`: the panel never counts it as a component. It lives until it has been
    idle for two minutes, and the executor removes every one at its start.
 4. **When it is refused** (the section and the API say it in words):
@@ -1640,7 +1640,9 @@ step 12.
 6. **The helper.** While the section is open (inside two minutes of the last click):
    `sudo docker ps --filter label=io.hostingpanel.role=app_files --format '{{.Names}}'` shows `hp_appfiles_<stackId>_data`;
    `sudo docker inspect -f '{{json .Mounts}} {{json .Config.Labels}} {{.HostConfig.NetworkMode}} {{json .HostConfig.CapDrop}} {{.HostConfig.ReadonlyRootfs}}' hp_appfiles_<stackId>_data`
-   shows **one** mount (the volume `<vol>` at `/files`, read-write), the labels `managed`, `role=app_files` and
+   shows **one** volume (`<vol>` at `/files`, read-write) and only memory-only folders besides it (`tmpfs` at `/tmp`
+   and at `/var/www/html`, the folder its image declares as a `VOLUME`; **no** other volume, no hidden one), the labels
+   `managed`, `role=app_files` and
    `app_files_of=<stackId>` with **no** `io.hostingpanel.stack_id`, network `none`, `["ALL"]` and `true`.
    `sudo docker ps -a --filter label=io.hostingpanel.stack_id=<stackId>` does not list it.
 7. **A start with an idle helper.** With the helper still there, the customer presses **Avvia**: the application
