@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   BACKUP_PROBLEMS,
   BackupSettingsInputSchema,
+  type AdminBackupTargetDto,
   type AdminSiteBackupStatusDto,
   type BackupSettingsDto,
 } from "@hosting-panel/contracts";
@@ -116,6 +117,22 @@ const makeSiteRow = (over: Partial<AdminSiteBackupStatusDto> = {}): AdminSiteBac
   lastSuccessBackupId: null,
   lastSuccessSizeBytes: null,
   lastRestore: null,
+  ...over,
+});
+
+const makeTarget = (over: Partial<AdminBackupTargetDto> & { id: string; kind: "s3" | "local" }): AdminBackupTargetDto => ({
+  name: over.kind === "local" ? "This server" : "Offsite",
+  enabled: true,
+  customerSelectable: false,
+  legacy: false,
+  archivedAt: null,
+  retentionDays: null,
+  s3: null,
+  local: null,
+  lastTest: null,
+  usage: { policies: [], copies: 0, applications: 0 },
+  createdAt: "2026-11-14T09:00:00Z",
+  updatedAt: "2026-11-14T09:00:00Z",
   ...over,
 });
 
@@ -444,6 +461,83 @@ describe("admin backups page and component states (d, e, f)", () => {
       ),
     );
     expect(loadFailedHtml).toContain(en.admin.backups.sitesLoadFailed);
+  });
+
+  describe("a page with no S3 destination (#385)", () => {
+    const LOCAL = makeTarget({ id: "bkt_cccccccccccccccccccccccccccccccc", kind: "local" });
+    const S3 = makeTarget({ id: "bkt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "s3" });
+    // What the legacy answer says when no S3 target exists, whatever else is set up.
+    const noS3 = (over: Partial<BackupSettingsDto> = {}) =>
+      makeSettings({
+        configured: false,
+        endpoint: null,
+        region: null,
+        bucket: null,
+        prefix: "",
+        accessKeyId: null,
+        secretAccessKeySet: false,
+        lastTest: null,
+        ...over,
+      });
+    const page = (m: Messages, settings: BackupSettingsDto, targets: AdminBackupTargetDto[] | null, sites = [makeSiteRow()]) =>
+      decodeHtml(renderToStaticMarkup(wrap(m, createElement(BackupSettings, { csrfToken: "csrf", initial: settings, sites, targets }))));
+    const button = (html: string, needle: string) =>
+      (html.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? []).find((b) => b.includes(needle)) ?? "";
+    const backUp = (html: string, m: Messages = en) => button(html, `>${m.admin.backups.runNow}<`);
+    const restore = (html: string, m: Messages = en) => button(html, `aria-label="${m.admin.backups.restore.button} Hotel Bella Vista"`);
+
+    it("offers Back up and Restore and says the copies stay on this server when only a local destination is live", () => {
+      const out = page(en, noS3(), [LOCAL]);
+      expect(backUp(out)).not.toBe("");
+      expect(backUp(out)).not.toContain('disabled=""');
+      expect(restore(out)).not.toBe("");
+      expect(restore(out)).not.toContain('disabled=""');
+      expect(out).toContain(en.admin.backups.state.localOnly);
+      expect(out).not.toContain(en.admin.backups.state.neverSetUp);
+      // The S3 form and its test card stay as they are: nothing to test or remove yet.
+      expect(out).toContain(en.admin.backups.testSaveFirst);
+      expect(out).not.toContain(en.admin.backups.removeButton);
+
+      const itOut = page(itMsgs, noS3(), [LOCAL]);
+      expect(itOut).toContain(itMsgs.admin.backups.state.localOnly);
+      expect(itOut).not.toContain(itMsgs.admin.backups.state.neverSetUp);
+      expect(backUp(itOut, itMsgs)).not.toBe("");
+      expect(backUp(itOut, itMsgs)).not.toContain('disabled=""');
+      expect(restore(itOut, itMsgs)).not.toContain('disabled=""');
+    });
+
+    it("keeps the banner and a disabled Back up when no destination of any kind is live, but still offers Restore", () => {
+      const archivedS3 = { ...S3, archivedAt: "2026-11-14T09:00:00Z" };
+      const disabledLocal = { ...LOCAL, enabled: false };
+      for (const targets of [[], [archivedS3, disabledLocal]]) {
+        const out = page(en, noS3(), targets);
+        expect(out).toContain(en.admin.backups.state.neverSetUp);
+        expect(out).not.toContain(en.admin.backups.state.localOnly);
+        expect(backUp(out)).toContain('disabled=""');
+        expect(restore(out)).not.toContain('disabled=""');
+      }
+    });
+
+    it("says nothing about the disk when an S3 destination is live too, and keeps the nightly line", () => {
+      const out = page(en, makeSettings(), [S3, LOCAL]);
+      expect(out).not.toContain(en.admin.backups.state.localOnly);
+      expect(out).not.toContain(en.admin.backups.state.neverSetUp);
+      expect(out).toContain(en.admin.backups.state.working.split("{")[0]);
+      expect(backUp(out)).not.toContain('disabled=""');
+    });
+
+    it("keeps today's reading of the S3 settings when the destination list could not be read", () => {
+      expect(page(en, noS3(), null)).toContain(en.admin.backups.state.neverSetUp);
+      const out = page(en, makeSettings(), null);
+      expect(out).not.toContain(en.admin.backups.state.neverSetUp);
+      expect(out).not.toContain(en.admin.backups.state.localOnly);
+    });
+
+    it("shows the last panel copy when it went to a local destination", () => {
+      const settings = noS3({ lastPanelBackup: { at: "2026-11-14T02:30:00Z", status: "succeeded", problem: null } });
+      expect(page(en, settings, [LOCAL])).toContain(en.admin.backups.panel.made.split("{")[0]);
+      expect(page(en, settings, [])).not.toContain(en.admin.backups.panel.made.split("{")[0]);
+    });
   });
 
   it("server page redirects when unauthenticated, shows generic error on load fail, and renders BackupSettings", async () => {

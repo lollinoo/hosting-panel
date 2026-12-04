@@ -2448,6 +2448,8 @@ export const it = {
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
           "Nessuna destinazione configurata: i backup non vengono fatti. Inserisci i dati del bucket S3 e salva.",
+        localOnly:
+          "I backup sono conservati solo sul disco di questo server. Aggiungi una destinazione S3 per tenerne una copia fuori dal server.",
         working:
           "Destinazione configurata. I backup notturni partono alle {utc} UTC ({local} nel tuo fuso orario). Ultimo giro notturno: {date}.",
         nightlyNever: "non ancora partito",

@@ -2423,6 +2423,8 @@ export const en: Messages = {
           "Backups are not available on this kind of install: they need a server installed with the Linux (systemd) installer.",
         neverSetUp:
           "No destination set: no backups are being made. Enter the S3 bucket details and save.",
+        localOnly:
+          "Backups are kept on this server's disk only. Add an S3 destination to keep a copy off this server.",
         working:
           "Destination set. Nightly backups start at {utc} UTC ({local} in your time zone). Last nightly run: {date}.",
         nightlyNever: "not run yet",

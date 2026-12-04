@@ -81,7 +81,12 @@ export function BackupTargets({
     try {
       const res = await fetch(BASE, { headers: { Accept: "application/json" } });
       const body = (await res.json().catch(() => null)) as { data?: BackupTargetsDto } | null;
-      if (res.ok && body?.data) return setData(body.data);
+      if (res.ok && body?.data) {
+        setData(body.data);
+        // The settings card above reads the same list (its banner and buttons): the page gives it the new one.
+        router.refresh();
+        return;
+      }
     } catch {
       /* fall through to a server refresh */
     }

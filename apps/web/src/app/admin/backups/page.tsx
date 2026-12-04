@@ -61,7 +61,11 @@ export default async function AdminBackupsPage({
     ]);
     body = (
       <>
-        {settings ? <BackupSettings csrfToken={session.csrfToken} initial={settings} sites={sites} /> : failed(m.errors.generic)}
+        {settings ? (
+          <BackupSettings csrfToken={session.csrfToken} initial={settings} sites={sites} targets={targets?.targets ?? null} />
+        ) : (
+          failed(m.errors.generic)
+        )}
         {targets ? (
           <BackupTargets
             csrfToken={session.csrfToken}
