@@ -43,11 +43,11 @@ export function buildAppStackFilesProgram(): string {
   return full.slice(OPEN_TAG.length);
 }
 
-/** The exec Cmd of every op of an application's files helper. */
-export function buildAppStackFilesProgramArgv(): string[] {
+/** The exec Cmd of every op of an application's files helper: `php <flags> -r <program>`. */
+export function buildAppStackFilesProgramArgv(phpFlags: readonly string[] = []): string[] {
   const program = buildAppStackFilesProgram();
   if (Buffer.byteLength(program, "utf8") >= APP_STACK_FILES_PROGRAM_MAX_BYTES) {
     throw new Error("The files program is too large for one argument");
   }
-  return ["php", "-r", program];
+  return ["php", ...phpFlags, "-r", program];
 }
