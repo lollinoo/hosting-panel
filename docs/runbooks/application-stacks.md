@@ -1542,3 +1542,50 @@ administrator imports a Compose file: a customer never sees the draft, the repor
 5. **Check.** Import a file with one of each case, read the report, then create the template: the editor shows the
    `plain: true` line on the entry and the check accepts the source. In a template written by hand, `plain: true` is
    allowed only in an environment entry of a v2 template (`schemaVersion: 2`) with a `value`.
+
+## 21. Administrator: an application is down, or the certificate of its address fails
+
+An application that is down, and an address of an application whose certificate cannot be issued or renewed, raise an
+alert like a site does (issue #356). The alert is on the server administrator's **Stato** page and in the `availability`
+and `certificates` groups of the notification channels. It is also told to the application's own organisation (its
+channels in `/account/notifications`, the `availability` and `certificates` groups), and never to another one. The
+panel only reads and tells: it starts, stops and renews nothing because of it.
+
+1. **`app_stack_down`, status `failed` or `degraded`.** The application page shows `failed` or `degraded` for 5 minutes
+   or more (the grace of a site, `SITE_CONTAINER_DOWN_GRACE_MS`). Its status is the one the customer sees, not the stored
+   one (procedure 1, step 2). A component counts as essential when an address's target depends on it, directly or
+   through `dependsOn` (a stopped database behind WordPress makes it `failed`); a component that nothing behind an
+   address needs (a cache that is not in use) leaves the application `degraded` at worst. `failed` is critical,
+   `degraded` is a warning. The time is that of the first component that stopped being healthy.
+2. **What to do about `failed` or `degraded`.** Open the application from the alert (**Open the application**), read the
+   health of each component and its log (procedure 1, and procedure 13 for the administrator's view), and if it does not
+   recover ask the customer to restart it: **Riavvia** on its page. A server administrator has no start or stop on a
+   customer's application.
+3. **`app_stack_down`, status `stopped`.** The application is stopped and nobody asked. A backup or a restore of a running
+   application stops it and queues its start again when it ends; if that start was never queued (the action's result
+   was not recorded, the operation was closed by hand), the application stays stopped. A person's **Arresta** is not
+   an alert: only the last stopping action being a backup or a restore, with no start queued and no **Arresta** after
+   it, raises it. Check the application's backups (procedure 11), then ask the customer to start it (**Avvia**).
+   Critical, with the time at which that backup or restore ended.
+4. **What does not raise it.** An application being deployed, updated, stopped, started or queued, one whose components
+   have not been read for 5 minutes (`unknown`), one that was never installed (no version applied) and a deleted one.
+   An alert that is already open stays open through such a moment and ends when a reading says the application is
+   healthy.
+5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
+   `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The
+   alert names the address and the application; the message gives the cause when there is one. Check that the address
+   points to this server and that port 80 is open; a record at the customer's domain provider is for the customer to
+   correct.
+6. **Read-only checks.**
+   ```bash
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select s.id, s.name, s.status, c.component_key, c.health, c.updated_at from app_stacks s join app_stack_components c on c.stack_id = s.id where s.deleted_at is null and s.status <> 'stopped' and c.health <> 'healthy' order by s.id, c.component_key"
+   cd / && sudo -u postgres psql -X -d hosting_panel -c "select d.hostname, d.cert_status, d.cert_problem, d.cert_attempts, d.cert_expires_at from app_stack_domains d where d.removal_requested_at is null and d.cert_status <> 'active' order by d.hostname"
+   ```
+   In `app_stack_components`, `updated_at` is the time of the last change of health (the observer writes it only when the
+   health changes, and a deployment writes it when it settles), so it dates the first unhealthy component.
+7. **Downgrade.** An older release does not know these three kinds, and nothing needs a gate or an exit code: it does not
+   stop. A row of an announced alert of one of them (`notification_channel_alerts`) is forgotten by the older release
+   without a message and without an error, because it has no group for the kind. A queued message that holds only such
+   events is dropped. One that mixes them with known events goes out on the webhook and Telegram channels with the word
+   `undefined` as the title of the unknown event, and the mail relay refuses it (`mail_refused`); it ends `failed` after
+   the retry window (60 minutes). The stored `kind` is plain text, so nothing refuses the row.

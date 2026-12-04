@@ -17630,7 +17630,8 @@ components:
         `critical` kinds: `disk_high`, `component_down`, `site_container_down`,
         `restore_undo_incomplete`; every other kind is `warning`, except `manual_certificate_expiring`,
         which is `warning` at tier `warning` and `critical` at tiers `critical` and `expired`, and `app_writable_layer_large`,
-        which is `warning` above 2 GiB and `critical` above 8 GiB. `details` has a fixed shape per
+        which is `warning` above 2 GiB and `critical` above 8 GiB, and `app_stack_down`, which is `critical` when the
+        application is `failed` or `stopped` and `warning` when it is `degraded`. `details` has a fixed shape per
         `kind` (listed under `details`) and no other field.
       properties:
         severity:
@@ -17645,7 +17646,7 @@ components:
           nullable: true
         kind:
           type: string
-          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large]
+          enum: [disk_high, certificate_expiring, certificate_not_issued, panel_certificate_expiring, manual_certificate_expiring, backup_failed, panel_backup_failed, backup_storage_test_failed, backup_target_space_low, backup_site_without_target, panel_backup_without_target, backup_partial, component_down, site_container_down, restore_undo_incomplete, restore_stuck, operation_unknown, operation_stuck, app_backup_failed, app_writable_layer_large, app_stack_down, app_certificate_expiring, app_certificate_not_issued]
         details:
           type: object
           description: >-
@@ -17667,7 +17668,10 @@ components:
             restore_stuck `{operationId, siteId|null, siteName|null, startedAt}`;
             operation_unknown and operation_stuck `{operationId, kind, siteId|null, siteName|null}`;
             app_backup_failed `{stackId, stackName, organizationName|null, at, reason: failed|no_space}`;
-            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`.
+            app_writable_layer_large `{stackId, stackName, componentKey, writableBytes, observedAt}`;
+            app_stack_down `{stackId, stackName, organizationName|null, status: failed|degraded|stopped}`;
+            app_certificate_expiring `{stackId, stackName, hostname, expiresAt|null, problem|null}`;
+            app_certificate_not_issued `{stackId, stackName, hostname, problem|null}`.
             `problem` is one of `rate_limited`, `port_80_blocked`, `not_pointing`, `caa_blocked`,
             `dns_provider`, `other`; `kind` inside `details` is an operation kind.
           oneOf:
@@ -17885,6 +17889,53 @@ components:
                 componentKey: { type: string }
                 writableBytes: { type: integer, minimum: 0 }
                 observedAt: { type: string, format: date-time }
+            - title: app_stack_down
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, organizationName, status]
+              description: >-
+                An application that is not deleted and has a version applied shows `failed` or `degraded` (the status its
+                own page shows, not the stored one) for longer than a site's grace (`SITE_CONTAINER_DOWN_GRACE_MS`, 5
+                minutes), or is `stopped` although nobody asked: the last thing that stopped it was a backup or a restore
+                that did not start it again. `subject` is the application's id, `since` is when its first part stopped being
+                healthy (the last change of status for a stored `failed`, the end of the action for `stopped`). `critical`
+                for `failed` and `stopped`, `warning` for `degraded`. Told to the application's own organisation too (group
+                `availability`). A deployment, an update or an observation too old to read keeps an open alert open and
+                raises none. It ends when the application is healthy again, is started, or is deleted
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                organizationName: { type: string, nullable: true }
+                status: { type: string, enum: [failed, degraded, stopped] }
+            - title: app_certificate_expiring
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, hostname, expiresAt, problem]
+              description: >-
+                The rule of a site's `certificate_expiring`, over the addresses of an application that is not deleted (an
+                address being removed does not count): the active certificate ends within 14 days or its renewal has a
+                problem. `subject` is `<stackId>:<hostname>`, `since` is null. Told to the application's own organisation
+                too (group `certificates`)
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                hostname: { type: string }
+                expiresAt: { type: string, format: date-time, nullable: true }
+                problem: { type: string, nullable: true, enum: [rate_limited, port_80_blocked, not_pointing, caa_blocked, dns_provider, other] }
+            - title: app_certificate_not_issued
+              type: object
+              additionalProperties: false
+              required: [stackId, stackName, hostname, problem]
+              description: >-
+                The rule of a site's `certificate_not_issued`, over the addresses of an application that is not deleted:
+                the certificate failed at least twice, or its problem says it cannot be issued as things stand.
+                `subject` is `<stackId>:<hostname>`, `since` is null. Told to the application's own organisation too (group
+                `certificates`)
+              properties:
+                stackId: { type: string }
+                stackName: { type: string }
+                hostname: { type: string }
+                problem: { type: string, nullable: true, enum: [rate_limited, port_80_blocked, not_pointing, caa_blocked, dns_provider, other] }
 
     EncryptedSecretMetadataDto:
       type: object
