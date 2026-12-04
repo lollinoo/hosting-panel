@@ -4,8 +4,6 @@ import {
   APP_AUDIT_ACTIONS,
   APP_AUDIT_TARGET_TYPES,
   APP_STACK_BUSY_STATUSES,
-  APP_STACK_RESOURCE_TYPE,
-  APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
   StoredStackPlanSchema,
   appStackComponentProfile,
@@ -24,7 +22,6 @@ import {
   appStackRevisions,
   appStacks,
   asc,
-  desc,
   enqueueAppStackOperationTransactional,
   eq,
   getAppStackRevision,
@@ -36,7 +33,6 @@ import {
   listAppStackComponents,
   listAppStackDomains,
   listDeletedAppStacksWithArchive,
-  not,
   operations,
   or,
   recordAppStackComponentHealthTransactional,
@@ -65,6 +61,7 @@ import {
 } from "../tokens.js";
 import { discardAppStackArchives } from "./app-stack-archive-discard.js";
 import { readAppStackStatus } from "./app-stack-health-commands.js";
+import { lastAppStackAction } from "./app-stack-last-action.js";
 import { AppStackLinksApplier } from "./app-stack-links-applier.js";
 import {
   APP_STACK_MEASURE_BATCH,
@@ -620,19 +617,9 @@ export class AppStackObserverService {
     const { appliedRevisionId } = stack;
     if (stack.status !== "running" && stack.status !== "degraded") return false;
     const db = this.dbClient.db;
-    // A run of a task is not an action on the routes (ADR-0042): neither a queued one nor one that failed holds them.
-    const [last] = await db
-      .select({ kind: operations.kind, status: operations.status, completedAt: operations.completedAt })
-      .from(operations)
-      .where(
-        and(
-          eq(operations.resourceType, APP_STACK_RESOURCE_TYPE),
-          eq(operations.resourceId, stack.stackId),
-          not(eq(operations.kind, APP_STACK_TASK_KIND)),
-        ),
-      )
-      .orderBy(desc(operations.submittedAt))
-      .limit(1);
+    // The last action on the application, as the address and option changes read it (a run of a task, or a prune or a download
+    // that has finished, is none: it does not touch the routes, and it must not hide a stop that did not finish).
+    const last = await lastAppStackAction(db, stack.stackId);
     if (!appStackRoutesFollowAddresses(stack, last)) return false;
     const plan = await this.#appliedPlan(stack);
     if (plan === null) return false;

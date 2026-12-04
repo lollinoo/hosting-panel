@@ -512,6 +512,8 @@ export function appStackRoutesRefresh(op: {
 /**
  * Whether the observer keeps the routes of this stack in line with its addresses: its applied revision runs (also when
  * a newer one is desired: the refresh publishes what runs), no action is in progress, and its last one was not a stop.
+ * `last` is the one `lastAppStackAction` reads: a run of a task, and a prune or a download that has finished, are not
+ * actions here, so they never stand between a stop and this read.
  */
 export function appStackRoutesFollowAddresses(
   stack: Pick<AppStackRow, "status" | "appliedRevisionId">,
@@ -531,7 +533,7 @@ export function appStackRoutesFollowAddresses(
  * settles failed, and the address is what repairs it, so a deploy queued as for a running one gives it the value. A stopped
  * application is not taken: its start compiles the new plan, and the customer starts it first. Nor is one whose last action
  * was a stop, whatever it left (a stop that failed, or whose answer was lost, leaves it failed or unknown): the deploy would
- * start what was stopped.
+ * start what was stopped. A prune or a download that finished after that stop does not change it (`lastAppStackAction`).
  */
 export function appStackTakesAddressDeploy(
   stack: Pick<AppStackRow, "status" | "appliedRevisionId">,

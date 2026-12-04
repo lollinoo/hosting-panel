@@ -1,8 +1,6 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
   APP_AUDIT_ACTIONS,
-  APP_STACK_RESOURCE_TYPE,
-  APP_STACK_TASK_KIND,
   ApprovedStackPlanSchema,
   appFirstRunInBrowser,
   isTerminalOperationStatus,
@@ -13,17 +11,12 @@ import {
 } from "@hosting-panel/contracts";
 import {
   addAppStackDomainsTransactional,
-  and,
-  desc,
-  eq,
   getAppStack,
   getAppStackRevision,
   getAppStackPrimaryDomain,
   getAppTemplateVersion,
   listAppStackDomains,
   lockAppStackLimitUsage,
-  not,
-  operations,
   removeAppStackDomainTransactional,
   taskRunHoldsStack,
   updateAppStackDomainRoutingTransactional,
@@ -44,6 +37,7 @@ import { addressRevision, queueAddressRevision } from "./app-stack-address-value
 import { validatedSpec } from "./app-stack-compile.js";
 import { appStackDomainDtos, assignedAddressDetails } from "./app-stack-dto.js";
 import { mapAppStackError } from "./app-stack-errors.js";
+import { lastAppStackAction } from "./app-stack-last-action.js";
 import { AppStackObserverService } from "./app-stack-observer.service.js";
 import {
   APP_STACK_ANSWER_WAIT_MS,
@@ -167,7 +161,7 @@ export class AppStackDomainsService {
         // The stack row is locked now: an upgrade or rollback committed since the first check is the plan to match, and
         // no action can start or settle before this answer is committed.
         const locked = (await getAppStack(t, { organizationId: ctx.organizationId, stackId: stack.id })) ?? stack;
-        const last = await lastOperation(t, stack.id);
+        const last = await lastAppStackAction(t, stack.id);
         const when = appStackOptionsApply(locked, last);
         if (when === null) throw notNow(locked, last, "This change cannot reach the web address");
         await this.#assertPathTargets(t, locked, input.pathRoutes);
@@ -210,7 +204,7 @@ export class AppStackDomainsService {
           throw appNotFound();
         }
         const locked = (await getAppStack(t, { organizationId: ctx.organizationId, stackId: stack.id })) ?? stack;
-        const last = await lastOperation(t, stack.id);
+        const last = await lastAppStackAction(t, stack.id);
         if (!appStackAddressRemovable(locked, last)) throw notNow(locked, last, "This web address cannot be withdrawn");
         await ctx.audit(t, {
           action: APP_AUDIT_ACTIONS.domainRemove,
@@ -311,7 +305,7 @@ export class AppStackDomainsService {
     if (host !== before) {
       const candidate = await addressRevision(t, this.validation, locked, host);
       if (candidate !== null) {
-        const last = await lastOperation(t, locked.id);
+        const last = await lastAppStackAction(t, locked.id);
         if (!appStackTakesAddressDeploy(locked, last)) {
           // An open action holds the application: nothing is waited for here, the customer tries again when it ends.
           if (last !== undefined && !isTerminalOperationStatus(last.status)) {
@@ -342,7 +336,7 @@ export class AppStackDomainsService {
    * change or a removal, which must reach the route file now, is refused with a reason of its own.
    */
   async #queueRefresh(t: HostingPanelDatabase, locked: AppStackRow, whileTaskRuns: "wait" | "refuse"): Promise<boolean> {
-    if (!appStackRoutesFollowAddresses(locked, await lastOperation(t, locked.id))) return false;
+    if (!appStackRoutesFollowAddresses(locked, await lastAppStackAction(t, locked.id))) return false;
     try {
       return (await this.observer?.queueRoutesRefresh(t, locked, new Date())) ?? false;
     } catch (err) {
@@ -378,31 +372,10 @@ export class AppStackDomainsService {
  * ADR-0037: a route file may be in place that nothing rewrites now. After a stop that did not finish the status reads
  * running or degraded, as on applications that take the change, so the reason says that instead.
  */
-function notNow(stack: AppStackRow, last: Awaited<ReturnType<typeof lastOperation>>, what: string): ControlPlaneError {
+function notNow(stack: AppStackRow, last: Awaited<ReturnType<typeof lastAppStackAction>>, what: string): ControlPlaneError {
   const unfinished = last?.kind === "stack.stop" && (stack.status === "running" || stack.status === "degraded");
   const message = unfinished
     ? `${what} until the application is stopped again or restarted: its stop did not finish.`
     : `${what} while the application is ${stack.status}.`;
   return appRefusal("RESOURCE_LOCKED", message, { field: "status", message, reason: unfinished ? "stop_unfinished" : stack.status }, false);
-}
-
-/**
- * The latest action on the stack; the caller holds the stack row. A run of a task is none (ADR-0042): it changes neither
- * the containers nor the routes, and one that waits for its lane does not hold the application.
- */
-async function lastOperation(db: DatabaseExecutor, stackId: string) {
-  const [last] = await db
-    .select({
-      kind: operations.kind,
-      status: operations.status,
-      requestedByUserId: operations.requestedByUserId,
-      idempotencyKey: operations.idempotencyKey,
-    })
-    .from(operations)
-    .where(
-      and(eq(operations.resourceType, APP_STACK_RESOURCE_TYPE), eq(operations.resourceId, stackId), not(eq(operations.kind, APP_STACK_TASK_KIND))),
-    )
-    .orderBy(desc(operations.submittedAt))
-    .limit(1);
-  return last;
 }

@@ -302,7 +302,8 @@ describe("AppStackObserverService (PGlite)", () => {
     stackId: string,
     status: "unknown" | "failed" | "succeeded",
     completedAt: Date | null,
-    kind: "stack.deploy" | "stack.stop" = "stack.deploy",
+    kind: "stack.deploy" | "stack.stop" | "stack.prune" | "stack.download" = "stack.deploy",
+    submittedAt: Date = at(-30),
   ) {
     counter += 1;
     await db()
@@ -315,7 +316,7 @@ describe("AppStackObserverService (PGlite)", () => {
         resourceType: "stack",
         resourceId: stackId,
         lockKey: `stack:${stackId}`,
-        submittedAt: at(-30),
+        submittedAt,
         completedAt,
       });
   }
@@ -1688,6 +1689,44 @@ describe("AppStackObserverService (PGlite)", () => {
         expect((await health(stack.id)).find((h) => h.componentKey === "cache")!.health).toBe(state);
       }
       expect(mutatingCalls()).toEqual([]);
+    });
+
+    // The platform queues a prune every night and a customer a download: neither touches the containers or the routes, so a
+    // finished one is not the last action on the application. After a stop that failed it would hide the stop, and the routes
+    // of an application the customer asked to stop would be published again.
+    it.each(["stack.prune", "stack.download"] as const)(
+      "a finished %s does not hide a stop that did not finish: the routes of that application stay withdrawn",
+      async (kind) => {
+        const seed = async (name: string) => {
+          const hostnames = [`keep-${name}.example.com`, `gone-${name}.example.com`];
+          const stack = await seedStack({ status: "running", domains: hostnames.map((hostname) => ({ hostname })) });
+          await db().update(appStacks).set({ appliedRoutesHash: await routesOf(stack.id, hostnames) }).where(eq(appStacks.id, stack.id));
+          await db().delete(appStackDomains).where(eq(appStackDomains.hostname, hostnames[1]!));
+          return stack;
+        };
+        const stopped = await seed("stopped");
+        await insertOperation(stopped.id, "failed", at(-20), "stack.stop", at(-20));
+        await insertOperation(stopped.id, "succeeded", at(-10), kind, at(-10));
+        // The same read with no stop before it: the finished one is no action, so the removed address is withdrawn.
+        const alone = await seed("alone");
+        await insertOperation(alone.id, "succeeded", at(-10), kind, at(-10));
+
+        await observer().reconcileOnce(NOW);
+
+        expect(await deploys(stopped.id)).toEqual([]);
+        expect(await deploys(alone.id)).toHaveLength(1);
+      },
+    );
+
+    it.each(["stack.prune", "stack.download"] as const)("a %s still open stays an action in progress: no refresh is queued behind it", async (kind) => {
+      const stack = await seedStack({ status: "running", domains: [{ hostname: `open-${kind}.example.com` }, { hostname: `open-gone-${kind}.example.com` }] });
+      await db().update(appStacks).set({ appliedRoutesHash: await routesOf(stack.id, [`open-${kind}.example.com`, `open-gone-${kind}.example.com`]) }).where(eq(appStacks.id, stack.id));
+      await db().delete(appStackDomains).where(eq(appStackDomains.hostname, `open-gone-${kind}.example.com`));
+      await insertOperation(stack.id, "unknown", null, kind, at(-10));
+
+      await observer().reconcileOnce(NOW);
+
+      expect(await deploys(stack.id)).toEqual([]);
     });
 
     it("an address added while its target reads unhealthy queues nothing; the pass after it reads healthy queues the refresh", async () => {

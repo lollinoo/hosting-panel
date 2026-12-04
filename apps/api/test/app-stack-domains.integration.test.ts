@@ -794,6 +794,55 @@ x-hp-ingress:
       expect(await queuedByAddress(stackId)).toHaveLength(0);
     });
 
+    // The platform prunes the backups every night and a customer downloads one: neither touches the containers or the routes
+    // (ADR-0038), so a finished one is not the last action. After a stop that failed it would hide the stop, and the deploy
+    // that carries the address would start what the customer stopped.
+    async function stoppedThen(status: "failed" | "unknown", kind: "stack.prune" | "stack.download", ending: "succeeded" | "failed" | "cancelled" | "unknown") {
+      const stackId = await running();
+      expect((await h.call(h.a.token, "POST", `/v1/organizations/${h.a.orgId}/app-stacks/${stackId}/stop`, {}, { "Idempotency-Key": randomUUID() })).status).toBe(202);
+      await settle(stackId);
+      await h.dbClient.db.update(appStacks).set({ status }).where(eq(appStacks.id, stackId));
+      const [stop] = await opsOf(stackId).then((ops) => ops.filter((o) => o.kind === "stack.stop"));
+      await h.dbClient.db.insert(operations).values({
+        id: `op_${kind.replace(".", "_")}_${randomUUID().slice(0, 8)}`,
+        organizationId: h.a.orgId,
+        kind,
+        status: ending,
+        resourceType: "stack",
+        resourceId: stackId,
+        lockKey: `stack:${stackId}`,
+        submittedAt: new Date(stop!.submittedAt.getTime() + 60_000),
+        completedAt: ending === "unknown" ? null : new Date(stop!.submittedAt.getTime() + 61_000),
+      });
+      return stackId;
+    }
+
+    it.each([
+      ["stack.prune", "succeeded"],
+      ["stack.prune", "failed"],
+      ["stack.download", "succeeded"],
+      ["stack.download", "cancelled"],
+    ] as const)("a finished %s (%s) after a stop that did not finish does not hide the stop: the change is refused as after a stop", async (kind, ending) => {
+      const stackId = await stoppedThen("failed", kind, ending);
+      const before = await h.counts();
+      const revisions = await revisionsOf(stackId);
+
+      expectRefusal(await add(stackId, appDomain(`after-${kind.slice(6)}-${ending}.reader.test`)), 409, "RESOURCE_LOCKED", { field: "status", reason: "failed" });
+      expect(await h.counts()).toEqual(before);
+      expect(await revisionsOf(stackId)).toEqual(revisions);
+      expect(await queuedByAddress(stackId)).toHaveLength(0);
+    });
+
+    it.each(["stack.prune", "stack.download"] as const)("a %s still open stays an action in progress: the change is refused, with the try-again answer", async (kind) => {
+      const stackId = await stoppedThen("failed", kind, "unknown");
+      const before = await h.counts();
+
+      const res = await add(stackId, appDomain(`open-${kind}.reader.test`));
+      expectRefusal(res, 409, "RESOURCE_LOCKED", { field: "status", reason: "operation_running" });
+      expect(res.body.error.retryable).toBe(true);
+      expect(await h.counts()).toEqual(before);
+    });
+
     it("a failed application another operation holds refuses the change, and a stopped one still does", async () => {
       const stackId = await running();
       await h.dbClient.db.update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
