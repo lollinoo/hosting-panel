@@ -7182,9 +7182,11 @@ paths:
         platform feature (`HP_TERMINAL_SESSION=` or `HP_TASK_RUN=`, stored before the rule that refuses it) does not
         stop the application from opening; a deploy that keeps it is refused (`details[0].field: parameters.<key>`,
         `details[0].reason: STACK_PARAMETER_INVALID`) and a deploy that gives that setting a new value replaces it.
-        A new revision built with a primary address the application no longer has when it is queued (the address was
-        changed while the request was being prepared) is refused, and nothing is queued (`VALIDATION_ERROR`,
-        `details[0].field: planHash`, `details[0].reason: plan_changed`); the same holds for an upgrade and a way back.
+        A new revision of a template that reads the address of the application (`HP_APP_HOST`, `HP_APP_URL`), built with
+        a primary address the application no longer has when the revision is queued (the address was changed while the
+        request was being prepared), is refused and nothing is queued (`VALIDATION_ERROR`, `details[0].field: planHash`,
+        `details[0].reason: plan_changed`); the same holds for an upgrade and a way back. A template that does not read the
+        address, and a deploy that queues no new revision, are not refused for this.
         Returns 422 NOT_SUPPORTED (reason
         STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
       parameters:

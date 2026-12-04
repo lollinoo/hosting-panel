@@ -1904,9 +1904,11 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
    an address the application has since removed. Every other part of the revision, the private values it pinned
    included, is restored as it was. A template that does not read the address queues the stored plan as it is.
-6. **An install racing a change of the address.** An install, redeploy, upgrade or way back reads the primary again when it
-   is queued, under the lock of the application; when the primary is no longer the one its plan was compiled with, it is
-   refused with "review them again" (`plan_changed`) and nothing is queued, and the next try builds the plan with the address of today.
+6. **An install racing a change of the address.** A template that reads the address, when an install, redeploy, upgrade or
+   way back queues a new revision, reads the primary again under the lock of the application; when it is no longer the one
+   the plan was compiled with, the request is refused with "review them again" (`plan_changed`), nothing is queued, and the
+   next try builds the plan with the address of today. A template that does not read the address, and a redeploy that
+   queues no new revision, are never refused for this.
 
 ## 24. Administrator: an application is down, or the certificate of its address fails
 
