@@ -1547,6 +1547,7 @@ export const en: Messages = {
       certificateProblem: " Last attempt: {problem}.",
       appBackupWhy: {
         failed: "the nightly backup failed on {date}.",
+        partial: "the nightly backup of {date} succeeded on one destination and failed on the other, so the application has a copy in one place only.",
         no_space: "on the night of {date} the application was not saved because a backup destination has no room, and it was not stopped.",
         no_destination: "on the night of {date} the application was not saved because none of the backup destinations chosen for it can be used (switched off or archived), and it was not stopped. Choose other destinations on its page, or switch the chosen ones on.",
       },

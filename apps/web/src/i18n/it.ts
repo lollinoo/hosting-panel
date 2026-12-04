@@ -1572,6 +1572,7 @@ export const it = {
       certificateProblem: " Ultimo tentativo: {problem}.",
       appBackupWhy: {
         failed: "il backup notturno non è riuscito il {date}.",
+        partial: "il backup notturno del {date} è riuscito su una destinazione e non sull'altra, quindi l'applicazione ha una copia in un solo posto.",
         no_space: "la notte del {date} l'applicazione non è stata salvata perché una destinazione di backup non ha spazio, e non è stata fermata.",
         no_destination: "la notte del {date} l'applicazione non è stata salvata perché nessuna delle destinazioni di backup scelte per lei si può usare (spenta o archiviata), e non è stata fermata. Scegli altre destinazioni nella sua pagina, o riaccendi quelle scelte.",
       },

@@ -271,7 +271,7 @@ describe("alert sentences and links (a, b, c)", () => {
   });
 
   it("an application's nightly backup alert names the application and its customer and says which of the two things happened", () => {
-    const at = (reason: "failed" | "no_space" | "no_destination", organizationName: string | null) =>
+    const at = (reason: "failed" | "partial" | "no_space" | "no_destination", organizationName: string | null) =>
       AdminAlertDtoSchema.parse({ ...raw.app_backup_failed as object, details: { stackId: "stk_1", stackName: "team-notes", organizationName, at: T, reason } });
     for (const m of [en, itMsgs]) {
       const t = m.admin.health;
@@ -288,6 +288,15 @@ describe("alert sentences and links (a, b, c)", () => {
       expect(none).toContain(format(t.appBackupWhy.no_destination, { date: formatZonedDate(T, m.common.dateLocale) }));
       expect(none).not.toBe(room);
       expect(none).not.toBe(failed);
+      // A night that reached one destination and not the other: its own words, never those of a failed night.
+      const half = alertText(m, at("partial", "Acme"));
+      expect(half).toContain("team-notes (Acme)");
+      expect(half).toContain(format(t.appBackupWhy.partial, { date: formatZonedDate(T, m.common.dateLocale) }));
+      expect(t.appBackupWhy.partial).toMatch(m === en ? /one destination.*the other/i : /una destinazione.*sull'altra/i);
+      expect(half).not.toBe(failed);
+      expect(half).not.toBe(room);
+      expect(half).not.toBe(none);
+      expect(alertLink(at("partial", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
       expect(alertLink(at("no_destination", "Acme"))).toEqual({ href: "/admin/apps/stk_1", label: "openApp" });
       // An application with no customer yet reads as unassigned, never as "null".
       expect(alertText(m, at("failed", null))).toContain(`team-notes (${t.unassigned})`);
