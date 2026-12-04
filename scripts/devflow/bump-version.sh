@@ -26,7 +26,7 @@ done
 BRANCH=$(git symbolic-ref --short -q HEAD || true)
 if [ $DRY -eq 0 ] && [ $ALLOW -eq 0 ] && [ "$BRANCH" != "$MAIN_BRANCH" ]; then
   echo "bump-version: ERROR — version bumps are forbidden on '${BRANCH:-detached HEAD}'." >&2
-  echo "  They happen automatically after the merge on '$MAIN_BRANCH'. Preview with --dry-run." >&2
+  echo "  Run the manual release workflow on '$MAIN_BRANCH'. Preview with --dry-run." >&2
   exit 1
 fi
 

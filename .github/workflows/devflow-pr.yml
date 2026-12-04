@@ -1,6 +1,8 @@
-name: devflow PR checks
+name: devflow checks
 
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, edited, synchronize, reopened]
     # Start only when the PR changes at least one file ('**' matches every path, dotfiles included): the draft PR
@@ -8,7 +10,7 @@ on:
     paths: ['**']
 
 concurrency:
-  group: devflow-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'title' || 'code' }}
+  group: devflow-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && 'title' || 'code' }}
   cancel-in-progress: true
 
 permissions:
@@ -16,6 +18,7 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +37,7 @@ jobs:
   # shards (vitest --shard). A title edit only needs the guardrails above.
   static:
     name: Build, lint & typecheck
-    if: github.event.action != 'edited'
+    if: github.event_name == 'pull_request' && github.event.action != 'edited'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

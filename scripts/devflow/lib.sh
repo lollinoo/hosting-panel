@@ -11,7 +11,6 @@ PUSH_VERIFY_CMD=
 BUMP_IGNORE='.github/* .woodpecker/* .githooks/* .devflow/* scripts/devflow/* .agents/* AGENTS.md CLAUDE.md'
 RELEASE_TZ=UTC
 RELEASE_TAG=
-RELEASE_DRAFT=false
 # shellcheck disable=SC1091
 if [ -f "$DF_ROOT/.devflow/config" ]; then . "$DF_ROOT/.devflow/config"; fi
 

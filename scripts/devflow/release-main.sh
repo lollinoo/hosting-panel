@@ -1,82 +1,85 @@
 #!/usr/bin/env bash
-# CI release step for the main branch (any CI): bump versions, amend the merge commit
-# in place, push it back under a lease and publish a GitHub Release (tag: RELEASE_TAG).
-# Needs: full-history checkout, push rights on main, `gh` with GH_TOKEN.
-# Outputs build_sha / release_tag / superseded to stdout and to $DEVFLOW_OUTPUT
-# (default $GITHUB_OUTPUT). Later jobs must build from build_sha and skip when superseded=true.
+# Prepare a release locally. Publish only after the caller has validated the archive.
 set -euo pipefail
 # shellcheck disable=SC1091
 . "$(git rev-parse --show-toplevel)/scripts/devflow/lib.sh"
 cd "$DF_ROOT"
 
-OUT_FILE=${DEVFLOW_OUTPUT:-${GITHUB_OUTPUT:-}}
-out() {
-  echo "$1"
-  if [ -n "$OUT_FILE" ]; then echo "$1" >> "$OUT_FILE"; fi
+prepare() {
+  local notes=$1 latest base current tag candidate
+  df_git_auth fetch -q --tags origin "+refs/heads/$MAIN_BRANCH:refs/remotes/origin/$MAIN_BRANCH"
+  current=$(git rev-parse "origin/$MAIN_BRANCH")
+  git checkout -q --detach "$current"
+
+  latest=$(gh release view --json tagName --jq .tagName)
+  base=$(git rev-parse --verify "refs/tags/$latest^{commit}")
+  if ! git merge-base --is-ancestor "$base" "$current"; then
+    echo "ERROR: published release $latest is outside $MAIN_BRANCH history." >&2
+    return 1
+  fi
+
+  # If an earlier run pushed the bump and tag but failed to publish, finish that release first.
+  tag=$(df_release_tag)
+  if [ "$tag" != "$latest" ] && candidate=$(git rev-parse --verify -q "refs/tags/$tag^{commit}") &&
+    git merge-base --is-ancestor "$base" "$candidate" && git merge-base --is-ancestor "$candidate" "$current"; then
+    git for-each-ref --format='%(contents)' "refs/tags/$tag" > "$notes"
+    if ! grep -Fxq "Commit: \`$candidate\`" "$notes"; then
+      echo "ERROR: tag $tag exists without notes from a prepared release." >&2
+      return 1
+    fi
+    git checkout -q --detach "$candidate"
+    echo "Resuming publication of $tag ($candidate)."
+    current=''
+  else
+    # A legacy release may have bumped main before its draft was published.
+    if [ "$tag" != "$latest" ]; then
+      git restore --source="$base" -- CHANGELOG.md
+    fi
+    bash "$DF_DIR/bump-version.sh" --allow-branch --amend-head --since "$base" --release-notes-out "$notes"
+    candidate=$(git rev-parse HEAD)
+    if [ "$candidate" = "$current" ]; then
+      echo "No releasable changes since $latest."
+      return
+    fi
+    tag=$(df_release_tag)
+    printf '\n---\n\nCommit: `%s`\n' "$candidate" >> "$notes"
+    printf '\nInstall: see "Installazione su un nuovo server" in the README.\nVerify the download with sha256sum -c.\n' >> "$notes"
+  fi
+
+  printf 'release_tag=%s\nexpected_main=%s\n' "$tag" "$current" >> "${DEVFLOW_OUTPUT:-${GITHUB_OUTPUT:-/dev/stdout}}"
 }
-finish() { # finish <build_sha> <release_tag> <superseded>
-  out "build_sha=$1"
-  out "release_tag=$2"
-  out "superseded=$3"
-  exit 0
+
+publish() {
+  local tag=$1 expected_main=$2 notes=$3 archive=$4 draft
+  test -s "$archive" && test -s "$archive.sha256" || {
+    echo 'ERROR: release archive or checksum is missing.' >&2
+    return 1
+  }
+  if [ -n "$expected_main" ]; then
+    # Persist the tested commit and its tag together. If main advanced, neither ref changes.
+    git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+      tag -a "$tag" --cleanup=verbatim -F "$notes"
+    if ! df_git_auth push --atomic --force-with-lease="refs/heads/$MAIN_BRANCH:$expected_main" \
+      origin "HEAD:refs/heads/$MAIN_BRANCH" "refs/tags/$tag"; then
+      echo 'ERROR: release push failed. Start a new manual run to refresh main and its tags.' >&2
+      return 1
+    fi
+  fi
+
+  if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+    if [ "$draft" != true ]; then
+      echo "Release $tag is already published."
+      return
+    fi
+  else
+    gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes" --draft
+  fi
+  gh release upload "$tag" "$archive" "$archive.sha256" --clobber
+  gh release edit "$tag" --notes-file "$notes" --draft=false --latest
 }
 
-df_git_auth fetch -q origin "+refs/heads/$MAIN_BRANCH:refs/remotes/origin/$MAIN_BRANCH"
-CURRENT=$(git rev-parse HEAD)
-REMOTE=$(git rev-parse "origin/$MAIN_BRANCH")
-
-# Several merges in a row: only the run on the newest commit releases, covering all of them.
-if [ "$REMOTE" != "$CURRENT" ]; then
-  echo "Notice: origin/$MAIN_BRANCH ($REMOTE) advanced past $CURRENT; deferring to the latest queued run."
-  finish "$CURRENT" '' true
-fi
-
-# Re-run on a commit that is already the release baseline: nothing new to release.
-if [ "$(df_release_base)" = "$CURRENT" ]; then
-  echo "Notice: $CURRENT is already released; nothing to do."
-  finish "$CURRENT" '' false
-fi
-
-git checkout -q -B "$MAIN_BRANCH" "$CURRENT"
-NOTES=$(mktemp)
-trap 'rm -f "$NOTES"' EXIT
-bash "$DF_DIR/bump-version.sh" --amend-head --release-notes-out "$NOTES"
-NEW=$(git rev-parse HEAD)
-
-# Nothing bumped (only BUMP_IGNORE paths changed): a versioned tag would repeat the last release.
-if [ "$NEW" = "$CURRENT" ] && [ -n "$RELEASE_TAG" ]; then
-  echo "Notice: no package was bumped (only BUMP_IGNORE paths changed): no release."
-  finish "$CURRENT" '' false
-fi
-
-if [ "$NEW" != "$CURRENT" ]; then
-  if [ -z "${GITHUB_ACTIONS:-}" ] && ! git log -1 --format=%B | grep -qiE '\[(skip ci|ci skip)\]'; then
-    # The push below comes back as a webhook: without this an external CI would run again.
-    author_name=$(git log -1 --format=%an) author_email=$(git log -1 --format=%ae)
-    ALLOW_MAIN_COMMIT=1 GIT_COMMITTER_NAME=$author_name GIT_COMMITTER_EMAIL=$author_email \
-      git commit --amend --no-verify -q -m "$(git log -1 --format=%B)" -m '[skip ci]'
-    NEW=$(git rev-parse HEAD)
-  fi
-  echo "Pushing amended commit $NEW to $MAIN_BRANCH..."
-  if ! df_git_auth push --force-with-lease="refs/heads/$MAIN_BRANCH:$CURRENT" origin "HEAD:refs/heads/$MAIN_BRANCH"; then
-    echo "Notice: origin/$MAIN_BRANCH advanced during the push; deferring to the latest queued run."
-    finish "$CURRENT" '' true
-  fi
-fi
-
-TAG=$(df_release_tag)
-printf '\n---\n\nCommit: `%s`\n' "$NEW" >> "$NOTES"
-# A draft is published later by the project's own job (e.g. after it uploads the build).
-if [ "$RELEASE_DRAFT" = true ]; then latest=--draft; else latest=--latest; fi
-if gh release view "$TAG" > /dev/null 2>&1; then
-  if [ -n "$RELEASE_TAG" ]; then
-    # A versioned tag that already exists belongs to an older release: never rewrite it.
-    echo "ERROR: release $TAG already exists; the first package in .devflow/packages was not bumped." >&2
-    exit 1
-  fi
-  gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" "$latest"
-else
-  gh release create "$TAG" --target "$NEW" --title "$TAG" --notes-file "$NOTES" "$latest"
-fi
-echo "Published GitHub Release $TAG ($NEW)"
-finish "$NEW" "$TAG" false
+case ${1:-} in
+  prepare) prepare "${2:?missing notes file}" ;;
+  publish) publish "${2:?missing tag}" "${3?missing expected main}" "${4:?missing notes file}" "${5:?missing archive}" ;;
+  *) echo 'Usage: release-main.sh prepare <notes-file> | publish <tag> <expected-main> <notes-file> <archive>' >&2; exit 1 ;;
+esac
