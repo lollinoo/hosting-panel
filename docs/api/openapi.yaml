@@ -5850,8 +5850,8 @@ paths:
       summary: Show one customer's application and its components (server administrator only, read-only)
       description: >-
         The row of the list, the customer it belongs to and its components in the order of the customer's own
-        page, each with the health that page shows. Never carries a secret, a setting value, a volume or a plan.
-        A deleted application is 404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
+        page, each with the health that page shows, and the keys of its volumes (the ones that exist). Never carries
+        a secret, a setting value, a Docker name or a plan. A deleted application is 404. Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
         - $ref: "#/components/parameters/AppStackIdParam"
@@ -6037,6 +6037,354 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           description: The download is temporarily unavailable (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files:
+    get:
+      tags: [App Stacks]
+      operationId: adminListAppStackVolumeFiles
+      summary: List a folder of a volume of a stopped application (server administrator only)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The paths are relative to the volume (`""` is its root) and travel in the query or the body. The files
+        helper is the sites' own, run as the owner of the volume's top folder with no capability and a mount of this
+        one volume; at most 5,000 entries are returned (`truncated`). Listing writes no audit row. Returns 422
+        NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) while the capability flag `applicationStacksAvailable` is false.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+        - in: query
+          name: path
+          required: false
+          schema:
+            type: string
+            maxLength: 1024
+            default: ""
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileListDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/content:
+    get:
+      tags: [App Stacks]
+      operationId: adminReadAppStackVolumeFile
+      summary: Read a base64 chunk of a file of a volume (server administrator only; audited as admin.app_stack.files.read)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        A chunk is at most 512 KiB before base64. The read of the first chunk (offset 0) writes one
+        `admin.app_stack.files.read` audit row with the volume key and the path, cut to 256 characters; the content
+        is never stored.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+        - in: query
+          name: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        - in: query
+          name: offset
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - in: query
+          name: length
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 524288
+            default: 524288
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileChunkDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [App Stacks]
+      operationId: adminWriteAppStackVolumeFile
+      summary: Upload a base64 chunk of a file of a volume (server administrator only; audited as admin.app_stack.files.upload)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The same chunked upload as a site's: a chunk is at most 512 KiB before base64, addressed by `uploadId` and
+        `offset`, written to a hidden staging file; `final: true` renames it into place and writes one
+        `admin.app_stack.files.upload` audit row (the volume key, the path and the size).
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileWriteRequest"
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/SiteFileWriteResultDto"
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/folders:
+    post:
+      tags: [App Stacks]
+      operationId: adminCreateAppStackVolumeFolder
+      summary: Create a folder in a volume (server administrator only; audited as admin.app_stack.files.folder.create)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        The parent folder must exist. Writes one `admin.app_stack.files.folder.create` audit row.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileFolderRequest"
+      responses:
+        "204":
+          description: Folder created
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/move:
+    post:
+      tags: [App Stacks]
+      operationId: adminMoveAppStackVolumeFile
+      summary: Move or rename a file or folder of a volume (server administrator only; audited as admin.app_stack.files.move)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        A folder cannot be moved into itself and an existing target is not overwritten. Writes one
+        `admin.app_stack.files.move` audit row with both paths.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileMoveRequest"
+      responses:
+        "204":
+          description: Entry moved
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `app_not_stopped`, `app_changing`), the target exists (`ALREADY_EXISTS`), or no space is left (`QUOTA_EXCEEDED`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/admin/app-stacks/{stackId}/volumes/{volumeKey}/files/delete:
+    post:
+      tags: [App Stacks]
+      operationId: adminDeleteAppStackVolumeFiles
+      summary: Delete files or folders of a volume (server administrator only; audited as admin.app_stack.files.delete)
+      description: >-
+        The volume is named by its key (`volumeKey`, the key the application's page lists in `volumes`). Only a
+        server administrator may open it, only while the application is stopped and no change or task of it runs:
+        otherwise 409 (`RESOURCE_LOCKED`, `details[0].reason` `app_not_stopped` or `app_changing`). An unknown key,
+        a volume that is not present and another application's volume are the same 404 (`NOT_FOUND`).
+        1 to 100 paths per request; a link is unlinked without following it. Writes one
+        `admin.app_stack.files.delete` audit row with the first 20 paths and their number.
+      parameters:
+        - $ref: "#/components/parameters/AppStackIdParam"
+        - $ref: "#/components/parameters/AppStackVolumeKeyParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SiteFileDeleteRequest"
+      responses:
+        "204":
+          description: Entries deleted
+        "400":
+          description: >-
+            Invalid path or request (`VALIDATION_ERROR`; `invalid_path` in `details[].message`), or a refusal of the
+            files layer (`not_a_directory`, `is_a_directory`, `upload_mismatch` in `details[].reason`)
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          description: Not a server administrator (`PERMISSION_DENIED`), or a protected path (reason `protected`)
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          description: Unknown or deleted application, a volume that is unknown or not present, or no such file or folder (`NOT_FOUND`)
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          description: >-
+            Not stopped or changing (`RESOURCE_LOCKED`; `details[0].reason` `app_not_stopped` or `app_changing`)
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          description: "Applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          description: The server's answer was lost (`OPERATION_AMBIGUOUS`); a chunk of an upload is safe to resend
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: The files of an application are not available right now (`DOCKER_ENGINE_UNAVAILABLE`)
           $ref: "#/components/responses/ErrorResponse"
 
   /v1/admin/app-stacks/{stackId}/components/{componentKey}/logs:
@@ -10926,6 +11274,13 @@ components:
       required: true
       schema:
         type: string
+    AppStackVolumeKeyParam:
+      in: path
+      name: volumeKey
+      required: true
+      description: The key of a volume of the application, as its page lists it in `volumes`
+      schema:
+        type: string
     AppStackTaskKeyParam:
       in: path
       name: taskKey
@@ -15294,7 +15649,7 @@ components:
 
     AdminAppStackDto:
       type: object
-      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components]
+      required: [id, name, organizationId, organizationName, templateId, templateName, versionNumber, status, primaryHostname, olderSettings, components, volumes]
       properties:
         id:
           $ref: "#/components/schemas/AppEntityId"
@@ -15331,6 +15686,17 @@ components:
                 $ref: "#/components/schemas/AppStackKey"
               health:
                 $ref: "#/components/schemas/AppStackComponentHealth"
+        volumes:
+          type: array
+          description: >-
+            The volumes of the application that exist (status `present`), by key: the ones an administrator may
+            open while the application is stopped (`/files`). Only the key, never a Docker name.
+          items:
+            type: object
+            required: [key]
+            properties:
+              key:
+                $ref: "#/components/schemas/AppStackKey"
 
     CustomerAppTemplateSummaryDto:
       type: object
