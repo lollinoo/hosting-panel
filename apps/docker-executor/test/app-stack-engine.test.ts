@@ -15,6 +15,7 @@ import {
   writeAppStackComponentSecrets,
   type AppStackHealthProbe,
 } from "../src/app-stacks/index.js";
+import { AppStackFileOps } from "../src/app-stack-file-ops.js";
 import { LOG_READ_MAX_BYTES } from "../src/docker-logs.js";
 import type { HostRouteReader } from "../src/host-routes.js";
 import type { AppStackRouteEntry } from "../src/traefik-config.js";
@@ -2311,5 +2312,247 @@ describe("idempotency (5.18)", () => {
     expect(await twice(() => h.engine.stopAppStack(REF))).toEqual([]);
     expect(await twice(() => h.engine.removeAppStackComponents({ plan, componentKeys: ["worker"] }))).toEqual([]);
     expect(await twice(() => h.engine.removeAppStack({ ...REF, removeVolumes: true }))).toEqual([]);
+  });
+});
+
+describe("the files of an application (ADR-0045)", () => {
+  const LIST = { ...REF, volumeKey: "data", op: "list", path: "" } as const;
+  const LIST_RESULT = { entries: [], truncated: false };
+  const CONTAINER_LIST = `GET /containers/json?all=true&filters=${enc(JSON.stringify({ label: [`${APP_STACK_LABELS.stackId}=${ID}`] }))}`;
+  const plan = appStackTestPlan();
+  const web = { plan, componentKey: "web", secretFileContents: [] };
+
+  /** The executor's side: the count, the helpers, and what runs a request (here, a double that can be held). */
+  function files(h: Harness) {
+    const ops = new AppStackFileOps();
+    const gate = { waiting: false, releases: [] as Array<() => void>, release: () => gate.releases.splice(0).forEach((resolve) => resolve()) };
+    const run = vi.fn(async (_req: unknown): Promise<unknown> => {
+      if (gate.waiting) await new Promise<void>((resolve) => gate.releases.push(resolve));
+      return LIST_RESULT;
+    });
+    const removeIdleHelpers = vi.fn(async (_stackId: string) => void h.fake.log.push("HELPERS remove"));
+    return { ops, run, removeIdleHelpers, gate };
+  }
+  const withFiles = (h: Harness, f: ReturnType<typeof files>, extra: Partial<ConstructorParameters<typeof AppStackEngine>[0]> = {}) =>
+    new AppStackEngine({
+      ...h, request: h.fake.request, secretsRootDir: h.root, pullMissingImages: true, allowlist: TEST_ALLOWLIST,
+      appFiles: { ops: f.ops, run: f.run, removeIdleHelpers: f.removeIdleHelpers }, ...extra,
+    } as ConstructorParameters<typeof AppStackEngine>[0]);
+  const lane = () => {
+    const held = new Set<string>();
+    const state = { job: false };
+    return { held, state, holdAppStackLane: (id: string) => (state.job || held.has(id) ? null : (held.add(id), () => void held.delete(id))) };
+  };
+
+  it("is not offered by an executor wired without it", async () => {
+    const h = await setup();
+    await prepared(h);
+    await expect(h.engine.appStackFiles(LIST)).rejects.toMatchObject({ code: "NOT_SUPPORTED" });
+    expect(h.fake.log).toEqual([]);
+  });
+
+  it("runs an operation when every component is at rest, and holds the count for as long as it runs", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const running = engine.appStackFiles(LIST);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    expect(f.ops.active(ID)).toBe(1);
+    expect(engine.isChanging(ID)).toBe(true);
+    expect(engine.isChanging("stk_other")).toBe(false);
+    f.gate.release();
+    await expect(running).resolves.toEqual(LIST_RESULT);
+    expect(f.ops.active(ID)).toBe(0);
+    expect(engine.isChanging(ID)).toBe(false);
+    expect(f.run).toHaveBeenCalledWith(LIST);
+    // It reads the application's containers and its backup jobs' and changes nothing.
+    expect(h.fake.log).toEqual([CONTAINER_LIST, JOB_LIST]);
+  });
+
+  it("lets operations of one application run together, each with its own count", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const first = engine.appStackFiles(LIST);
+    const second = engine.appStackFiles({ ...LIST, op: "mkdir", path: "a" });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    expect(f.ops.active(ID)).toBe(2);
+    f.gate.release();
+    await Promise.all([first, second]);
+    expect(f.ops.active(ID)).toBe(0);
+  });
+
+  it("gives the count back when the operation fails, and when it is refused", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.run.mockRejectedValueOnce(new Error("boom"));
+    await expect(engine.appStackFiles(LIST)).rejects.toThrow("boom");
+    expect(f.ops.active(ID)).toBe(0);
+    h.fake.failNext(/^GET \/containers\/json/, 500);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ code: "DOCKER_ENGINE_UNAVAILABLE" });
+    expect(f.ops.active(ID)).toBe(0);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses while a component runs, although the API said it was stopped: the executor looks at the containers", async () => {
+    const h = await setup();
+    await deployed(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", code: "RESOURCE_LOCKED" });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+    // One component at rest is not enough.
+    await h.fake.request("POST", `/containers/${idOf(h, WORKER)}/stop`);
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    await h.fake.request("POST", `/containers/${idOf(h, WEB)}/stop`);
+    await expect(engine.appStackFiles(LIST)).resolves.toEqual(LIST_RESULT);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses for any state of a component that is not a rest state", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    const web$ = h.fake.containers.get(WEB);
+    for (const status of ["running", "restarting", "paused", "removing"]) {
+      if (web$ !== undefined) web$.State.Status = status;
+      await expect(engine.appStackFiles(LIST), status).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    }
+    for (const status of ["created", "exited", "dead"]) {
+      if (web$ !== undefined) web$.State.Status = status;
+      await expect(engine.appStackFiles(LIST), status).resolves.toEqual(LIST_RESULT);
+    }
+  });
+
+  it("refuses while another change of the application runs, while a task runs and while the backup lane is held", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+
+    const held = h.fake.hold(/^POST \/containers\/[^/]+\/start$/);
+    const engine = withFiles(h, f);
+    const starting = engine.startAppStackComponent(web);
+    await vi.waitFor(() => expect(h.fake.log.some((line) => line.endsWith("/start"))).toBe(true));
+    await expect(engine.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "Another change of this application stack is running" });
+    held.release();
+    await starting;
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+    await h.fake.request("POST", `/containers/${idOf(h, WEB)}/stop`);
+
+    const g = files(h);
+    const tasked = withFiles(h, g, { taskRunning: () => true });
+    await expect(tasked.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A task of this application stack is running" });
+
+    const lanes = lane();
+    const laned = withFiles(h, g, { backupLanes: lanes });
+    lanes.state.job = true;
+    await expect(laned.appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A backup or a restore of this application is running" });
+    lanes.state.job = false;
+    await expect(laned.appStackFiles(LIST)).resolves.toEqual(LIST_RESULT);
+    // The lane is only looked at: it is free again, so a backup can start between two file operations.
+    expect(lanes.held.size).toBe(0);
+    expect(g.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses while a job container of the application's backups runs", async () => {
+    const h = await setup();
+    await prepared(h);
+    const job = `hp_bk_op_${"7".repeat(32)}-apply_rs_data`;
+    await foreignContainer(h, job, { "io.hostingpanel.role": "site_job", "io.hostingpanel.app_backup_of": ID });
+    await h.fake.request("POST", `/containers/${job}/start`);
+    const f = files(h);
+    await expect(withFiles(h, f).appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_BUSY", message: "A backup job of this application is still running" });
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.ops.active(ID)).toBe(0);
+  });
+
+  it("refuses to look at a container that is labelled with the application and is not its own", async () => {
+    const h = await setup();
+    await prepared(h);
+    await foreignContainer(h, "hp_intruder", { [APP_STACK_LABELS.stackId]: ID });
+    const f = files(h);
+    await expect(withFiles(h, f).appStackFiles(LIST)).rejects.toMatchObject({ reason: "STACK_NAMESPACE_CONFLICT" });
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request that is not an application's", async () => {
+    const h = await setup();
+    const f = files(h);
+    for (const stackId of ["", "Stk_1", "stk 1", "stk/../x"]) {
+      await expect(withFiles(h, f).appStackFiles({ ...LIST, stackId }), stackId).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+    expect(h.fake.log).toEqual([]);
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("start, restart, create and remove refuse while an operation runs, with no Engine request, and remove the idle helpers first otherwise", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const engine = withFiles(h, f);
+    f.gate.waiting = true;
+    const running = engine.appStackFiles(LIST);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
+    h.fake.log.length = 0;
+    for (const call of [
+      () => engine.startAppStackComponent(web),
+      () => engine.restartAppStackComponent(web),
+      () => engine.createAppStackComponents({ plan }),
+      () => engine.removeAppStack({ ...REF, removeVolumes: false }),
+      () => engine.removeAppStackComponents({ plan, componentKeys: ["worker"] }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ reason: "STACK_BUSY", code: "RESOURCE_LOCKED", message: "A file operation of this application is running" });
+    }
+    expect(h.fake.log).toEqual([]);
+    expect(f.removeIdleHelpers).not.toHaveBeenCalled();
+    // The calls that never make a container write are not held up.
+    await engine.stopAppStack(REF);
+    await engine.getAppStackStatus(REF);
+    f.gate.release();
+    await running;
+
+    h.fake.log.length = 0;
+    await expect(engine.startAppStackComponent(web)).resolves.toMatchObject({ outcome: "started" });
+    // The helpers go before the first look at the backup jobs, and before any change.
+    expect(h.fake.log.slice(0, 2)).toEqual(["HELPERS remove", JOB_LIST]);
+    expect(f.removeIdleHelpers).toHaveBeenCalledWith(ID);
+    expect(f.removeIdleHelpers).toHaveBeenCalledTimes(1);
+
+    h.fake.log.length = 0;
+    await expect(engine.removeAppStack({ ...REF, removeVolumes: true })).resolves.toBeDefined();
+    expect(h.fake.log.slice(0, 2)).toEqual(["HELPERS remove", JOB_LIST]);
+    expect(h.fake.log.findIndex((line) => line.startsWith("DELETE /volumes"))).toBeGreaterThan(1);
+    expect(f.removeIdleHelpers).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not remove the helpers of a change that its own checks refused", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    const lanes = lane();
+    lanes.state.job = true;
+    const engine = withFiles(h, f, { backupLanes: lanes });
+    await expect(engine.startAppStackComponent(web)).rejects.toMatchObject({ reason: "STACK_BUSY" });
+    await expect(engine.startAppStackComponent({ ...web, componentKey: "nope" })).rejects.toMatchObject({ reason: "STACK_PLAN_INVALID" });
+    expect(f.removeIdleHelpers).not.toHaveBeenCalled();
+  });
+
+  it("a failed removal of the helpers refuses the change", async () => {
+    const h = await setup();
+    await prepared(h);
+    const f = files(h);
+    f.removeIdleHelpers.mockRejectedValueOnce(new Error("no docker"));
+    const engine = withFiles(h, f);
+    await expect(engine.startAppStackComponent(web)).rejects.toThrow("no docker");
+    expect(mutations(h.fake.log)).toEqual([]);
   });
 });

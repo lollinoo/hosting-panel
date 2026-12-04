@@ -185,6 +185,14 @@ export interface BackupRunnerDeps {
   readonly now?: () => number;
   readonly fetch?: typeof globalThis.fetch;
   readonly resolveSiteType?: (key: SiteTypeKey) => ExecutorSiteType;
+  /**
+   * The files of the applications' volumes (ADR-0045): a copy or a restore of an application is refused while one of
+   * its file operations runs, and removes its idle helpers before it looks at the application.
+   */
+  readonly appFiles?: {
+    active(stackId: string): number;
+    removeIdleHelpers(stackId: string): Promise<void>;
+  };
 }
 
 type StartBackupRequest = Extract<BackupsIpcRequest, { action: "start" }>;
@@ -3155,6 +3163,12 @@ export class BackupRunner {
         const lane = appStackBackupLane(request.stackId);
         this.takeJobLane(lane);
         try {
+          // Read before the first await: a file operation that began earlier is seen here, one that comes later finds
+          // the lane taken (ADR-0045).
+          if ((this.deps.appFiles?.active(request.stackId) ?? 0) > 0) {
+            throw new ExecutorCodedError("A file operation of the application is running", "RESOURCE_LOCKED");
+          }
+          await this.deps.appFiles?.removeIdleHelpers(request.stackId);
           await this.assertAppStackAtRest(request.stackId, request.organizationId, request.volumeKeys);
           if (request.action === "stackRestore") this.assertAppStackSafetyCopy(request);
         } catch (err) {

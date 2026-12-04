@@ -41,8 +41,9 @@ import {
   type ApprovedStackPlan,
 } from "@hosting-panel/contracts";
 import { computeAppStackComponentHash } from "@hosting-panel/hosting-domain";
-import type { ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
-import { appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
+import type { AppStackFilesPort, AppStackFilesRequest, AppStackFilesResult, ServiceLogLine, StackExecutorPort } from "@hosting-panel/executor-contracts";
+import { APP_STACK_REST_STATES, appStackBackupJobAwake } from "../app-stack-backup-jobs.js";
+import type { AppStackFileOps } from "../app-stack-file-ops.js";
 import { LOG_READ_MAX_BYTES } from "../docker-logs.js";
 import type { HostRouteReader } from "../host-routes.js";
 import { APP_INTERNAL_NETWORK_PREFIX, SMALL_NETWORK_PREFIX, createNetworkInRange } from "../network-subnets.js";
@@ -117,6 +118,15 @@ export interface AppStackEngineDeps {
   readonly backupLanes?: { holdAppStackLane(stackId: string): (() => void) | null };
   /** A task of the application runs in this executor (ADR-0042): its containers are not created, started or removed. */
   readonly taskRunning?: (stackId: string) => boolean;
+  /**
+   * The files of the application's volumes (ADR-0045). `ops` counts the operations in progress; start, restart, create
+   * and remove refuse while it is above 0, and remove the application's idle helpers before they act.
+   */
+  readonly appFiles?: {
+    readonly ops: Pick<AppStackFileOps, "begin" | "active">;
+    run(req: AppStackFilesRequest): Promise<unknown>;
+    removeIdleHelpers(stackId: string): Promise<void>;
+  };
   /** TEST SEAM: the host's routes that the network subnets avoid (default: /proc/net/route). Never set in production. */
   readonly hostRoutes?: HostRouteReader;
 }
@@ -330,7 +340,7 @@ function reverseStartOrder(containers: readonly OwnContainer[], order?: readonly
   });
 }
 
-export class AppStackEngine implements StackExecutorPort {
+export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
   private readonly deps: AppStackEngineDeps;
   private readonly busy = new Set<string>();
   /** Databases whose links are being applied. No other call looks at it: a link never makes a change wait or fail. */
@@ -741,9 +751,45 @@ export class AppStackEngine implements StackExecutorPort {
     return target;
   }
 
-  /** A call of this executor is changing the application (the task runner asks before it starts a task). */
+  /**
+   * A call of this executor is changing the application, or one of its volumes' files is open (the task runner asks
+   * before it starts a task).
+   */
   public isChanging(stackId: string): boolean {
-    return this.busy.has(stackId);
+    return this.busy.has(stackId) || (this.deps.appFiles?.ops.active(stackId) ?? 0) > 0;
+  }
+
+  /**
+   * One operation on the files of an application's volume (ADR-0045), for a server administrator. Authoritative on
+   * its own, whatever the API believes: it is refused while the application is being changed, a task or a backup job
+   * of it runs, or any container labelled with it is not at rest. Its count is taken before the first await, so a
+   * start that arrives later sees it and a start that came earlier is seen by `busy`; the count is held until the
+   * helper has answered. The lane is only looked at (taken and given back at once): file operations run side by side
+   * and a backup is refused for as long as one of them runs.
+   */
+  public async appStackFiles<R extends AppStackFilesRequest>(req: R): Promise<AppStackFilesResult<R["op"]>> {
+    const files = this.deps.appFiles;
+    if (files === undefined) throw new ExecutorCodedError("Application files are not available on this executor", "NOT_SUPPORTED");
+    const { stackId } = req;
+    if (typeof stackId !== "string" || !APP_STACK_ID_PATTERN.test(stackId) || typeof req.organizationId !== "string") {
+      throw new ExecutorCodedError("Invalid application files request", "VALIDATION_ERROR");
+    }
+    if (this.busy.has(stackId)) refuse("STACK_BUSY", "Another change of this application stack is running");
+    if (this.deps.taskRunning?.(stackId) === true) refuse("STACK_BUSY", "A task of this application stack is running");
+    if (this.deps.backupLanes !== undefined) {
+      const free = this.deps.backupLanes.holdAppStackLane(stackId);
+      if (free === null) refuse("STACK_BUSY", "A backup or a restore of this application is running");
+      free();
+    }
+    const end = files.ops.begin(stackId);
+    try {
+      const own = await this.listContainers(req);
+      if (own.some((c) => !APP_STACK_REST_STATES.has(c.state))) refuse("STACK_BUSY", "A component of this application is not stopped");
+      if (await appStackBackupJobAwake(this.deps.request, stackId)) refuse("STACK_BUSY", "A backup job of this application is still running");
+      return (await files.run(req)) as AppStackFilesResult<R["op"]>;
+    } finally {
+      end();
+    }
   }
 
   /** The changes of the containers of an application: never while a task of it runs (the executor does not trust the API). */
@@ -879,9 +925,14 @@ export class AppStackEngine implements StackExecutorPort {
   private lockedOutsideBackups<C, T>(stackId: string, check: () => C, fn: (checked: C) => Promise<T>): Promise<T> {
     return this.lockedWithoutTask(stackId, async () => {
       const checked = check();
+      // The count of file operations is read before the first await: one that began earlier is seen, one that comes
+      // later sees `busy` (ADR-0045).
+      if ((this.deps.appFiles?.ops.active(stackId) ?? 0) > 0) refuse("STACK_BUSY", "A file operation of this application is running");
       const release = this.deps.backupLanes === undefined ? () => undefined : this.deps.backupLanes.holdAppStackLane(stackId);
       if (release === null) refuse("STACK_BUSY", "A backup or a restore of this application is running");
       try {
+        // An idle helper keeps a volume in use and its folder open: it goes before the application changes.
+        await this.deps.appFiles?.removeIdleHelpers(stackId);
         if (await appStackBackupJobAwake(this.deps.request, stackId)) {
           refuse("STACK_BUSY", "A backup job of this application is still running");
         }
