@@ -99,6 +99,11 @@ function seen(
   };
 }
 
+/** A running component whose command check has not finished its first run: not healthy, and the probe not run (#365). */
+function notRun(componentKey: string): AppStackComponentObservation {
+  return { ...seen(componentKey, "running", "unhealthy"), probe: "not_run" };
+}
+
 function observed(components: AppStackComponentObservation[], patch: Partial<AppStackStatusIpcResult> = {}): AppStackStatusIpcResult {
   return {
     stackId: "stk_0123456789abcdef",
@@ -408,6 +413,15 @@ describe("components", () => {
     [seen("web", "created", "stopped"), "waiting", "stopped"],
     [seen("web", "exited", "stopped"), "final", "stopped"],
     [seen("web", "dead", "stopped"), "observer", "stopped"],
+    // #365: a command check that has not finished its first run is not a failed one. A wait reads it as starting, as for
+    // any component that is not ready; a read between operations records that nothing is known, which starts no trouble.
+    [notRun("web"), "waiting", "starting"],
+    [notRun("web"), "final", "unknown"],
+    [notRun("web"), "observer", "unknown"],
+    // A restarting container has not run a check either, and it is trouble.
+    [{ ...seen("web", "restarting", "unhealthy"), probe: "not_run" }, "observer", "unhealthy"],
+    // A check that ran and failed is still a failed one.
+    [{ ...notRun("web"), probe: "failed" }, "observer", "unhealthy"],
   ] as const)("appStackRecordedHealth(%o, %s) = %s", (observation, phase, health) => {
     expect(appStackRecordedHealth(observation, phase)).toBe(health);
   });

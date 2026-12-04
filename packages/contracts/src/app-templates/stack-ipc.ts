@@ -319,6 +319,10 @@ export const AppStackComponentObservationSchema = z
     componentKey: AppStackKeySchema,
     state: z.enum(APP_STACK_CONTAINER_STATES),
     health: z.enum(APP_STACK_OBSERVED_HEALTH),
+    /**
+     * What the health check said. `not_run` is a container that is not running, and also a running one whose command
+     * check has not finished its first run: it is then `unhealthy` and no failure (the API reads it as not known yet, #365).
+     */
     probe: z.enum(APP_STACK_PROBE_OUTCOMES),
     /** Label app_component_hash; null when malformed. */
     componentHash: z.string().regex(APP_STACK_HASH_PATTERN).nullable(),

@@ -279,11 +279,19 @@ export function appStackComponentReady(observed: ObservedAppStackComponent | und
   return observed !== undefined && observed.state === "running" && observed.health === "healthy";
 }
 
-/** Health written to app_stack_components; inside the budget ("waiting") a running-but-unhealthy component is "starting". */
+/**
+ * Health written to app_stack_components; inside the budget ("waiting") a running-but-unhealthy component is "starting".
+ * A running component whose command check has not finished its first run (probe `not_run`, which a running component
+ * has no other reason to carry) is not a failed one (issue #365): the waits keep reading it as `starting`, and a read
+ * made outside them records `unknown`, as for a read that could not be made, so no trouble starts and no alert counts it.
+ */
 export function appStackRecordedHealth(observed: ObservedAppStackComponent | undefined, phase: HealthPhase): AppStackComponentHealth {
   if (observed === undefined) return "missing";
   if (appStackComponentReady(observed)) return "healthy";
-  if (observed.state === "running" || observed.state === "restarting") return phase === "waiting" ? "starting" : "unhealthy";
+  if (observed.state === "running" || observed.state === "restarting") {
+    if (phase === "waiting") return "starting";
+    return observed.state === "running" && observed.probe === "not_run" ? "unknown" : "unhealthy";
+  }
   return "stopped";
 }
 

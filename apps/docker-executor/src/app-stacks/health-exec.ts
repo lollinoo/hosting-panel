@@ -35,13 +35,18 @@ export const APP_STACK_HEALTH_EXEC_DEADLINE_MS = 40_000;
 /**
  * The longest a status read waits for the command check of a container: a command that does not answer must not hold
  * the whole read (and with it the other components) for its deadline. The read then answers with the last result the
- * container finished, or `failed` when none has finished yet (the executor has no word for "not yet answered", and
- * the API reads `failed` as unhealthy and dates it from the start of its own read, so no alert comes sooner). The run
- * goes on to its own deadline and its result serves the next read.
+ * container finished, or `not_run` when none has finished yet: a check that has not answered is not a check that failed
+ * (the engine says so with the probe `not_run` of a running component, which the API records as `unknown`, so a first
+ * run that is slow starts no trouble). The run goes on to its own deadline, where a command that never answered becomes
+ * `failed`, and its result serves the next read.
  */
 export const APP_STACK_HEALTH_EXEC_STATUS_WAIT_MS = 5_000;
 
+/** What a finished run says. */
 export type AppStackHealthExecOutcome = "passed" | "failed";
+
+/** What a status read is told: a finished result, or `not_run` for a check whose first run has not finished. */
+export type AppStackHealthExecAnswer = AppStackHealthExecOutcome | "not_run";
 
 export interface AppStackHealthExecLimits {
   /** Milliseconds in one second of a time limit and of an interval (tests shorten it). */
@@ -76,7 +81,7 @@ export interface AppStackHealthExecRequest {
   readonly intervalSeconds: number | undefined;
 }
 
-export type AppStackHealthExecCheck = (req: AppStackHealthExecRequest) => Promise<AppStackHealthExecOutcome>;
+export type AppStackHealthExecCheck = (req: AppStackHealthExecRequest) => Promise<AppStackHealthExecAnswer>;
 
 /** What is remembered of one container start. Flags, a time and a word: never a byte of what a command printed. */
 interface ContainerMemory {
@@ -144,7 +149,7 @@ export class AppStackHealthExecRunner {
    * deadline, starting no second one, and serves the next read. A container with a kill that was not confirmed answers
    * `failed` the same way, and at each due check it first tries its clean-up again (see `run`).
    */
-  public check(req: AppStackHealthExecRequest): Promise<AppStackHealthExecOutcome> {
+  public check(req: AppStackHealthExecRequest): Promise<AppStackHealthExecAnswer> {
     const command = this.checked(req);
     if (command === null || req.intervalSeconds === undefined) return Promise.resolve("failed");
     const memory = this.memoryOf(`${req.containerId}:${req.startedAt ?? ""}`);
@@ -167,10 +172,10 @@ export class AppStackHealthExecRunner {
     return this.waited(memory, running);
   }
 
-  /** The outcome of a run, or at the wait of a status read the last result the container finished (`failed` before any). */
-  private waited(memory: ContainerMemory, running: Promise<AppStackHealthExecOutcome>): Promise<AppStackHealthExecOutcome> {
-    return new Promise<AppStackHealthExecOutcome>((resolve) => {
-      const timer = setTimeout(() => resolve(memory.last ?? "failed"), this.statusWaitMs);
+  /** The outcome of a run, or at the wait of a status read the last result the container finished (`not_run` before any). */
+  private waited(memory: ContainerMemory, running: Promise<AppStackHealthExecOutcome>): Promise<AppStackHealthExecAnswer> {
+    return new Promise<AppStackHealthExecAnswer>((resolve) => {
+      const timer = setTimeout(() => resolve(memory.last ?? "not_run"), this.statusWaitMs);
       void running.then((outcome) => {
         clearTimeout(timer);
         resolve(outcome);

@@ -1210,7 +1210,10 @@ export class AppStackEngine implements StackExecutorPort, AppStackFilesPort {
                   componentKey: c.key,
                   health: decoded,
                 });
-      health = outcome === "failed" ? "unhealthy" : "healthy";
+      // A check that has not run yet (`not_run`: the first run of a command check is still going) is not healthy and is no
+      // failure: the contract has no word between the two, so `health` is `unhealthy` for a reader that ignores the probe,
+      // and the probe says what the API needs to know (a running component that has not run its check, #365).
+      health = outcome === "failed" || outcome === "not_run" ? "unhealthy" : "healthy";
       probe = outcome;
     }
     const hash = labels[APP_STACK_LABELS.componentHash];

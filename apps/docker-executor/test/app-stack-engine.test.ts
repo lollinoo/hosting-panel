@@ -1806,6 +1806,17 @@ describe("getAppStackStatus (5.16)", () => {
       expect(h.fake.log.every((line) => line.startsWith("GET "))).toBe(true);
     });
 
+    it("reports a check that has not finished its first run as not run, and never as a failed one (#365)", async () => {
+      const h = await setup({ healthExec: async () => "not_run" });
+      await deployed(h);
+      checksByCommand(h);
+      const result = await h.engine.getAppStackStatus(withCommand);
+      expect(AppStackStatusIpcResultSchema.parse(result)).toEqual(result);
+      // The contract has no word between healthy and unhealthy: a running component that is not healthy reads as before
+      // for a reader that does not look at the probe, and the probe says why.
+      expect(result.components[0]).toMatchObject({ componentKey: "web", state: "running", health: "unhealthy", probe: "not_run" });
+    });
+
     it("reports a command that failed as unhealthy, and a check that could not be made the same", async () => {
       const failed = await setup({ healthExec: async () => "failed" });
       await deployed(failed);

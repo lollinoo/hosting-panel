@@ -332,6 +332,7 @@ export {
   type AppStackEngineDeps,
   type AppStackHealthExecCheck,
   type AppStackHealthExecLimits,
+  type AppStackHealthExecAnswer,
   type AppStackHealthExecOutcome,
   type AppStackHealthExecRequest,
   type AppStackHealthExecRunnerDeps,
