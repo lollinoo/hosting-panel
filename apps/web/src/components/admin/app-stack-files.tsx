@@ -5,13 +5,24 @@ import type { AppStackStatus } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Label } from "@/components/ui/label";
 import { FilesPanel } from "@/components/customer/files-panel";
-import { format } from "@/i18n";
+import { format, type Messages } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
+import type { FileErrorOverride } from "@/lib/file-browser";
 
 /** The BFF base of one volume of one application: the file browser appends `/files...` to it. */
 export function adminAppFilesBase(stackId: string, volumeKey: string): string {
   return `/api/admin/app-stacks/${stackId}/volumes/${volumeKey}`;
 }
+
+/**
+ * The administrator's own words for the refusals the site's file browser words for a site's customer ("your site",
+ * "contact your hosting provider", "ask your administrator"): the API answers most executor failures with
+ * `DOCKER_ENGINE_UNAVAILABLE`. Every other refusal keeps `fileErrorText`'s sentence.
+ */
+export const appFilesErrorText: FileErrorOverride = (m: Messages, { code }) => {
+  const errors = m.admin.appStack.files.errors;
+  return code === "DOCKER_ENGINE_UNAVAILABLE" || code === "NOT_SUPPORTED" || code === "PERMISSION_DENIED" ? errors[code] : null;
+};
 
 /** Another volume starts at its root: the folder of the address belonged to the one before. */
 export function forgetFolder(win: Window = window): void {
@@ -22,7 +33,8 @@ export function forgetFolder(win: Window = window): void {
  * The files of one customer's application for the server administrator (ADR-0045): the site's file browser on one
  * volume at a time, without zip, unzip or SFTP. They open only while the application is stopped; in any other state
  * the section is one sentence and offers nothing. The API and the executor check this again on every call, so a
- * page that was loaded before the application started is refused there, in words (`fileErrorText`).
+ * page that was loaded before the application started is refused there, in words (`fileErrorText`, and
+ * `appFilesErrorText` where the site's words would speak to a customer).
  */
 export function AdminAppStackFiles({
   stackId,
@@ -84,6 +96,7 @@ export function AdminAppStackFiles({
           archives={false}
           rootLabel={format(t.volumeName, { volume })}
           notReadyText={t.gone}
+          errorText={appFilesErrorText}
         />
       </Suspense>
     </div>

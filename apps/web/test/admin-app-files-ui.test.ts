@@ -17,13 +17,29 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
+// What the application's page hands the panel: the real panel, with its props kept.
+const panelProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock("@/components/customer/files-panel", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/components/customer/files-panel")>();
+  return {
+    ...real,
+    FilesPanel: (props: Parameters<typeof real.FilesPanel>[0]) => {
+      panelProps.push(props as unknown as Record<string, unknown>);
+      return real.FilesPanel(props);
+    },
+  };
+});
+
 import {
   AdminAppStackFiles,
   adminAppFilesBase,
+  appFilesErrorText,
   forgetFolder,
 } from "@/components/admin/app-stack-files";
+import { createFolderLoader } from "@/components/customer/file-dialogs";
+import { saveEditorFile } from "@/components/customer/file-editor";
 import { fileToolbarFlags, FilesPanel } from "@/components/customer/files-panel";
-import { fileErrorText, mutationErrorFromResponse } from "@/lib/file-browser";
+import { fileErrorText, mutationErrorFromResponse, precheckDownload } from "@/lib/file-browser";
 
 const locales = [
   ["en", en],
@@ -142,5 +158,103 @@ describe("the Files section of an application (ADR-0045)", () => {
     // Any other lock keeps the site's sentence.
     expect(fileErrorText(m, "RESOURCE_LOCKED")).toBe(m.errors.RESOURCE_LOCKED);
     expect(fileErrorText(m, "RESOURCE_LOCKED", "files", [{ reason: "something_else" }])).toBe(m.errors.RESOURCE_LOCKED);
+  });
+});
+
+describe("the words of the application's files page are the administrator's (BUG-244)", () => {
+  const refusal = (code: string, reason?: string) => ({ error: { code, ...(reason ? { details: [{ reason }] } : {}) } });
+  // What would be wrong on a page for the administrator: a site, a hosting provider, someone else to contact.
+  const wrongReader = /\b(site|sito|siti|hosting provider|fornitore di hosting|your administrator|tuo amministratore)\b/i;
+
+  it.each(locales)("DOCKER_ENGINE_UNAVAILABLE names the Health page; NOT_SUPPORTED and PERMISSION_DENIED have their own words (%s)", (_l, m) => {
+    const t = m.admin.appStack.files.errors;
+    expect(appFilesErrorText(m, { code: "DOCKER_ENGINE_UNAVAILABLE" })).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
+    expect(appFilesErrorText(m, { code: "NOT_SUPPORTED" })).toBe(t.NOT_SUPPORTED);
+    expect(appFilesErrorText(m, { code: "PERMISSION_DENIED", reason: "protected" })).toBe(t.PERMISSION_DENIED);
+    expect(appFilesErrorText(m, { code: "PERMISSION_DENIED" })).toBe(t.PERMISSION_DENIED);
+    expect(t.DOCKER_ENGINE_UNAVAILABLE).toContain(m === en ? "Health" : "Stato");
+    for (const text of Object.values(t)) {
+      expect(text).not.toMatch(wrongReader);
+      expect(text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it.each(locales)("every other refusal is left to the site's file browser (%s)", (_l, m) => {
+    for (const code of ["NOT_FOUND", "ALREADY_EXISTS", "VALIDATION_ERROR", "RESOURCE_LOCKED", "QUOTA_EXCEEDED", "OPERATION_AMBIGUOUS", "INTERNAL_ERROR", ""]) {
+      expect(appFilesErrorText(m, { code }), code).toBeNull();
+    }
+    expect(mutationErrorFromResponse(m, 404, refusal("NOT_FOUND"), "files", appFilesErrorText)).toBe(m.site.files.errors.NOT_FOUND);
+    expect(mutationErrorFromResponse(m, 409, refusal("RESOURCE_LOCKED", "app_not_stopped"), "files", appFilesErrorText)).toBe(
+      m.admin.appStack.files.notStopped,
+    );
+  });
+
+  it.each(locales)("a refusal read through the panel's seam says the administrator's words, in every scope (%s)", (_l, m) => {
+    const t = m.admin.appStack.files.errors;
+    for (const scope of ["files", "upload"] as const) {
+      expect(mutationErrorFromResponse(m, 503, refusal("DOCKER_ENGINE_UNAVAILABLE"), scope, appFilesErrorText), scope).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
+      expect(mutationErrorFromResponse(m, 501, refusal("NOT_SUPPORTED"), scope, appFilesErrorText), scope).toBe(t.NOT_SUPPORTED);
+      expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED", "protected"), scope, appFilesErrorText), scope).toBe(t.PERMISSION_DENIED);
+      expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED"), scope, appFilesErrorText), scope).toBe(t.PERMISSION_DENIED);
+    }
+    // A page kept open across a new sign-in still only needs a reload.
+    expect(fileErrorText(m, "PERMISSION_DENIED", "files", [{ reason: "csrf_token_stale" }], appFilesErrorText)).toBe(m.errors.csrfStale);
+  });
+
+  it.each(locales)("a site's files page keeps the site's words for the same refusals (%s)", (_l, m) => {
+    const site = m.site.files.errors;
+    expect(mutationErrorFromResponse(m, 503, refusal("DOCKER_ENGINE_UNAVAILABLE"))).toBe(site.DOCKER_ENGINE_UNAVAILABLE);
+    expect(mutationErrorFromResponse(m, 501, refusal("NOT_SUPPORTED"))).toBe(site.NOT_SUPPORTED);
+    expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED", "protected"))).toBe(site.PERMISSION_DENIED);
+    expect(mutationErrorFromResponse(m, 403, refusal("PERMISSION_DENIED"))).toBe(m.errors.PERMISSION_DENIED);
+    // No site page passes an override: only the application's page does.
+    html(m, createElement(FilesPanel, { apiBase: "/api/bff/orgs/o1/managed-sites/s1", orgId: "o1", siteId: "s1", csrfToken: "c" }));
+    expect(panelProps.at(-1)).not.toHaveProperty("errorText");
+  });
+
+  it.each(locales)("the application's page hands its words to the panel (%s)", (_l, m) => {
+    panelProps.length = 0;
+    section(m);
+    expect(panelProps).toHaveLength(1);
+    expect(panelProps[0]!.errorText).toBe(appFilesErrorText);
+    expect(panelProps[0]!.archives).toBe(false);
+  });
+
+  it.each(locales)("the download check, the editor's save and the folder list of the move dialog speak it too (%s)", async (_l, m) => {
+    const t = m.admin.appStack.files.errors;
+    const unavailable = () => new Response(JSON.stringify(refusal("DOCKER_ENGINE_UNAVAILABLE")), { status: 503 });
+    const base = adminAppFilesBase(STACK, "data");
+
+    const download = await precheckDownload({ apiBase: base, path: "a.txt", messages: m, errorText: appFilesErrorText, fetchFn: (async () => unavailable()) as typeof fetch });
+    expect(download).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
+    const siteDownload = await precheckDownload({ apiBase: base, path: "a.txt", messages: m, fetchFn: (async () => unavailable()) as typeof fetch });
+    expect(siteDownload).toBe(m.site.files.errors.DOCKER_ENGINE_UNAVAILABLE);
+
+    const save = await saveEditorFile({
+      apiBase: base,
+      csrfToken: "csrf",
+      path: "a.txt",
+      text: "x",
+      crlf: false,
+      openedMeta: null,
+      messages: m,
+      errorText: appFilesErrorText,
+      fetchFn: (async () => unavailable()) as typeof fetch,
+    });
+    expect(save).toEqual({ status: "error", message: t.DOCKER_ENGINE_UNAVAILABLE });
+
+    const errors: Array<string | null> = [];
+    const loader = createFolderLoader({
+      apiBase: base,
+      locale: m === en ? "en" : "it",
+      messages: m,
+      errorText: appFilesErrorText,
+      fetchFn: (async () => unavailable()) as typeof fetch,
+      onLoading: () => {},
+      onFolders: () => {},
+      onError: (e) => errors.push(e),
+    });
+    await loader.load("");
+    expect(errors.at(-1)).toBe(t.DOCKER_ENGINE_UNAVAILABLE);
   });
 });

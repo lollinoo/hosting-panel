@@ -27,6 +27,7 @@ import { errorMessage, format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import {
   describeFileOpOutcome,
+  type FileErrorOverride,
   fileOpDoneText,
   isEditable,
   isValidName,
@@ -232,6 +233,7 @@ export function FilesPanel({
   archives = true,
   rootLabel,
   notReadyText,
+  errorText,
 }: {
   apiBase: string;
   /** The organization of a site: needed for the zip and unzip jobs it follows. */
@@ -243,12 +245,16 @@ export function FilesPanel({
   rootLabel?: string;
   /** What a root folder that answers 404 says; the site's "still being set up" by default. */
   notReadyText?: string;
+  /** The page's own words for some refusals, in place of the site's: an application's files speak to the administrator. */
+  errorText?: FileErrorOverride;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const searchParams = useSearchParams();
   const messagesRef = useRef(m);
   messagesRef.current = m;
+  const errorTextRef = useRef(errorText);
+  errorTextRef.current = errorText;
 
   const rawPathParam = searchParams.get("path") ?? "";
   const initialFolder = isValidRelativePath(rawPathParam, true) ? rawPathParam : "";
@@ -349,7 +355,7 @@ export function FilesPanel({
             setNotReady(true);
             setLoadError(null);
           } else {
-            setLoadError(mutationErrorFromResponse(messagesRef.current, res.status, json, "files"));
+            setLoadError(mutationErrorFromResponse(messagesRef.current, res.status, json, "files", errorTextRef.current));
           }
           setEntries([]);
           setEntriesFolder(null);
@@ -490,6 +496,7 @@ export function FilesPanel({
     apiBase,
     csrfToken: liveCsrf,
     onCsrfToken: setLiveCsrf,
+    errorText,
     onFileDone: (dir) => {
       endZipKeys(); // an uploaded file, in any folder, ends the kept zip keys
       if (dir === folderRef.current) {
@@ -548,6 +555,7 @@ export function FilesPanel({
         apiBase,
         path: itemPath,
         messages: messagesRef.current,
+        errorText: errorTextRef.current,
         triggerLink: triggerBrowserDownload,
       });
       if (err) {
@@ -608,7 +616,7 @@ export function FilesPanel({
       } | null;
       if (!res.ok) {
         const scope = subpath === "files/archive" || subpath === "files/extract" ? "zip" : "files";
-        return { ok: false, error: mutationErrorFromResponse(m, res.status, json, scope) };
+        return { ok: false, error: mutationErrorFromResponse(m, res.status, json, scope, errorText) };
       }
       return { ok: true, data: json?.data };
     } catch {
@@ -948,6 +956,7 @@ export function FilesPanel({
         apiBase={apiBase}
         items={selectedEntries}
         from={folder}
+        errorText={errorText}
         onMove={async (destDir) => {
           let movedAny = false;
           for (const item of selectedEntries) {
@@ -1092,6 +1101,7 @@ export function FilesPanel({
           refresh();
         }}
         onDownload={triggerDownload}
+        errorText={errorText}
       />
     </div>
   );

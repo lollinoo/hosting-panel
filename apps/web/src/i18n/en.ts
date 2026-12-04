@@ -2927,6 +2927,12 @@ export const en: Messages = {
         volume: "Data folder",
         volumeName: "Data folder {volume}",
         gone: "This data folder is not there any more. Reload the page.",
+        // The refusals of the API that the site's file browser words for a site's customer; here the reader is the administrator.
+        errors: {
+          DOCKER_ENGINE_UNAVAILABLE: "The server cannot reach this application's files right now. Check the Health page, then try again.",
+          NOT_SUPPORTED: "Applications are not available on this server, so their files cannot be opened.",
+          PERMISSION_DENIED: "The server refused this action on this file or folder: it is protected, or the permissions inside the data folder do not allow it.",
+        },
       },
       backups: {
         title: "Backups",

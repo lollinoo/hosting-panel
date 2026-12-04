@@ -2954,6 +2954,12 @@ export const it = {
         volume: "Cartella di dati",
         volumeName: "Cartella di dati {volume}",
         gone: "Questa cartella di dati non c'è più. Ricarica la pagina.",
+        // I rifiuti dell'API che il file manager dei siti dice al cliente di un sito; qui chi legge è l'amministratore.
+        errors: {
+          DOCKER_ENGINE_UNAVAILABLE: "Il server ora non riesce a raggiungere i file di questa applicazione. Controlla la pagina Stato, poi riprova.",
+          NOT_SUPPORTED: "Le applicazioni non sono disponibili su questo server, quindi i loro file non si possono aprire.",
+          PERMISSION_DENIED: "Il server ha rifiutato questa azione su questo file o cartella: è protetto, o i permessi dentro la cartella di dati non la consentono.",
+        },
       },
       backups: {
         title: "Backup",
