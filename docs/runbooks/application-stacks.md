@@ -1904,10 +1904,9 @@ command, a task command and a v1 template refuse them as unknown variables. A Co
    primary address of today: the plan of the review (**Piano**) and the revision it queues carry the current host, never
    an address the application has since removed. Every other part of the revision, the private values it pinned
    included, is restored as it was. A template that does not read the address queues the stored plan as it is.
-6. **Known limits.**
-   - A deploy that was compiled just before an address change can still be queued after that change's own deploy has finished.
-     It restores the older host, and the next deploy corrects it. An open action or the application's lock refuses it in every
-     other case, and an upgrade is protected by its reviewed plan hash.
+6. **An install racing a change of the address.** An install, redeploy, upgrade or way back reads the primary again when it
+   is queued, under the lock of the application; when the primary is no longer the one its plan was compiled with, it is
+   refused with "review them again" (`plan_changed`) and nothing is queued, and the next try builds the plan with the address of today.
 
 ## 24. Administrator: an application is down, or the certificate of its address fails
 
