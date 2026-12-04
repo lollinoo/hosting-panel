@@ -189,7 +189,7 @@ describe("M6 web guards: the BFF route inventory", () => {
 // Defence in depth: the API validates every body, the web tier is a second check. A route of the whole BFF tree that
 // forwards a mutating call gives the helper a `body:` check, so a body that does not fit is a 400 before the API.
 const apiRoot = path.join(src, "app/api");
-const helperCall = /\b(forwardToUpstream|forwardIdempotent|forwardSiteCall)\(/g;
+const helperCall = /\b(forwardToUpstream|forwardIdempotent|forwardSiteCall|forwardAppFilesCall)\(/g;
 
 /** The text between the bracket at `open` and its partner; a quoted string or template is skipped whole. */
 function bracketed(text: string, open: number): string {
