@@ -4,6 +4,14 @@ Written automatically after every merge on the main branch. Do not edit by hand.
 
 ---
 
+### Restore customer application details (2026-12-04)
+*hosting-panel v0.20.3*
+
+**Bug Fixes & Stability**
+- **web**: Restore customer application details
+
+---
+
 ### An address stays up while a health check first runs, registry logins need applications (2026-12-04)
 *hosting-panel v0.20.2*
 

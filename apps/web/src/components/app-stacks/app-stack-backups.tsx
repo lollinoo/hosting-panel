@@ -10,7 +10,6 @@ import {
   type AppStackBackupDto,
   type AppStackBackupScheduleDto,
   type AppStackBackupsDto,
-  type AppStackLinksDto,
   type AppStackStatus,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -40,14 +39,6 @@ export function appStackBackupNightText(night: string, locale: string): string {
   const day = new Date(`${night}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return night;
   return new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "UTC" }).format(day);
-}
-
-/**
- * Whether the application uses at least one database (ADR-0039): its links, read for the page already, list them. A
- * database lists the applications that use it, which is not the same, and a failed read says nothing, so neither counts.
- */
-export function hasLinkedDatabases(links: AppStackLinksDto | null): boolean {
-  return links !== null && links.role === "application" && links.links.length > 0;
 }
 
 export function canConfirmRestore(typed: string, name: string, busy: boolean): boolean {

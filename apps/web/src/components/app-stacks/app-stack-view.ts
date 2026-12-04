@@ -4,11 +4,20 @@ import {
   APP_STACK_SECRET_MIN_LENGTH,
   APP_STACK_STATUSES,
   type AppStackComponentHealth,
+  type AppStackLinksDto,
   type AppStackStatus,
   type AppStackSummaryDto,
   type SiteSummaryDto,
 } from "@hosting-panel/contracts";
 import { errorMessage, format, type Locale, type Messages } from "@/i18n";
+
+/**
+ * Whether the application uses at least one database (ADR-0039): its links, read for the page already, list them. A
+ * database lists the applications that use it, which is not the same, and a failed read says nothing, so neither counts.
+ */
+export function hasLinkedDatabases(links: AppStackLinksDto | null): boolean {
+  return links !== null && links.role === "application" && links.links.length > 0;
+}
 
 export type Tone = "success" | "warning" | "destructive" | "secondary" | "outline";
 
