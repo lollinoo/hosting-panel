@@ -990,7 +990,10 @@ approval.
    the restore, is not retried from the other copy. A destination the panel can still resolve is tried even when it is
    disabled or archived, so what lets the other copy be used is that the first one fails to open. When the first
    destination is down and the other copy is not enough, restore again once the first destination answers again: a new
-   restore reads the first copy again, since a failed restore does not change the status of a copy.
+   restore reads the first copy again, since a failed restore does not change the status of a copy. For an application that opens its
+   first-time setup in the browser (the built-in WordPress), a backup made before that setup, or by a release before this check, is not restored
+   while a web address of the application is open to everyone (`409`, reason `protection_required`, nothing written): put a password on every
+   address (procedure 10), then restore (issue #374; the rule and its limits are in `ADR-0036` §8.11).
 6. **A restore that failed.** When it failed before anything was written, the application starts again by itself.
    When it failed **while writing**, or the panel cannot tell, the application **stays stopped**: its data may be
    incomplete. The **Backup** section then names, by its date and time, the backup to restore: the newest

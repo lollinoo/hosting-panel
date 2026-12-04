@@ -7856,6 +7856,10 @@ paths:
         them and the application is started again if it was running. A backup without a good copy, or whose data no
         longer belong to the application, is refused with 400 (`details[0].reason: not_restorable`); an unknown
         backup, and one of another application, is a 404. The hourly limit of `POST .../backups` counts restores too.
+        For an application that opens its first-time setup in the browser, a backup made before that setup (the backup
+        recorded no web address open to all when it began, or nothing, as a backup of an earlier release) is refused with
+        409 `RESOURCE_LOCKED` (`details[0].field: backupId`, `details[0].reason: protection_required`) while any web address of
+        the application is open to all; nothing is written. Put a password on every address, then restore.
         Returns 422 NOT_SUPPORTED (reason STACK_UNSUPPORTED_FEATURE) on a server that makes no backups, and while the
         capability flag `applicationStacksAvailable` is false.
       parameters:
@@ -7893,7 +7897,7 @@ paths:
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
-          description: Another operation is running or the status does not allow it (`RESOURCE_LOCKED`), too many backups and restores in the last hour (`QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
+          description: Another operation is running, the status does not allow it, or the backup was made before the first-time setup while a web address is open to all (`RESOURCE_LOCKED`; the last with reason `protection_required`), too many backups and restores in the last hour (`QUOTA_EXCEEDED`), or the Idempotency-Key was used for another request (`IDEMPOTENCY_CONFLICT`)
           $ref: "#/components/responses/ErrorResponse"
         "422":
           description: "Backups are not available on this server, or applications are not available yet (`NOT_SUPPORTED`, `details[0].reason: STACK_UNSUPPORTED_FEATURE`)"
