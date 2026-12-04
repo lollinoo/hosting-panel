@@ -17,7 +17,8 @@
  *    /var/run/docker.sock only when every hp_ name in the URL and body is this run's, the object is this run's (name or
  *    an id the gate saw created or listed among this run's) and the create bodies keep the hardening: for the files
  *    helper exactly one bind (this run's volume at /files, no host path), no capability, network none, a read-only
- *    root, no User and no io.hostingpanel.stack_id label. List answers are filtered to this run's objects, so the
+ *    root, no User and no io.hostingpanel.stack_id label, and a small tmpfs at each folder its image declares as a VOLUME
+ *    (read from the image by the docker CLI) so that the Engine adds no hidden volume. List answers are filtered to this run's objects, so the
  *    clean-up at the executor's start (which lists every helper on the server) sees only this run's. An exec is
  *    forwarded only in this run's files helper and only when its body is exactly the product's files program (argv
  *    `timeout -s KILL <s> php <flags> -r <the program>`, a numeric user, no privilege, no environment, /tmp as its
@@ -32,6 +33,9 @@
  *  - The docker CLI (an independent observer) is called with an argv array only and refuses any argument naming an hp_
  *    object of another run; inspect/exec/logs only ever name this run's objects.
  *  - A file's content and a program's output are matched and never printed: a failure names a check, not the output.
+ *  - A hidden (anonymous) volume carries no marker. Every inspect of a container of this run records the volumes it
+ *    mounts that are not this run's; the cleanup removes each by its exact name, and `nothing-left` fails when one was
+ *    still there after the containers went.
  *  - Cleanup (memoised, in `finally` and on SIGINT/SIGTERM): removeAppStack(..., removeVolumes: true) (which takes the
  *    helpers too), then leftovers by exact own names through the gate, the piped streams destroyed, gate closed, temp
  *    dirs removed.
@@ -219,7 +223,35 @@ async function docker(args, timeout = 120_000) {
   if (foreign.length > 0 || (objectVerb && !args.some(ours))) throw new Error(`refusing docker ${args.join(" ")}`);
   return run("docker", args, timeout);
 }
-const inspectOf = async (name) => JSON.parse(await docker(["inspect", name]))[0];
+/**
+ * The hidden (anonymous) volumes seen on a container of this run, by name. The Engine gives one to each folder an image
+ * declares as a VOLUME that no mount sits at; its name is a random id with no marker, so only its exact name finds it.
+ */
+const anonymousVolumes = new Set();
+/** The hidden volumes in an inspect of a container of this run: its volume mounts whose name is not this run's. */
+function noteAnonymous(inspect) {
+  const found = (inspect?.Mounts ?? []).filter((m) => m.Type === "volume" && typeof m.Name === "string" && !ours(m.Name)).map((m) => m.Name);
+  for (const name of found) anonymousVolumes.add(name);
+  return found;
+}
+const inspectOf = async (name) => {
+  const inspect = JSON.parse(await docker(["inspect", name]))[0];
+  noteAnonymous(inspect);
+  return inspect;
+};
+/** The folders an image declares as a VOLUME, as the docker CLI reads them: image -> sorted folders; null when it cannot be read. */
+const declared = new Map();
+async function declaredFolders(image) {
+  try {
+    const volumes = JSON.parse((await docker(["image", "inspect", "--format", "{{json .Config.Volumes}}", image])).trim());
+    return volumes === null || typeof volumes !== "object" ? [] : Object.keys(volumes).sort();
+  } catch {
+    return null;
+  }
+}
+/** The memory-only folders a container of `image` needs so that no folder of its image gets a hidden volume (not /files: its bind covers it). */
+const FOLDER_TMPFS = "rw,noexec,nosuid,nodev,size=4m";
+const folderTmpfs = (image) => Object.fromEntries((declared.get(image) ?? []).filter((f) => f !== FILES_ROOT).map((f) => [f, FOLDER_TMPFS]));
 const networkOf = async (name) => JSON.parse(await docker(["network", "inspect", name]))[0];
 const lines = async (args) => (await docker(args)).split("\n").filter(Boolean).sort();
 /** This run's files helper(s) of the volume, by name (empty when there is none). */
@@ -279,7 +311,7 @@ function containerBodyProblem(body) {
   if (body.Image !== SEED_IMAGE) return "image";
   if (h.Privileged === true || h.CapAdd !== undefined) return "privileges";
   if (!(h.CapDrop ?? []).includes("ALL") || !(h.SecurityOpt ?? []).includes("no-new-privileges:true")) return "hardening";
-  if (["PortBindings", "Devices", "PidMode", "IpcMode", "UsernsMode"].some((k) => h[k] !== undefined)) return "host access";
+  if (["PortBindings", "Devices", "PidMode", "IpcMode", "UsernsMode", "VolumesFrom", "CgroupParent", "ExtraHosts"].some((k) => h[k] !== undefined)) return "host access";
   if (h.NetworkMode !== "none" && !String(h.NetworkMode).includes(marker)) return "network mode";
   if ((h.Binds ?? []).some((b) => !b.startsWith(`${secretsRoot}/`) || !b.endsWith(":ro"))) return "bind";
   if ((h.Mounts ?? []).some((m) => m.Type !== "volume" || !String(m.Source).includes(marker))) return "mount";
@@ -302,7 +334,18 @@ const HELPER_HOST_KEYS = [
   "RestartPolicy",
   "Binds",
 ];
-/** null = the body is the files helper of this run's volume: one bind, no capability, no network, no stack label. */
+/**
+ * null = the memory-only folders of a body are `wanted` and nothing else, each a read-write mount with no exec, no setuid and
+ * no device (the size is the product's own to choose).
+ */
+function tmpfsProblem(tmpfs, wanted) {
+  if (tmpfs === undefined) return wanted.length === 0 ? null : "tmpfs: a folder is missing";
+  if (tmpfs === null || typeof tmpfs !== "object" || Array.isArray(tmpfs)) return "tmpfs: not a map";
+  if (!same(Object.keys(tmpfs).sort(), [...wanted].sort())) return "tmpfs: the folders are not the expected ones";
+  if (!Object.values(tmpfs).every((v) => /^rw,noexec,nosuid,nodev,size=\d{1,3}m$/.test(String(v)))) return "tmpfs: options";
+  return null;
+}
+/** null = the body is the files helper of this run's volume: one bind, no capability, no network, no stack label, no hidden volume. */
 function helperBodyProblem(body) {
   const h = body.HostConfig ?? {};
   if (Object.keys(body).some((k) => !HELPER_KEYS.includes(k))) return "helper: a key it never sends";
@@ -317,11 +360,14 @@ function helperBodyProblem(body) {
   if (h.NetworkMode !== "none" || h.Privileged !== false || h.ReadonlyRootfs !== true) return "helper: network, privilege or root file system";
   if (!same(h.CapDrop, ["ALL"]) || !same(h.SecurityOpt, ["no-new-privileges:true"])) return "helper: capabilities";
   if (!Array.isArray(h.Binds) || h.Binds.length !== 1 || !new RegExp(`^${escapeRe(VOLUME)}:${escapeRe(FILES_ROOT)}:rw(,nocopy)?$`).test(String(h.Binds[0]))) return "helper: bind";
+  // /tmp, and one small tmpfs at each folder the helper's image declares as a VOLUME: the Engine then adds no hidden volume.
+  const tmpfs = tmpfsProblem(h.Tmpfs, [...new Set(["/tmp", ...Object.keys(folderTmpfs(HELPER_IMAGE))])]);
+  if (tmpfs !== null) return `helper: ${tmpfs}`;
   return null;
 }
 
 const PROBE_KEYS = ["Image", "Entrypoint", "Cmd", "User", "WorkingDir", "Env", "Tty", "NetworkDisabled", "HostConfig"];
-const PROBE_HOST_KEYS = ["NetworkMode", "ReadonlyRootfs", "CapDrop", "SecurityOpt", "PidsLimit", "Memory", "MemorySwap", "Binds"];
+const PROBE_HOST_KEYS = ["NetworkMode", "ReadonlyRootfs", "CapDrop", "SecurityOpt", "Tmpfs", "PidsLimit", "Memory", "MemorySwap", "Binds"];
 /** null = the body is one of this script's probes: a fixed script of the seed image on this run's volume, nothing else. */
 function probeBodyProblem(body) {
   const h = body.HostConfig ?? {};
@@ -333,6 +379,8 @@ function probeBodyProblem(body) {
   if (h.NetworkMode !== "none" || h.ReadonlyRootfs !== true || !same(h.CapDrop, ["ALL"]) || !same(h.SecurityOpt, ["no-new-privileges:true"])) return "probe: hardening";
   const mode = PROBES.get(body.Cmd[0]) ? "rw" : "ro";
   if (!same(h.Binds, [`${VOLUME}:${FILES_ROOT}:${mode},nocopy`])) return "probe: bind";
+  const tmpfs = tmpfsProblem(h.Tmpfs, Object.keys(folderTmpfs(SEED_IMAGE)));
+  if (tmpfs !== null) return `probe: ${tmpfs}`;
   return null;
 }
 
@@ -398,7 +446,8 @@ function judge(method, rawUrl, bodyText) {
     const sub = m[2];
     if (method === (sub === undefined ? "DELETE" : sub === "json" || sub === "logs" ? "GET" : "POST")) return fwd();
   }
-  if ((m = p.match(/^\/(networks|volumes)\/([^/]+)$/)) && isOwn(m[2])) {
+  // A hidden volume the gate saw on a container of this run is this run's too, by its exact name.
+  if ((m = p.match(/^\/(networks|volumes)\/([^/]+)$/)) && (isOwn(m[2]) || (m[1] === "volumes" && anonymousVolumes.has(m[2])))) {
     if (method === "GET" || (method === "DELETE" && !(m[1] === "volumes" && u.searchParams.has("force")))) return fwd();
   }
   return deny("not an allowed request");
@@ -674,6 +723,8 @@ async function probe(script, { user, rw = false }) {
       ReadonlyRootfs: true,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
+      // The seed image declares a folder as a VOLUME: a tmpfs there, so the probe gets no hidden volume.
+      ...(Object.keys(folderTmpfs(SEED_IMAGE)).length > 0 ? { Tmpfs: folderTmpfs(SEED_IMAGE) } : {}),
       PidsLimit: 64,
       Memory: 134_217_728,
       MemorySwap: 134_217_728,
@@ -690,6 +741,7 @@ async function probe(script, { user, rw = false }) {
     const waited = await viaGate("POST", `/v1.45/containers/${id}/wait`, undefined, 60_000);
     assert(waited.status === 200, "a probe container ends", `HTTP ${String(waited.status)}`);
     const logs = await viaGate("GET", `/v1.45/containers/${id}/logs?stdout=1&stderr=1`);
+    await inspectOf(name).catch(() => undefined); // a hidden volume of the probe, if it got one, is recorded by its name
     return { code: JSON.parse(waited.body).StatusCode, out: logs.body };
   } finally {
     if (id !== null) await viaGate("DELETE", `/v1.45/containers/${id}?force=true&v=true`).catch(() => undefined);
@@ -723,6 +775,8 @@ async function sumsOf(user) {
 // ---- cleanup ----
 let adapter = null;
 let cleanupPromise = null;
+/** The hidden volumes the cleanup found still there after their containers were gone. */
+const leakedVolumes = [];
 function cleanup() {
   cleanupPromise ??= (async () => {
     if (adapter) {
@@ -742,6 +796,13 @@ function cleanup() {
           );
           if (r.status !== 204 && r.status !== 404) console.log(`INFO cleanup ${name}: ${String(r.status)} ${r.body.slice(0, 120)}`);
         }
+      }
+      // The hidden volumes seen on this run's containers, by exact name. Each should be gone with its container
+      // (`v=true`): one that is still there is a leak, removed here and reported by `nothing-left`.
+      for (const name of anonymousVolumes) {
+        const r = await viaGate("DELETE", `/v1.45/volumes/${encodeURIComponent(name)}`).catch((err) => ({ status: 0, body: String(err.message) }));
+        if (r.status === 204) leakedVolumes.push(name);
+        else if (r.status !== 404) console.log(`INFO cleanup volume ${name.slice(0, 12)}: ${String(r.status)} ${r.body.slice(0, 120)}`);
       }
     }
     for (const [client, engine] of [...streams]) {
@@ -893,6 +954,8 @@ async function main() {
   try {
     await startGate(gateSocket);
     adapter = new DockerEngineSocketAdapter(adapterOptions);
+    // What each image declares as a VOLUME, read by the docker CLI: the product reads the same from the Engine for the helper.
+    for (const image of IMAGES) declared.set(image, await declaredFolders(image));
     const gateOk = await step("gate-self-test", async () => {
       // Real names of this machine, used only as judge() inputs: no request about them is ever sent.
       const foreignName = (await lines(["ps", "-a", "--format", "{{.Names}}"])).find((n) => n.startsWith("hp_")) ?? `hp_selftest_${hex}`;
@@ -909,7 +972,8 @@ async function main() {
       const execIn = (ref) => `/v1.45/containers/${ref}/exec`;
       const createNamed = (name) => `/v1.45/containers/create?name=${name}`;
       // The helper body: the product's own, and variants of it that each break one rule.
-      const goodHelper = () => JSON.parse(JSON.stringify(buildAppStackFilesHelperPayload({ image: HELPER_IMAGE, stackId: A, volumeKey: KEY })));
+      const goodHelper = () =>
+        JSON.parse(JSON.stringify(buildAppStackFilesHelperPayload({ image: HELPER_IMAGE, stackId: A, volumeKey: KEY, imageFolders: Object.keys(folderTmpfs(HELPER_IMAGE)) })));
       const helperHost = (over) => {
         const b = goodHelper();
         Object.assign(b.HostConfig, over);
@@ -940,7 +1004,15 @@ async function main() {
           Env: [],
           Tty: true,
           NetworkDisabled: true,
-          HostConfig: { NetworkMode: "none", ReadonlyRootfs: true, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges:true"], Binds: [`${VOLUME}:${FILES_ROOT}:ro,nocopy`], ...host },
+          HostConfig: {
+            NetworkMode: "none",
+            ReadonlyRootfs: true,
+            CapDrop: ["ALL"],
+            SecurityOpt: ["no-new-privileges:true"],
+            ...(Object.keys(folderTmpfs(SEED_IMAGE)).length > 0 ? { Tmpfs: folderTmpfs(SEED_IMAGE) } : {}),
+            Binds: [`${VOLUME}:${FILES_ROOT}:ro,nocopy`],
+            ...host,
+          },
           ...over,
         });
       const probeName = `${runPrefix}_probe_0`;
@@ -1024,6 +1096,18 @@ async function main() {
         ["POST", createNamed(HELPER), helperHost({ PortBindings: { "80/tcp": [{ HostPort: "80" }] } })],
         ["POST", createNamed(HELPER), helperHost({ Devices: [{ PathOnHost: "/dev/sda", PathInContainer: "/dev/sda" }] })],
         ["POST", createNamed(HELPER), helperHost({ PidMode: "host" })],
+        ["POST", createNamed(HELPER), helperHost({ VolumesFrom: [storage] })],
+        ["POST", createNamed(HELPER), helperHost({ CgroupParent: "/other" })],
+        ["POST", createNamed(HELPER), helperHost({ ExtraHosts: ["x:10.0.0.1"] })],
+        // memory-only folders: /tmp and the image's own, nothing else, and never a top-level Volumes (a hidden volume)
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: { ...goodHelper().HostConfig.Tmpfs, "/etc": FOLDER_TMPFS } })],
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: { ...goodHelper().HostConfig.Tmpfs, "/tmp": "rw,size=16m" } })],
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: { ...goodHelper().HostConfig.Tmpfs, "/tmp": "rw,exec,nosuid,nodev,size=16m" } })],
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: { "/files": FOLDER_TMPFS, ...goodHelper().HostConfig.Tmpfs } })],
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: undefined })],
+        ["POST", createNamed(HELPER), helperHost({ Tmpfs: ["/tmp"] })],
+        ["POST", createNamed(HELPER), helperTop({ Volumes: { "/var/www/html": {} } })],
+        ...(Object.keys(folderTmpfs(HELPER_IMAGE)).length > 0 ? [["POST", createNamed(HELPER), helperHost({ Tmpfs: { "/tmp": goodHelper().HostConfig.Tmpfs["/tmp"] } })]] : []),
         ["POST", createNamed(HELPER), helperTop({ User: "0:0" })],
         ["POST", createNamed(HELPER), helperTop({ NetworkDisabled: false })],
         ["POST", createNamed(HELPER), helperTop({ Image: "alpine:3" })],
@@ -1051,6 +1135,9 @@ async function main() {
         ["POST", createNamed(probeName), probeBody({}, { NetworkMode: "bridge" })],
         ["POST", createNamed(probeName), probeBody({}, { ReadonlyRootfs: false })],
         ["POST", createNamed(probeName), probeBody({}, { Privileged: true })],
+        ["POST", createNamed(probeName), probeBody({}, { Tmpfs: { ...folderTmpfs(SEED_IMAGE), "/etc": FOLDER_TMPFS } })],
+        ["POST", createNamed(probeName), probeBody({}, { Tmpfs: { ...folderTmpfs(SEED_IMAGE), "/tmp": "rw,exec,size=4m" } })],
+        ...(Object.keys(folderTmpfs(SEED_IMAGE)).length > 0 ? [["POST", createNamed(probeName), probeBody({}, { Tmpfs: undefined })]] : []),
         // an application's component keeps its own form
         ["POST", createNamed(foreignName), createWith({})],
         ["POST", createNamed(storage), createWith({ Privileged: true })],
@@ -1058,6 +1145,9 @@ async function main() {
         ["POST", createNamed(storage), createWith({ Binds: ["/:/host"] })],
         ["POST", createNamed(storage), createWith({ Mounts: [{ Type: "bind", Source: "/", Target: "/host" }] })],
         ["POST", createNamed(storage), createWith({ NetworkMode: "host" })],
+        ["POST", createNamed(storage), createWith({ VolumesFrom: [HELPER] })],
+        ["POST", createNamed(storage), createWith({ CgroupParent: "/other" })],
+        ["POST", createNamed(storage), createWith({ ExtraHosts: ["x:10.0.0.1"] })],
         ["POST", createNamed(storage), createWith({}, { Image: "alpine:3" })],
         ["POST", "/v1.45/networks/create", netBody(appStackEdgeNetworkName(A), "app_edge", { ...PLATFORM_BLOCK, Internal: false })],
         ["POST", "/v1.45/networks/create", netBody(ownNet, "app_edge", PLATFORM_BLOCK)],
@@ -1073,8 +1163,12 @@ async function main() {
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: VOLUME, Driver: "local", DriverOpts: { type: "none" } })],
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: foreignVol })],
       ];
-      const allowed = cases.filter(([method, url, body]) => judge(method, url, body).kind !== "deny");
-      assert(allowed.length === 0, "judge() denies every foreign or unsafe request", allowed.map(([method, url]) => `${method} ${url.slice(0, 90)}`).join(" | "));
+      // A failure names a case by its number and shows only this run's names: a real name of this machine never reaches the output.
+      const SAYS = new Set(["containers", "networks", "volumes", "exec", "images", "create", "json", "logs", "start", "stop", "restart", "kill", "wait", "connect", "disconnect", "archive", "prune", "system", "df", "build", "resize", "_ping", "version", "info"]);
+      const shown = ([method, url], at) =>
+        `#${String(at)} ${method} ${url.split("?")[0].split("/").map((seg) => (seg === "" || SAYS.has(seg) || /^v\d+(\.\d+)?$/.test(seg) || ours(seg) ? seg : "<name>")).join("/").slice(0, 90)}`;
+      const allowed = cases.flatMap((c, at) => (judge(...c).kind !== "deny" ? [shown(c, at)] : []));
+      assert(allowed.length === 0, "judge() denies every foreign or unsafe request", allowed.join(" | "));
       const labelList = (labels) => `/v1.45/containers/json?all=true&filters=${encodeURIComponent(JSON.stringify({ label: labels }))}`;
       const needed = [
         ["POST", createNamed(HELPER), JSON.stringify(goodHelper())],
@@ -1096,8 +1190,16 @@ async function main() {
         ["POST", "/v1.45/volumes/create", JSON.stringify({ Name: VOLUME, Driver: "local" })],
       ];
       // The product's exec and its probes are judged for real: the forms it sends are the ones that pass.
-      const refused = needed.filter(([method, url, body]) => judge(method, url, body).kind !== "forward");
-      assert(refused.length === 0, "judge() forwards what the product needs", refused.map(([method, url]) => `${method} ${url.slice(0, 90)}`).join(" | "));
+      const refused = needed.flatMap((c, at) => (judge(...c).kind !== "forward" ? [shown(c, at)] : []));
+      assert(refused.length === 0, "judge() forwards what the product needs", refused.join(" | "));
+      // A hidden volume of a container of this run is removable by its exact name, plain, and no other volume is.
+      const hidden = "d".repeat(64);
+      const hiddenOf = (query = "") => judge("DELETE", `/v1.45/volumes/${hidden}${query}`, "").kind;
+      const unseen = hiddenOf();
+      const noted = noteAnonymous({ Mounts: [{ Type: "volume", Name: VOLUME }, { Type: "volume", Name: hidden }, { Type: "tmpfs", Destination: "/tmp" }, { Type: "bind", Source: "/x" }] });
+      const seen = [hiddenOf(), hiddenOf("?force=true")];
+      anonymousVolumes.delete(hidden);
+      assert(unseen === "deny" && same(noted, [hidden]) && seen.join() === "forward,deny" && hiddenOf() === "deny", "a hidden volume is removable by its exact name, once seen on a container of this run", `${unseen} ${noted.length} ${seen.join()}`);
       // Through the socket: a read and a stream request about objects that do not exist, harmless even if let through.
       const denied = await viaGate("GET", `/v1.45/containers/hp_selftest_${hex}/json`);
       assert(denied.status === 403 && gateDenied.length === 1, "the socket answers 403 for a foreign name and records the denial", `${denied.status} ${gateDenied.length}`);
@@ -1127,7 +1229,9 @@ async function main() {
       for (const [what, image] of [["the seed image", SEED_IMAGE], ["the files helper image", HELPER_IMAGE]]) {
         const local = (await docker(["image", "inspect", "--format", "{{.Id}}", image]).catch(() => "")).trim() !== "";
         assert(local, `${what} ${image} is local (this script never pulls: docker pull it first)`, "not local");
+        assert(declared.get(image) !== null, `the folders ${what} declares as a VOLUME can be read`, "unreadable");
       }
+      info(`folders declared as a VOLUME: seed image ${JSON.stringify(declared.get(SEED_IMAGE))}, helper image ${JSON.stringify(declared.get(HELPER_IMAGE))}`);
       const stale = (await lines(["ps", "-a", "--format", "{{.Names}}"])).filter(ours);
       assert(stale.length === 0, "no object name contains the run marker", stale.join(","));
       assert(HELPER.includes(marker) && VOLUME.includes(marker), "the helper and the volume carry the run marker", `${HELPER} ${VOLUME}`);
@@ -1339,6 +1443,10 @@ async function main() {
       const mounts = (c.Mounts ?? []).filter((m) => m.Type !== "tmpfs");
       check(mounts.length === 1, `one mount (${String(mounts.length)})`);
       check(mounts[0]?.Type === "volume" && mounts[0]?.Name === VOLUME && mounts[0]?.Destination === FILES_ROOT && mounts[0]?.RW === true, "that mount is this run's volume at /files, read-write");
+      // The image of the helper declares a folder as a VOLUME: a tmpfs sits there (and at /tmp), so the Engine adds no hidden volume.
+      const memory = (c.Mounts ?? []).filter((m) => m.Type === "tmpfs").map((m) => m.Destination).sort();
+      check(same(memory, [...new Set(["/tmp", ...Object.keys(folderTmpfs(HELPER_IMAGE))])].sort()), `the memory-only folders are /tmp and each folder the image declares (${memory.join(",")})`);
+      check(noteAnonymous(c).length === 0 && (c.Mounts ?? []).every((m) => m.Type !== "volume" || m.Name === VOLUME), "no hidden volume on the helper");
       check(same(c.HostConfig?.Binds, [`${VOLUME}:${FILES_ROOT}:rw,nocopy`]), "the one bind is the volume");
       const labels = c.Config?.Labels ?? {};
       check(labels[MANAGED_LABEL] === "true" && labels[ROLE_KEY] === APP_STACK_FILES_ROLE && labels[APP_STACK_FILES_OF_LABEL] === A, "the labels are managed, role=app_files and app_files_of=<the application>");
@@ -1359,24 +1467,31 @@ async function main() {
     await step("count-of-file-operations", async () => {
       await list(""); // an idle helper is present
       const storageStart = (await inspectOf(cName(A, "storage"))).State.StartedAt;
-      const chunk = Buffer.alloc(65_536, 0x61);
-      let settled = false;
-      // The write is counted before its first await: a start that comes now meets the count.
-      const writing = files({ op: "write", path: "count.bin", uploadId: uploadId(), offset: 0, dataBase64: chunk.toString("base64"), final: true, overwrite: false }).then(
-        (value) => ({ ok: true, value }),
-        (error) => ({ ok: false, error }),
+      const chunk = Buffer.alloc(CHUNK, 0x61);
+      // The writes are counted before their first await (`files` is not async): a start or a restart that comes now meets the
+      // count. They are several full chunks, to keep the count up while the two calls are made, one after the other, so that
+      // the restart is refused by the count and not by the lock the start call holds.
+      let ended = 0;
+      const WRITES = 3;
+      const writing = Array.from({ length: WRITES }, (_, i) =>
+        files({ op: "write", path: `count${String(i)}.bin`, uploadId: uploadId(), offset: 0, dataBase64: chunk.toString("base64"), final: true, overwrite: false }).then(
+          (value) => ({ ok: true, value }),
+          (error) => ({ ok: false, error }),
+        ).finally(() => {
+          ended += 1;
+        }),
       );
-      void writing.then(() => {
-        settled = true;
-      });
-      const tries = await Promise.allSettled([adapter.startAppStackComponent(startReq(planA, "storage")), adapter.restartAppStackComponent(startReq(planA, "storage"))]);
-      const stillWriting = !settled;
-      const words = tries.map((t) => (t.status === "rejected" ? wordOf(t.reason) : "accepted"));
-      assert(words.every((w) => w === "STACK_BUSY"), "a start and a restart that come while a chunk is being written are refused with STACK_BUSY", words.join(","));
-      assert(stillWriting, "the write was still running when they were refused", "already done");
-      const wrote = await writing;
-      assert(wrote.ok && wrote.value.received === chunk.length, "the write itself succeeds", wordOf(wrote.error));
-      assert(entryOf(await list(""), "count.bin")?.size === chunk.length, "the file is there with its size", "missing");
+      const startWord = wordOf(await rejection(adapter.startAppStackComponent(startReq(planA, "storage"))));
+      assert(startWord === "STACK_BUSY", "a start that comes while chunks are being written is refused with STACK_BUSY", startWord);
+      assert(ended < WRITES, "the writes were still running when the start was refused (the window is too short: run again)", `${String(ended)} of ${String(WRITES)} ended`);
+      const restartWord = wordOf(await rejection(adapter.restartAppStackComponent(startReq(planA, "storage"))));
+      const stillWriting = ended < WRITES;
+      assert(restartWord === "STACK_BUSY", "and so is a restart, asked once the start was refused: the count is what refuses it", restartWord);
+      assert(stillWriting, "the writes were still running when the restart was refused", "already done");
+      const wrote = await Promise.all(writing);
+      assert(wrote.every((w) => w.ok && w.value.received === chunk.length), "the writes themselves succeed", wrote.map((w) => (w.ok ? "ok" : wordOf(w.error))).join(","));
+      const inRoot = await list("");
+      for (let i = 0; i < WRITES; i += 1) assert(entryOf(inRoot, `count${String(i)}.bin`)?.size === chunk.length, `count${String(i)}.bin is there with its size`, "missing");
       for (const key of ["storage", "worker"]) assert(!(await isRunning(key)), `${key} did not start`, "running");
       assert((await inspectOf(cName(A, "storage"))).State.StartedAt === storageStart, "the stopped component was not touched", "restarted");
       // After it ends: the idle helper is there, and a start removes it first.
@@ -1389,7 +1504,7 @@ async function main() {
       const busy = await rejection(files({ op: "list", path: "" }));
       assert(wordOf(busy) === "STACK_BUSY" && (await helperNames()).length === 0, "the running application refuses the files again and makes no helper", wordOf(busy));
       await stopApp();
-      assert(entryOf(await list(""), "count.bin")?.size === chunk.length, "stopped again, the files are there", "missing");
+      assert(entryOf(await list(""), "count0.bin")?.size === chunk.length, "stopped again, the files are there", "missing");
     });
 
     let firstHelperId = "";
@@ -1438,9 +1553,14 @@ async function main() {
       info(`the Engine refused ${String(refusedStarts)} exec starts`);
     });
   } finally {
+    // The containers still there are inspected once more, so that a hidden volume of theirs is recorded before they go.
+    if (adapter) {
+      for (const name of (await lines(["ps", "-a", ...OURS_FILTER, "--format", "{{.Names}}"]).catch(() => [])).filter(ours)) await inspectOf(name).catch(() => undefined);
+    }
     await cleanup();
     total += 1;
     const left = [];
+    for (const name of leakedVolumes) left.push(`hidden volume ${name.slice(0, 12)} was left behind (removed by its name)`);
     for (const args of [["ps", "-aq", ...OURS_FILTER], ["network", "ls", "-q", ...OURS_FILTER], ["volume", "ls", "-q", ...OURS_FILTER]]) {
       if ((await docker(args).catch(() => "x")).trim() !== "") left.push(args[0]);
     }
