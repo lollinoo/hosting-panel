@@ -34,9 +34,11 @@ Several agents (or people) may work on the repository at once. The issue and its
 - Branch names: `<type>/<scope>-<description>`, lowercase. Types: `feat`, `fix`, `refactor`, `perf`, `docs`, `style`, `test`, `chore`, `ci`, `build`.
 - Commit subjects, PR titles and PR descriptions: Conventional Commits `<type>(<scope>): <concise description>`, in English (enforced by `.githooks/commit-msg` and by the PR check).
 
-### Versions & releases (fully automatic)
+### Versions & releases
 - **Never bump a version or edit `CHANGELOG.md` on a branch** (blocked by `.githooks/pre-commit` and by the PR check), so parallel PRs never conflict. Do not run `bump-version.sh` on a branch, except with `--dry-run`.
-- After every merge on the main branch, CI runs `scripts/devflow/release-main.sh`: it bumps each package touched since the last release (list in `.devflow/packages`), prepends the entry to `CHANGELOG.md`, amends the merge commit in place keeping its author, and publishes a GitHub Release tagged by `RELEASE_TAG` in `.devflow/config` (`YYYYMMDD-HHMM` when it is empty). Merges landing in quick succession are released together by the newest run. Changes only to `BUMP_IGNORE` paths (CI, hooks, workflow tooling) bump nothing.
+- Pushes to `main` run the test suite. To cut a release, open **Actions → devflow release → Run workflow** on `main`, or run `gh workflow run devflow-release.yml --ref main`.
+- The release workflow runs on one runner at a time. It uses `scripts/devflow/release-main.sh` to bump each touched package (list in `.devflow/packages`) once using the highest Conventional Commit impact since the latest published release. Changes only to `BUMP_IGNORE` paths (CI, hooks, workflow tooling) bump nothing.
+- The workflow verifies the bumped code and archive locally, then pushes the amended main commit and its tag together before uploading the archive and publishing. If publication fails after the push, run the workflow again to finish publishing that tag. If `main` moves during validation, start a new run to pick up the newer commits.
 - Because that commit is amended, a local main branch can diverge from origin and `git pull` then fails: refresh it with `git fetch origin && git switch -C <main> origin/<main>` (nobody commits on it, so nothing is lost).
 - Preview the next bump at any time: `bash scripts/devflow/bump-version.sh --dry-run`.
 
