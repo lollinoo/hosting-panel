@@ -1603,3 +1603,6 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    the retry window (60 minutes). The stored `kind` is plain text, so nothing refuses the row. Migration `0040` adds one
    nullable column, `app_stack_components.unhealthy_since`: it is additive and the older release ignores it (its
    inserts and updates do not name it), so it needs no gate and the automatic rollback of a failed update stays ungated.
+   The older release does not write it either, so after a downgrade and an update again a start stored before can be
+   stale: the first `app_stack_down` of such an application can come early, once. The first end of an operation of the
+   application, or 2 minutes of health, clears it; nothing is written at startup to correct it.
