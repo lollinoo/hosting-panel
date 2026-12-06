@@ -269,6 +269,8 @@ describe("UpgradeSiteTemplateDialog", () => {
       1,
       format(m.admin.sites.upgradeSettingRefused, { setting: "`max_upload`" }),
     ]);
+    // A parameter the newer version added with no default is not a setting of the site: no "change it on the site".
+    expect(await shown({ code: "VALIDATION_ERROR", reason: "required", field: "parameters.newkey" })).toEqual([1, m.errors.VALIDATION_ERROR]);
     // Another field, no field, an empty key, or another code keeps the generic sentence.
     for (const field of ["versionId", "name", "parametersfoo", "parameters.", undefined]) {
       expect(await shown({ ...refused, field })).toEqual([1, m.errors.VALIDATION_ERROR]);

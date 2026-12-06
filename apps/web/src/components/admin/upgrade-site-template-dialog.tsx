@@ -23,7 +23,8 @@ export function upgradeTarget(s: AdminSiteDto): { versionId: string; versionNumb
  * any other validation error keep `templateRefusalText`'s sentence (#388).
  */
 export function upgradeRefusalText(m: Messages, sent: { code: string; reason?: string; field?: string }): string {
-  if (sent.code === "VALIDATION_ERROR" && sent.reason !== "template_invalid") {
+  // A `required` setting is one the newer version added with no default: the site has none to change, so that keeps the generic text.
+  if (sent.code === "VALIDATION_ERROR" && sent.reason !== "template_invalid" && sent.reason !== "required") {
     const key = sent.field?.startsWith("parameters.") ? sent.field.slice("parameters.".length) : "";
     const setting = sent.field === "phpVersion" ? m.admin.sites.upgradePhpVersion : key ? `\`${key}\`` : null;
     if (setting) return format(m.admin.sites.upgradeSettingRefused, { setting });
