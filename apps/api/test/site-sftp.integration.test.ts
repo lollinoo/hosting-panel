@@ -25,6 +25,7 @@ import {
   serviceInstances,
   sites,
   siteSftpUsers,
+  sql,
   users,
   type DatabaseClient,
 } from "@hosting-panel/database";
@@ -760,8 +761,26 @@ describe("site SFTP HTTP API integration (linux-systemd)", () => {
       .where(eq(siteSftpUsers.id, anchorId));
     expect(anchorAfterFailedDelete).toEqual(anchorBefore);
 
-    // No successful audit rows were written for any of the failed mutations
-    expect(await newAudits()).toEqual([]);
+    // Each change taken back leaves the row of the change in force and, written with its take-back, a failed one (#417).
+    expect((await newAudits()).map((a) => [a.action, (a.details as { outcome: string }).outcome])).toEqual([
+      ["site.sftp.user.create", "succeeded"],
+      ["site.sftp.user.create", "failed"],
+      ["site.sftp.user.password_reset", "succeeded"],
+      ["site.sftp.user.password_reset", "failed"],
+      ["site.sftp.user.delete", "succeeded"],
+      ["site.sftp.user.delete", "failed"],
+    ]);
+    expect((await newAudits()).filter((a) => (a.details as { outcome: string }).outcome === "failed")).toEqual(
+      ["create", "password_reset", "delete"].map((kind) =>
+        expect.objectContaining({
+          action: `site.sftp.user.${kind}`,
+          targetType: "site",
+          targetId: siteA1Id,
+          details: expect.objectContaining({ outcome: "failed", reason: "host_apply_failed" }),
+        }),
+      ),
+    );
+    await snapshotAudits();
 
     // 4. OPERATION_AMBIGUOUS from spy -> compensated like failure, next tick() sends full desired state
     const applySpy = vi.spyOn(sim, "applySftpAccess");
@@ -792,6 +811,61 @@ describe("site SFTP HTTP API integration (linux-systemd)", () => {
         },
       ],
     });
+  });
+
+  // An audit insert made to fail, as the other audit tests do; the database is shared here, so each test lifts it again.
+  const refuseAudit = async (action: string | null) => {
+    await dbClient.db.execute(sql.raw("DROP TRIGGER IF EXISTS hp_test_fail_audit ON audit_events"));
+    if (action === null) return;
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = '${action}' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+  };
+
+  it("an account change and its audit row are written together: a row that cannot be written changes nothing in the database or on the host (#417)", async () => {
+    const seed = await call("POST", sftpBase(orgAId, siteA1Id, "/users"), { name: "anchor" });
+    expect(seed.status).toBe(201);
+    const anchorId = seed.body.data.user.id as string;
+    const accounts = () => dbClient.db.select().from(siteSftpUsers).where(eq(siteSftpUsers.siteId, siteA1Id));
+    const before = await accounts();
+    await snapshotAudits();
+    sim.sftpApplies.length = 0;
+    const cases = [
+      { action: "site.sftp.user.create", ok: 201, run: () => call("POST", sftpBase(orgAId, siteA1Id, "/users"), { name: "second" }) },
+      {
+        action: "site.sftp.user.password_reset",
+        ok: 200,
+        run: () => call("POST", sftpBase(orgAId, siteA1Id, `/users/${anchorId}/reset-password`)),
+      },
+      { action: "site.sftp.user.delete", ok: 204, run: () => call("DELETE", sftpBase(orgAId, siteA1Id, `/users/${anchorId}`)) },
+    ];
+
+    try {
+      for (const c of cases) {
+        await refuseAudit(c.action);
+        const res = await c.run();
+        expect(res.status, c.action).toBe(500);
+        expect(await accounts(), c.action).toEqual(before);
+        expect(sim.sftpApplies, c.action).toEqual([]);
+        expect(await newAudits(), c.action).toEqual([]);
+      }
+    } finally {
+      await refuseAudit(null);
+    }
+
+    // The same requests go through once the row can be written: the change, the row and the host apply together.
+    for (const c of cases) {
+      const applies = sim.sftpApplies.length;
+      expect((await c.run()).status, c.action).toBe(c.ok);
+      expect(sim.sftpApplies.length, c.action).toBe(applies + 1);
+    }
+    expect((await newAudits()).map((a) => [a.action, (a.details as { outcome: string }).outcome])).toEqual([
+      ["site.sftp.user.create", "succeeded"],
+      ["site.sftp.user.password_reset", "succeeded"],
+      ["site.sftp.user.delete", "succeeded"],
+    ]);
   });
 
   it("enforces authentication (401), cross-org tenancy (404), cross-site userId scoping (404), and role denials (403 + denied audit row)", async () => {

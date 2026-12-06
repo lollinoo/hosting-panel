@@ -2819,7 +2819,7 @@ export const en: Messages = {
       action: "Remove customer",
       actionAria: "Remove customer {name}",
       title: "Remove customer {name}?",
-      body: "This removes {name} from the server: its people can no longer sign in, and the server can take a new customer. The activity log stays, and so do the backups of its deleted sites and applications, until their own retention ends. This cannot be undone.",
+      body: "This removes {name} from the server: its people can no longer sign in, and the server can take a new customer. The activity log stays, and so do the backups of its deleted sites and applications, until their own retention ends. A new customer can later use the email address of one of its people, and gets the account back with a new temporary password. This cannot be undone.",
       typeName: "Type {name} to confirm",
       confirm: "Remove customer",
       removing: "Removing…",
