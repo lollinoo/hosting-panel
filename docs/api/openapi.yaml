@@ -613,7 +613,12 @@ paths:
       tags: [Admin Users]
       operationId: createCustomerAccount
       summary: Create the customer organization and its hosting admin (one customer per server)
-      description: The temporary password is returned once; the user must change it at first login.
+      description: >-
+        The temporary password is returned once; the user must change it at first login. An address that already has a
+        user is refused with `VALIDATION_ERROR`, except one of a person of a removed customer (disabled, not a server
+        administrator, a member of no live customer): that account is reused, and the answer returns its id. It is
+        enabled again with the new temporary password, the name of the request, no second factor, no lock, every session
+        ended and every unused password reset link spent, and the audit row carries `reusedAccount: true`.
       requestBody:
         required: true
         content:
@@ -673,7 +678,7 @@ paths:
         member; disables every member who has no live membership of another customer (a server administrator who
         also held a membership is not disabled and keeps the sessions); marks the organization removed and writes the
         audit row. Nothing is sent to the executor. The organization row, the users and every audit row stay: the
-        activity log still reads them, and a removed person's email stays taken. The customer is hidden from every list
+        activity log still reads them, and a new customer can take the email of a removed person (see `POST /v1/admin/customer-account`). The customer is hidden from every list
         and every read of it answers `NOT_FOUND`. The backups of the customer's deleted sites and applications stay in
         the backup repository under their own retention.
       parameters:

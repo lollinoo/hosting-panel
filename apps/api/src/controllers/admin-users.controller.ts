@@ -17,6 +17,7 @@ import {
 } from "@hosting-panel/contracts";
 import {
   allocateHostTransactional,
+  and,
   asc,
   eq,
   hosts,
@@ -24,11 +25,14 @@ import {
   membershipRoles,
   memberships,
   organizations,
+  passwordResetTokens,
   updateOrganizationAppStackLimitTransactional,
   updateOrganizationResourceLimitsTransactional,
   updateOrganizationSiteLimitTransactional,
+  userSessions,
   users,
   type DatabaseClient,
+  type DatabaseExecutor,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
 import type { FastifyRequest } from "fastify";
@@ -47,6 +51,7 @@ const CUSTOMER_OWNER_ROLE_ID = "role_customer_owner";
 // An administrator's password and second-factor key are reset only from the CLI: the refusal of a used address is the way to the commands when the answer of a create was lost (it carried both).
 const ADMIN_EXISTS =
   "A user with this email already exists. If its temporary password or second-factor key was lost, reset it from the server command line: hp-accounts reset-password or hp-accounts reset-totp.";
+const CUSTOMER_EMAIL_EXISTS = "A user with this email already exists.";
 const StatusBody = z.object({ status: z.enum(["active", "disabled"]) });
 
 const headersOf = (req: FastifyRequest) => req.headers as Record<string, string | string[] | undefined>;
@@ -64,6 +69,62 @@ const toDto = (u: typeof users.$inferSelect, organizationId?: string | null): Ad
   // Only the list knows it: the answer of a status change leaves it out.
   ...(organizationId === undefined ? {} : { organizationId }),
 });
+
+/**
+ * The account that already holds the address of a new customer's owner: null when the address is free, the id of the row
+ * (locked until the transaction ends) when it is a person of a removed customer, whom the new customer takes over. That
+ * person is disabled, holds no server-administrator role and belongs to no customer that is still live. Any other holder
+ * of the address (an active person, a disabled member of a live customer, any administrator) refuses it.
+ */
+async function lockReusableAccount(tx: DatabaseExecutor, email: string): Promise<string | null> {
+  const [holder] = await tx
+    .select({ id: users.id, userStatus: users.userStatus, platformRole: users.platformRole })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1)
+    .for("update");
+  if (!holder) return null;
+  if (holder.userStatus !== "disabled" || holder.platformRole !== null) throw new ControlPlaneError("VALIDATION_ERROR", CUSTOMER_EMAIL_EXISTS);
+  // Read after the lock: a membership added to this row by an invitation that committed first is seen.
+  const [live] = await tx
+    .select({ id: memberships.id })
+    .from(memberships)
+    .innerJoin(organizations, eq(organizations.id, memberships.organizationId))
+    .where(and(eq(memberships.userId, holder.id), isNull(organizations.deletedAt)))
+    .limit(1);
+  if (live) throw new ControlPlaneError("VALIDATION_ERROR", CUSTOMER_EMAIL_EXISTS);
+  return holder.id;
+}
+
+/** Nothing of the removed customer comes back with the row: the new password, no second factor, no lock, no session, no reset link. */
+async function resetReusedAccount(
+  tx: DatabaseExecutor,
+  id: string,
+  fields: { name: string; passwordHash: string },
+): Promise<void> {
+  const now = new Date();
+  await tx
+    .update(users)
+    .set({
+      userStatus: "active",
+      name: fields.name,
+      passwordHash: fields.passwordHash,
+      mustChangePassword: true,
+      totpCiphertextBase64: null,
+      totpIvBase64: null,
+      totpAuthTagBase64: null,
+      totpEnabledAt: null,
+      totpLastStep: null,
+      totpFailedCount: 0,
+      failedLoginCount: 0,
+      lockedUntil: null,
+      updatedAt: now,
+    })
+    .where(eq(users.id, id));
+  await tx.update(userSessions).set({ revokedAt: now }).where(and(eq(userSessions.userId, id), isNull(userSessions.revokedAt)));
+  // A link asked for before the removal would otherwise work for the new owner (the account is active again).
+  await tx.update(passwordResetTokens).set({ usedAt: now }).where(and(eq(passwordResetTokens.userId, id), isNull(passwordResetTokens.usedAt)));
+}
 
 @Controller("v1/admin")
 export class AdminUsersController {
@@ -122,10 +183,11 @@ export class AdminUsersController {
     // Random suffix keeps the unique slug clear of the internal platform-ops org.
     const slug = `${body.organizationName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "customer"}-${randomUUID().slice(0, 6)}`;
 
+    // The id of the account the new customer takes over when the address was a removed customer's person, else null.
+    let reusedUserId: string | null;
     try {
-      await db.transaction(async (tx) => {
-        const [dup] = await tx.select({ id: users.id }).from(users).where(eq(users.email, body.ownerEmail)).limit(1);
-        if (dup) throw new ControlPlaneError("VALIDATION_ERROR", "A user with this email already exists.");
+      reusedUserId = await db.transaction(async (tx) => {
+        const reused = await lockReusableAccount(tx, body.ownerEmail);
         await tx.insert(organizations).values({
           id: organizationId,
           platformInstallationId: host.platformInstallationId,
@@ -139,19 +201,24 @@ export class AdminUsersController {
           hostingMode: "dedicated",
           actorId: auth.user.id,
         });
-        await tx.insert(users).values({
-          id: userId,
-          email: body.ownerEmail,
-          name: body.ownerName,
-          passwordHash,
-          mustChangePassword: true,
-        });
-        await tx.insert(memberships).values({ id: membershipId, organizationId, userId });
+        if (reused === null) {
+          await tx.insert(users).values({
+            id: userId,
+            email: body.ownerEmail,
+            name: body.ownerName,
+            passwordHash,
+            mustChangePassword: true,
+          });
+        } else {
+          await resetReusedAccount(tx, reused, { name: body.ownerName, passwordHash });
+        }
+        await tx.insert(memberships).values({ id: membershipId, organizationId, userId: reused ?? userId });
         await tx.insert(membershipRoles).values({
           id: `mrl_${randomUUID()}`,
           membershipId,
           roleId: CUSTOMER_OWNER_ROLE_ID,
         });
+        return reused;
       });
     } catch (err) {
       const code = (err as { code?: ErrorCode }).code;
@@ -159,14 +226,16 @@ export class AdminUsersController {
       throw new ControlPlaneError(code, (err as Error).message);
     }
 
+    const accountId: string = reusedUserId ?? userId;
     await this.authz.recordAudit(auth, req, {
       organizationId,
       action: "admin.customer_account.create",
       targetType: "user",
-      targetId: userId,
-      details: { ownerEmail: body.ownerEmail },
+      targetId: accountId,
+      // Never a secret: only that the person's account was taken over and not made.
+      details: { ownerEmail: body.ownerEmail, ...(reusedUserId === null ? {} : { reusedAccount: true }) },
     });
-    return { data: { organizationId, userId, temporaryPassword } };
+    return { data: { organizationId, userId: accountId, temporaryPassword } };
   }
 
   /**
