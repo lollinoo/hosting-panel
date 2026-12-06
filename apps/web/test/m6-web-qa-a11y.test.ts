@@ -977,7 +977,7 @@ describe("destructive actions name the action in words", () => {
   const GENERIC = /^(ok|yes|no|sì|si|confirm|conferma|continue|continua|sure|fatto|done)$/i;
   const footerButtons = (h: string) => [...h.matchAll(/<footer\b[^>]*>([\s\S]*?)<\/footer>/g)].flatMap((f) => inner(f[1]!, "button"));
   const destructive = (h: string) =>
-    [...h.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter((b) => /bg-destructive/.test(b[1]!) && /type="(button|submit)"/.test(b[1]!)).map((b) => strip(b[2]!));
+    [...h.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter((b) => /(?<![\w-])bg-down(?![\w-])/.test(b[1]!) && /type="(button|submit)"/.test(b[1]!)).map((b) => strip(b[2]!));
 
   it.each(LOCALES)("%s · stop, delete, archive, remove, upgrade and rollback confirm buttons", (_l, m) => {
     const cases: [string, string, string[]][] = [

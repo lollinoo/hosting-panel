@@ -246,14 +246,14 @@ Status: the families are built in step 1, and the scale classes in step 2. The w
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The heights and spacing are planned, applied as the components and the shell are built. Borders instead of shadows is planned for the components step (step 2).
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes and the removal of shadows from the button, input, textarea and select trigger are built in step 2. The rest of the spacing is planned, applied as the components and the shell are built.
 
 | Rule | Value |
 |---|---|
 | Controls (buttons, inputs, nav rows) | Radius 6 px: `rounded-md` |
 | Panels, tiles and the terminal | Radius 8 px: `rounded-lg` |
 | Status pills | Fully rounded: `rounded-full` |
-| Control height | 34 px |
+| Control height | 34 px: `h-8.5` (small 30 px: `h-7.5`, large 40 px: `h-10`) |
 | Top bar height | 56 px |
 | Sidebar width | 240 px |
 | Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
@@ -263,11 +263,16 @@ Status: the radius and the border colour are built in step 1. The heights and sp
 
 - `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
 - **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft`, and move to it in step 2. A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
-- **Borders, not shadows** (planned for the components step, step 2). The target is that the only shadows are on menus and dialogs, which float above the page. Today the card, button, input, badge, tabs and textarea still carry shadows.
+- **Control heights.** A button, input and select trigger are 34 px tall: `h-8.5` (Tailwind 4 reads `8.5` as 8.5 × 0.25 rem, which is 34 px). A small button is `h-7.5` (30 px) and a large one `h-10` (40 px). An icon button is `size-8.5`, a 34 px square. The textarea has no fixed height: its minimum is 60 px. A caller that gives a button its own `h-*` or `w-*` class overrides these.
+- **Two focus recipes,** both in `apps/web/src/components/ui/focus.ts`. Both show for the keyboard only (`focus-visible`), and both are drawn in the `ring` token, which is the accent, held to 3:1 against the grounds it sits on (see "Contrast rules").
+  - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
+  - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
+  - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page. The button, input, textarea and select trigger carry none (built in step 2), and the select's menu keeps `shadow-md`. The card, badge and tabs still carry shadows until their components are restyled in step 2.
 
 ## Components
 
-Status: planned, for the components step. The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Until then the existing components follow the new palette through the shadcn names.
+Status: in progress, for the components step (step 2). The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Built so far: the button, the fields (input, textarea, select trigger) and the label, and the select's menu. Until the others are restyled they follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -286,6 +291,68 @@ Added:
 | Kbd | A keyboard key. | Planned |
 | Meter | A thin bar for disk use, coloured by threshold: neutral, then `warn`, then `down`. | Planned |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
+
+### Button
+
+Status: built in step 2. `apps/web/src/components/ui/button.tsx`.
+
+A button starts an action: save, create, delete, cancel. With `asChild` it gives its look to a link, such as the back link above a form.
+
+| Variant | Job | Classes |
+|---|---|---|
+| `default` | The primary action of a view. There is one at a time. | `bg-accent text-on-accent hover:bg-accent/90` |
+| `destructive` | An action that deletes or cannot be undone. | `bg-down text-on-down hover:bg-down/90` |
+| `outline` | A secondary action beside the primary one. | `border border-border-strong bg-surface text-foreground hover:bg-hover` |
+| `secondary` | A quiet action on a plain ground. | `bg-surface-2 text-foreground hover:bg-hover` |
+| `ghost` | A tool in a toolbar or a row, and an icon button. | `text-text-2 hover:bg-hover hover:text-foreground` |
+| `link` | An action written as a link. | `text-accent underline-offset-4 hover:underline` |
+
+| Size | Height | Classes |
+|---|---|---|
+| `default` | 34 px | `h-8.5 px-3.5` |
+| `sm` | 30 px | `h-7.5 px-2.5 text-caption` |
+| `lg` | 40 px | `h-10 px-5` |
+| `icon` | 34 px square | `size-8.5` |
+
+- **Base.** `inline-flex items-center justify-center gap-2 rounded-md text-body font-medium`, with `FOCUS_RING`. A small button swaps `text-body` for `text-caption`. `buttonVariants` merges its result through `cn`, so a link that borrows the look (`buttonVariants({ size: "sm" })`) gets the same classes as the button.
+- **States.**
+  - Rest: the variant's classes.
+  - Hover: the ground turns to `bg-hover` (outline, secondary, ghost) or the fill to 90 % (default, destructive), or the link is underlined.
+  - Focus: `FOCUS_RING` (see "Shape and space").
+  - Disabled: half opacity, no pointer events.
+- **No shadow, and no `ring`.** A button has an edge or a fill, never a shadow. The focus look is the outline, not a ring.
+- **The outline button's edge is `border-strong`,** not `control-border`. A button is named by its word, so its edge does not carry the 3:1 a field's does (see "Contrast rules").
+- **Colours are tokens.** The default button is the accent, and never shows a status. The destructive button is the `down` tone, so it reads the same in both themes.
+
+### Fields
+
+Status: built in step 2. `apps/web/src/components/ui/input.tsx`, `textarea.tsx`, `select.tsx` (the trigger) and `label.tsx`.
+
+An input, a textarea and a select trigger look the same, so a form reads as one set.
+
+- **Look.** `border border-input bg-surface text-foreground`, radius `rounded-md`, no shadow. The input and the select trigger are `h-8.5`, and the textarea is at least 60 px tall. A field sits on `surface`, never transparent, so it reads the same on a page, a card and a dialog.
+- **The edge is `control-border`,** which is the `input` name (`border-input`), held to 3:1 against `surface` and `bg` (see "Contrast rules"). A field's edge is the only thing that shows where an empty field is, and nothing inside it can say so.
+- **Text.** The input and the textarea are 16 px on a phone (`text-base`), so iOS does not zoom into the field, and `text-body` (14 px) from the `md` breakpoint. The select trigger is `text-body`.
+- **States.**
+  - Rest: as above, with the placeholder in `text-muted-2`. A select trigger with no value takes the same colour from Radix's `data-placeholder` attribute, because the `placeholder:` variant styles an input's own placeholder and nothing on a button.
+  - Focus: `FIELD_FOCUS` (see "Shape and space"): the edge and a 1 px ring turn to the accent.
+  - Invalid: `aria-invalid="true"` turns the edge to `down` (`aria-invalid:border-down`). The edge stays `down` while the field has focus, and the ring stays the accent.
+  - Disabled: half opacity and a `not-allowed` cursor.
+- **The label** is `text-label text-text-2` (12 px, weight 500), in sentence case. `peer-disabled` dims it when the field before it, marked `peer`, is disabled.
+- **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a chevron on the right.
+
+### The menu recipe
+
+Status: built for the select in step 2. The dropdown menu takes it over later in the same step.
+
+A menu floats above the page, so it is the one place besides a dialog that carries a shadow.
+
+| Part | Classes |
+|---|---|
+| Content | `rounded-lg border bg-surface text-foreground shadow-md` |
+| Item | `rounded-md text-body focus:bg-hover focus:text-foreground`, and `outline-none`: Radix moves focus onto an item, and `focus:bg-hover` is its focus look |
+| Label | `text-label text-muted-2` |
+| Separator | `bg-border-soft` |
 
 ## Raw colours
 
