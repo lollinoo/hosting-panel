@@ -183,10 +183,10 @@ export class AdminUsersController {
     // Random suffix keeps the unique slug clear of the internal platform-ops org.
     const slug = `${body.organizationName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "customer"}-${randomUUID().slice(0, 6)}`;
 
-    // The id of the account the new customer takes over when the address was a removed customer's person, else null.
-    let reusedUserId: string | null;
+    // The id of the account that owns the new customer: the removed customer's person it takes over, else the new user.
+    let accountId: string;
     try {
-      reusedUserId = await db.transaction(async (tx) => {
+      accountId = await db.transaction(async (tx) => {
         const reused = await lockReusableAccount(tx, body.ownerEmail);
         await tx.insert(organizations).values({
           id: organizationId,
@@ -218,7 +218,21 @@ export class AdminUsersController {
           membershipId,
           roleId: CUSTOMER_OWNER_ROLE_ID,
         });
-        return reused;
+        // In the transaction: a take-over whose row cannot be written is not made (ADR-0027 2.1).
+        await this.authz.recordAudit(
+          auth,
+          req,
+          {
+            organizationId,
+            action: "admin.customer_account.create",
+            targetType: "user",
+            targetId: reused ?? userId,
+            // Never a secret: only that the person's account was taken over and not made.
+            details: { ownerEmail: body.ownerEmail, ...(reused === null ? {} : { reusedAccount: true }) },
+          },
+          tx,
+        );
+        return reused ?? userId;
       });
     } catch (err) {
       const code = (err as { code?: ErrorCode }).code;
@@ -226,15 +240,6 @@ export class AdminUsersController {
       throw new ControlPlaneError(code, (err as Error).message);
     }
 
-    const accountId: string = reusedUserId ?? userId;
-    await this.authz.recordAudit(auth, req, {
-      organizationId,
-      action: "admin.customer_account.create",
-      targetType: "user",
-      targetId: accountId,
-      // Never a secret: only that the person's account was taken over and not made.
-      details: { ownerEmail: body.ownerEmail, ...(reusedUserId === null ? {} : { reusedAccount: true }) },
-    });
     return { data: { organizationId, userId: accountId, temporaryPassword } };
   }
 

@@ -772,6 +772,43 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect((await userRow(idleId)).userStatus).toBe("active");
   });
 
+  it("writes the creation of a customer and its audit row together: a row that cannot be written leaves the old account and the server as they were (#403)", async () => {
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    // A session still open on the disabled account, which the take-over would close.
+    await dbClient.db.insert(userSessions).values({ id: `ses_${randomUUID()}`, userId: ownerId, expiresAt: new Date(Date.now() + 3_600_000) });
+    const state = async () => ({
+      users: await dbClient.db.select().from(users).orderBy(users.id),
+      organizations: await dbClient.db.select().from(organizations).orderBy(organizations.id),
+      memberships: await dbClient.db.select().from(memberships).orderBy(memberships.id),
+      sessions: await dbClient.db.select().from(userSessions).orderBy(userSessions.id),
+      allocations: await dbClient.db.execute(sql.raw("SELECT id, organization_id, status FROM host_allocations ORDER BY id")),
+      audit: await audit(),
+    });
+    const before = await state();
+    expect(await sessionsOpen(ownerId)).toBe(1);
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = 'admin.customer_account.create' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+
+    for (const email of ["mario@hotel.it", "fresh@hotel.it"]) {
+      const res = await createCustomer(email);
+      expect(res.status, email).toBeGreaterThanOrEqual(500);
+      expect(res.body.data, email).toBeUndefined();
+      expect(await state(), email).toEqual(before);
+    }
+    expect((await userRow(ownerId)).userStatus).toBe("disabled");
+    expect(await sessionsOpen(ownerId)).toBe(1);
+
+    // Once the audit row can be written, the same request goes through.
+    await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_fail_audit ON audit_events"));
+    const done = await createCustomer("mario@hotel.it");
+    expect(done.status).toBe(201);
+    expect(done.body.data.userId).toBe(ownerId);
+    expect((await audit()).filter((r) => r.action === "admin.customer_account.create" && r.targetId === ownerId)).toHaveLength(2);
+  });
+
   it("writes the removal and its audit row together: a row that cannot be written leaves the customer as it was", async () => {
     await seedStaleRows();
     const before = await removedCounts();
