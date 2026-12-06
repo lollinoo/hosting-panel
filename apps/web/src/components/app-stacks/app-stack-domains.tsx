@@ -117,9 +117,14 @@ export function AppStackDomains({
   // The rows on screen, for the poll to compare its read with: it does not run again when they change.
   const shown = useRef(rows);
   shown.current = rows;
+  // The page's latest word on its routes, which the poll reads on each tick: while they are being applied the page's own
+  // parts (the options badge, the HTTP notice) wait for the end of that, which changes no address.
+  const routesPending = useRef(pending);
+  routesPending.current = pending;
   // The poll reads the list from the browser (#399): rendering the whole page every few seconds could end in its load
   // error card, which does not refresh and ends the poll. A failed read changes nothing and the next tick reads again;
-  // the page is rendered again only when an address or a certificate changed state, for the parts of it that follow.
+  // the page is rendered again when an address or a certificate changed state, and after each read while its routes are
+  // being applied (that end changes no address), for the parts of it that follow.
   useEffect(() => {
     if (!following || busy) return;
     const startedAt = Date.now();
@@ -141,7 +146,7 @@ export function AppStackDomains({
           });
         shown.current = next;
         setRows(next);
-        if (changed) router.refresh();
+        if (changed || routesPending.current) router.refresh();
       } catch {
         // The next tick reads again; what is on screen stays.
       } finally {

@@ -1606,10 +1606,59 @@ describe("web addresses", () => {
       expect(router.refresh).not.toHaveBeenCalled();
     });
 
-    it("still takes the rows the server page gives when it renders again, and keeps the previous ones when they could not be read", () => {
-      const { out, effects } = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
-      expect(html(out)).toContain(en.apps.domains.certificate.requested);
-      expect(effects[1]!()).toBeTypeOf("function");
+    it("renders the page again after every successful read while its routes are still being applied, and only on a change otherwise", async () => {
+      const f = stubFetch(async () => listOf([waiting]));
+      const applying = followed({ pending: true });
+      const stopApplying = applying.effects[1]!() as () => void;
+      await tick(24_000);
+      expect(f).toHaveBeenCalledTimes(3);
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      // A read that fails renders nothing.
+      f.mockImplementation(async () => ({ ok: false, status: 502, json: async () => ({}) }));
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(3);
+      stopApplying();
+
+      router.refresh.mockClear();
+      f.mockImplementation(async () => listOf([waiting]));
+      const idle = followed({ pending: false });
+      const stopIdle = idle.effects[1]!() as () => void;
+      await tick(24_000);
+      expect(router.refresh).not.toHaveBeenCalled();
+      stopIdle();
+    });
+
+    it("takes the page's routes flag of its latest render, not the one the poll started with", async () => {
+      // The customer saves password protection while an address is followed: the page then says the routes are being applied.
+      const f = stubFetch(async () => listOf([waiting]));
+      const refs: Array<{ current: unknown }> = [];
+      const first = callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: false }), en, {}, refs);
+      const stop = first.effects[1]!() as () => void;
+      await tick();
+      expect(router.refresh).not.toHaveBeenCalled();
+      // The page renders again with the flag set; the poll's effect is not started again (its inputs did not change).
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: true }), en, {}, refs);
+      await tick();
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      // The routes are applied: the flag goes down and an unchanged read renders nothing.
+      callHooks(AppStackDomains, props({ initial: [waiting], watchCertificates: true, pending: false }), en, {}, refs);
+      await tick(16_000);
+      expect(f).toHaveBeenCalledTimes(4);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it("takes the rows the server page gives when it renders again, and keeps the previous ones when they could not be read", () => {
+      // The server page rendered again with the certificate issued: the effect on `initial` takes those rows.
+      const fresh = callHooks(AppStackDomains, props({ initial: [issued], watchCertificates: true }), en, { 0: [waiting] });
+      fresh.effects[0]!();
+      expect(fresh.sets).toEqual([[0, [issued]]]);
+      // Its read of the list failed (`initial` is null): the rows on screen stay and the poll goes on.
+      const failed = callHooks(AppStackDomains, props({ initial: null, watchCertificates: true }), en, { 0: [waiting] });
+      failed.effects[0]!();
+      expect(failed.sets).toEqual([]);
+      expect(html(failed.out)).toContain(en.apps.domains.certificate.requested);
+      expect(failed.effects[1]!()).toBeTypeOf("function");
     });
   });
 
