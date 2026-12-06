@@ -20,7 +20,7 @@ import {
 import type { FastifyRequest } from "fastify";
 import { AuthzContextService } from "../auth/authz-context.service.js";
 import { ManagedSitesService } from "../sites/managed-sites.service.js";
-import { SiteSftpService } from "../sites/site-sftp.service.js";
+import { SiteSftpService, type SftpAuditFn } from "../sites/site-sftp.service.js";
 
 type Auth = Awaited<ReturnType<AuthzContextService["authenticateRequest"]>>;
 
@@ -57,14 +57,7 @@ export class SiteSftpController {
   ): Promise<{ readonly data: SiteSftpUserCreatedDto }> {
     const { auth, site } = await this.#authorize(req, orgId, siteId);
     const body = CreateSiteSftpUserRequestSchema.parse(rawBody ?? {});
-    const data = await this.sftpService.createUser(site, body.name);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: "site.sftp.user.create",
-      targetType: "site",
-      targetId: site.id,
-      details: { userId: data.user.id, username: data.user.username },
-    });
+    const data = await this.sftpService.createUser(site, body.name, this.#audit(auth, req, orgId));
     return { data };
   }
 
@@ -78,14 +71,7 @@ export class SiteSftpController {
     @Param("userId") userId: string,
   ): Promise<{ readonly data: SiteSftpPasswordResetDto }> {
     const { auth, site } = await this.#authorize(req, orgId, siteId);
-    const { temporaryPassword, username } = await this.sftpService.resetPassword(site, userId);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: "site.sftp.user.password_reset",
-      targetType: "site",
-      targetId: site.id,
-      details: { userId, username },
-    });
+    const { temporaryPassword } = await this.sftpService.resetPassword(site, userId, this.#audit(auth, req, orgId));
     return { data: { temporaryPassword } };
   }
 
@@ -99,14 +85,12 @@ export class SiteSftpController {
     @Param("userId") userId: string,
   ): Promise<void> {
     const { auth, site } = await this.#authorize(req, orgId, siteId);
-    const { username } = await this.sftpService.deleteUser(site, userId);
-    await this.authzService.recordAudit(auth, req, {
-      organizationId: orgId,
-      action: "site.sftp.user.delete",
-      targetType: "site",
-      targetId: site.id,
-      details: { userId, username },
-    });
+    await this.sftpService.deleteUser(site, userId, this.#audit(auth, req, orgId));
+  }
+
+  /** The service writes each row inside the transaction of the account change it records; this adds who, from where and which organisation. */
+  #audit(auth: Auth, req: FastifyRequest, orgId: string): SftpAuditFn {
+    return (tx, event) => this.authzService.recordAudit(auth, req, { organizationId: orgId, ...event }, tx);
   }
 
   /** Resolves site before permission check so foreign sites return 404 without leaking existence. */

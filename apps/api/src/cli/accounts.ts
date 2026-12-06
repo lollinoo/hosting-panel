@@ -32,7 +32,7 @@ const normEmail = (email: string): string => email.trim().toLowerCase();
 const audit = (db: DatabaseExecutor, action: string, targetType: string, targetId: string | null) =>
   appendAuditEvent(db, { actorId: null, actorType: "system", organizationId: null, action, targetType, targetId });
 
-async function findUser(db: HostingPanelDatabase, rawEmail: string) {
+async function findUser(db: DatabaseExecutor, rawEmail: string) {
   const [user] = await db.select().from(users).where(eq(users.email, normEmail(rawEmail))).limit(1);
   if (!user) throw new ControlPlaneError("NOT_FOUND", "User not found.");
   return user;
@@ -268,38 +268,50 @@ async function revokeOpenSessions(db: DatabaseExecutor, userId: string): Promise
     .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)));
 }
 
+/**
+ * One unit of work: on the database it opens a transaction, on the caller's transaction it is a savepoint of it, so a
+ * caller that writes its own audit row in the same transaction has the change and both rows stand or fall together.
+ */
+function atomically<T>(db: DatabaseExecutor, work: (tx: DatabaseExecutor) => Promise<T>): Promise<T> {
+  return (db as HostingPanelDatabase).transaction((tx) => work(tx));
+}
+
+/** The new hash, the end of every open session and the `accounts.*` row stand or fall together (the scrypt runs before any write). */
 export async function resetUserPassword(
-  db: HostingPanelDatabase,
+  db: DatabaseExecutor,
   input: { email: string },
 ): Promise<{ temporaryPassword: string }> {
   const user = await findUser(db, input.email);
   const temporaryPassword = generateTemporaryPassword();
-  await db
-    .update(users)
-    .set({ passwordHash: await hashPassword(temporaryPassword), mustChangePassword: true, ...unlockFields })
-    .where(eq(users.id, user.id));
-  await revokeOpenSessions(db, user.id);
-  await audit(db, "accounts.password.reset", "user", user.id);
+  const passwordHash = await hashPassword(temporaryPassword);
+  await atomically(db, async (tx) => {
+    await tx
+      .update(users)
+      .set({ passwordHash, mustChangePassword: true, ...unlockFields })
+      .where(eq(users.id, user.id));
+    await revokeOpenSessions(tx, user.id);
+    await audit(tx, "accounts.password.reset", "user", user.id);
+  });
   return { temporaryPassword };
 }
 
-/** A reset is for a lost or distrusted factor, so the sessions opened with it end with the change, atomically. */
+/** A reset is for a lost or distrusted factor, so the sessions opened with it end with the change, and its `accounts.*` row is written in the same transaction. */
 export async function resetUserTotp(
-  db: HostingPanelDatabase,
+  db: DatabaseExecutor,
   key: Buffer,
   input: { email: string },
 ): Promise<{ totpSecretBase32: string; otpauthUri: string } | null> {
   const user = await findUser(db, input.email);
   if (user.platformRole === "infrastructure_admin") {
     const secret = generateTotpSecret();
-    await db.transaction(async (tx) => {
+    await atomically(db, async (tx) => {
       await tx.update(users).set(encryptTotp(secret, user.id, key)).where(eq(users.id, user.id));
       await revokeOpenSessions(tx, user.id);
+      await audit(tx, "accounts.totp.reset", "user", user.id);
     });
-    await audit(db, "accounts.totp.reset", "user", user.id);
     return { totpSecretBase32: secret, otpauthUri: buildOtpauthUri(secret, user.email, "Hosting Panel") };
   }
-  await db.transaction(async (tx) => {
+  await atomically(db, async (tx) => {
     await tx
       .update(users)
       .set({
@@ -312,15 +324,17 @@ export async function resetUserTotp(
       })
       .where(eq(users.id, user.id));
     await revokeOpenSessions(tx, user.id);
+    await audit(tx, "accounts.totp.cleared", "user", user.id);
   });
-  await audit(db, "accounts.totp.cleared", "user", user.id);
   return null;
 }
 
-export async function unlockUser(db: HostingPanelDatabase, input: { email: string }): Promise<void> {
+export async function unlockUser(db: DatabaseExecutor, input: { email: string }): Promise<void> {
   const user = await findUser(db, input.email);
-  await db.update(users).set(unlockFields).where(eq(users.id, user.id));
-  await audit(db, "accounts.unlock", "user", user.id);
+  await atomically(db, async (tx) => {
+    await tx.update(users).set(unlockFields).where(eq(users.id, user.id));
+    await audit(tx, "accounts.unlock", "user", user.id);
+  });
 }
 
 function flag(args: readonly string[], name: string): string | undefined {

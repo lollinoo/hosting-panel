@@ -2847,7 +2847,7 @@ export const it = {
       action: "Rimuovi il cliente",
       actionAria: "Rimuovi il cliente {name}",
       title: "Rimuovere il cliente {name}?",
-      body: "Stai per togliere {name} dal server: le sue persone non potranno più accedere e il server potrà accogliere un nuovo cliente. Il registro delle attività resta, e restano anche i backup dei suoi siti e delle sue applicazioni eliminati, fino alla scadenza della loro conservazione. L'operazione non si può annullare.",
+      body: "Stai per togliere {name} dal server: le sue persone non potranno più accedere e il server potrà accogliere un nuovo cliente. Il registro delle attività resta, e restano anche i backup dei suoi siti e delle sue applicazioni eliminati, fino alla scadenza della loro conservazione. Un nuovo cliente potrà usare l'indirizzo email di una sua persona e riavrà l'account con una nuova password temporanea. L'operazione non si può annullare.",
       typeName: "Scrivi {name} per confermare",
       confirm: "Rimuovi il cliente",
       removing: "Rimozione…",

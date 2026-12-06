@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   auditEvents,
   createDatabaseClient,
@@ -11,6 +11,7 @@ import {
   notificationChannels,
   operations,
   organizations,
+  passwordResetTokens,
   platformInstallations,
   quotaReservations,
   resourceGrants,
@@ -619,18 +620,12 @@ describe("an administrator removes a customer (issue #14)", () => {
     expect(listed.find((u) => u.id === adminId)!.organizationId).toBeNull();
   });
 
-  it("answers 404 to a second removal, and the server takes a new customer afterwards, while the old address stays taken", async () => {
+  it("answers 404 to a second removal, and the server takes a new customer afterwards", async () => {
     expect((await remove(orgId, adminToken)).status).toBe(200);
     const second = await remove(orgId, adminToken);
     expect(second.status).toBe(404);
     expect(second.body.error.code).toBe("NOT_FOUND");
 
-    const same = await call("POST", "/v1/admin/customer-account", adminToken, {
-      organizationName: NAME,
-      ownerEmail: "mario@hotel.it",
-      ownerName: "Mario",
-    });
-    expect(same.status).toBe(400);
     const created = await call("POST", "/v1/admin/customer-account", adminToken, {
       organizationName: NAME,
       ownerEmail: "new@hotel.it",
@@ -668,6 +663,177 @@ describe("an administrator removes a customer (issue #14)", () => {
     });
     expect(created.status).toBe(201);
     expect(await count("host_allocations", created.body.data.organizationId as string)).toBe(1);
+  });
+
+  // Issue #403: the address of a person of a removed customer is no longer lost.
+  const createCustomer = (ownerEmail: string, ownerName = "Luigi Verdi") =>
+    call("POST", "/v1/admin/customer-account", adminToken, { organizationName: "Hotel Luigi", ownerEmail, ownerName });
+  const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+
+  it("gives a removed customer's address to a new customer: the account is taken over, and nothing of the old customer comes back (#403)", async () => {
+    // What the removed owner left on the account: a second factor, a lock, and a reset link nobody used.
+    const RESET_LINK = "reset-link-of-the-removed-owner";
+    await dbClient.db
+      .update(users)
+      .set({
+        passwordHash: await hashPassword(PW),
+        mustChangePassword: false,
+        totpCiphertextBase64: "c",
+        totpIvBase64: "i",
+        totpAuthTagBase64: "t",
+        totpEnabledAt: new Date(),
+        totpLastStep: 5_000_000,
+        totpFailedCount: 2,
+        failedLoginCount: 3,
+        lockedUntil: new Date(Date.now() + 3_600_000),
+      })
+      .where(eq(users.id, ownerId));
+    await dbClient.db.insert(passwordResetTokens).values({
+      id: `prt_${randomUUID()}`,
+      userId: ownerId,
+      tokenHash: sha256(RESET_LINK),
+      expiresAt: new Date(Date.now() + 1_800_000),
+    });
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    expect((await userRow(ownerId)).userStatus).toBe("disabled");
+    // A session still open on the disabled account (a row the removal did not see) must not survive the take-over.
+    await dbClient.db.insert(userSessions).values({ id: `ses_${randomUUID()}`, userId: ownerId, expiresAt: new Date(Date.now() + 3_600_000) });
+    expect(await sessionsOpen(ownerId)).toBe(1);
+
+    const res = await createCustomer("Mario@Hotel.it", "Mario Bianchi");
+
+    expect(res.status).toBe(201);
+    const newOrgId = res.body.data.organizationId as string;
+    const temporaryPassword = res.body.data.temporaryPassword as string;
+    expect(newOrgId).not.toBe(orgId);
+    // The row is the old one, owned by the new customer.
+    expect(res.body.data.userId).toBe(ownerId);
+    expect(await dbClient.db.select({ id: users.id }).from(users).where(eq(users.email, "mario@hotel.it"))).toEqual([{ id: ownerId }]);
+    expect(await userRow(ownerId)).toMatchObject({
+      userStatus: "active",
+      name: "Mario Bianchi",
+      platformRole: null,
+      mustChangePassword: true,
+      totpCiphertextBase64: null,
+      totpIvBase64: null,
+      totpAuthTagBase64: null,
+      totpEnabledAt: null,
+      totpLastStep: null,
+      totpFailedCount: 0,
+      failedLoginCount: 0,
+      lockedUntil: null,
+    });
+    const held = await dbClient.db.select().from(memberships).where(eq(memberships.userId, ownerId));
+    expect(held.filter((m) => m.organizationId === newOrgId)).toHaveLength(1);
+    const [owner] = await dbClient.db.select().from(membershipRoles).where(eq(membershipRoles.membershipId, held.find((m) => m.organizationId === newOrgId)!.id));
+    expect(owner!.roleId).toBe("role_customer_owner");
+    expect(await count("host_allocations", newOrgId)).toBe(1);
+
+    // Every way in the old account had is closed: the sessions, the reset link, the old password.
+    expect(await sessionsOpen(ownerId)).toBe(0);
+    const [link] = await dbClient.db.select().from(passwordResetTokens).where(eq(passwordResetTokens.tokenHash, sha256(RESET_LINK)));
+    expect(link!.usedAt).toBeInstanceOf(Date);
+    const spent = await call("POST", "/v1/auth/password-reset/confirm", null, { token: RESET_LINK, newPassword: "a-password-nobody-chose" });
+    expect(spent.status).toBe(400);
+    expect(spent.body.error.code).toBe("PASSWORD_RESET_INVALID");
+    expect((await call("GET", "/v1/me", ownerToken)).status).toBe(401);
+    // The new temporary password signs in, with no second factor asked, and must be changed.
+    const signIn = await call("POST", "/v1/auth/login", null, { email: "mario@hotel.it", password: temporaryPassword });
+    expect(signIn.status).toBe(200);
+    expect(signIn.body.data.mustChangePassword).toBe(true);
+    const me = await call("GET", "/v1/me", signIn.body.data.accessToken as string);
+    expect(me.body.data.memberships.map((m: Json) => m.organizationId)).toEqual([newOrgId]);
+    expect((await call("POST", "/v1/auth/login", null, { email: "mario@hotel.it", password: PW })).status).toBe(401);
+
+    // The audit row says an account was reused, and carries no secret; the first customer's row says nothing of the kind.
+    const creations = (await audit()).filter((r) => r.action === "admin.customer_account.create");
+    const reused = creations.find((r) => r.organizationId === newOrgId)!;
+    expect(reused).toMatchObject({ actorId: adminId, targetType: "user", targetId: ownerId });
+    expect(reused.details).toMatchObject({ ownerEmail: "mario@hotel.it", reusedAccount: true });
+    expect(JSON.stringify(await audit())).not.toContain(temporaryPassword);
+    expect(creations.find((r) => r.organizationId === orgId)!.details).not.toHaveProperty("reusedAccount");
+  });
+
+  it("takes over the account of a former collaborator as well, and leaves the other people of the removed customer disabled (#403)", async () => {
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+
+    const res = await createCustomer("solo@hotel.it", "Solo Rossi");
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.userId).toBe(soloId);
+    expect(await userRow(soloId)).toMatchObject({ userStatus: "active", name: "Solo Rossi" });
+    expect((await userRow(ownerId)).userStatus).toBe("disabled");
+    expect((await userRow(bothId)).userStatus).toBe("active");
+    expect(await dbClient.db.select().from(memberships).where(eq(memberships.userId, ownerId))).toHaveLength(0);
+  });
+
+  it("still refuses an address that is not a removed customer's person, with the same answer and no change (#403)", async () => {
+    const idleId = `usr_${randomUUID()}`;
+    await dbClient.db.insert(users).values({ id: idleId, email: "idle@hotel.it", name: "Idle", passwordHash: await hashPassword(PW) });
+    const second = await createServerAdmin(dbClient.db, KEY, { email: "second@x.it", name: "Second", password: PW });
+    await dbClient.db.update(users).set({ userStatus: "disabled" }).where(eq(users.id, second.userId));
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    // Disabled, but a member of a customer that stays: not the person of a removed customer.
+    await dbClient.db.update(users).set({ userStatus: "disabled" }).where(eq(users.id, bothId));
+
+    const state = async () => ({
+      users: await dbClient.db.select().from(users).orderBy(users.id),
+      organizations: await dbClient.db.select().from(organizations).orderBy(organizations.id),
+      memberships: await dbClient.db.select().from(memberships).orderBy(memberships.id),
+      sessions: await dbClient.db.select().from(userSessions).orderBy(userSessions.id),
+      audit: await audit(),
+    });
+    for (const email of ["idle@hotel.it", "both@hotel.it", "second@x.it", "admin@x.it"]) {
+      const before = await state();
+      const res = await createCustomer(email);
+      expect([email, res.status, res.body.error.code, res.body.error.message]).toEqual([
+        email,
+        400,
+        "VALIDATION_ERROR",
+        "A user with this email already exists.",
+      ]);
+      expect(await state(), email).toEqual(before);
+    }
+    // The slot is still free: an address nobody has works.
+    expect((await createCustomer("fresh@hotel.it")).status).toBe(201);
+    expect((await userRow(idleId)).userStatus).toBe("active");
+  });
+
+  it("writes the creation of a customer and its audit row together: a row that cannot be written leaves the old account and the server as they were (#403)", async () => {
+    expect((await remove(orgId, adminToken)).status).toBe(200);
+    // A session still open on the disabled account, which the take-over would close.
+    await dbClient.db.insert(userSessions).values({ id: `ses_${randomUUID()}`, userId: ownerId, expiresAt: new Date(Date.now() + 3_600_000) });
+    const state = async () => ({
+      users: await dbClient.db.select().from(users).orderBy(users.id),
+      organizations: await dbClient.db.select().from(organizations).orderBy(organizations.id),
+      memberships: await dbClient.db.select().from(memberships).orderBy(memberships.id),
+      sessions: await dbClient.db.select().from(userSessions).orderBy(userSessions.id),
+      allocations: await dbClient.db.execute(sql.raw("SELECT id, organization_id, status FROM host_allocations ORDER BY id")),
+      audit: await audit(),
+    });
+    const before = await state();
+    expect(await sessionsOpen(ownerId)).toBe(1);
+    await dbClient.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION hp_test_fail_audit() RETURNS trigger AS $$
+        BEGIN IF NEW.action = 'admin.customer_account.create' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`),
+    );
+    await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_fail_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION hp_test_fail_audit()"));
+
+    for (const email of ["mario@hotel.it", "fresh@hotel.it"]) {
+      const res = await createCustomer(email);
+      expect(res.status, email).toBeGreaterThanOrEqual(500);
+      expect(res.body.data, email).toBeUndefined();
+      expect(await state(), email).toEqual(before);
+    }
+    expect((await userRow(ownerId)).userStatus).toBe("disabled");
+    expect(await sessionsOpen(ownerId)).toBe(1);
+
+    // Once the audit row can be written, the same request goes through.
+    await dbClient.db.execute(sql.raw("DROP TRIGGER hp_test_fail_audit ON audit_events"));
+    const done = await createCustomer("mario@hotel.it");
+    expect(done.status).toBe(201);
+    expect(done.body.data.userId).toBe(ownerId);
+    expect((await audit()).filter((r) => r.action === "admin.customer_account.create" && r.targetId === ownerId)).toHaveLength(2);
   });
 
   it("writes the removal and its audit row together: a row that cannot be written leaves the customer as it was", async () => {

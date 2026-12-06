@@ -25,6 +25,7 @@ import {
   listAppStackBackupAlerts,
   listAppStackBackupCopies,
   listDueAppStackBackupSchedules,
+  lockAppStackBackupSchedule,
   markAppStackBackupSchedule,
   newAppEntityId,
   operations,
@@ -325,6 +326,17 @@ describe("@hosting-panel/database — application backups every night", () => {
     it("belongs to the organization of the application", async () => {
       const stack = await installed();
       await expect(setAppStackBackupSchedule(db(), { organizationId: ORG_B, stackId: stack.id, enabled: true, updatedBy: null })).rejects.toThrow();
+    });
+
+    it("is read for update by the night that queues, and an application with no row says null (issue #407)", async () => {
+      const stack = await installed();
+      const lock = (stackId: string) => db().transaction((tx) => lockAppStackBackupSchedule(tx, stackId));
+      expect(await lock(stack.id)).toBeNull();
+      await enable(stack);
+      await markAppStackBackupSchedule(db(), { stackId: stack.id, runDay: NEXT_DAY, skip: "degraded" });
+      expect(await lock(stack.id)).toEqual({ enabled: true, lastRunOn: NEXT_DAY, lastSkip: "degraded" });
+      await enable(stack, false);
+      expect(await lock(stack.id)).toMatchObject({ enabled: false });
     });
   });
 
