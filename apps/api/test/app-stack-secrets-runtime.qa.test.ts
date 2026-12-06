@@ -237,6 +237,47 @@ describe("application stacks: secrets through the runtime (QA M4: A8 runtime par
     await expectNowhere(canary, stackId, h.a, [queued], true);
   }, 60_000);
 
+  // Issue #401: after a reboot the tmpfs of the secret files is empty and Docker keeps a container running while it loops for
+  // lack of its file (#349). The simulator now answers a start on it as the engine does, with a restart that writes the files.
+  it("a start of an application whose component loops for lack of its secret file restarts that component with the file and ends running (#349, #401)", async () => {
+    const canary = canaryOf();
+    capture();
+    const stackId = await createStack(h.a);
+    expect((await setSecret(h.a, stackId, canary)).status).toBe(200);
+    expect((await deploy(h.a, stackId)).status).toBe(202);
+    await drain(stackId);
+    expect((await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!.status).toBe("running");
+
+    // The host rebooted: web loops and the application is failed, so a start is what the customer is offered.
+    sim.appStacks.loopAppStackComponent(stackId, "web");
+    expect((await sim.getAppStackStatus({ stackId, organizationId: h.a.orgId })).components.find((c) => c.componentKey === "web")).toMatchObject({
+      state: "restarting",
+      health: "unhealthy",
+    });
+    await h.dbClient.db.update(appStacks).set({ status: "failed" }).where(eq(appStacks.id, stackId));
+    virtualTime();
+    const mutationsFrom = sim.appStacks.appStackMutations.length;
+    const calls = recordExecutor();
+    const start = await h.call(h.a.token, "POST", `${base(h.a)}/${stackId}/start`, {}, idem());
+    expect(start.status, start.raw).toBe(202);
+    await drain(stackId);
+
+    const [op] = (await h.dbClient.db.select().from(operations).where(eq(operations.resourceId, stackId))).filter((o) => o.kind === "stack.start");
+    expect(op).toMatchObject({ status: "succeeded", errorCode: null });
+    expect((await h.dbClient.db.select().from(appStacks).where(eq(appStacks.id, stackId)))[0]!.status).toBe("running");
+    // Only web was restarted: cache ran and was left as it was. Nothing was created, stopped or removed.
+    expect(sim.appStacks.appStackMutations.slice(mutationsFrom)).toEqual([{ kind: "container_restart", name: `hp_app_${stackId}_web` }]);
+    expect(sim.appStacks.getAppStackSnapshot(stackId)!.containers.web?.state).toBe("running");
+    // The API asked for a start of each component; the file travelled in the one that mounts it, and in no restart call.
+    const seen = calls();
+    expect(seen.get("startAppStackComponent")!.filter((r) => r.includes(canary))).toHaveLength(1);
+    expect(seen.get("restartAppStackComponent")).toEqual([]);
+    const health = await h.call(h.a.token, "GET", `${base(h.a)}/${stackId}/components/web/health`);
+    expect(health.status, health.raw).toBe(200);
+    expect(health.body.data).toMatchObject({ componentKey: "web", health: "healthy" });
+    await expectNowhere(canary, stackId, h.a, [start]);
+  }, 60_000);
+
   describe("logs of a running stack", () => {
     let canary: string;
     let stackId: string;

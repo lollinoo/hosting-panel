@@ -1338,6 +1338,13 @@ function hp_op_extract(array $req, string $root, bool $import = false): array {
     return $import ? array('entries' => $extractedCount, 'htaccess' => $htaccess) : array('entries' => $extractedCount);
 }
 
+// The only names the sweep removes: the two staging files this program writes itself (an upload's part, an archive's
+// part). Any other .htpanel-* name belongs to whoever put it there and stays (#419).
+function hp_sweep_own_name(string $name): bool {
+    return preg_match('/^\.htpanel-upload-[A-Za-z0-9_-]{16,64}\.part$/D', $name) === 1
+        || preg_match('/^\.htpanel-archive-[0-9a-f]{16}\.part$/D', $name) === 1;
+}
+
 function hp_op_sweep(string $root): array {
     $now = time();
     $deadline = $now + HP_SWEEP_BUDGET_SECS;
@@ -1378,7 +1385,7 @@ function hp_op_sweep(string $root): array {
                     $stack[] = array($full, $depth + 1);
                 }
             } elseif ($ftype === 0100000) {
-                if (strncmp($name, '.htpanel-', 9) === 0 && ($now - (int)$st['mtime']) > HP_SWEEP_STALE_SECS) {
+                if (hp_sweep_own_name($name) && ($now - (int)$st['mtime']) > HP_SWEEP_STALE_SECS) {
                     if (@unlink($full)) {
                         $removed++;
                     }

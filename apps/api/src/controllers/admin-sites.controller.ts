@@ -74,6 +74,9 @@ export class AdminSitesController {
     const auth = await requireServerAdmin(this.authz, req, siteId, "site");
     const idempotencyKey = requireIdempotencyKey(headersOf(req));
     const { ownerOrganizationId } = ChangeSiteOwnerInputSchema.parse(raw ?? {});
+    // The customer may be gone since the first request: a repeat is answered before it is looked up.
+    const replay = await this.sitesService.acceptedUnderKey(siteId, idempotencyKey, ["site.reassign"]);
+    if (replay) return { data: replay };
     const from = await this.sitesService.ownerOf(siteId);
     const to = await this.sitesService.resolveOwner(ownerOrganizationId);
     const accepted = await this.sitesService.reassign(siteId, to, auth.user.id, idempotencyKey, (tx, operationId) =>

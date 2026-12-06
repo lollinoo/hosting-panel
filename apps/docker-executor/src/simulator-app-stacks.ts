@@ -68,6 +68,7 @@ import {
   maskAppStackLogLines,
   purgeAppStackComponentSecrets,
   purgeAppStackSecrets,
+  readAppStackComponentSecretFiles,
   writeAppStackComponentSecrets,
   type AppStackContainerCreatePayload,
 } from "./app-stacks/index.js";
@@ -123,7 +124,14 @@ export interface SimulatedAppStacksOptions {
   readonly taskRunning?: (stackId: string) => boolean;
 }
 
-type SimState = "created" | "running" | "exited" | "dead";
+/** `restarting` is a container that loops under its restart policy (the engine's State.Restarting, #401). */
+type SimState = "created" | "running" | "restarting" | "exited" | "dead";
+
+/** Docker keeps State.Running true while a container loops, and the engine's readers ask that flag: a looping
+ *  container is up for a dependency, a route, a stop and a volume, and `running` only for the status of its state. */
+function isUp(container: { readonly state: SimState }): boolean {
+  return container.state === "running" || container.state === "restarting";
+}
 type MutationKind = SimulatedAppStacks["appStackMutations"][number]["kind"];
 
 interface SimContainer {
@@ -198,7 +206,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
   private readonly images = new Set<string>();
   private readonly stacks = new Map<string, SimStack>();
   private readonly faults = new Map<AppStackSimStep, AppStackSimFault[]>();
-  private readonly probes = new Map<string, "passed" | "failed">();
+  private readonly probes = new Map<string, "passed" | "failed" | "not_run">();
   private readonly logs = new Map<string, readonly ServiceLogLine[]>();
   private readonly busy = new Set<string>();
   /** The file operations of each application in progress, and the trees of its volumes (ADR-0045). */
@@ -237,7 +245,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     const end = this.fileOps.begin(stackId);
     try {
       const stack = this.own(stackId, req.organizationId);
-      if ([...(stack?.containers.values() ?? [])].some((c) => c.state === "running")) {
+      if ([...(stack?.containers.values() ?? [])].some(isUp)) {
         throw new AppStackExecutorError("STACK_BUSY", "A component of this application is not stopped");
       }
       if (stack === undefined || !stack.volumes.has(req.volumeKey)) throw new ExecutorCodedError("Volume not found", "NOT_FOUND");
@@ -256,7 +264,17 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     this.images.add(image);
   }
 
-  public setAppStackComponentProbe(stackId: string, componentKey: string, outcome: "passed" | "failed"): void {
+  /** The outcome of a component's check; `not_run` is a first run that has not finished (the engine answers it for a
+   *  command check only, #365; a port probe is passed or failed): the component is unhealthy and its probe is not_run,
+   *  and a component whose check is not a command, or that is not there, refuses it. Unmarked, a check passes. */
+  public setAppStackComponentProbe(stackId: string, componentKey: string, outcome: "passed" | "failed" | "not_run"): void {
+    if (outcome === "not_run") {
+      const container = this.stacks.get(stackId)?.containers.get(componentKey);
+      if (container === undefined) throw new Error(`No simulated component ${componentKey}`);
+      if (decodeAppStackHealthLabel(container.labels[APP_STACK_LABELS.health])?.kind !== "exec") {
+        throw new Error(`Simulated component ${componentKey} does not check by a command: only a command check is answered not_run`);
+      }
+    }
     this.probes.set(appStackContainerName(stackId, componentKey), outcome);
   }
 
@@ -275,8 +293,29 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
   }
 
   /**
+   * Test hook: a running component loops under its restart policy, as after a reboot that emptied the folder of its
+   * secret files. The engine reads it as state restarting, health unhealthy, check not run, and Docker still holds
+   * Running true; a start on it that has secret files restarts it (#349, #401).
+   */
+  public loopAppStackComponent(stackId: string, componentKey: string): void {
+    const container = this.stacks.get(stackId)?.containers.get(componentKey);
+    if (container === undefined) throw new Error(`No simulated component ${componentKey}`);
+    if (!isUp(container)) throw new Error(`Simulated component ${componentKey} is not running`);
+    container.state = "restarting";
+  }
+
+  /** Test hook: the secret files of a component are gone (a reboot empties their tmpfs) while its container runs on. */
+  public async dropAppStackComponentSecretFiles(stackId: string, componentKey: string): Promise<void> {
+    const stack = this.stacks.get(stackId);
+    if (stack?.containers.get(componentKey) === undefined) throw new Error(`No simulated component ${componentKey}`);
+    stack.secrets.delete(componentKey);
+    if (this.options.secretsRootDir !== null) await purgeAppStackComponentSecrets(this.options.secretsRootDir, stackId, componentKey);
+  }
+
+  /**
    * The running container of one component, for a terminal (ADR-0041): refused when the application is another
-   * customer's, NOT_FOUND when the component is missing or not running. `user` is the Config.User of its payload.
+   * customer's, NOT_FOUND when the component is missing or not running (a container that loops under its restart policy
+   * is running to Docker, and a terminal opens on it, #401). `user` is the Config.User of its payload.
    */
   public runningAppStackComponent(req: { readonly stackId: string; readonly organizationId: string; readonly componentKey: string }): {
     readonly name: string;
@@ -285,7 +324,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     this.options.assertEngineAvailable();
     const container = this.own(req.stackId, req.organizationId)?.containers.get(req.componentKey);
     if (container === undefined) throw new ExecutorCodedError("Component not found", "NOT_FOUND");
-    if (container.state !== "running") throw new ExecutorCodedError("The component is not running", "NOT_FOUND");
+    if (!isUp(container)) throw new ExecutorCodedError("The component is not running", "NOT_FOUND");
     return { name: container.name, user: container.payload.User ?? null };
   }
 
@@ -316,7 +355,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     const stack = this.stacks.get(stackId);
     if (stack === undefined) return "volume_missing";
     if (stack.organizationId !== organizationId) return "foreign";
-    if ([...stack.containers.values()].some((c) => c.state === "running") || this.fileOps.active(stackId) > 0) return "running";
+    if ([...stack.containers.values()].some(isUp) || this.fileOps.active(stackId) > 0) return "running";
     return volumeKeys.every((key) => stack.volumes.has(key)) ? "ready" : "volume_missing";
   }
 
@@ -536,7 +575,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     return this.run("stop", { method: "stopAppStack", stackId: req.stackId }, true, async () => {
       const stack = this.own(req.stackId, req.organizationId);
       const components = [...(stack?.containers ?? [])].sort(stopOrder(req.order)).map(([key, c]) => {
-        if (c.state !== "running") return { componentKey: key, outcome: "already_stopped" as const };
+        if (!isUp(c)) return { componentKey: key, outcome: "already_stopped" as const };
         c.state = "exited";
         c.exitCode = 0;
         this.mutate("container_stop", c.name);
@@ -762,17 +801,26 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
       const contents = assertAppStackSecretContents(plan, component.key, req.secretFileContents);
       const stack = this.own(plan.stackId, plan.organizationId);
       for (const dependency of component.dependsOn) {
-        if (stack?.containers.get(dependency)?.state !== "running") throw notReady(`Component ${dependency} is not running`);
+        const up = stack?.containers.get(dependency);
+        if (up === undefined || !isUp(up)) throw notReady(`Component ${dependency} is not running`);
       }
       const container = this.readyContainer(stack, plan, component.key, false);
-      if (step === "start" && container.state === "running") return { componentKey: component.key, outcome: "already_running" };
+      // Like the engine: a start on a container that is up does nothing, unless it has secret files and loops or lost
+      // them (a reboot empties their tmpfs and Docker keeps Running true while the container loops): then it is restarted.
+      let call = step;
+      if (step === "start" && isUp(container)) {
+        const files = [...new Set(component.secretFiles.map((file) => file.parameterKey))];
+        const broken = files.length > 0 && (container.state === "restarting" || (await this.secretFilesLost(stack!, plan.stackId, component.key, files)));
+        if (!broken) return { componentKey: component.key, outcome: "already_running" };
+        call = "restart";
+      }
       await this.writeSecrets(stack!, plan.stackId, component.key, Object.keys(contents).length > 0 ? contents : null);
-      if (container.state === "running") this.gone(plan.stackId, component.key); // a restart ends what ran in it
+      if (isUp(container)) this.gone(plan.stackId, component.key); // a restart ends what ran in it
       container.state = "running";
       container.startedAt = this.now().toISOString();
       container.exitCode = null;
-      this.mutate(step === "start" ? "container_start" : "container_restart", container.name);
-      return { componentKey: component.key, outcome: step === "start" ? "started" : "restarted" };
+      this.mutate(call === "start" ? "container_start" : "container_restart", container.name);
+      return { componentKey: component.key, outcome: call === "start" ? "started" : "restarted" };
     });
   }
 
@@ -813,7 +861,7 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     if (container.labels[APP_STACK_LABELS.componentHash] !== computeAppStackComponentHash(plan, key)) {
       throw notReady(`Component ${key} was created from another plan`);
     }
-    if (running && container.state !== "running") throw notReady(`Component ${key} is not running`);
+    if (running && !isUp(container)) throw notReady(`Component ${key} is not running`);
     return container;
   }
 
@@ -835,16 +883,25 @@ export class SimulatedAppStacks implements StackExecutorPort, AppStackFilesPort 
     return {
       componentKey: key,
       state: c.state,
-      health: !running ? "stopped" : probe === "failed" ? "unhealthy" : "healthy",
+      // A looping component is unhealthy with its check not run, a running one whose check has not run is unhealthy too.
+      health: c.state === "restarting" ? "unhealthy" : !running ? "stopped" : probe === "failed" || probe === "not_run" ? "unhealthy" : "healthy",
       probe,
       componentHash: c.labels[APP_STACK_LABELS.componentHash] ?? null,
       revisionId: c.labels[APP_STACK_LABELS.revisionId] ?? null,
       startedAt: c.startedAt,
       restartCount: c.restartCount,
-      exitCode: running ? null : c.exitCode,
+      exitCode: isUp(c) ? null : c.exitCode,
       oomKilled: false,
       bodyCurrent: appStackBodyIsCurrent(c.labels),
     };
+  }
+
+  /** Are the files a component's container was given gone? (The engine reads the folder; in memory, what the simulator holds.) */
+  private async secretFilesLost(stack: SimStack, stackId: string, key: string, files: readonly string[]): Promise<boolean> {
+    const root = this.options.secretsRootDir;
+    if (root !== null) return (await readAppStackComponentSecretFiles(root, stackId, key, files)) === null;
+    const held = stack.secrets.get(key) ?? {};
+    return files.some((name) => !Object.hasOwn(held, name));
   }
 
   private async writeSecrets(stack: SimStack, stackId: string, key: string, contents: Readonly<Record<string, string>> | null): Promise<void> {
