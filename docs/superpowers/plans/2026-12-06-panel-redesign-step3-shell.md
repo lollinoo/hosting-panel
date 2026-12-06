@@ -116,7 +116,7 @@ Each line has a test, added in the task named on it.
 - Modify: `apps/web/src/i18n/it.ts`, `apps/web/src/i18n/en.ts` (`admin.nav.groups`)
 - Test: create `apps/web/test/shell-admin-nav.test.ts`
 - Update on purpose:
-  - `apps/web/test/admin-health.test.ts` "(g)" (around lines 532-545): the entry order.
+  - `apps/web/test/admin-health.test.ts` "(g)" (find it by its title, about line 552): the entry order. Retitle it so it describes the grouped order: Health first, Firewall after Certificates, then Audit, Logs and Updates in a row.
   - `apps/web/test/notifications.test.ts` lines 570-580: notifications come after backups.
 - Modify: `DESIGN.md`
 
@@ -172,6 +172,7 @@ Each line has a test, added in the task named on it.
     - `adminNavGroups` returns the groups above, with today's icons.
     - `SidebarNav` maps them: the health item first with no label, then each group as `<div role="group" aria-labelledby={useId()-based id}>` holding a `<ul>` of `NavRow`s.
     - The old heading row with the Shield icon goes away; Task 3's switcher names "Administration".
+    - `SidebarNav` returns only its `<nav aria-label>` (the health row, then the groups). Its old outer `<aside className="w-64 border-r … min-h-[calc(100vh-4rem)] p-4">` goes: the `aside`, its width, its border and its ground belong to the layout now, and to `AppShell` from Task 3. One complementary landmark, never one inside another.
   - **i18n:** `admin.nav.groups: { hosting, traffic, services, people, panel }`, with the strings above.
   - **`admin/layout.tsx`:** wrap `<SidebarNav>` in the plain `aside` shown above. Nothing else changes yet.
 
@@ -183,8 +184,8 @@ Each line has a test, added in the task named on it.
   - Then run the typecheck, and lint the changed files.
 
 - [ ] **Step 5: Update DESIGN.md.**
-  - Add `## The shell` after "Components", with a status line ("in progress, step 3") and `### Sidebar navigation`: the six admin groups and why Health stands alone, the row recipe, the current row, group labels, and that `SidebarNav` keeps its name and holds the nav data.
-  - **Shape and space:** the "nav rows" height is built (`h-8.5`), and the group-label padding is 18/10/6 px.
+  - Add `## The shell` as a new top-level section after `## States` and before `## Raw colours`, with a status line ("in progress, step 3") and `### Sidebar navigation`: the six admin groups and why Health stands alone, the row recipe, the current row, group labels, and that `SidebarNav` keeps its name and holds the nav data.
+  - **Shape and space:** add a "Nav row height, 34 px, `h-8.5`" row (or extend the "Control height" row to name nav rows), and give the group-label padding, 18/10/6 px, its own row.
 
 - [ ] **Step 6: Commit.** Use `feat(web): group the admin sidebar`.
 
@@ -198,7 +199,7 @@ Each line has a test, added in the task named on it.
 - Modify: `apps/web/src/i18n/it.ts`, `en.ts` (`shell.roleAdmin`)
 - Test: create `apps/web/test/shell-footer.test.ts`
 - Update on purpose:
-  - `apps/web/test/theme-menu.test.ts`: "sits in the admin header and in the customer top bar" (lines 54-57) becomes "sits in the sidebar footer for both roles": it renders `SidebarFooter` with `who: "admin"` and with `who: "customer"`, and each holds `aria-label="Theme: System"`. Replace the `Header` and `CustomerTopBar` imports (lines 15-16) with `SidebarFooter`, so Tasks 3 and 5 can delete those files without touching this test. The `h-8 w-8` check (line 49) stays.
+  - `apps/web/test/theme-menu.test.ts`: "sits in the admin header and in the customer top bar" (lines 54-57) becomes "sits in the sidebar footer for both roles": it renders `SidebarFooter` with `who: "admin"` and with `who: "customer"`, and each holds `aria-label="Theme: System"`. Replace the `Header` and `CustomerTopBar` imports (lines 15-16) with `SidebarFooter`, so Tasks 3 and 5 can delete those files without touching this test. The `h-8 w-8` check (line 49) stays; retitle its test "is as tall as the account button beside it" (line 47) to "is as tall as the footer controls beside it".
   - `apps/web/test/csrf-stale-senders.test.ts`: add `"components/layout/account-menu.tsx": "only signs out, and the sign-out route checks the Origin only"` to `EXCEPTIONS`.
   - `apps/web/test/theme-contrast.test.ts`: add the pair `` `${theme}: down on chrome` ``, `p.down`, `p.chrome`, 4.5, inside `pairsFor`.
 - Modify: `DESIGN.md`
@@ -215,7 +216,7 @@ Each line has a test, added in the task named on it.
 - [ ] **Step 1: Write the failing tests** in `shell-footer.test.ts`.
   - Mock `@/components/ui/dropdown-menu` inline, as `customer-nav.test.ts` does, so the items render.
   - Mock `next/navigation` with `useRouter: () => ({ push: vi.fn(), refresh: vi.fn() })`: `useLanguageChoice` calls it.
-  - Copy `callHooks`, `els` and `STALE` from `csrf-stale-behaviour.test.ts`.
+  - Move `callHooks` out of `csrf-stale-behaviour.test.ts` into the shared `apps/web/test/hook-runtime.ts`, exported unchanged beside that file's existing `els` and `textOf`. `csrf-stale-behaviour.test.ts` then imports `callHooks`, `els` and `textOf` from `./hook-runtime` and drops its own copies (an update on purpose; its tests must still pass). This file and later tasks import them the same way. Copy only the three-line `STALE` fixture.
   - **`initials`:**
     - `"Maria Rossi"` → `"MR"`; `"  anna   de  luca "` → `"AL"`; `"maria"` → `"M"`.
     - `"Élodie Durand"` → `"ÉD"`; `"😀 Bianchi"` → `"😀B"` (code points, not halves).
@@ -636,7 +637,7 @@ Each line has a test, added in the task named on it.
     - The `HP` regex on line 173 is replaced by the new home-link pins.
   - **`notifications.test.ts`:**
     - Lines 581-591 render `AccountMenu` (`role: null`, `notifications: true`) instead of `CustomerTopBar`, and import it from `@/components/layout/account-menu`.
-    - The notifications page now goes through `CustomerLayout`, whose real `getCustomerContext` reads `v1/me` and the customer's sites again. Lines 531 and 553 compare sets: `new Set(reads())` equals `new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/managed-sites?limit=100`])` and `new Set(["v1/me"])`. Add `expect(h.match(/<main/g)).toHaveLength(1)` to the customer case.
+    - The notifications page now goes through `CustomerLayout`, whose real `getCustomerContext` reads `v1/me` and the customer's sites again. Lines 531 and 553 compare sets: `new Set(reads())` equals `new Set(["v1/me", OF_ORG, `v1/organizations/${ORG}/sites?limit=100`])` and `new Set(["v1/me"])`. Add `expect(h.match(/<main/g)).toHaveLength(1)` to the customer case.
   - **`csrf-stale-senders.test.ts`:** remove `components/customer/top-bar.tsx` from `EXCEPTIONS`.
   - **`site-domains.test.ts`** lines 279-286 and **`site-wordpress-ui.test.ts`** lines 92-99: call `sitePages("s1", …)` and compare the hrefs and labels, instead of rendering `SiteTabs`, with the same expectations. Drop the `SiteTabs` imports (`site-domains` line 25, `site-wordpress-ui` line 21).
   - **`site-wordpress-qa.test.ts`:** line 69 drops the `SiteTabs` import; line 288 lists `components/customer/site-pages.ts` instead of `site-tabs.tsx`; `tabsOf` (lines 320-335) uses `sitePagesFor(site, caps)`.
@@ -763,7 +764,7 @@ Each line has a test, added in the task named on it.
 - [ ] **Step 5: Update DESIGN.md.**
   - **The shell:** add `### Drawer`: below `lg` (1024 px), opened from the menu button, 288 px but at most 85% of the screen, closed by a navigation, by Escape and by the overlay, with focus back on the button and motion only under `prefers-reduced-motion: no-preference`.
   - **Components:** add a Sheet row, "the drawer; an overlay, so it may carry a shadow".
-  - **Shape and space:** in "Borders, not shadows" (DESIGN.md line 272), add the drawer to the overlays.
+  - **Shape and space:** in "Borders, not shadows", add `sheet.tsx` to the sentence's list of the files allowed a shadow, so it matches `FLOATING`.
 
 - [ ] **Step 6: Commit.** Use `feat(web): navigation drawer below lg`.
 
@@ -839,7 +840,7 @@ Each line has a test, added in the task named on it.
     - `limit` caps the result.
     - `"citta"` finds "Città".
   - **`adminSearchRecords`:**
-    - A site `{id:"s1",name:"shop",primaryDomain:"shop.example.com",owner:{organizationId:"org_1",name:"Example Furniture"},…}` gives `{id:"site:s1",label:"shop",detail:"shop.example.com",href:"/admin/sites/s1/domains",group:"applications"}`. With no `primaryDomain`, the detail is the owner's name.
+    - A site `{id:"s1",name:"shop",primaryDomain:"shop.example.com",owner:{organizationId:"org_1",name:"Example Furniture"},…}` gives `{id:"site:s1",label:"shop",detail:"shop.example.com",href:"/admin/sites/s1/domains",group:"applications"}`. With no `primaryDomain`, the detail is the owner's name. With neither (a platform operations site, `owner: null`), `detail` is `null` and the result row shows only the label: add that case.
     - A customer `{organizationId:"org_1",name:"Example Furniture",ownerEmail:"owner@example.com",…}` gives `href:"/admin/sites#customer-org_1"`.
     - A user `{id:"u 1",name:"Maria Rossi",email:"maria@example.com",…}` gives `href:"/admin/users#user-u%201"`.
     - Every record's keys equal `["id","label","detail","href","group"]`.
@@ -913,8 +914,8 @@ Each line has a test, added in the task named on it.
       - Enter or a click calls `router.push(item.href)` and closes the dialog. Escape is Radix's. Arrow keys, Home and End use `nextActive`.
     - **`useSearch`:** reads the context. Outside a provider it returns a no-op `openSearch`, so a stray trigger does nothing rather than crashing a page; the placement checks above prove both layouts mount the provider.
     - **`SearchTrigger({ variant = "field" })`:** a `<button type="button">` calling `useSearch().openSearch`, with `aria-label={m.shell.search.label}`, `aria-keyshortcuts="Control+K Meta+K"` and `FOCUS_RING`. Inside: the `Search` icon (`aria-hidden`, `size-4 shrink-0`), the placeholder, and `<span aria-hidden className="ml-auto …"><Kbd>{m.shell.search.shortcut}</Kbd></span>`.
-      - `"field"`: `flex h-8.5 w-full items-center gap-2 rounded-md border border-input bg-surface-2 px-2.5 text-body text-muted-2 hover:bg-hover`. The placeholder is a `truncate` span; the `Kbd` wrapper is `ml-auto inline-flex`.
-      - `"compact"`: `inline-flex size-8.5 shrink-0 items-center justify-center rounded-md border border-input bg-surface-2 text-body text-muted-2 hover:bg-hover sm:w-70 sm:justify-start sm:gap-2 sm:px-2.5`. The placeholder is `hidden truncate sm:inline`; the `Kbd` wrapper is `ml-auto hidden sm:inline-flex`. The mockup's field is 280 px (`w-70`) on a `bg-surface-2` fill.
+      - `"field"`: `flex h-8.5 w-full items-center gap-2 rounded-md border border-input bg-surface-2 px-2.5 text-body text-muted-2 hover:text-foreground`. The placeholder is a `truncate` span; the `Kbd` wrapper is `ml-auto inline-flex`.
+      - `"compact"`: `inline-flex size-8.5 shrink-0 items-center justify-center rounded-md border border-input bg-surface-2 text-body text-muted-2 hover:text-foreground sm:w-70 sm:justify-start sm:gap-2 sm:px-2.5`. The placeholder is `hidden truncate sm:inline`; the `Kbd` wrapper is `ml-auto hidden sm:inline-flex`. The mockup's field is 280 px (`w-70`) on a `bg-surface-2` fill.
     - **`SearchPanel`:** stateless, as tested.
       - The input: `h-11 w-full border-b bg-transparent pl-4 pr-12 text-body` plus `FIELD_FOCUS`. The `pr-12` keeps typed text clear of the dialog's close button (`absolute right-4 top-4`).
       - The options: `flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 text-body aria-selected:bg-hover`.
@@ -954,6 +955,7 @@ Each line has a test, added in the task named on it.
     - The dialog: 12vh from the top, at most `max-w-xl`, with a 16 px margin each side on a phone.
   - **Components:** the Kbd row names the search trigger as its first user.
   - **Contrast rules:** `control-border` on `chrome` is tested (both triggers' edges sit on `chrome`).
+  - **Status** (the paragraph at the top of the file): steps 1, 2 and 3 are done, and it names what step 3 built.
 
 - [ ] **Step 6: Commit.** Use `feat(web): Ctrl K search`.
 
@@ -973,6 +975,10 @@ Each line has a test, added in the task named on it.
   - an administrator with application stacks on: Ctrl K finds an application by its customer's name.
 
 ## Rulings made while planning
+
+- Ruling (pre-flight F6, controller): the account page's frame is chosen by `session.user.isServerAdmin` alone. A non-administrator who still carries an `activeConsole=admin` cookie gets the customer frame, whose guard sends them on as `/` already does for that cookie today — the server flag is the truth, and the admin frame must never show an administrator's navigation to a customer — cost if wrong: such a person cannot open `/account` until the cookie is cleared, as they cannot open `/` today.
+- Ruling (pre-flight F7, controller): `callHooks` moves into the shared `test/hook-runtime.ts` beside `els` and `textOf` — three test files would otherwise hold copies that drift — cost if wrong: one helper file grows.
+- Ruling (pre-flight N5, controller): the search triggers keep their `bg-surface-2` ground on hover and darken the text (`hover:text-foreground`) — their `control-border` edge on `hover` measures 2.95:1 in light, under 3:1 — cost if wrong: a quieter hover cue.
 
 - Ruling: the admin nav data stays in `sidebar-nav.tsx` — the m5d scan exempts only that file from the `/admin/firewall|/admin/updates` check, and `<SidebarNav` may be mounted only by `app/admin/layout.tsx` — cost if wrong: the nav would have to be split later, a one-file move.
 - Ruling: the admin switcher's address comes from the request's `x-forwarded-host` or `Host`, with the port removed and validated, and is hidden when invalid — `m6-web-qa-tenancy` pins the admin layout's reads (`v1/me`, plus only the applications read that ruling R2 adds for the search), and the hosts read lives only on the Server page — cost if wrong: it shows the panel's own host name instead of the server's IP, which is a one-line change to a hosts read later.
