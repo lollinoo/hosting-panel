@@ -75,7 +75,9 @@ export async function allocateHostTransactional(
   return db.transaction(async (tx) => {
     // The customer first, before any write: a missing or removed one takes no server, and the lock (shared with the
     // removal, which locks the same row FOR UPDATE) keeps it from being removed while the allocation is written.
-    // The customer row is always locked before the host row; the removal never locks a host row, so there is no cycle.
+    // The customer row is locked before the host row, and the removal never locks a host row. The one exception is
+    // ensureAdminHoldingAllocation (apps/api), which locks the host first to serialize the first use of platform-ops:
+    // a cycle needs an allocation request naming platform-ops at that moment, and PostgreSQL then ends one of the two.
     const [customer] = await tx
       .select({ id: organizations.id })
       .from(organizations)
