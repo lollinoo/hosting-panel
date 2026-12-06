@@ -591,6 +591,8 @@ describe("an administrator removes a customer (issue #14)", () => {
         END; $$ LANGUAGE plpgsql`),
     );
     await dbClient.db.execute(sql.raw("CREATE TRIGGER hp_test_session_after_user BEFORE UPDATE ON user_sessions FOR EACH ROW EXECUTE FUNCTION hp_test_session_after_user()"));
+    // Only this person's session proves the lock: the disable writes the others' user rows before their sessions.
+    expect(await sessionsOpen(bothId)).toBeGreaterThan(0);
 
     const removed = await dbClient.db.transaction((tx) =>
       removeCustomerTransactional(tx as unknown as HostingPanelDatabase, { organizationId: orgId, confirmName: NAME }),
