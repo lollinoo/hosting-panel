@@ -57,8 +57,8 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `surface` | `bg-surface` | `--hp-surface` | `#FFFFFF` | Panels, inputs, buttons |
 | `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#F0F2F5` | Hovered nav rows, hovered menu items and rows |
-| `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers |
+| `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers (they move here in step 2) |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#CDD2DA` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#15181D` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#3D4450` | Nav items |
@@ -75,7 +75,7 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped, not checked: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#4F5866` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
-| `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches |
+| `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
 
 ### Dark theme
@@ -89,8 +89,8 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `surface` | `bg-surface` | `--hp-surface` | `#161B25` | Panels, inputs, buttons |
 | `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#1C2331` | Hovered nav rows, hovered menu items and rows |
-| `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers |
+| `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers (they move here in step 2) |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#364055` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#E8ECF3` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#C9D0DC` | Nav items |
@@ -107,7 +107,7 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped, not checked: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#A9B2C3` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
-| `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches |
+| `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
 
 ### Accent
@@ -147,14 +147,14 @@ The words in the third column are the examples the design gives. Which tone each
 
 ### Contrast rules
 
-`apps/web/test/theme-contrast.test.ts` computes the WCAG 2 contrast ratio of every pair below, in both themes, from `tokens.ts`. A change that breaks a pair fails the test.
+`apps/web/test/theme-contrast.test.ts` computes the WCAG 2 contrast ratio of every pair below, the focus ring included, in both themes, from `tokens.ts`. A change that breaks a pair fails the test.
 
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
-- **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over the page ground first. `on-down` on `down` is 4.5:1 too.
+- **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
 - **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft`.
 - **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
-- **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`), so the accent pairs above, at 4.5:1, cover it.
+- **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
 
 Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage. `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
 
@@ -162,7 +162,7 @@ The test reads values written as `#RRGGBB` or `rgba(r, g, b, a)` and refuses any
 
 ### How to change a token
 
-1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, and a new text or edge token also needs its pairs in `apps/web/test/theme-contrast.test.ts`.
+1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, in the same position in each, because `apps/web/test/theme-contrast.test.ts` asserts that each palette's keys are in `TOKEN_NAMES` order. A new text or edge token also needs its pairs in that test.
 2. Regenerate the CSS: `corepack pnpm exec vitest run apps/web/test/theme-tokens.test.ts -u`. This rewrites `apps/web/src/app/tokens.css`. Never edit that file by hand.
 3. Run `corepack pnpm exec vitest run apps/web/test/theme-contrast.test.ts` and keep it green. When a pair fails, change the value, not the test.
 4. Update this file in the same pull request: the tables above, and anything else that names the token.
@@ -191,8 +191,10 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 | `input` | `border-input` | `control-border` | `--hp-control-border` |
 | `ring` | `ring-ring` | `accent` | `--hp-accent` |
 
+- **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, alerts, inputs, tab chips) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
+- **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
-- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in `apps/web/src`.
+- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
 - **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
 
 ## Theme
@@ -203,19 +205,21 @@ Status: built in step 1. The sidebar footer placement is planned for the shell s
 - **The server renders it.** The root layout reads the cookie and writes `data-theme` on `<html>` before the page is sent, so the first paint is right and no theme flashes. `resolveTheme` returns one of the three known values and never the cookie's own text, so the cookie cannot reach the markup.
 - **System follows the OS, live.** `data-theme="system"` uses the light values, and inside `@media (prefers-color-scheme: dark)` the dark ones. It is CSS only, with no script, so it changes at once when the OS setting changes. The same rules set `color-scheme`, so form controls and scrollbars follow the theme.
 - **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
+- **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account button beside it, and it is as tall as that button.
+- **The provider follows the server.** `ThemeProvider` starts from the theme the root layout rendered. When that value changes (another tab picked a theme, and this page refreshed) the provider takes the new value, so the trigger icon and the checked item are right. A pick made in this tab stands until the server's value changes again.
 - **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, and `accent-soft` would keep the root's accent.
 - **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
 
 ## Type
 
-Status: the families are built in step 1. The scale is a target, applied as the components and the pages are restyled.
+Status: the families are built in step 1. The weights and the scale are a target, applied as the components and the pages are restyled.
 
 - **Families.** Instrument Sans for everything, and JetBrains Mono for machine values and the terminal.
   - Both are loaded with `next/font/local` in `apps/web/src/app/fonts.ts`, from files in `apps/web/src/fonts/`. They are served by the panel itself, and the browser asks no other host for them.
   - The files are `apps/web/src/fonts/instrument-sans/InstrumentSans-Variable.woff2` and `apps/web/src/fonts/jetbrains-mono/JetBrainsMono-Variable.woff2`, each with its `OFL.txt` next to it.
   - `apps/web/src/fonts/README.md` gives each file's upstream source and SHA-256, and `apps/web/test/fonts.test.ts` checks them. A new font or other web asset needs the owner's approval first.
   - Use `font-sans` and `font-mono`. The fallback is the system UI stack, and the system monospace stack for mono.
-- **Weights.** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system uses only these.
+- **Weights (the target).** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system will use only these. Pages still use 700 (`font-bold`, and one `font-extrabold` on the HP mark, which renders at 700) until each page is restyled.
 - **Scale** (size in px, weight):
 
 | Role | Size and weight |
@@ -234,7 +238,7 @@ Status: the families are built in step 1. The scale is a target, applied as the 
 
 ## Shape and space
 
-Status: the radius is built in step 1. The heights and spacing are planned, applied as the components and the shell are built.
+Status: the radius and the border colour are built in step 1. The heights and spacing are planned, applied as the components and the shell are built. Borders instead of shadows is planned for the components step (step 2).
 
 | Rule | Value |
 |---|---|
@@ -250,13 +254,16 @@ Status: the radius is built in step 1. The heights and spacing are planned, appl
 | Between tiles | 12 px |
 
 - `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
-- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page.
+- **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft`, and move to it in step 2. A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
+- **Borders, not shadows** (planned for the components step, step 2). The target is that the only shadows are on menus and dialogs, which float above the page. Today the card, button, input, badge, tabs and textarea still carry shadows.
 
 ## Components
 
 Status: planned, for the components step. The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Until then the existing components follow the new palette through the shadcn names.
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
+
+`ui/badge.tsx` still uses Tailwind palette colours and white text, and is not yet the five-tone StatusPill. Step 2 maps it onto `ok`, `warn`, `down`, `idle` and `busy` with their `-bg` grounds.
 
 Added:
 
@@ -280,20 +287,20 @@ A colour is set in one place, `apps/web/src/theme/tokens.ts`. Everywhere else a 
 
 **What counts.**
 
-1. **A Tailwind palette class.** A colour utility (`bg`, `text`, `border` and its sides, `ring`, `ring-offset`, `outline`, `divide`, `fill`, `stroke`, `from`, `via`, `to`, `decoration`, `placeholder`, `caret`, `accent`, `shadow`) followed by a palette name and a shade, such as `text-amber-700`, or by `black` or `white`, such as `bg-black/80`. Variants in front do not hide it: `hover:text-white` and `data-[state=open]:bg-blue-500` count. The palette names are slate, gray, zinc, neutral, stone, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink and rose.
+1. **A Tailwind palette class.** A colour utility (`bg`, `text`, `border` and its sides (`-t`, `-r`, `-b`, `-l`, `-x` and `-y`), `ring`, `ring-offset`, `outline`, `divide`, `fill`, `stroke`, `from`, `via`, `to`, `decoration`, `placeholder`, `caret`, `accent`, `shadow`) followed by a palette name and a shade, such as `text-amber-700`, or by `black` or `white`, such as `bg-black/80`. Variants in front do not hide it: `hover:text-white` and `data-[state=open]:bg-blue-500` count. The palette names are slate, gray, zinc, neutral, stone, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink and rose.
 2. **The `dark:` variant,** with no space after the colon, in any compound form (`dark:bg-surface`, `md:dark:text-muted`). An object key such as `dark: Moon`, with a space after the colon, is not the variant and passes.
 3. **A hex colour** in a value: `bg-[#0b57d0]`, `"#fff"`.
 4. **A colour function:** `rgb(`, `rgba(`, `hsl(`, `hsla(`, `oklch(`, `oklab(`, `lab(`, `lch(` or `color-mix(`.
 
 Token classes such as `text-muted`, `bg-accent-soft`, `text-ok` and `border-control-border` pass.
 
-**The allowlist.** `ALLOWLIST` in the test lists the files that set colours by hand when step 1 began. It only shrinks.
+**The allowlist.** `ALLOWLIST` in the test lists the 16 files that still set colours by hand at the end of step 1. It began with 17: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. It only shrinks.
 
 - A pull request that cleans a file removes it from the list in the same pull request. The test fails if a listed file is already clean.
 - A new file, or a file not on the list, never goes on it. It uses tokens.
 - The list is empty at the end of the redesign.
 
-**The exceptions.** `EXCEPTIONS` in the test lists files that keep a raw colour for good, each with its reason. The test fails if a listed file is clean or missing. A new exception needs a reason written in the record, and it is rare. A pull request that changes `EXCEPTIONS` updates this table.
+**The exceptions.** `EXCEPTIONS` in the test lists files that keep a raw colour for good, each with its reason. The test fails if a listed file is clean or missing. A new exception needs a reason, given as its value in `EXCEPTIONS`, and it is rare. A pull request that changes `EXCEPTIONS` updates this table.
 
 | File under `apps/web/src` | Reason |
 |---|---|
@@ -305,6 +312,7 @@ The `apps/web/src/theme/` folder is skipped because it is where the values are w
 **How to fix a failure.** The failure message lists the files, not the lines, so search the file for the four things above.
 
 1. Replace each colour with the token that means the same thing, not the one that looks closest. A warning text is `text-warn`, a working or success text is `text-ok`, an error text is `text-down`, secondary text is `text-muted`, an area's ground is `bg-surface` or `bg-surface-2`, and a control edge is `border-control-border`. A status keeps its word, and which tone it takes is decided page group by page group.
+   - A tinted alert box (`bg-amber-50 text-amber-900`, and the like) becomes `bg-warn-bg text-warn`, or the `ok`, `down`, `busy` or `idle` pair. The support banner, `components/customer/support-banner.tsx`, is the example.
 2. Delete every `dark:` variant. The token already changes with the theme.
 3. If no token fits, do not write the colour. Ask what it is (a status, a ground, text, an edge) and use that token. If the design really needs a new one, add it as described in "How to change a token", with its contrast pairs, in the same pull request.
 4. If the file was on the allowlist, remove it from `ALLOWLIST`.
@@ -317,14 +325,14 @@ The terminal has one palette in both themes. It is not a theme token. These valu
 
 | Part | Value |
 |---|---|
-| Ground | #0A0D12 |
-| Chrome | #12161D |
-| Border | #232A36 |
-| Text | #D7DEE8 |
-| Dim | #7D8798 |
-| Green | #5BE0A4 |
-| Blue | #8AB4FF |
-| Yellow | #F4BC5B |
-| Red | #FF8A8A |
+| Ground | `#0A0D12` |
+| Chrome | `#12161D` |
+| Border | `#232A36` |
+| Text | `#D7DEE8` |
+| Dim | `#7D8798` |
+| Green | `#5BE0A4` |
+| Blue | `#8AB4FF` |
+| Yellow | `#F4BC5B` |
+| Red | `#FF8A8A` |
 
 The remaining basic colours are chosen to the same contrast, and the terminal step adds them here. It also decides where these values live in the code and records that here. Radius is 8 px, like panels. The output keeps the basic colour codes (reset, bold, dim, and the 8 normal and 8 bright foreground colours) drawn in this palette. Background, 256-colour and true-colour codes are dropped, and the text they apply to stays.

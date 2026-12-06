@@ -19,7 +19,7 @@ const RULES = {
   colourFunction: /\b(?:rgba?|hsla?|oklch|oklab|lab|lch|color-mix)\(/,
 };
 
-// The files that set colours by hand when step 1 of the redesign started. Each later PR removes its own.
+// The files that still set colours by hand after step 1 of the redesign. Each later PR removes its own.
 const ALLOWLIST = [
   "app/admin/audit/page.tsx",
   "app/admin/hosts/[hostId]/page.tsx",
