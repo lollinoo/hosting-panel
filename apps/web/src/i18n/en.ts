@@ -2424,6 +2424,8 @@ export const en: Messages = {
           "Backups are not available on this kind of install: they need a server installed with the Linux (systemd) installer.",
         neverSetUp:
           "No destination set: no backups are being made. Enter the S3 bucket details and save.",
+        sitesNoDestination:
+          "No destination is set for the sites' backups, so no site backup is being made; the panel copy below is still made. Name a destination in the sites' backup policy.",
         localOnly:
           "Backups are kept on this server's disk only. Add an S3 destination to keep a copy off this server.",
         working:

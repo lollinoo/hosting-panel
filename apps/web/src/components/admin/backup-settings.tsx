@@ -142,10 +142,10 @@ export function formatNightlyDate(dateStr: string | null, locale: string, neverL
 
 /**
  * Where backups can go, read from the destination list: "none" when no destination is live, "localOnly" when every live
- * one is on this server's disk, "offsite" otherwise. A destination is live when it is enabled, not archived and named by
- * a site policy (the default or one site's): a destination added on the Destinations tab joins no policy, so nothing is
- * backed up to it until a policy names it. Without the list (it could not be read) the S3 settings are all there is, as
- * before: an S3 target means "offsite".
+ * one is on this server's disk, "offsite" otherwise. For the sites a destination is live when it is enabled, not
+ * archived and named by a site policy (the default or one site's): a destination added on the Destinations tab joins no
+ * policy, so nothing is backed up to it until a policy names it. Without the list (it could not be read) the S3
+ * settings are all there is, as before: an S3 target means "offsite".
  */
 export type BackupDestinationState = "none" | "localOnly" | "offsite";
 
@@ -154,27 +154,34 @@ const stateOfLive = (live: readonly AdminBackupTargetDto[]): BackupDestinationSt
   return live.every((x) => x.kind === "local") ? "localOnly" : "offsite";
 };
 
-const isLiveDestination = (x: AdminBackupTargetDto) =>
-  !x.archivedAt && x.enabled && x.usage.policies.some((p) => p === "default_site" || p === "site");
+const isUsable = (x: AdminBackupTargetDto) => !x.archivedAt && x.enabled;
+
+/** A destination the sites' backups go to. */
+const isLiveSiteDestination = (x: AdminBackupTargetDto) =>
+  isUsable(x) && x.usage.policies.some((p) => p === "default_site" || p === "site");
+
+/** A destination the panel copy goes to: the scheduler makes it to any usable destination the panel policy names. */
+const isLivePanelDestination = (x: AdminBackupTargetDto) => isUsable(x) && x.usage.policies.includes("panel");
 
 export function backupDestinationState(
   targets: readonly AdminBackupTargetDto[] | null | undefined,
   s3Configured: boolean,
 ): BackupDestinationState {
   if (!targets) return s3Configured ? "offsite" : "none";
-  return stateOfLive(targets.filter(isLiveDestination));
+  return stateOfLive(targets.filter(isLiveSiteDestination));
 }
 
 /**
- * Where the panel copy goes: the live destinations (see above) that the panel policy names. "localOnly" means the copy
- * is on this server's disk and is lost with it. Without the list, the S3 settings decide, as before.
+ * Where the panel copy goes: the enabled, unarchived destinations that the panel policy names, whether or not a site
+ * policy names them too. "localOnly" means the copy is on this server's disk and is lost with it. Without the list, the
+ * S3 settings decide, as before.
  */
 export function panelBackupDestinationState(
   targets: readonly AdminBackupTargetDto[] | null | undefined,
   s3Configured: boolean,
 ): BackupDestinationState {
   if (!targets) return s3Configured ? "offsite" : "none";
-  return stateOfLive(targets.filter((x) => isLiveDestination(x) && x.usage.policies.includes("panel")));
+  return stateOfLive(targets.filter(isLivePanelDestination));
 }
 
 /** Checks whether endpoint, bucket, or prefix differs from the currently saved target. */
@@ -777,9 +784,10 @@ export function BackupSettings({
       );
     }
     if (destinations === "none") {
+      // With the list read, a panel destination means the nightly panel copy is still made: only the sites have none.
       return (
         <Alert role="status">
-          <AlertDescription>{t.state.neverSetUp}</AlertDescription>
+          <AlertDescription>{targets && panelDestinations !== "none" ? t.state.sitesNoDestination : t.state.neverSetUp}</AlertDescription>
         </Alert>
       );
     }
@@ -814,8 +822,8 @@ export function BackupSettings({
   };
 
   const renderPanelLine = () => {
-    // The panel copy goes to whichever live destination the panel policy names, S3 or local.
-    if (!data.available || destinations === "none" || panelDestinations === "none") return null;
+    // The panel copy goes to whichever usable destination the panel policy names, S3 or local, with or without site backups.
+    if (!data.available || panelDestinations === "none") return null;
     const line = data.lastPanelBackup;
     if (line?.status === "failed") {
       const panelProblem = t.panelProblem as Partial<Record<BackupProblem, string>>;

@@ -2449,6 +2449,8 @@ export const it = {
           "I backup non sono disponibili su questo tipo di installazione: servono un server installato con l'installer Linux (systemd).",
         neverSetUp:
           "Nessuna destinazione configurata: i backup non vengono fatti. Inserisci i dati del bucket S3 e salva.",
+        sitesNoDestination:
+          "Nessuna destinazione è impostata per i backup dei siti, quindi nessun backup dei siti viene fatto; la copia del pannello qui sotto viene comunque fatta. Indica una destinazione nelle regole di backup dei siti.",
         localOnly:
           "I backup sono conservati solo sul disco di questo server. Aggiungi una destinazione S3 per tenerne una copia fuori dal server.",
         working:
