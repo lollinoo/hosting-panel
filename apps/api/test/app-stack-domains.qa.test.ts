@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { APP_BUILT_IN_TEMPLATES, APP_IMAGE_ALLOWLIST } from "@hosting-panel/contracts";
 import {
+  appStackComponents,
   appStackDeployments,
   appStackDomains,
   appStacks,
@@ -1448,6 +1449,92 @@ x-hp-tasks:
       expect(await refreshesOf(appId)).toBe(before);
       expect(await fileOf(appId)).toContain(name);
       expect(await pending(appId)).toBe(false);
+    });
+  });
+
+  // Issue #401: the simulator answers a check that has not finished its first run as the engine does (running, unhealthy, probe
+  // not_run), so the observer's route decision (issue #377) is exercised end to end, not only against hand-made readings.
+  describe("the address of a target whose check has not finished its first run stays published, on the simulator (#377, #401)", () => {
+    let versionId: string;
+
+    const appPath = (appId: string) => `/v1/organizations/${orgId}/app-stacks/${appId}`;
+    const fileOf = async (appId: string) => (await files()).get(`app_${appId}.yml`) ?? "";
+    const refreshesOf = async (appId: string) =>
+      (await dbClient.db.select().from(operations).where(eq(operations.resourceId, appId))).filter(
+        (o) => o.kind === "stack.deploy" && (o.idempotencyKey ?? "").startsWith("sys_routes_") && o.requestedByUserId === null,
+      ).length;
+    const healthOf = async (appId: string) =>
+      Object.fromEntries((await dbClient.db.select().from(appStackComponents).where(eq(appStackComponents.stackId, appId))).map((r) => [r.componentKey, r.health]));
+
+    // The engine answers not_run for a check by a command only (a port probe is passed or failed): web, behind the address,
+    // checks by one here, as the second format allows.
+    const WEB_COMMAND = ["wget", "--quiet", "--spider", "http://127.0.0.1:8080/"];
+    const COMMAND_WEB = APP_BUILT_IN_TEMPLATES[0]!
+      .source.replace("schemaVersion: 1", "schemaVersion: 2")
+      .replace("      kind: http\n      port: 8080\n      path: /\n", `      kind: exec\n      command: ${JSON.stringify(WEB_COMMAND)}\n`);
+    if (!COMMAND_WEB.includes("kind: exec")) throw new Error("the command-check template fixture did not change");
+
+    beforeAll(async () => {
+      const tpl = await call("POST", "/v1/admin/app-templates", { slug: `fr-${randomUUID().slice(0, 8)}`, source: COMMAND_WEB }, adminToken);
+      expect(tpl.status, tpl.raw).toBe(201);
+      expect((await call("PATCH", `/v1/admin/app-templates/${tpl.body.data.id as string}`, { enabled: true }, adminToken)).status).toBe(200);
+      versionId = tpl.body.data.defaultVersionId as string;
+    });
+
+    it("the file, its hash and the address stay as they were for as long as the check has not run; a check that ran and failed withdraws it, and a pass publishes it again", async () => {
+      const dep = await owner("POST", `/v1/organizations/${orgId}/app-stacks`, { templateVersionId: versionId, name: `fr-${randomUUID().slice(0, 8)}`, deploy: true });
+      expect(dep.status, dep.raw).toBe(202);
+      const appId = dep.body.data.stackId as string;
+      await drain();
+      const name = "first-run.example.test";
+      lookup.set(name, []);
+      expect((await addHost(name, appId)).status).toBe(201);
+      await pass(740);
+      const file = await fileOf(appId);
+      expect(file).toContain(name);
+      const hash = (await dbClient.db.select().from(appStacks).where(eq(appStacks.id, appId)))[0]!.appliedRoutesHash;
+      expect(hash).not.toBeNull();
+      expect(await healthOf(appId)).toEqual({ web: "healthy", cache: "healthy" });
+      const refreshes = await refreshesOf(appId);
+      const publishes = publishCount();
+      const unpublishes = () => calls.filter((c) => c === "unpublishAppStackRoutes").length;
+      const unpublished = unpublishes();
+
+      // The check of web is on its first run: the engine answers running, unhealthy, probe not_run.
+      sim.appStacks.setAppStackComponentProbe(appId, "web", "not_run");
+      const healthCommands = [{ componentKey: "web", command: WEB_COMMAND, intervalSeconds: 10 }];
+      expect((await sim.getAppStackStatus({ stackId: appId, organizationId: orgId, healthCommands })).components.find((c) => c.componentKey === "web")).toMatchObject({
+        state: "running",
+        health: "unhealthy",
+        probe: "not_run",
+      });
+      for (const minutes of [741, 747, 770]) {
+        await pass(minutes);
+        // `unknown` is no evidence of a change: nothing is queued, nothing is written, the address still serves.
+        expect(await healthOf(appId)).toEqual({ web: "unknown", cache: "healthy" });
+        expect(await refreshesOf(appId)).toBe(refreshes);
+        expect(await fileOf(appId)).toBe(file);
+        expect((await dbClient.db.select().from(appStacks).where(eq(appStacks.id, appId)))[0]!.appliedRoutesHash).toBe(hash);
+        expect((await dbClient.db.select().from(appStackDomains).where(eq(appStackDomains.hostname, name)))[0]).toMatchObject({ stackId: appId, status: "active" });
+      }
+      expect(publishCount()).toBe(publishes);
+      expect(unpublishes()).toBe(unpublished);
+      // The stored status does not move (the page reads what the components say, which is unknown for now).
+      expect((await dbClient.db.select().from(appStacks).where(eq(appStacks.id, appId)))[0]!.status).toBe("running");
+      expect((await owner("GET", appPath(appId))).body.data).toMatchObject({ routesPending: false });
+
+      // The same application with a check that ran and failed: withdrawn, as before.
+      sim.appStacks.setAppStackComponentProbe(appId, "web", "failed");
+      await pass(771);
+      expect(await healthOf(appId)).toEqual({ web: "unhealthy", cache: "healthy" });
+      expect(await refreshesOf(appId)).toBe(refreshes + 1);
+      expect(await fileOf(appId)).not.toContain(name);
+
+      // And the check passes: the address is published again.
+      sim.appStacks.setAppStackComponentProbe(appId, "web", "passed");
+      await pass(780);
+      expect(await healthOf(appId)).toEqual({ web: "healthy", cache: "healthy" });
+      expect(await fileOf(appId)).toContain(name);
     });
   });
 });

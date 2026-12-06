@@ -856,6 +856,27 @@ describe("appStackDisplayStatus", () => {
     expect(view("stopped", stale)).toBe("stopped");
     expect(appStackDisplayStatus({ stack: { status: "running", appliedRoutesHash: null }, plan: null, components: [], domainCount: 0, now: NOW })).toBe("running");
   });
+
+  it("shows a stored unknown as stored, unless it is asked to be judged by its parts (the alert of an application with no operation, #413)", () => {
+    const judged = (status: AppStackStatus, cacheAt: Date | null, cacheHealth: "healthy" | "unhealthy" = "healthy") =>
+      appStackDisplayStatus({
+        stack: { status, appliedRoutesHash: "a".repeat(64) },
+        plan: p,
+        components: [
+          { componentKey: "web", health: "healthy", healthObservedAt: fresh },
+          { componentKey: "cache", health: cacheHealth, healthObservedAt: cacheAt },
+        ],
+        domainCount: 1,
+        now: NOW,
+        fromHealth: true,
+      });
+    expect(view("unknown", fresh, "unhealthy")).toBe("unknown");
+    expect(judged("unknown", fresh)).toBe("running");
+    expect(judged("unknown", fresh, "unhealthy")).toBe("degraded");
+    // The five-minute rule holds, and so does the stored status when no plan can be read.
+    expect(judged("unknown", stale)).toBe("unknown");
+    expect(appStackDisplayStatus({ stack: { status: "unknown", appliedRoutesHash: null }, plan: null, components: [], domainCount: 0, now: NOW, fromHealth: true })).toBe("unknown");
+  });
 });
 
 describe("appStackRecoveryVerdict", () => {
