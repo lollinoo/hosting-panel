@@ -79,4 +79,18 @@ describe("the generated token CSS", () => {
     expect(tokenCss()).not.toContain("--color-accent-foreground");
     expect(sourceFiles().filter((f) => /(?<![\w-])bg-muted(?![\w-])|accent-foreground/.test(read(f)))).toEqual([]);
   });
+
+  it("fills a raised primitive with surface, never with the page ground", () => {
+    const ground = /(?<![\w-])bg-background(?![\w-])/;
+    for (const f of ["button", "dialog", "alert"]) expect(read(`src/components/ui/${f}.tsx`), f).not.toMatch(ground);
+  });
+
+  it("lifts the selected tab chip above its track, in the tab primitive and in the backups tabs", () => {
+    const tabs = read("src/components/ui/tabs.tsx");
+    expect(tabs).toContain("bg-background p-1");
+    expect(tabs).toContain("data-[state=active]:bg-surface ");
+    const backups = read("src/app/admin/backups/page.tsx");
+    expect(backups).toContain("bg-background p-1");
+    expect(backups).toContain('"bg-surface text-foreground shadow"');
+  });
 });

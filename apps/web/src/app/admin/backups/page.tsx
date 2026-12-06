@@ -100,7 +100,7 @@ export default async function AdminBackupsPage({
         <h1 className="text-2xl font-bold tracking-tight">{t.title}</h1>
         <p className="text-sm text-muted-foreground mt-1">{t.subtitle}</p>
       </div>
-      <nav aria-label={t.tabs.label} className="inline-flex h-9 items-center rounded-lg bg-surface-2 p-1 text-muted-foreground">
+      <nav aria-label={t.tabs.label} className="inline-flex h-9 items-center rounded-lg bg-background p-1 text-muted-foreground">
         {TABS.map((x) => (
           <Link
             key={x}
@@ -108,7 +108,7 @@ export default async function AdminBackupsPage({
             aria-current={x === tab ? "page" : undefined}
             className={cn(
               "inline-flex items-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              x === tab && "bg-background text-foreground shadow",
+              x === tab && "bg-surface text-foreground shadow",
             )}
           >
             {t.tabs[x]}
