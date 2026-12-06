@@ -1351,6 +1351,37 @@ describe("admin health and alerts", () => {
         expect(await down()).toEqual([]);
         expect(await unseenKeys()).toContain(`app_stack_down:${old.stackId}`);
       });
+
+      it("raises nothing, and is not called over, when every part is stopped: a stop whose outcome could not be read", async () => {
+        await start();
+        const stoppedAll = { database: "stopped", wordpress: "stopped", "object-cache": "stopped" } as const;
+        const left = await application({ status: "unknown", health: stoppedAll, changedAgo: GRACE + 10 * MIN });
+        const unlocked = await application({ status: "unknown", health: stoppedAll, changedAgo: GRACE + 10 * MIN });
+        // The recovery gave up, or an administrator unlocked it: the operation that held the application has ended.
+        await dbClient.db.insert(operations).values({
+          id: `op_dn_${randomUUID()}`, organizationId: unlocked.orgId, kind: "stack.stop", status: "failed", resourceType: "stack", resourceId: unlocked.stackId,
+          lockKey: `stack:${unlocked.stackId}`, submittedAt: ago(HOUR), completedAt: ago(HOUR - MIN),
+        });
+
+        expect(await down()).toEqual([]);
+        expect(await unseenKeys()).toEqual(expect.arrayContaining([`app_stack_down:${left.stackId}`, `app_stack_down:${unlocked.stackId}`]));
+      });
+
+      it("still judges a stopped part beside one that is not: any other mix is read as before", async () => {
+        await start();
+        const unhealthy = await application({ status: "unknown", health: { database: "stopped", wordpress: "unhealthy", "object-cache": "stopped" }, changedAgo: GRACE + MIN });
+        const lone = await application({ status: "unknown", health: { wordpress: "stopped" }, changedAgo: GRACE + 2 * MIN });
+
+        const rows = (await down()).map((a) => [a.subject, a.severity, (a.details as { status: string }).status]);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            [unhealthy.stackId, "critical", "failed"],
+            [lone.stackId, "critical", "failed"],
+          ]),
+        );
+        expect(await unseenKeys()).not.toContain(`app_stack_down:${unhealthy.stackId}`);
+      });
     });
 
     describe("left stopped", () => {

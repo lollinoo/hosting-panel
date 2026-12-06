@@ -36,8 +36,9 @@ cd / && sudo -u postgres psql -X -d hosting_panel -c "<query>"
     backup or a restore stopped it and the start that follows was never queued, and no stop asked by a person came
     after it. A stop a person asked for raises nothing, and neither does a deleted application. An application
     stored as `unknown` with no action open on it (an action whose outcome could not be read was closed, and the customer has
-    not acted since) is judged by the health of its parts, as a running one is; while an action is open on it, it is
-    neither down nor over.
+    not acted since) is judged by the health of its parts, as a running one is, unless every part reads `stopped` (that is how
+    a stop ends, and the panel cannot tell a stop that was asked from a start that never ran), which raises nothing;
+    while an action is open on it, it is neither down nor over.
   - `app_certificate_expiring` and `app_certificate_not_issued` (group *certificates*): the rule of a site's
     addresses, over the addresses of applications that are not deleted.
   - `app_backup_failed` (group *backups*, administrator only): the newest nightly backup of an application whose

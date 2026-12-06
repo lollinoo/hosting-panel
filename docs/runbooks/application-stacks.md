@@ -1978,7 +1978,9 @@ panel only reads and tells: it starts, stops and renews nothing because of it.
    recovery gave up, an administrator unlocked it with `hp-break-glass`, or an interrupted stop was repaired at API start)
    the page keeps showing `unknown` until the customer acts again, but the observer keeps reading its components, so the
    alert judges it by them as it does a running one: `failed` or `degraded` after the 5 minutes, and over after the quiet
-   period (point 1). A reading older than 5 minutes leaves it as it is. So an alert on an application whose page says
+   period (point 1). A reading older than 5 minutes leaves it as it is, and so does one whose components all read `stopped` (a stop whose
+   outcome could not be read ends like that, and the panel cannot tell it from a start that never ran): it raises
+   nothing. So an alert on an application whose page says
    `unknown` is not a mistake: read its components (procedure 1) and ask the customer to act, **Avvia** or **Riavvia**.
 5. **`app_certificate_expiring` and `app_certificate_not_issued`.** The rules of a site's `certificate_expiring` and
    `certificate_not_issued`, over the addresses of the applications (an address being removed does not count). The

@@ -46,7 +46,8 @@ function isRecovering(c: AppStackComponentHealthRow, now: Date): boolean {
  *   site's container, so an alert that is open ends only then; or the application is stopped and the panel, not a person,
  *   left it so. An application stored `unknown` that no operation holds (what an action whose outcome could not be read
  *   leaves, until a person acts again) is judged by the health of its parts, as a stored `running` is, with the same
- *   five-minute rule for a reading that is old (issue #413); while an operation holds it, it is neither down nor over;
+ *   five-minute rule for a reading that is old (issue #413); while an operation holds it, or when every part of it reads `stopped`
+ *   (a stop whose outcome could not be read), it is neither down nor over;
  * - `app_certificate_expiring` and `app_certificate_not_issued`: the rule of a site's addresses, over the addresses of
  *   applications that are not deleted.
  * A deleted application raises nothing.
@@ -71,7 +72,13 @@ export async function readAppStackAlerts(db: DatabaseExecutor, now: Date): Promi
   // but the next action of a person, so its parts say whether it is down (issue #413). The page keeps showing `unknown`.
   const unknown = watched.filter((stack) => stack.status === "unknown").map((stack) => stack.id);
   const held = new Set(await listAppStacksWithOpenOperation(db, unknown));
-  const shown = await appStackDisplayStatuses(db, watched, now, recovering, new Set(unknown.filter((id) => !held.has(id))));
+  // Not one whose every part reads `stopped`: that is how a stop ends (a part that crashes loops under its restart policy and
+  // reads unhealthy, not stopped), and the panel cannot tell a stop that was asked from a start that never ran, so it says nothing.
+  const allStopped = (id: string): boolean => {
+    const parts = components.get(id) ?? [];
+    return parts.length > 0 && parts.every((c) => c.health === "stopped");
+  };
+  const shown = await appStackDisplayStatuses(db, watched, now, recovering, new Set(unknown.filter((id) => !held.has(id) && !allStopped(id))));
   for (const stack of watched) {
     const status = shown.get(stack.id) ?? stack.status;
     if (status !== "failed" && status !== "degraded") {
