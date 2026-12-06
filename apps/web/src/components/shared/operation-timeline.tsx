@@ -11,7 +11,7 @@ import {
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operation";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
@@ -142,9 +142,9 @@ export function OperationTimeline({
               {t.status[currentStatus]}
             </Badge>
             {operation?.kind && (
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Tag className="font-mono text-[10px]">
                 {operation.kind}
-              </Badge>
+              </Tag>
             )}
           </div>
           <p className="text-[11px] font-mono text-muted-foreground">

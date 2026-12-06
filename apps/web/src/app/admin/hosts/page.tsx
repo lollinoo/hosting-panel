@@ -2,6 +2,7 @@ import Link from "next/link";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { fetchServerHosts } from "@/lib/server-api";
+import { HOST_STATUS_TONE } from "@/lib/host-status";
 import { LoadError } from "@/components/shared/load-error";
 import {
   Card,
@@ -18,7 +19,7 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Server, Cpu, ArrowRight, CheckCircle2 } from "lucide-react";
 
@@ -108,14 +109,14 @@ export default async function AdminHostsPage() {
                     </TableCell>
                     <TableCell className="font-mono text-xs">{host.ipv4Address}</TableCell>
                     <TableCell>
-                      <Badge variant={host.status === "ready" ? "success" : "secondary"} className="text-[10px]">
+                      <Badge variant={HOST_STATUS_TONE[host.status]} className="text-[10px]">
                         {host.status}
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="text-[10px] font-mono border-blue-500/30 text-blue-600">
+                      <Tag className="text-[10px] font-mono border-blue-500/30 text-blue-600">
                         {host.hostingMode}
-                      </Badge>
+                      </Tag>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       <div>{format(t.vcpu, { n: host.totalCpuMilli / 1000 })}</div>

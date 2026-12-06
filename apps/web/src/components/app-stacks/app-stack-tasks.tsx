@@ -12,6 +12,7 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { formatTime, useReaderZone, zoneShown } from "@/components/shared/local-time";
@@ -23,8 +24,16 @@ import { appStackReadRefusalText, appStackRefusalText } from "./app-stack-view";
 type Frequency = AppStackTaskSchedule["frequency"];
 const FREQUENCIES: readonly Frequency[] = ["never", "hourly", "daily", "weekly"];
 const SELECT = "flex h-9 rounded-md border border-input bg-transparent px-3 text-sm";
-const tone = (status: string) =>
-  status === "succeeded" ? "success" : status === "queued" || status === "running" ? "secondary" : "destructive";
+/** The tone of a run: waiting and running are work in progress; a run whose answer was lost is unknown, so a warning. */
+export const RUN_STATUS_TONE: Readonly<Record<AppStackTaskRunDto["status"], Tone>> = {
+  succeeded: "ok",
+  queued: "busy",
+  running: "busy",
+  failed: "down",
+  timed_out: "down",
+  not_started: "down",
+  unknown: "warn",
+};
 
 const utcHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
 /** A UTC hour of today as the reader's local time (the choices of the form, which have no day of their own). */
@@ -242,7 +251,7 @@ export function AppStackTasks({
                 <p className="text-muted-foreground">{t.never}</p>
               ) : (
                 <p className="flex flex-wrap items-center gap-2">
-                  <Badge variant={tone(last.status)}>{t.status[last.status]}</Badge>
+                  <Badge variant={RUN_STATUS_TONE[last.status]}>{t.status[last.status]}</Badge>
                   <span className="text-muted-foreground">
                     {format(t.last, { status: t.trigger[last.trigger], date: when(last.endedAt ?? last.startedAt ?? last.requestedAt) })}
                   </span>
@@ -335,7 +344,7 @@ export function AppStackTasks({
                       {runs.map((run) => (
                         <li key={run.id} className="space-y-1 rounded-md border p-2">
                           <p className="flex flex-wrap items-center gap-2">
-                            <Badge variant={tone(run.status)}>{t.status[run.status]}</Badge>
+                            <Badge variant={RUN_STATUS_TONE[run.status]}>{t.status[run.status]}</Badge>
                             <time dateTime={run.requestedAt}>{when(run.requestedAt)}</time>
                             <span className="text-muted-foreground">{t.trigger[run.trigger]}</span>
                           </p>

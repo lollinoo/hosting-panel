@@ -11,7 +11,7 @@ import {
 } from "@hosting-panel/contracts";
 import { formatDateTime } from "@/components/admin/backup-settings";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -231,7 +231,7 @@ export function RegistryLogins({ csrfToken, initial }: { csrfToken: string; init
                     <TableCell className="font-medium">{login.host}</TableCell>
                     <TableCell>{login.username}</TableCell>
                     <TableCell>
-                      <Badge variant="secondary">{t.tokenSet}</Badge>
+                      <Tag>{t.tokenSet}</Tag>
                     </TableCell>
                     <TableCell>{login.publishedTemplateVersions}</TableCell>
                     <TableCell>{formatDateTime(login.updatedAt, locale)}</TableCell>

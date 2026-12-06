@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { CustomerAppTemplateSummaryDto } from "@hosting-panel/contracts";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { format, type Messages } from "@/i18n";
@@ -59,7 +59,7 @@ export function AppCatalog({ entries, categories }: { entries: CustomerAppTempla
                     {e.description && <CardDescription>{e.description}</CardDescription>}
                   </CardHeader>
                   <CardContent className="flex-1 space-y-1 text-sm">
-                    <Badge variant="outline">{categoryLabel(m, e.category)}</Badge>
+                    <Tag>{categoryLabel(m, e.category)}</Tag>
                     <ul className="space-y-1 pt-2">
                       <li>{format(e.componentCount === 1 ? t.componentsOne : t.components, { n: e.componentCount })}</li>
                       <li>{format(t.resources, { cpu: formatCpu(e.cpuMilli, locale), memory: formatMemory(e.memoryBytes, locale) })}</li>

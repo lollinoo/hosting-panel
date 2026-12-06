@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { AdminBackupTargetDto, BackupTargetsDto } from "@hosting-panel/contracts";
 import { backupProblemText, formatDateTime } from "@/components/admin/backup-settings";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -168,7 +168,7 @@ export function BackupTargets({
                     <TableRow key={x.id}>
                       <TableCell className="font-medium">
                         {x.name}
-                        {x.legacy && <Badge variant="secondary" className="ml-2">{t.legacy}</Badge>}
+                        {x.legacy && <Tag className="ml-2">{t.legacy}</Tag>}
                       </TableCell>
                       <TableCell>{t.kind[x.kind]}</TableCell>
                       <TableCell className="space-y-2">

@@ -8,7 +8,7 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { useMessages } from "@/i18n/provider";
 import type { AuditEventDto } from "@hosting-panel/contracts";
 
@@ -48,14 +48,14 @@ export function AuditTable({ initialEvents }: AuditTableProps) {
                   </TableCell>
                   <TableCell className="text-xs">
                     <div className="font-medium">{event.actorId || t.system}</div>
-                    <Badge variant="outline" className="text-[9px]">
+                    <Tag className="text-[9px]">
                       {event.actorType}
-                    </Badge>
+                    </Tag>
                   </TableCell>
                   <TableCell className="font-mono text-xs font-semibold">
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Tag className="text-[10px]">
                       {event.action}
-                    </Badge>
+                    </Tag>
                   </TableCell>
                   <TableCell className="text-xs font-mono">
                     {event.organizationId || "-"}

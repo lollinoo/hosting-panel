@@ -5,9 +5,8 @@ import { getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminSiteTemplate } from "@/lib/server-api";
-import { Badge } from "@/components/ui/badge";
 import { LoadError } from "@/components/shared/load-error";
-import { STATUS_BADGE_VARIANT, templateStatusKeys } from "@/components/admin/site-template-list";
+import { TemplateStatusLabel, templateStatusKeys } from "@/components/admin/site-template-list";
 import { SiteTemplateDetail } from "@/components/admin/site-template-detail";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +33,7 @@ export default async function AdminTemplatePage({ params }: { params: Promise<{ 
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold tracking-tight">{template.name}</h1>
           {templateStatusKeys(template).map((key) => (
-            <Badge key={key} variant={STATUS_BADGE_VARIANT[key]}>{t.status[key]}</Badge>
+            <TemplateStatusLabel key={key} statusKey={key}>{t.status[key]}</TemplateStatusLabel>
           ))}
         </div>
         {template.description && <p className="text-sm text-muted-foreground mt-1">{template.description}</p>}

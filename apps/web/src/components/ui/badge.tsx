@@ -2,11 +2,14 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { StatusPill, type Tone } from "@/components/ui/status-pill";
 
-/** The tone names, the names the callers use today, and the three that are a neutral label and not a status. */
-export type BadgeVariant = Tone | "success" | "warning" | "destructive" | "secondary" | "outline" | "default";
+/**
+ * The names a badge takes: the five tone names, and the three names the callers used before the tones existed. Every one
+ * is a status. A neutral label that is not a status is a `Tag`, so a status can never fall back to one.
+ */
+export type BadgeVariant = Tone | "success" | "warning" | "destructive";
 
-/** The variants that stand for a status, and the tone each one renders. The rest are a neutral label. */
-export const BADGE_TONE: Readonly<Partial<Record<BadgeVariant, Tone>>> = {
+/** The tone each variant renders. */
+export const BADGE_TONE: Readonly<Record<BadgeVariant, Tone>> = {
   ok: "ok",
   warn: "warn",
   down: "down",
@@ -19,12 +22,16 @@ export const BADGE_TONE: Readonly<Partial<Record<BadgeVariant, Tone>>> = {
 };
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
-  variant?: BadgeVariant | null;
+  variant: BadgeVariant;
 }
 
+/** A status: the pill, a dot plus the word, in the tone of the variant. */
 function Badge({ className, variant, ...props }: BadgeProps) {
-  const tone = variant ? BADGE_TONE[variant] : undefined;
-  if (tone) return <StatusPill tone={tone} className={className} {...props} />;
+  return <StatusPill tone={BADGE_TONE[variant]} className={className} {...props} />;
+}
+
+/** A neutral label for a kind of thing (Primary, Protected, Legacy, Built in). It is not a status, so it has no tone and no variant. */
+function Tag({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
   return (
     <span
       className={cn(
@@ -36,4 +43,4 @@ function Badge({ className, variant, ...props }: BadgeProps) {
   );
 }
 
-export { Badge };
+export { Badge, Tag };

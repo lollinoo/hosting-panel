@@ -98,10 +98,10 @@ export default async function AdminUpdatesPage() {
                       <TableRow key={c.component}>
                         <TableCell>{name}</TableCell>
                         <TableCell>
-                          {c.expected === false ? <Badge variant="secondary">{h.states.not_in_use}</Badge>
+                          {c.expected === false ? <Badge variant="idle">{h.states.not_in_use}</Badge>
                             : c.imageCurrent === true ? <Badge variant="success">{t.components.current}</Badge>
                             : c.imageCurrent === false ? <Badge variant="warning">{t.components.behind}</Badge>
-                            : <Badge variant="outline">{t.components.unknown}</Badge>}
+                            : <Badge variant="warn">{t.components.unknown}</Badge>}
                         </TableCell>
                         <TableCell>
                           {behind || c.runningOperationId ? (

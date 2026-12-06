@@ -14,7 +14,7 @@ import {
 import { TempPasswordBody } from "@/components/admin/create-customer-dialog";
 import { guardDialogClose } from "@/components/customer/file-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -596,7 +596,7 @@ export function DatabaseAccessForm({
                   />
                   <span className="font-mono text-xs">{db.name}</span>
                   {db.primary ? (
-                    <Badge variant="secondary">{m.site.database.primaryBadge}</Badge>
+                    <Tag>{m.site.database.primaryBadge}</Tag>
                   ) : null}
                 </label>
               );
@@ -905,7 +905,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
                       <div className="flex flex-wrap items-center gap-2">
                         <code className="font-mono text-xs">{db.name}</code>
                         {db.primary ? (
-                          <Badge variant="secondary">{m.site.database.primaryBadge}</Badge>
+                          <Tag>{m.site.database.primaryBadge}</Tag>
                         ) : null}
                       </div>
                     </TableCell>
@@ -980,7 +980,7 @@ export function SiteDatabases({ siteId = "", orgId = "", basePath, initial, csrf
                       <div className="flex flex-wrap items-center gap-2">
                         <code className="font-mono text-xs">{u.name}</code>
                         {u.primary ? (
-                          <Badge variant="secondary">{m.site.database.primaryBadge}</Badge>
+                          <Tag>{m.site.database.primaryBadge}</Tag>
                         ) : null}
                       </div>
                     </TableCell>

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import type { AdminUserDto } from "@hosting-panel/contracts";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -123,7 +123,7 @@ export function UsersTable({
                   <TableCell>{isCustomer ? t.roleCustomer : t.roleAdmin}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
-                      <Badge variant={u.status === "active" ? "success" : "secondary"}>
+                      <Badge variant={u.status === "active" ? "ok" : "idle"}>
                         {u.status === "active" ? t.active : t.disabled}
                       </Badge>
                       {locked && (
@@ -131,7 +131,7 @@ export function UsersTable({
                           {format(t.locked, { time: new Date(u.lockedUntil!).toLocaleTimeString(m.common.dateLocale) })}
                         </Badge>
                       )}
-                      {u.mustChangePassword && <Badge variant="outline">{t.mustChange}</Badge>}
+                      {u.mustChangePassword && <Tag>{t.mustChange}</Tag>}
                     </div>
                   </TableCell>
                   <TableCell>{u.totpEnabled ? t.twoFaOn : t.twoFaOff}</TableCell>

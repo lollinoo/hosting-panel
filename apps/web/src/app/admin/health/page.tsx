@@ -13,12 +13,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Meter } from "@/components/ui/meter";
+import type { Tone } from "@/components/ui/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 export const dynamic = "force-dynamic";
 
-const BADGE: Record<HealthState, "success" | "warning" | "destructive" | "secondary" | "outline"> = {
-  ok: "success", degraded: "warning", down: "destructive", not_in_use: "secondary", unknown: "outline",
+/** The tone of each panel part's health. Not in use is at rest; a part that could not be read is a warning, as for an application's components. */
+const HEALTH_TONE: Readonly<Record<HealthState, Tone>> = {
+  ok: "ok", degraded: "warn", down: "down", not_in_use: "idle", unknown: "warn",
 };
 const isContainer = (c: string) => (PANEL_CONTAINERS as readonly string[]).includes(c);
 
@@ -88,7 +90,7 @@ export default async function AdminHealthPage() {
                   {health.components.map((c) => (
                     <TableRow key={c.component}>
                       <TableCell>{t.components[c.component]}</TableCell>
-                      <TableCell><Badge variant={BADGE[c.state]}>{t.states[c.state]}</Badge></TableCell>
+                      <TableCell><Badge variant={HEALTH_TONE[c.state]}>{t.states[c.state]}</Badge></TableCell>
                       <TableCell>{c.reason ? t.reasons[c.reason] : ""}</TableCell>
                       <TableCell>{seen(c.observedAt)}</TableCell>
                       <TableCell>

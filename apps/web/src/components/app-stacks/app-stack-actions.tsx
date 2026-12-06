@@ -13,7 +13,7 @@ import {
 } from "@hosting-panel/contracts";
 import { AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -368,7 +368,7 @@ function PlanDiff({ diff, m, mode }: { diff: AppStackPlanDiffDto; m: Messages; m
           {rows.map((r) => (
             <li key={r.key} className="flex flex-wrap items-center gap-2">
               <span className="font-mono">{r.text ?? r.key}</span>
-              <Badge variant="outline">{t.change[r.change]}</Badge>
+              <Tag>{t.change[r.change]}</Tag>
               {r.note && <span className="text-muted-foreground">{r.note}</span>}
             </li>
           ))}

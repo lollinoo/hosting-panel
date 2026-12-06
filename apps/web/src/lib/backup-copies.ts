@@ -1,5 +1,6 @@
 import type { BackupTargetChoiceDto, SiteBackupDto } from "@hosting-panel/contracts";
 import { format, type Messages } from "@/i18n";
+import type { BadgeVariant } from "@/components/ui/badge";
 
 type TargetTexts = Messages["site"]["backups"]["target"];
 export type BackupCopy = SiteBackupDto["copies"][number];
@@ -9,7 +10,8 @@ export type BackupTargetKind = BackupTargetChoiceDto["kind"];
 export type CopyViewStatus = "running" | "succeeded" | "failed" | "partial" | "unknown" | "missing";
 
 export interface StatusView {
-  variant: "default" | "secondary" | "destructive" | "warning" | "outline";
+  /** The tone of the pill. The icon and the word say it too, so the colour is never the only cue. */
+  variant: BadgeVariant;
   /** An icon name, so the state never depends on the colour alone. */
   icon: "check" | "x" | "clock" | "alert" | "help";
   /** The key of the status text in the catalog. */
@@ -17,12 +19,13 @@ export interface StatusView {
 }
 
 const STATUS_VIEWS: Record<CopyViewStatus, StatusView> = {
-  succeeded: { variant: "default", icon: "check", textKey: "succeeded" },
-  failed: { variant: "destructive", icon: "x", textKey: "failed" },
-  partial: { variant: "warning", icon: "alert", textKey: "partial" },
-  running: { variant: "secondary", icon: "clock", textKey: "running" },
-  unknown: { variant: "outline", icon: "help", textKey: "unknown" },
-  missing: { variant: "outline", icon: "x", textKey: "missing" },
+  succeeded: { variant: "ok", icon: "check", textKey: "succeeded" },
+  failed: { variant: "down", icon: "x", textKey: "failed" },
+  partial: { variant: "warn", icon: "alert", textKey: "partial" },
+  running: { variant: "busy", icon: "clock", textKey: "running" },
+  unknown: { variant: "warn", icon: "help", textKey: "unknown" },
+  // A copy that is no longer there cannot be restored from, so it is a failure and not a warning.
+  missing: { variant: "down", icon: "x", textKey: "missing" },
 };
 
 /** Badge variant, icon and text key of a backup or copy status; an unknown value reads as `unknown`. */

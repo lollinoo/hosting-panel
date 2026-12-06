@@ -274,7 +274,7 @@ Status: the radius and the border colour are built in step 1. The control height
 
 ## Components
 
-Status: built in step 2, except the terminal (step 5). The step restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill and the badge, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
+Status: built in step 2, except the terminal (step 5). The step restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
 
@@ -283,6 +283,7 @@ Added:
 | Component | Job | Status |
 |---|---|---|
 | StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. The badge and the customer's site and certificate pills render it. | Built in step 2 |
+| Tag | The neutral label of a kind of thing (Primary, Protected, Legacy, Built in): a bordered span with no dot, no ground and no tone. Props: the span's own, and `className?`. It lives in `badge.tsx`. A status is a `Badge`, never a `Tag`. | Built in step 2 |
 | PageHeader | Title, subtitle, actions on the right, an optional status pill. Props: `title`, `subtitle?`, `status?`, `actions?`. | Built in step 2 |
 | Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. Props: `title`, `description?`, `link?` (`{ href, label }`), `children`, `className?`. | Built in step 2 |
 | TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. Props: `href`, `icon`, `title`, `description`. | Built in step 2 |
@@ -473,24 +474,30 @@ A status pill says what state something is in: a site is online, a certificate i
 - **The classes are written out in full,** as two `Record<Tone, string>` in the file, so Tailwind finds each one in the source.
 - **The customer's pills are adapters.** `customer/status-pill.tsx` turns a site's status into a tone: `ready` is `ok`, `deploying` is `busy`, `degraded` is `down`, `stopped` is `idle` and `maintenance` is `warn`. A `ready` site whose running setup has drifted from what was asked for is `warn`, with the word "problem". `customer/certificate-pill.tsx` keeps `domainView`'s own tones and maps them: `ok` to `ok`, `warn` to `warn`, `error` to `down` and `muted` to `busy`, because a name being set up, secured or given a new certificate is the panel at work, as the domains panel shows it. A certificate with an end date shows it as a `LocalTime`.
 
-### Badge
+### Badge and Tag
 
 Status: built in step 2. `apps/web/src/components/ui/badge.tsx`.
 
-A badge is a short tag next to a name or a number. It is one of two things, and the variant decides which.
+The file has two parts, one for each of the two things a short mark next to a name or a number can be. A status is a `Badge`. A kind of thing is a `Tag`. The two do not share a component, so a status can never fall back to a tag.
+
+**Badge** is a status. Its `variant` is required, and it takes only these names:
 
 | Variant | Renders |
 |---|---|
 | `ok`, `warn`, `down`, `idle`, `busy` | The status pill of that tone. |
 | `success`, `warning`, `destructive` | The status pill of `ok`, `warn` and `down`. The names the callers use today. |
-| `secondary`, `outline`, `default`, or none | A neutral label: `inline-flex items-center whitespace-nowrap rounded-md border border-border px-1.5 py-0.5 text-label font-medium text-muted-2`. It has no dot and no ground. |
 
-- **A status is a pill.** `BADGE_TONE` in the file maps each variant that is a status to its tone, and `Badge` returns a `StatusPill` for it, so a badge with `success` and a pill with `ok` are the same markup.
-- **Everything else is a label,** a plain tag in the same text size as the pill, with a border and no fill. `secondary`, `outline` and `default` are the same label, because none of them is a status. A `default` badge is no longer a filled accent chip: the accent never shows a status, and a tag is not an action.
+- **A status is a pill.** `BADGE_TONE` in the file maps each variant to its tone, and `Badge` returns a `StatusPill` for it, so a badge with `success` and a pill with `ok` are the same markup. `BadgeVariant` lists the eight names and nothing else: `secondary`, `outline` and `default` are gone, and the type checker refuses them, so a status that does not name a tone does not compile.
 - **The legacy names stay as aliases** until the callers are restyled. New code uses the tone names. `badgeVariants` is gone: nothing outside the file used it.
-- **The status maps name tones.** The application status, component health, backup status and link state maps, `DOMAIN_TONE` and the two status functions of the operation timeline return a tone, not a variant name: what the panel is working on (queued, deploying, starting, stopping, updating, deleting, a backup or a step that is running, setting up, securing) is `busy`, so work in progress shows the busy ring wherever it appears, and what is at rest (a draft, stopped, deleted, cancelled, skipped) is `idle`. In the operation timeline only the step that is running is `busy`: a step not reached yet (`pending`) is `idle`, though a queued operation is `busy`. A warning stays `warn` and a failure `down`.
-- **A caller's `className` merges last,** so a badge can take a margin or a font. A badge is a `span`, so it sits inside a line of text.
+- **The status maps name tones.** The application status, component health, backup status and link state maps, `DOMAIN_TONE` and the two status functions of the operation timeline return a tone, not a variant name. So do the other maps of the pages, which `ui-status.test.ts` holds to the five tones: the Health page's states, the backup copy and backup settings statuses, the certificate expiry tiers, the status of a server, of an allocation and of its daemon, the on and off badges (users, the mail relay, notifications), the states of a site template and of an application template, the component image state of the updates page, the firewall state, the address, certificate and task run statuses of an application. What the panel is working on (queued, deploying, starting, stopping, updating, deleting, a backup or a step that is running, setting up, securing) is `busy`, so work in progress shows the busy ring wherever it appears, and what is at rest (a draft, stopped, deleted, cancelled, skipped, not in use, off) is `idle`. In the operation timeline only the step that is running is `busy`: a step not reached yet (`pending`) is `idle`, though a queued operation is `busy`. A warning stays `warn` (so does a state the panel cannot tell: unknown) and a failure `down`. A copy of a backup that is no longer there is `down`, since it cannot be restored from. A certificate that is valid with a renewal ahead (the `notice` tier) is `ok`: the sentence says how long is left.
+- **A caller's `className` merges last,** so a badge can take a margin. It never takes a text size, a weight or a colour: a status reads the same size and tone everywhere. A badge is a `span`, so it sits inside a line of text.
 - **No shadow, no focus ring.** A badge is not a control.
+
+**Tag** is the neutral label of a kind of thing: Primary, Protected, Legacy, Built in, "must change password", "token set", the runtime backend, a category, an action. It is `inline-flex items-center whitespace-nowrap rounded-md border border-border px-1.5 py-0.5 text-label font-medium text-muted-2`, then the caller's `className`. It has no variant, no dot, no ground and no tone.
+
+- **A tag is not a status.** It says what kind of thing something is, not what state it is in, and it never carries a state. If the mark can change as the thing is working, failing or at rest, it is a `Badge` with a tone.
+- **A tag is no longer a filled accent chip** (the old `default` badge): the accent never shows a status, and a tag is not an action.
+- **It takes the same text size as the pill.** A caller that needs a margin passes it in `className`; the tag keeps its border and its text colour.
 
 ### Dialog
 

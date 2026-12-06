@@ -1,12 +1,12 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import type { HostDaemonStatus } from "@hosting-panel/contracts";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
+import { ALLOCATION_STATUS_TONE, daemonTone, HOST_STATUS_TONE } from "@/lib/host-status";
 import {
   fetchServerMe,
   fetchServerHost,
@@ -22,7 +22,7 @@ import {
   CardContent,
 } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Meter } from "@/components/ui/meter";
 import {
@@ -67,18 +67,6 @@ function formatUptime(seconds: number): string {
   if (days > 0) return `${days}d ${hours}h ${mins}m`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
-}
-
-function getDaemonBadgeVariant(status?: HostDaemonStatus) {
-  switch (status) {
-    case "online":
-      return "success" as const;
-    case "degraded":
-      return "warning" as const;
-    case "offline":
-    default:
-      return "secondary" as const;
-  }
 }
 
 export default async function AdminHostDetailPage({
@@ -139,25 +127,17 @@ export default async function AdminHostDetailPage({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight">{host.name}</h1>
-              <Badge variant="outline" className="font-mono text-xs border-blue-500/30 text-blue-600">
+              <Tag className="font-mono text-xs border-blue-500/30 text-blue-600">
                 {host.hostingMode}
-              </Badge>
-              <Badge variant={host.status === "ready" ? "success" : "secondary"} className="text-xs">
+              </Tag>
+              <Badge variant={HOST_STATUS_TONE[host.status]} className="text-xs">
                 {host.status}
               </Badge>
+              {/* The backend is a kind of runtime, not a state: the same label whichever it is. */}
               {!runtimeReadFailed && (
-                <Badge
-                  variant={
-                    runtimeBackend === "linux-systemd"
-                      ? "success"
-                      : runtimeBackend === "local-simulator"
-                        ? "default"
-                        : "secondary"
-                  }
-                  className="font-mono text-xs"
-                >
+                <Tag className="font-mono text-xs">
                   {format(t.backend, { backend: runtimeBackend })}
-                </Badge>
+                </Tag>
               )}
             </div>
             <p className="text-xs text-muted-foreground font-mono mt-0.5">
@@ -341,7 +321,7 @@ export default async function AdminHostDetailPage({
                       </div>
                     </div>
                     <Badge
-                      variant={getDaemonBadgeVariant(executorHeartbeat?.status)}
+                      variant={daemonTone(executorHeartbeat?.status)}
                       className="text-[10px]"
                     >
                       {executorHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
@@ -365,7 +345,7 @@ export default async function AdminHostDetailPage({
                       </div>
                     </div>
                     <Badge
-                      variant={getDaemonBadgeVariant(hostAgentHeartbeat?.status)}
+                      variant={daemonTone(hostAgentHeartbeat?.status)}
                       className="text-[10px]"
                     >
                       {hostAgentHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
@@ -406,7 +386,7 @@ export default async function AdminHostDetailPage({
                 <div className="rounded-lg border p-3">
                   <span className="text-muted-foreground">{t.sharedApproval}</span>
                   <div className="mt-1">
-                    <Badge variant="outline" className="text-[10px] text-destructive border-destructive/30">
+                    <Badge variant="idle">
                       {t.sharedDisabled}
                     </Badge>
                   </div>
@@ -453,14 +433,14 @@ export default async function AdminHostDetailPage({
                           <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
                           <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
                           <TableCell>
-                            <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
+                            <Badge variant={ALLOCATION_STATUS_TONE[alloc.status]} className="text-[10px]">
                               {alloc.status}
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="text-[10px]">
+                            <Tag className="text-[10px]">
                               {alloc.dedicatedScope ? t.exclusive : t.shared}
-                            </Badge>
+                            </Tag>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground font-mono">
                             <LocalTime iso={alloc.createdAt} locale={locale} />

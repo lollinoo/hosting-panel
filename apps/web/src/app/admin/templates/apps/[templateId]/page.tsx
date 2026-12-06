@@ -6,9 +6,9 @@ import { getRequestLocale } from "@/i18n/server";
 import { getServerSession } from "@/lib/server-session";
 import { fetchServerAdminAppTemplate, fetchServerAdminAppTemplateUsage } from "@/lib/server-api";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { LoadError } from "@/components/shared/load-error";
-import { APP_TEMPLATE_STATE_BADGE } from "@/components/admin/app-template-list";
+import { APP_TEMPLATE_STATE_TONE } from "@/components/admin/app-template-list";
 import { AppTemplateDetail } from "@/components/admin/app-template-detail";
 
 export const dynamic = "force-dynamic";
@@ -45,8 +45,8 @@ export default async function AdminAppTemplatePage({ params }: { params: Promise
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold tracking-tight">{template.name}</h1>
-          <Badge variant={APP_TEMPLATE_STATE_BADGE[template.state]}>{t.state[template.state]}</Badge>
-          <Badge variant="outline">{Object.hasOwn(categories, template.category) ? categories[template.category] : template.category}</Badge>
+          <Badge variant={APP_TEMPLATE_STATE_TONE[template.state]}>{t.state[template.state]}</Badge>
+          <Tag>{Object.hasOwn(categories, template.category) ? categories[template.category] : template.category}</Tag>
         </div>
         <p className="font-mono text-sm text-muted-foreground mt-1">{template.slug}</p>
         {template.description && <p className="text-sm text-muted-foreground mt-1">{template.description}</p>}

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { DNS_PROVIDERS, DNS_PROVIDER_FIELDS, DnsProviderSettingsInputSchema } from "@hosting-panel/contracts";
 import type { DnsProvider, DnsProviderSettingsDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -201,7 +201,7 @@ export function DnsProviderForm({ csrfToken, initial }: { csrfToken: string; ini
                   <Label htmlFor={id} className="flex items-center gap-2">
                     <span className="font-mono">{f.name}</span>
                     {!f.required && <span className="text-xs text-muted-foreground">{t.optional}</span>}
-                    {stored(f.name) && <Badge variant="secondary">{t.fieldSet}</Badge>}
+                    {stored(f.name) && <Tag>{t.fieldSet}</Tag>}
                   </Label>
                   <Input
                     id={id}

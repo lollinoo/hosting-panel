@@ -1,6 +1,6 @@
 // The status components of the redesign (DESIGN.md, "Components"): one pill, a dot plus the word in one of five tones; a badge
-// that renders that pill for a status and is a neutral label otherwise; the customer site pill, which speaks in the tones; and
-// the status maps of the application pages, which name a tone each.
+// that renders that pill for a status and nothing else; a tag, the neutral label for a kind of thing; the customer site pill,
+// which speaks in the tones; and the status maps of the pages, which name a tone each.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +11,13 @@ import {
   APP_STACK_BUSY_STATUSES,
   APP_STACK_COMPONENT_HEALTH,
   APP_STACK_STATUSES,
+  APP_STACK_TASK_RUN_STATUSES,
+  APP_TEMPLATE_STATES,
+  CERT_STATUSES,
+  DOMAIN_STATUSES,
+  HOST_ALLOCATION_STATUSES,
+  HOST_DAEMON_STATUSES,
+  HOST_STATUSES,
   OPERATION_STATUSES,
   OPERATION_STEP_STATUSES,
   SITE_STATUSES,
@@ -18,15 +25,22 @@ import {
   type AppStackLinksDto,
   type SiteDomainDto,
 } from "@hosting-panel/contracts";
-import { Badge, BADGE_TONE, type BadgeVariant } from "@/components/ui/badge";
+import { Badge, BADGE_TONE, Tag, type BadgeVariant } from "@/components/ui/badge";
 import { StatusPill, TONES, type Tone } from "@/components/ui/status-pill";
 import { toSiteStatusView } from "@/components/customer/status-pill";
 import { APP_STACK_STATUS_TONE, COMPONENT_HEALTH_TONE } from "@/components/app-stacks/app-stack-view";
 import { APP_STACK_BACKUP_STATUS_TONE } from "@/components/app-stacks/app-stack-backups";
 import { AppStackLinks } from "@/components/app-stacks/app-stack-links";
+import { CERTIFICATE_STATUS_TONE, DOMAIN_STATUS_TONE } from "@/components/app-stacks/app-stack-domains";
+import { RUN_STATUS_TONE } from "@/components/app-stacks/app-stack-tasks";
+import { APP_TEMPLATE_STATE_TONE } from "@/components/admin/app-template-list";
+import { TEMPLATE_STATUS_TONE } from "@/components/admin/site-template-list";
 import { DOMAIN_TONE } from "@/components/customer/domains-panel";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { domainView } from "@/lib/domain-view";
+import { statusView } from "@/lib/backup-copies";
+import { ALLOCATION_STATUS_TONE, HOST_STATUS_TONE, daemonTone } from "@/lib/host-status";
+import { expiryView } from "@/lib/tls-view";
 import { getOperationBadgeVariant, getStepBadgeVariant } from "@/components/shared/operation-timeline";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
@@ -50,8 +64,9 @@ function classesOf(markup: string, tag: string): string[] {
 }
 
 const pill = (tone: Tone, props: object = {}) => renderToStaticMarkup(createElement(StatusPill, { tone, ...props }, "Word"));
-const badge = (variant: BadgeVariant | undefined, props: object = {}) =>
+const badge = (variant: BadgeVariant, props: object = {}) =>
   renderToStaticMarkup(createElement(Badge, { variant, ...props }, "Word"));
+const tag = (props: object = {}) => renderToStaticMarkup(createElement(Tag, props, "Word"));
 
 describe("a pill is a dot plus the word", () => {
   it.each(TONES)("%s is a fully rounded span on its own ground, in its own colour, at the label size", (tone) => {
@@ -113,14 +128,25 @@ describe("Badge renders the pill for a status", () => {
     expect(badge(variant)).toBe(pill(tone));
   });
 
+  it("takes the five tones and the three legacy status names, and no neutral name", () => {
+    expect(Object.keys(BADGE_TONE).sort()).toEqual([...TONES, "success", "warning", "destructive"].sort());
+  });
+
   it("maps each tone to itself and the legacy names onto the tones", () => {
     for (const tone of TONES) expect(BADGE_TONE[tone]).toBe(tone);
     expect(BADGE_TONE.success).toBe("ok");
     expect(BADGE_TONE.warning).toBe("warn");
     expect(BADGE_TONE.destructive).toBe("down");
-    expect(BADGE_TONE.secondary).toBeUndefined();
-    expect(BADGE_TONE.outline).toBeUndefined();
-    expect(BADGE_TONE.default).toBeUndefined();
+  });
+
+  it("renders a pill for every variant it allows: a dot, the word and a tone, never a bordered label", () => {
+    for (const variant of Object.keys(BADGE_TONE) as BadgeVariant[]) {
+      const markup = badge(variant);
+      expect(markup, variant).toBe(pill(BADGE_TONE[variant]));
+      expect(markup, variant).toContain(`data-tone="${BADGE_TONE[variant]}"`);
+      expect(markup, variant).toContain('aria-hidden="true"');
+      expect(classesOf(markup, "span"), variant).not.toContain("rounded-md");
+    }
   });
 
   it("passes its props on to the pill", () => {
@@ -128,14 +154,9 @@ describe("Badge renders the pill for a status", () => {
   });
 });
 
-describe("Badge renders a neutral label otherwise", () => {
-  it.each<[string, BadgeVariant | undefined]>([
-    ["secondary", "secondary"],
-    ["outline", "outline"],
-    ["default", "default"],
-    ["no variant", undefined],
-  ])("%s is a bordered label in the muted colour, with no dot and no ground", (_name, variant) => {
-    const markup = badge(variant);
+describe("Tag is the neutral label of a kind of thing", () => {
+  it("is a bordered label in the muted colour, with no dot, no tone and no ground", () => {
+    const markup = tag();
     const list = classesOf(markup, "span");
     for (const token of ["border", "border-border", "rounded-md", "text-label", "font-medium", "text-muted-2"]) {
       expect(list, token).toContain(token);
@@ -146,10 +167,12 @@ describe("Badge renders a neutral label otherwise", () => {
     expect(list.some((c) => SHADOW.test(c))).toBe(false);
   });
 
-  it("merges a caller's class last", () => {
-    const list = classesOf(badge("outline", { className: "px-4" }), "span");
+  it("merges a caller's class last, and passes the span props on", () => {
+    const markup = tag({ className: "px-4", title: "T" });
+    const list = classesOf(markup, "span");
     expect(list).toContain("px-4");
     expect(list).not.toContain("px-1.5");
+    expect(markup).toContain('title="T"');
   });
 });
 
@@ -219,6 +242,38 @@ describe("every status map names a tone", () => {
   });
 
   it.each([
+    ["an address of an application", DOMAIN_STATUS_TONE, DOMAIN_STATUSES],
+    ["the certificate of an address of an application", CERTIFICATE_STATUS_TONE, CERT_STATUSES],
+    ["a run of a task", RUN_STATUS_TONE, APP_STACK_TASK_RUN_STATUSES],
+    ["a server", HOST_STATUS_TONE, HOST_STATUSES],
+    ["an allocation on a server", ALLOCATION_STATUS_TONE, HOST_ALLOCATION_STATUSES],
+    ["an application template", APP_TEMPLATE_STATE_TONE, APP_TEMPLATE_STATES],
+  ] as const)("%s has a tone for every status, and each is one of the tones", (_name, map, statuses) => {
+    expect(Object.keys(map).sort()).toEqual([...statuses].sort());
+    names(map);
+  });
+
+  it("a site template has a tone for every state it can be in, and each is one of the tones", () => {
+    expect(Object.keys(TEMPLATE_STATUS_TONE).sort()).toEqual(["archived", "disabled", "enabled"]);
+    names(TEMPLATE_STATUS_TONE);
+  });
+
+  it("a daemon, whatever its heartbeat, and no heartbeat at all, is one of the tones", () => {
+    for (const status of [...HOST_DAEMON_STATUSES, undefined]) expect(TONES, String(status)).toContain(daemonTone(status));
+  });
+
+  it("a backup copy and a certificate expiry name a variant that is a tone, and not a neutral one", () => {
+    for (const status of ["running", "succeeded", "failed", "partial", "unknown", "missing", "whatever"]) {
+      expect(TONES, status).toContain(statusView(status).variant);
+    }
+    const now = new Date("2026-02-01T00:00:00.000Z");
+    const day = 86_400_000;
+    for (const days of [-3, 0, 1, 5, 20, 90]) {
+      expect(TONES, `${days} days`).toContain(expiryView(new Date(now.getTime() + days * day), now).variant);
+    }
+  });
+
+  it.each([
     ["an operation", OPERATION_STATUSES, getOperationBadgeVariant],
     ["an operation step", OPERATION_STEP_STATUSES, getStepBadgeVariant],
   ] as const)("%s status is one of the tones, whatever the status", (_name, statuses, toneOf) => {
@@ -248,6 +303,51 @@ describe("every status map names a tone", () => {
 
     it("a backup: running is busy, partial stays a warning", () => {
       groups(APP_STACK_BACKUP_STATUS_TONE, { ok: ["succeeded"], warn: ["partial"], down: ["failed"], idle: [], busy: ["running"] });
+    });
+
+    it("an address of an application: pending is work in progress, a certificate not asked for is at rest", () => {
+      groups(DOMAIN_STATUS_TONE, { ok: ["active"], warn: [], down: ["failed"], idle: [], busy: ["pending"] });
+      groups(CERTIFICATE_STATUS_TONE, { ok: ["active"], warn: [], down: ["failed"], idle: ["none"], busy: ["requested"] });
+    });
+
+    it("a run of a task: waiting and running are busy, a run whose answer was lost is a warning", () => {
+      groups(RUN_STATUS_TONE, {
+        ok: ["succeeded"],
+        warn: ["unknown"],
+        down: ["failed", "timed_out", "not_started"],
+        idle: [],
+        busy: ["queued", "running"],
+      });
+    });
+
+    it("a server: provisioning is busy, maintenance a warning, drained is at rest, offline is down", () => {
+      groups(HOST_STATUS_TONE, { ok: ["ready"], warn: ["maintenance"], down: ["offline"], idle: ["drained"], busy: ["provisioning"] });
+      groups(ALLOCATION_STATUS_TONE, { ok: ["active"], warn: ["suspended"], down: [], idle: ["released"], busy: ["pending"] });
+      expect(daemonTone("online")).toBe("ok");
+      expect(daemonTone("degraded")).toBe("warn");
+      expect(daemonTone("offline")).toBe("down");
+      expect(daemonTone(undefined)).toBe("idle");
+    });
+
+    it("an application template: published is ok, a draft and an archived one are at rest", () => {
+      groups(APP_TEMPLATE_STATE_TONE, { ok: ["published"], warn: [], down: [], idle: ["draft", "archived"], busy: [] });
+      groups(TEMPLATE_STATUS_TONE, { ok: ["enabled"], warn: [], down: [], idle: ["disabled", "archived"], busy: [] });
+    });
+
+    it("a backup copy: a copy that is gone is down, and one the panel cannot tell about is a warning", () => {
+      const tones = Object.fromEntries(["running", "succeeded", "failed", "partial", "unknown", "missing"].map((s) => [s, statusView(s).variant]));
+      groups(tones, { ok: ["succeeded"], warn: ["partial", "unknown"], down: ["failed", "missing"], idle: [], busy: ["running"] });
+    });
+
+    it("a certificate expiry: a valid one is ok until a renewal is due, then warn, then down", () => {
+      const now = new Date("2026-02-01T00:00:00.000Z");
+      const day = 86_400_000;
+      const at = (days: number) => expiryView(new Date(now.getTime() + days * day), now);
+      expect(at(90)).toMatchObject({ tier: "ok", variant: "ok" });
+      expect(at(20)).toMatchObject({ tier: "notice", variant: "ok" });
+      expect(at(10)).toMatchObject({ tier: "warning", variant: "warn" });
+      expect(at(5)).toMatchObject({ tier: "critical", variant: "down" });
+      expect(at(-3)).toMatchObject({ tier: "expired", variant: "down" });
     });
 
     it("a domain: the muted tone is work in progress, the error tone is down", () => {

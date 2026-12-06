@@ -33,13 +33,13 @@ const manual = (state: "applying" | "active" | "failed" | null, over: Partial<Si
 
 describe("expiryView", () => {
   it.each([
-    [31, "ok", "success", "ok", "valid"],
-    [30, "notice", "secondary", "clock", "days"],
-    [14, "warning", "warning", "clock", "days"],
-    [7, "critical", "destructive", "alert", "days"],
-    [1, "critical", "destructive", "alert", "oneDay"],
-    [0, "expired", "destructive", "alert", "expired"],
-    [-1, "expired", "destructive", "alert", "expired"],
+    [31, "ok", "ok", "ok", "valid"],
+    [30, "notice", "ok", "clock", "days"],
+    [14, "warning", "warn", "clock", "days"],
+    [7, "critical", "down", "alert", "days"],
+    [1, "critical", "down", "alert", "oneDay"],
+    [0, "expired", "down", "alert", "expired"],
+    [-1, "expired", "down", "alert", "expired"],
   ] as const)("%i days left -> %s", (days, tier, variant, icon, textKey) => {
     const v = expiryView(at(days), NOW);
     expect(v).toMatchObject({ tier, variant, icon, textKey });

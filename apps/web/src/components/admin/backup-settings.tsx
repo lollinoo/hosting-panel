@@ -18,7 +18,7 @@ import {
 import { AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { RestoreBackupDialog } from "@/components/customer/restore-backup-dialog";
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -102,12 +102,12 @@ const VALID_FIELD_KEYS: ReadonlySet<string> = new Set<BackupFieldKey>([
   "retentionDays",
 ]);
 
-const SITE_BADGE_VARIANT: Record<BackupStatus | "never", "success" | "destructive" | "warning" | "secondary"> = {
-  succeeded: "success",
-  failed: "destructive",
-  running: "warning",
-  partial: "warning",
-  never: "secondary",
+const SITE_BADGE_VARIANT: Record<BackupStatus | "never", BadgeVariant> = {
+  succeeded: "ok",
+  failed: "down",
+  running: "busy",
+  partial: "warn",
+  never: "idle",
 };
 
 /** Formats a UTC hour (0-23) as HH:00. */

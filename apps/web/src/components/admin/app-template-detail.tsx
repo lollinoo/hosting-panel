@@ -12,6 +12,7 @@ import {
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { APP_STACK_STATUS_TONE } from "@/components/app-stacks/app-stack-view";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -291,7 +292,7 @@ export function AppTemplateDetail({ template, usage, csrfToken }: {
                       <TableCell className="font-medium">{s.name}</TableCell>
                       <TableCell>{s.organizationName}</TableCell>
                       <TableCell>{format(t.versionLabel, { n: s.versionNumber })}</TableCell>
-                      <TableCell><Badge variant="outline">{t.stackStatus[s.status]}</Badge></TableCell>
+                      <TableCell><Badge variant={APP_STACK_STATUS_TONE[s.status]}>{t.stackStatus[s.status]}</Badge></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
