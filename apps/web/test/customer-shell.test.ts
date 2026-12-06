@@ -27,11 +27,11 @@ describe("customer shell", () => {
       const { labelKey, tone } = toSiteStatusView(status);
       expect(Object.hasOwn(en.site.status, labelKey), status).toBe(true);
       expect(Object.hasOwn(itMsgs.site.status, labelKey), status).toBe(true);
-      expect(["ok", "warn", "error", "muted"]).toContain(tone);
+      expect(["ok", "warn", "down", "idle", "busy"]).toContain(tone);
     }
   });
 
-  it("toSiteStatusView flags a ready site whose settings are out of step as a problem", () => {
+  it("toSiteStatusView says a ready site whose settings are out of step needs checking, and keeps \"problem\" for a degraded one", () => {
     const drifted = {
       totalServices: 1,
       inSyncCount: 0,
@@ -40,7 +40,27 @@ describe("customer shell", () => {
       overallDriftStatus: "drifted" as const,
     };
     expect(toSiteStatusView("ready").labelKey).toBe("online");
-    expect(toSiteStatusView("ready", drifted).labelKey).toBe("problem");
+    expect(toSiteStatusView("ready", drifted).labelKey).toBe("needsChecking");
+    expect(toSiteStatusView("degraded").labelKey).toBe("problem");
+    expect(en.site.status.needsChecking).toBe("Needs checking");
+    expect(itMsgs.site.status.needsChecking).toBe("Da verificare");
+    expect(en.site.statusHint.needsChecking.length).toBeGreaterThan(0);
+    expect(itMsgs.site.statusHint.needsChecking.length).toBeGreaterThan(0);
+  });
+
+  it("no two tones of the site pill share a word, in either language", () => {
+    const drift = { totalServices: 1, inSyncCount: 0, driftedCount: 1, unknownCount: 0, overallDriftStatus: "drifted" as const };
+    for (const messages of [en, itMsgs]) {
+      const toneOf = new Map<string, string>();
+      for (const status of SITE_STATUSES) {
+        for (const summary of [undefined, drift]) {
+          const { tone, labelKey } = toSiteStatusView(status, summary);
+          const word = messages.site.status[labelKey];
+          expect(toneOf.get(word) ?? tone, `${word} is on two tones`).toBe(tone);
+          toneOf.set(word, tone);
+        }
+      }
+    }
   });
 
   it("SITE_TABS has overview first", () => {

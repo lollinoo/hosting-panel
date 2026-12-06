@@ -2,17 +2,27 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
+// One string per tone: an edge at 30 % of the tone, the tone's own ground and the tone as the text, which the icon takes
+// through `[&>svg]:text-current`. The legacy names below point at these same strings, so they cannot drift apart.
+const OK = "border-ok/30 bg-ok-bg text-ok";
+const WARN = "border-warn/30 bg-warn-bg text-warn";
+const DOWN = "border-down/30 bg-down-bg text-down";
+const IDLE = "border-idle/30 bg-idle-bg text-idle";
+
 const alertVariants = cva(
-  "relative w-full rounded-lg border px-4 py-3 text-sm [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground [&>svg~*]:pl-7",
+  "relative w-full rounded-lg border px-4 py-3 text-body [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-current [&>svg~*]:pl-7",
   {
     variants: {
       variant: {
-        default: "bg-surface text-foreground",
-        destructive:
-          "border-destructive/50 text-destructive dark:border-destructive [&>svg]:text-destructive",
-        warning:
-          "border-amber-500/50 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600",
-        info: "border-blue-500/50 bg-blue-500/10 text-blue-900 dark:text-blue-200 [&>svg]:text-blue-600",
+        default: "border-border bg-surface text-foreground",
+        ok: OK,
+        warn: WARN,
+        down: DOWN,
+        idle: IDLE,
+        // The names the callers use today. New code uses the tone names.
+        destructive: DOWN,
+        warning: WARN,
+        info: IDLE,
       },
     },
     defaultVariants: {
@@ -40,7 +50,7 @@ const AlertTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <h5
     ref={ref}
-    className={cn("mb-1 font-medium leading-none tracking-tight", className)}
+    className={cn("mb-1 font-medium", className)}
     {...props}
   />
 ));
@@ -52,7 +62,7 @@ const AlertDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("text-sm [&_p]:leading-relaxed", className)}
+    className={cn("text-body [&_p]:leading-relaxed", className)}
     {...props}
   />
 ));

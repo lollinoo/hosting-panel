@@ -50,17 +50,18 @@ export function certificatesCoveringHosts(
   return found;
 }
 
-export type ExpiryBadgeVariant = "success" | "secondary" | "warning" | "destructive";
+export type ExpiryBadgeVariant = "ok" | "warn" | "down";
 export type ExpiryIcon = "ok" | "clock" | "alert";
 /** The key of `site.domains.tls.expiry` to show: "valid until {date}", "expires in {n} days", 1 day, today, "expired on {date}". */
 export type ExpiryTextKey = keyof Messages["site"]["domains"]["tls"]["expiry"];
 
 const EXPIRY: Record<CertificateExpiryTier, { variant: ExpiryBadgeVariant; icon: ExpiryIcon }> = {
-  ok: { variant: "success", icon: "ok" },
-  notice: { variant: "secondary", icon: "clock" },
-  warning: { variant: "warning", icon: "clock" },
-  critical: { variant: "destructive", icon: "alert" },
-  expired: { variant: "destructive", icon: "alert" },
+  ok: { variant: "ok", icon: "ok" },
+  // A valid certificate with a renewal ahead: still ok. The sentence says how long is left, and `warn` is for the next tier.
+  notice: { variant: "ok", icon: "clock" },
+  warning: { variant: "warn", icon: "clock" },
+  critical: { variant: "down", icon: "alert" },
+  expired: { variant: "down", icon: "alert" },
 };
 
 /** Tier, days left and the text key + icon + badge variant to show for it (never colour alone). */

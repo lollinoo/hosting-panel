@@ -14,6 +14,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { Tone } from "@/components/ui/status-pill";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { format, type Messages } from "@/i18n";
@@ -22,7 +23,8 @@ import { keyedSend } from "@/lib/keyed-send";
 import { appHref, appStackRefusalText } from "./app-stack-view";
 import { CopyValue } from "./copy-value";
 
-const tone = (s: AppStackLinkDto["state"]) => (s === "active" ? "success" : "secondary");
+/** An active link is in use; one still being made or being taken away is the panel working on it. */
+const tone = (s: AppStackLinkDto["state"]): Tone => (s === "active" ? "ok" : "busy");
 
 /**
  * What the customer types into the application: the name the database answers at and its port, and, when the template

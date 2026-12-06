@@ -1,8 +1,22 @@
+import type { ReactNode } from "react";
 import { SITE_TYPE_KEYS, type AdminSiteTemplateSummaryDto } from "@hosting-panel/contracts";
+import { Badge, Tag } from "@/components/ui/badge";
+import type { Tone } from "@/components/ui/status-pill";
 
 export type TemplateStatusKey = "builtIn" | "enabled" | "disabled" | "archived";
 
-export const STATUS_BADGE_VARIANT = { enabled: "success", disabled: "secondary", archived: "outline", builtIn: "outline" } as const;
+/** The tone of each template state: offered is ok, and a template that is off or archived is at rest. Built in is a kind, not a state. */
+export const TEMPLATE_STATUS_TONE: Readonly<Record<Exclude<TemplateStatusKey, "builtIn">, Tone>> = {
+  enabled: "ok",
+  disabled: "idle",
+  archived: "idle",
+};
+
+/** One status of a site template: enabled, disabled and archived take their tone, and "built in" is a tag. */
+export function TemplateStatusLabel({ statusKey, children }: { statusKey: TemplateStatusKey; children: ReactNode }) {
+  if (statusKey === "builtIn") return <Tag>{children}</Tag>;
+  return <Badge variant={TEMPLATE_STATUS_TONE[statusKey]}>{children}</Badge>;
+}
 
 /** An archived template is only "archived" (a built-in one cannot be archived); otherwise built-in, then offered or not. */
 export function templateStatusKeys(t: AdminSiteTemplateSummaryDto): TemplateStatusKey[] {

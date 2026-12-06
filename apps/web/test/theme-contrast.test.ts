@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composite, contrastRatio, mix, parseColour, type Rgb } from "@/theme/contrast";
+import { composite, contrastRatio, mix, parseColour, toHex, type Rgb } from "@/theme/contrast";
 import { ACCENT_KEYS, ACCENT_SOFT_PERCENT, accents, dark, light, TOKEN_NAMES, type Palette } from "@/theme/tokens";
 
 type Colour = string | Rgb;
@@ -25,16 +25,29 @@ function pairsFor(theme: Theme, p: Palette): Pair[] {
     }
   }
   pairs.push([`${theme}: on-down on down`, p["on-down"], p.down, 4.5]);
+  // The filled destructive button darkens on hover to `down` at 90% over the ground it sits on, and its word stays `on-down`.
+  for (const g of PAGE_GROUNDS) pairs.push([`${theme}: on-down on down/90 over ${g}`, p["on-down"], mix(p.down, 90, p[g]), 4.5]);
+  // The bar of a progress track is `busy` on `idle-bg`: a graphic, so 3:1 (WCAG 1.4.11), over each ground the track sits on.
+  for (const g of PAGE_GROUNDS) pairs.push([`${theme}: busy bar on idle-bg track over ${g}`, p.busy, composite(p["idle-bg"], p[g]), 3]);
+  // The fill of a meter is `muted-2`, `warn` or `down` on that same track: also a graphic, so 3:1.
+  for (const fill of ["muted-2", "warn", "down"] as const) {
+    for (const g of PAGE_GROUNDS) pairs.push([`${theme}: meter ${fill} fill on idle-bg track over ${g}`, p[fill], composite(p["idle-bg"], p[g]), 3]);
+  }
   for (const g of PAGE_GROUNDS) pairs.push([`${theme}: control-border on ${g}`, p["control-border"], p[g], 3]);
   for (const key of ACCENT_KEYS) {
     const { accent, onAccent } = accents[key][theme];
-    const soft = mix(accent, ACCENT_SOFT_PERCENT[theme], p.surface);
+    // The hex that tokens.css declares, rounded as the generator rounds it, not the unrounded blend.
+    const soft = toHex(mix(accent, ACCENT_SOFT_PERCENT[theme], p.surface));
     pairs.push([`${theme}: ${key} on-accent on ${key}`, onAccent, accent, 4.5]);
+    // The filled button darkens on hover to the accent at 90% over the ground it sits on, and its word stays `on-accent`.
+    for (const g of PAGE_GROUNDS) pairs.push([`${theme}: ${key} on-accent on ${key}/90 over ${g}`, onAccent, mix(accent, 90, p[g]), 4.5]);
     for (const g of ["surface", "bg", "chrome"] as const) pairs.push([`${theme}: ${key} on ${g}`, accent, p[g], 4.5]);
     // The focus ring is the accent; on surface, bg and chrome it is held to 4.5:1 above.
     for (const g of ["surface-2", "hover"] as const) pairs.push([`${theme}: ${key} focus ring on ${g}`, accent, p[g], 3]);
     pairs.push([`${theme}: ${key} on ${key}-soft`, accent, soft, 4.5]);
     pairs.push([`${theme}: text on ${key}-soft`, p.text, soft, 4.5]);
+    // A selected table row is filled with accent-soft, and a cell in it may hold muted text.
+    pairs.push([`${theme}: muted on ${key}-soft`, p.muted, soft, 4.5]);
   }
   return pairs;
 }
@@ -45,6 +58,13 @@ describe("the contrast helpers", () => {
     expect(contrastRatio("#767676", "#FFFFFF")).toBeCloseTo(4.54, 2);
     expect(composite("rgba(0, 0, 0, 0.5)", "#FFFFFF")).toEqual([127.5, 127.5, 127.5]);
     expect(mix("#000000", 10, "#FFFFFF")).toEqual([229.5, 229.5, 229.5]);
+  });
+  it("write a blended colour as #RRGGBB: each channel rounded, clamped to 0..255, in capitals", () => {
+    expect(toHex([229.5, 229.5, 229.5])).toBe("#E6E6E6");
+    expect(toHex([0, 0, 0])).toBe("#000000");
+    expect(toHex([255, 255, 255])).toBe("#FFFFFF");
+    expect(toHex([-3, 255.4, 300])).toBe("#00FFFF");
+    expect(parseColour(toHex(mix("#1F4FD8", 10, "#FFFFFF"))).rgb).toEqual([233, 237, 251]);
   });
   it("refuse a colour they cannot read", () => {
     expect(() => contrastRatio("oklch(0.5 0 0)", "#FFFFFF")).toThrow();

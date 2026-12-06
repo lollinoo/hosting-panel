@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { CustomerSiteTypeDto } from "@hosting-panel/contracts";
 import type { SiteLimit } from "@/components/customer/new-site";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { format, type Messages } from "@/i18n";
@@ -39,7 +39,7 @@ export function SiteTypeCards({
                   {type?.description && <CardDescription>{type.description}</CardDescription>}
                 </CardHeader>
                 <CardContent className="flex-1 text-sm">
-                  <Badge variant="outline">{m.apps.list.wordpress}</Badge>
+                  <Tag>{m.apps.list.wordpress}</Tag>
                 </CardContent>
                 <CardFooter>
                   <Button asChild size="sm">

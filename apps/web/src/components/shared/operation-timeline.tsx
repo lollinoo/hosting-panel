@@ -11,7 +11,8 @@ import {
 import { format } from "@/i18n";
 import { useMessages } from "@/i18n/provider";
 import { followOperation, OPERATION_FOLLOW_LIMIT_MS } from "@/lib/follow-operation";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
+import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import {
@@ -32,50 +33,66 @@ export interface OperationTimelineProps {
   onDismiss?: () => void;
 }
 
-function getOperationBadgeVariant(status: OperationStatus) {
+/** The tone of an operation as a whole. */
+export function operationTone(status: OperationStatus): Tone {
   switch (status) {
     case "succeeded":
-      return "success" as const;
+      return "ok";
     case "failed":
-      return "destructive" as const;
+      return "down";
     case "unknown":
-      return "warning" as const;
+      return "warn";
+    case "queued":
     case "processing":
     case "accepted":
     case "reconciling":
-      return "default" as const;
-    default:
-      return "secondary" as const;
+      return "busy";
+    case "cancelled":
+      return "idle";
   }
 }
 
-function getStepBadgeVariant(status: OperationStepStatus) {
+/** The tone of one step of an operation. */
+export function stepTone(status: OperationStepStatus): Tone {
   switch (status) {
     case "succeeded":
-      return "success" as const;
+      return "ok";
     case "failed":
-      return "destructive" as const;
+      return "down";
     case "unknown":
-      return "warning" as const;
+      return "warn";
     case "running":
-      return "default" as const;
-    default:
-      return "outline" as const;
+      return "busy";
+    case "pending":
+    case "cancelled":
+    case "skipped":
+      return "idle";
   }
 }
 
-function renderStepIcon(status: OperationStepStatus) {
+/** The text colour of each tone: a step's icon wears the colour of the pill beside it. */
+const ICON_TEXT: Readonly<Record<Tone, string>> = {
+  ok: "text-ok",
+  warn: "text-warn",
+  down: "text-down",
+  idle: "text-idle",
+  busy: "text-busy",
+};
+
+/** The icon of one step: its shape says what happened, its colour is the tone of the step. Decoration: the pill says it in words. */
+export function StepIcon({ status }: { status: OperationStepStatus }) {
+  const className = `h-4 w-4 shrink-0 ${ICON_TEXT[stepTone(status)]}`;
   switch (status) {
     case "succeeded":
-      return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
+      return <CheckCircle2 aria-hidden="true" className={className} />;
     case "failed":
-      return <XCircle className="h-4 w-4 text-destructive shrink-0" />;
+      return <XCircle aria-hidden="true" className={className} />;
     case "running":
-      return <Loader2 className="h-4 w-4 text-primary animate-spin shrink-0" />;
+      return <Loader2 aria-hidden="true" className={`${className} animate-spin`} />;
     case "unknown":
-      return <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />;
+      return <AlertTriangle aria-hidden="true" className={className} />;
     default:
-      return <Clock className="h-4 w-4 text-muted-foreground shrink-0" />;
+      return <Clock aria-hidden="true" className={className} />;
   }
 }
 
@@ -133,14 +150,14 @@ export function OperationTimeline({
             <span className="text-sm font-semibold">
               {title || t.defaultTitle}
             </span>
-            <Badge variant={getOperationBadgeVariant(currentStatus)} className="text-[10px]">
+            <Badge variant={operationTone(currentStatus)}>
               {!isTerminal && <Loader2 className="h-3 w-3 animate-spin mr-1 inline" />}
               {t.status[currentStatus]}
             </Badge>
             {operation?.kind && (
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Tag className="font-mono">
                 {operation.kind}
-              </Badge>
+              </Tag>
             )}
           </div>
           <p className="text-[11px] font-mono text-muted-foreground">
@@ -214,7 +231,7 @@ export function OperationTimeline({
                 className="flex items-start justify-between gap-3 rounded-md border bg-surface-2/20 px-3 py-2 text-xs"
               >
                 <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5">{renderStepIcon(step.status)}</div>
+                  <div className="mt-0.5"><StepIcon status={step.status} /></div>
                   <div>
                     <div className="font-medium text-foreground">{step.label}</div>
                     {step.message && (
@@ -223,7 +240,7 @@ export function OperationTimeline({
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
-                  <Badge variant={getStepBadgeVariant(step.status)} className="text-[10px]">
+                  <Badge variant={stepTone(step.status)}>
                     {t.step[step.status]}
                   </Badge>
                   {step.completedAt && (

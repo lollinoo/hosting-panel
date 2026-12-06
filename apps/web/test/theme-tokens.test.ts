@@ -1,8 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { mix, toHex } from "@/theme/contrast";
 import { tokenCss, tokenRules } from "@/theme/token-css";
-import { accents, dark, light, SHADCN_ALIASES, TOKEN_NAMES } from "@/theme/tokens";
+import {
+  ACCENT_KEYS,
+  ACCENT_SOFT_PERCENT,
+  accents,
+  DEFAULT_ACCENT,
+  dark,
+  light,
+  SHADCN_ALIASES,
+  TOKEN_NAMES,
+  type AccentKey,
+} from "@/theme/tokens";
 
 const webRoot = path.resolve(__dirname, "..");
 const read = (rel: string) => fs.readFileSync(path.join(webRoot, rel), "utf-8");
@@ -74,6 +85,47 @@ describe("the generated token CSS", () => {
       accents.rose.dark.onAccent,
     );
     expect(rule('[data-accent="rose"]').decls["--hp-accent"]).toBe(accents.rose.light.accent);
+  });
+
+  it("tokens.css holds no color-mix", () => {
+    expect(tokenCss()).not.toContain("color-mix(");
+  });
+
+  describe("each accent and theme carries its own soft hex", () => {
+    const DARK_MEDIA = "(prefers-color-scheme: dark)";
+    // The three rules that give an accent in a theme: the light rule, the chosen dark one, and "system" inside the OS media query.
+    const rulesFor = (key: AccentKey) => {
+      const attr = key === DEFAULT_ACCENT ? "" : `[data-accent="${key}"]`;
+      return [
+        { theme: "light", palette: light, selector: key === DEFAULT_ACCENT ? ":root" : attr, media: undefined },
+        { theme: "dark", palette: dark, selector: `[data-theme="dark"]${attr}`, media: undefined },
+        { theme: "dark", palette: dark, selector: `[data-theme="system"]${attr}`, media: DARK_MEDIA },
+      ] as const;
+    };
+
+    it.each(ACCENT_KEYS.flatMap((key) => rulesFor(key).map((r) => [key, r.selector, r.media ?? "no media", r] as const)))(
+      "%s in %s (%s)",
+      (key, _selector, _media, { theme, palette, selector, media }) => {
+        const { decls } = rule(selector, media);
+        expect(decls["--hp-accent"]).toBe(accents[key][theme].accent);
+        expect(decls["--hp-accent-soft"]).toBe(toHex(mix(accents[key][theme].accent, ACCENT_SOFT_PERCENT[theme], palette.surface)));
+      },
+    );
+
+    it("covers every rule that declares --hp-accent, and each of them declares --hp-accent-soft", () => {
+      const withAccent = tokenRules().filter((r) => "--hp-accent" in r.decls);
+      expect(withAccent).toHaveLength(ACCENT_KEYS.length * 3);
+      for (const r of withAccent) expect(r.decls["--hp-accent-soft"], r.selector).toMatch(/^#[0-9A-F]{6}$/);
+    });
+  });
+
+  it("declares the overlay token in both themes, as a translucent scrim over the page", () => {
+    expect(light.overlay).toBe("rgba(21, 24, 29, 0.45)");
+    expect(dark.overlay).toBe("rgba(5, 7, 10, 0.7)");
+    expect(rule(":root").decls["--hp-overlay"]).toBe(light.overlay);
+    expect(rule('[data-theme="dark"]').decls["--hp-overlay"]).toBe(dark.overlay);
+    expect(rule('[data-theme="system"]', "(prefers-color-scheme: dark)").decls["--hp-overlay"]).toBe(dark.overlay);
+    expect(tokenCss()).toContain("--color-overlay: var(--hp-overlay);");
   });
 
   it("makes dark: follow the chosen theme, not the OS alone", () => {

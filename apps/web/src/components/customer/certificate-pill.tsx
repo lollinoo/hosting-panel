@@ -1,10 +1,8 @@
 import type { SiteDomainDto } from "@hosting-panel/contracts";
 import { format, type Locale, type Messages } from "@/i18n";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill } from "@/components/ui/status-pill";
 import { LocalTime } from "@/components/shared/local-time";
-import { domainView } from "@/lib/domain-view";
-
-const VARIANT = { ok: "success", warn: "warning", error: "destructive", muted: "secondary" } as const;
+import { DOMAIN_TONE, domainView } from "@/lib/domain-view";
 
 /** HTTPS state of one address; a working certificate shows its end date, and an imported one says so. */
 export function CertificatePill({
@@ -31,5 +29,5 @@ export function CertificatePill({
     ) : (
       m.site.domains.state[view.label]
     );
-  return <Badge variant={VARIANT[view.tone]}>{shown}</Badge>;
+  return <StatusPill tone={DOMAIN_TONE[view.tone]}>{shown}</StatusPill>;
 }

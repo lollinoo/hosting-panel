@@ -15,7 +15,7 @@ import { keyedSend } from "@/lib/keyed-send";
 /** Whether a stored entry is applied on the server, in words. */
 export function FirewallStateBadge({ inForce }: { inForce: boolean | null }) {
   const s = useMessages().admin.firewall.state;
-  return inForce === null ? <Badge variant="outline">{s.unknown}</Badge>
+  return inForce === null ? <Badge variant="warn">{s.unknown}</Badge>
     : inForce ? <Badge variant="success">{s.inForce}</Badge>
     : <Badge variant="warning">{s.notInForce}</Badge>;
 }

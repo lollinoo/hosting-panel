@@ -1,12 +1,12 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import type { HostDaemonStatus } from "@hosting-panel/contracts";
 import { format, getMessages } from "@/i18n";
 import { getRequestLocale } from "@/i18n/server";
 import { LoadError } from "@/components/shared/load-error";
 import { LocalTime } from "@/components/shared/local-time";
 import { getServerSession } from "@/lib/server-session";
 import { telemetryNoteKey } from "@/lib/host-telemetry";
+import { ALLOCATION_STATUS_TONE, daemonTone, HOST_STATUS_TONE } from "@/lib/host-status";
 import {
   fetchServerMe,
   fetchServerHost,
@@ -22,9 +22,9 @@ import {
   CardContent,
 } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { Meter } from "@/components/ui/meter";
 import {
   Table,
   TableHeader,
@@ -69,18 +69,6 @@ function formatUptime(seconds: number): string {
   return `${mins}m`;
 }
 
-function getDaemonBadgeVariant(status?: HostDaemonStatus) {
-  switch (status) {
-    case "online":
-      return "success" as const;
-    case "degraded":
-      return "warning" as const;
-    case "offline":
-    default:
-      return "secondary" as const;
-  }
-}
-
 export default async function AdminHostDetailPage({
   params,
 }: {
@@ -119,6 +107,7 @@ export default async function AdminHostDetailPage({
   const executorHeartbeat = daemons.find((d) => d.component === "docker_executor");
   const hostAgentHeartbeat = daemons.find((d) => d.component === "host_agent");
 
+  const cpuTitle = format(t.cpuTitle, { n: host.totalCpuMilli / 1000 });
   const ramPercent = telemetry
     ? calcUsagePercent(telemetry.memoryUsedBytes, telemetry.memoryTotalBytes)
     : 0;
@@ -138,25 +127,17 @@ export default async function AdminHostDetailPage({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight">{host.name}</h1>
-              <Badge variant="outline" className="font-mono text-xs border-blue-500/30 text-blue-600">
+              <Tag className="font-mono border-blue-500/30 text-blue-600">
                 {host.hostingMode}
-              </Badge>
-              <Badge variant={host.status === "ready" ? "success" : "secondary"} className="text-xs">
+              </Tag>
+              <Badge variant={HOST_STATUS_TONE[host.status]}>
                 {host.status}
               </Badge>
+              {/* The backend is a kind of runtime, not a state: the same label whichever it is. */}
               {!runtimeReadFailed && (
-                <Badge
-                  variant={
-                    runtimeBackend === "linux-systemd"
-                      ? "success"
-                      : runtimeBackend === "local-simulator"
-                        ? "default"
-                        : "secondary"
-                  }
-                  className="font-mono text-xs"
-                >
+                <Tag className="font-mono">
                   {format(t.backend, { backend: runtimeBackend })}
-                </Badge>
+                </Tag>
               )}
             </div>
             <p className="text-xs text-muted-foreground font-mono mt-0.5">
@@ -179,7 +160,7 @@ export default async function AdminHostDetailPage({
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-xs font-medium text-muted-foreground">
-                  {format(t.cpuTitle, { n: host.totalCpuMilli / 1000 })}
+                  {cpuTitle}
                 </CardTitle>
                 <Cpu aria-hidden className="h-4 w-4 text-blue-500" />
               </CardHeader>
@@ -189,7 +170,7 @@ export default async function AdminHostDetailPage({
                     <div className="text-2xl font-bold">
                       {telemetry.cpuUsagePercent.toFixed(1)}%
                     </div>
-                    <Progress value={Math.round(telemetry.cpuUsagePercent)} className="h-2" />
+                    <Meter value={telemetry.cpuUsagePercent} label={cpuTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.cpuLive, { n: host.totalCpuMilli })}
                     </p>
@@ -216,7 +197,7 @@ export default async function AdminHostDetailPage({
                 {telemetry ? (
                   <>
                     <div className="text-2xl font-bold">{ramPercent}%</div>
-                    <Progress value={ramPercent} className="h-2" />
+                    <Meter value={ramPercent} label={t.ramTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.usedOf, {
                         used: formatGib(telemetry.memoryUsedBytes),
@@ -246,7 +227,7 @@ export default async function AdminHostDetailPage({
                 {telemetry ? (
                   <>
                     <div className="text-2xl font-bold">{storagePercent}%</div>
-                    <Progress value={storagePercent} className="h-2" />
+                    <Meter value={storagePercent} label={t.storageTitle} showValue={false} />
                     <p className="text-[11px] text-muted-foreground">
                       {format(t.usedOf, {
                         used: formatGib(telemetry.storageUsedBytes),
@@ -305,10 +286,7 @@ export default async function AdminHostDetailPage({
                   <div className="rounded-lg border p-3">
                     <span className="text-muted-foreground">{t.docker}</span>
                     <div className="mt-1">
-                      <Badge
-                        variant={telemetry.dockerEngineReachable ? "success" : "destructive"}
-                        className="text-[10px]"
-                      >
+                      <Badge variant={telemetry.dockerEngineReachable ? "success" : "destructive"}>
                         {telemetry.dockerEngineReachable ? t.reachable : t.unreachable}
                       </Badge>
                     </div>
@@ -339,10 +317,7 @@ export default async function AdminHostDetailPage({
                         )}
                       </div>
                     </div>
-                    <Badge
-                      variant={getDaemonBadgeVariant(executorHeartbeat?.status)}
-                      className="text-[10px]"
-                    >
+                    <Badge variant={daemonTone(executorHeartbeat?.status)}>
                       {executorHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
                     </Badge>
                   </div>
@@ -363,10 +338,7 @@ export default async function AdminHostDetailPage({
                         )}
                       </div>
                     </div>
-                    <Badge
-                      variant={getDaemonBadgeVariant(hostAgentHeartbeat?.status)}
-                      className="text-[10px]"
-                    >
+                    <Badge variant={daemonTone(hostAgentHeartbeat?.status)}>
                       {hostAgentHeartbeat?.status ?? (isRuntimeEnabled ? t.waiting : t.disabled)}
                     </Badge>
                   </div>
@@ -396,16 +368,16 @@ export default async function AdminHostDetailPage({
                   <span className="text-muted-foreground">{t.securityReview}</span>
                   <div className="mt-1">
                     {host.securityReviewed ? (
-                      <Badge variant="success" className="text-[10px]">{t.approved}</Badge>
+                      <Badge variant="success">{t.approved}</Badge>
                     ) : (
-                      <Badge variant="warning" className="text-[10px]">{t.notVerified}</Badge>
+                      <Badge variant="warning">{t.notVerified}</Badge>
                     )}
                   </div>
                 </div>
                 <div className="rounded-lg border p-3">
                   <span className="text-muted-foreground">{t.sharedApproval}</span>
                   <div className="mt-1">
-                    <Badge variant="outline" className="text-[10px] text-destructive border-destructive/30">
+                    <Badge variant="idle">
                       {t.sharedDisabled}
                     </Badge>
                   </div>
@@ -452,14 +424,14 @@ export default async function AdminHostDetailPage({
                           <TableCell className="font-mono text-xs">{alloc.id}</TableCell>
                           <TableCell className="font-medium text-xs">{alloc.organizationId}</TableCell>
                           <TableCell>
-                            <Badge variant={alloc.status === "active" ? "success" : "secondary"} className="text-[10px]">
+                            <Badge variant={ALLOCATION_STATUS_TONE[alloc.status]}>
                               {alloc.status}
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="text-[10px]">
+                            <Tag>
                               {alloc.dedicatedScope ? t.exclusive : t.shared}
-                            </Badge>
+                            </Tag>
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground font-mono">
                             <LocalTime iso={alloc.createdAt} locale={locale} />

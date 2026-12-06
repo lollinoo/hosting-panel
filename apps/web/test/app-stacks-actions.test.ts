@@ -435,7 +435,7 @@ describe("upgrade and rollback plan dialog", () => {
 
   // The rows of one section of the dialog: the <li> texts between its title and the end of its list.
   const rows = (markup: string, title: string) =>
-    [...(markup.split(`<h3 class="text-sm font-medium">${title}</h3>`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li[^>]*><span class="font-mono">([^<]*)<\/span><div[^>]*>([^<]*)<\/div>/g)].map(
+    [...(markup.split(`<h3 class="text-sm font-medium">${title}</h3>`)[1]?.split("</ul>")[0] ?? "").matchAll(/<li[^>]*><span class="font-mono">([^<]*)<\/span><span[^>]*>(?:<span[^>]*><\/span>)?([^<]*)<\/span>/g)].map(
       (r) => [r[1], r[2]],
     );
 

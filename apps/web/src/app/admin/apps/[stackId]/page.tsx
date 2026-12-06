@@ -11,6 +11,7 @@ import {
   fetchServerAdminBackupTargets,
 } from "@/lib/server-api";
 import { Badge } from "@/components/ui/badge";
+import { APP_STACK_STATUS_TONE, COMPONENT_HEALTH_TONE } from "@/components/app-stacks/app-stack-view";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -59,7 +60,7 @@ export default async function AdminAppStackPage({
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold tracking-tight">{stack.name}</h1>
-          <Badge variant="outline">{m.admin.appTemplates.stackStatus[stack.status]}</Badge>
+          <Badge variant={APP_STACK_STATUS_TONE[stack.status]}>{m.admin.appTemplates.stackStatus[stack.status]}</Badge>
         </div>
         <dl className="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
           <dt className="text-muted-foreground">{t.customer}</dt>
@@ -90,7 +91,7 @@ export default async function AdminAppStackPage({
                 <TableRow key={c.key}>
                   <TableCell className="font-mono">{c.key}</TableCell>
                   <TableCell>
-                    <Badge variant="outline">{m.apps.health[c.health]}</Badge>
+                    <Badge variant={COMPONENT_HEALTH_TONE[c.health]}>{m.apps.health[c.health]}</Badge>
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap items-center gap-2">

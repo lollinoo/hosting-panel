@@ -267,7 +267,7 @@ export function MailRelayForm({
           ) : data.applied ? (
             <>
               <p>
-                <Badge variant={data.relayRunning ? "success" : "secondary"}>{running}</Badge>
+                <Badge variant={data.relayRunning ? "ok" : "idle"}>{running}</Badge>
               </p>
               {data.sentLast24h !== null && <p>{format(t.sentLast24h, { count: data.sentLast24h })}</p>}
             </>

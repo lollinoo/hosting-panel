@@ -4,7 +4,7 @@ import * as React from "react";
 import type { OperationStatus, RuntimeBackend } from "@hosting-panel/contracts";
 import { OperationTimeline } from "@/components/shared/operation-timeline";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Tag } from "@/components/ui/badge";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, format, type Messages } from "@/i18n";
@@ -303,9 +303,9 @@ export function HostDetailActions({
                 {t.maintSectionTitle}
               </h4>
               {runtimeBackend !== null && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Tag className="font-mono">
                   {format(m.admin.host.backend, { backend: runtimeBackend })}
-                </Badge>
+                </Tag>
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">

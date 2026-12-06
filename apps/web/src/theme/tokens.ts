@@ -29,6 +29,7 @@ export const TOKEN_NAMES = [
   "busy-bg",
   "control-border",
   "on-down",
+  "overlay",
 ] as const;
 
 export type TokenName = (typeof TOKEN_NAMES)[number];
@@ -61,6 +62,7 @@ export const light: Palette = {
   "busy-bg": "#EEF0F3",
   "control-border": "#858E9C",
   "on-down": "#FFFFFF",
+  overlay: "rgba(21, 24, 29, 0.45)",
 };
 
 export const dark: Palette = {
@@ -89,6 +91,7 @@ export const dark: Palette = {
   "busy-bg": "rgba(169, 178, 195, 0.12)",
   "control-border": "#6A768C",
   "on-down": "#0D1526",
+  overlay: "rgba(5, 7, 10, 0.7)",
 };
 
 export const ACCENT_KEYS = ["blue", "teal", "violet", "rose"] as const;
@@ -118,7 +121,7 @@ export const accents: Readonly<Record<AccentKey, { light: AccentPair; dark: Acce
   },
 };
 
-/** `accent-soft` is the accent at this percentage over the surface (the current nav row). */
+/** `accent-soft` is the accent at this percentage over the surface (the current nav row), written into the CSS as a hex. */
 export const ACCENT_SOFT_PERCENT = { light: 10, dark: 14 } as const;
 
 /** The shadcn names the components that are not restyled yet still read, and the token each one follows. */

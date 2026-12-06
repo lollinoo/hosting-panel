@@ -77,8 +77,8 @@ const visibleText = (markup: string) =>
     .replace(/<script[\s\S]*?<\/script>/g, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ");
-/** An element holding only text and at most one icon: the status badge, never an outer wrapper. */
-const BADGE_RE = /<(?:div|span)[^>]*>(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/(?:div|span)>/g;
+/** An element holding only text, the pill's decorative dot and at most one icon: the status badge, never an outer wrapper. */
+const BADGE_RE = /<(?:div|span)[^>]*>(?:<span[^>]*aria-hidden="true"[^>]*><\/span>)?(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/(?:div|span)>/g;
 const stripColour = (s: string) => s.replace(/\sclass="[^"]*"/g, "");
 
 // ---------------------------------------------------------------------------------------------
@@ -238,7 +238,8 @@ describe("partial without colour: admin sites list", () => {
         badges.set(key, found[0]!);
       }
       expect(badges.get("partial")).toContain("<svg");
-      expect(badges.get("partial")).toContain('aria-hidden="true"');
+      // The pill's dot is hidden too, so the check is on the icon itself.
+      expect(badges.get("partial")).toMatch(/<svg\b[^>]*aria-hidden="true"/);
       expect(new Set(badges.values()).size).toBe(states.length);
       // the words are all different too, so a reader without colour or icon still tells them apart
       expect(new Set(Object.values(t)).size).toBe(Object.values(t).length);

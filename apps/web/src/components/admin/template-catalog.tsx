@@ -1,10 +1,10 @@
 import Link from "next/link";
 import type { AdminAppTemplateSummaryDto, AdminSiteTemplateSummaryDto } from "@hosting-panel/contracts";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { APP_TEMPLATE_STATE_BADGE } from "@/components/admin/app-template-list";
-import { STATUS_BADGE_VARIANT, groupByModule, templateStatusKeys } from "@/components/admin/site-template-list";
+import { APP_TEMPLATE_STATE_TONE } from "@/components/admin/app-template-list";
+import { TemplateStatusLabel, groupByModule, templateStatusKeys } from "@/components/admin/site-template-list";
 import { format, type Messages } from "@/i18n";
 
 export type TemplateCatalogRow =
@@ -55,7 +55,7 @@ export function TemplateCatalog({ sites, apps, m }: { sites: AdminSiteTemplateSu
                   <TableCell>{moduleNames[row.template.module] ?? row.template.module}</TableCell>
                   <TableCell className="space-x-1">
                     {templateStatusKeys(row.template).map((key) => (
-                      <Badge key={key} variant={STATUS_BADGE_VARIANT[key]}>{t.status[key]}</Badge>
+                      <TemplateStatusLabel key={key} statusKey={key}>{t.status[key]}</TemplateStatusLabel>
                     ))}
                   </TableCell>
                   <TableCell>{format(t.versionLabel, { version: row.template.defaultVersionNumber })}</TableCell>
@@ -68,8 +68,8 @@ export function TemplateCatalog({ sites, apps, m }: { sites: AdminSiteTemplateSu
                   </TableCell>
                   <TableCell>{a.tabs.apps}</TableCell>
                   <TableCell className="space-x-1">
-                    <Badge variant={APP_TEMPLATE_STATE_BADGE[row.template.state]}>{a.state[row.template.state]}</Badge>
-                    {row.template.builtIn && <Badge variant="outline">{a.builtIn}</Badge>}
+                    <Badge variant={APP_TEMPLATE_STATE_TONE[row.template.state]}>{a.state[row.template.state]}</Badge>
+                    {row.template.builtIn && <Tag>{a.builtIn}</Tag>}
                   </TableCell>
                   <TableCell>
                     {row.template.defaultVersionNumber === null ? a.noVersion : format(a.versionLabel, { n: row.template.defaultVersionNumber })}

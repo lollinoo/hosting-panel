@@ -14,7 +14,8 @@ import {
   type UpdateAppStackDomainInput,
 } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
+import type { Tone } from "@/components/ui/status-pill";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -26,7 +27,15 @@ import { AppStackDomainOptions } from "./app-stack-domain-options";
 import { appStackRefusalText } from "./app-stack-view";
 import { RoutePasswordSuggest, clearRoutePasswordField } from "./route-password-suggest";
 
-const tone = (s: string) => (s === "active" ? "success" : s === "failed" ? "destructive" : "secondary");
+/** The tone of an address: waiting for the panel to set it up is work in progress. */
+export const DOMAIN_STATUS_TONE: Readonly<Record<AppStackDomainDto["status"], Tone>> = { pending: "busy", active: "ok", failed: "down" };
+/** The tone of its certificate: none yet is at rest, one being requested is work in progress. */
+export const CERTIFICATE_STATUS_TONE: Readonly<Record<AppStackDomainDto["certificateStatus"], Tone>> = {
+  none: "idle",
+  requested: "busy",
+  active: "ok",
+  failed: "down",
+};
 
 /** An address that answers to everyone: not on its way out, not a redirect, no password. The API's rule reads the same rows (#51). */
 const opensToAll = (d: AppStackDomainDto) => !d.removing && d.redirectToDomainId === null && d.protection === null;
@@ -320,16 +329,16 @@ export function AppStackDomains({
                   </p>
                 )}
                 {d.removing ? (
-                  <Badge variant="outline">{t.removing}</Badge>
+                  <Badge variant="busy">{t.removing}</Badge>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
-                    {readsAddress && d.isPrimary && <Badge variant="default">{t.primary.badge}</Badge>}
-                    <Badge variant={tone(d.status)}>{t.status[d.status]}</Badge>
-                    <Badge variant={tone(d.certificateStatus)}>{t.certificate[d.certificateStatus]}</Badge>
-                    {d.protection !== null && <Badge variant="secondary">{t.options.summary.protected}</Badge>}
-                    {d.pathRoutes.length > 0 && <Badge variant="secondary">{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Badge>}
+                    {readsAddress && d.isPrimary && <Tag>{t.primary.badge}</Tag>}
+                    <Badge variant={DOMAIN_STATUS_TONE[d.status]}>{t.status[d.status]}</Badge>
+                    <Badge variant={CERTIFICATE_STATUS_TONE[d.certificateStatus]}>{t.certificate[d.certificateStatus]}</Badge>
+                    {d.protection !== null && <Tag>{t.options.summary.protected}</Tag>}
+                    {d.pathRoutes.length > 0 && <Tag>{format(t.options.summary.paths, { n: d.pathRoutes.length })}</Tag>}
                     {pending && (d.redirectToDomainId !== null || d.protection !== null || d.pathRoutes.length > 0) && (
-                      <Badge variant="outline">{t.options.summary.pending}</Badge>
+                      <Badge variant="busy">{t.options.summary.pending}</Badge>
                     )}
                     {d.certificateStatus === "active" && d.certificateExpiresAt && (
                       <time dateTime={d.certificateExpiresAt} className="text-muted-foreground">

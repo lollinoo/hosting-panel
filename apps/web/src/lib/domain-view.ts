@@ -1,7 +1,15 @@
 import { DOMAIN_HELD_REASON, type SiteDomainDto } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
+import type { Tone as PillTone } from "@/components/ui/status-pill";
 
 type Tone = "ok" | "warn" | "error" | "muted";
+
+/**
+ * The tone of the pill for each tone `domainView` names. `muted` is a name being set up or secured, which is the panel
+ * working on it. The domains panel and the certificate pill both read this one map; it lives here, not in the panel,
+ * because the panel is a client file and the pill is drawn on the server.
+ */
+export const DOMAIN_TONE = { ok: "ok", warn: "warn", error: "down", muted: "busy" } as const satisfies Readonly<Record<Tone, PillTone>>;
 export type DomainLabel = keyof Messages["site"]["domains"]["state"];
 export type DomainHint = keyof Messages["site"]["domains"]["hint"];
 

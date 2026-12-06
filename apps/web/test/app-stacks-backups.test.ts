@@ -40,6 +40,7 @@ vi.mock("@/components/ui/dialog", async () => {
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { TONES } from "@/components/ui/status-pill";
 import { format, type Messages } from "@/i18n";
 import { en } from "@/i18n/en";
 import { it as itMsgs } from "@/i18n/it";
@@ -58,7 +59,6 @@ const NOW = "2026-11-22T10:00:00.000Z";
 const BASE = "/api/bff/orgs/org_a1/app-stacks/stk_a1/backups";
 const NAME = "team-notes";
 const MIB = 2 ** 20;
-const TONES = ["success", "warning", "destructive", "secondary", "outline"];
 const locales = [
   ["en", en],
   ["it", itMsgs],
@@ -326,11 +326,11 @@ describe("backups of an application: the list", () => {
     expect(itMsgs.apps.backups.problem.site_busy).toBe("Sul server erano in corso altri backup. Riprova tra qualche minuto.");
   });
 
-  it("every status has a badge tone", () => {
+  it("every status has a tone", () => {
     expect(Object.keys(APP_STACK_BACKUP_STATUS_TONE)).toEqual([...APP_STACK_BACKUP_STATUSES]);
     for (const tone of Object.values(APP_STACK_BACKUP_STATUS_TONE)) expect(TONES).toContain(tone);
-    expect(APP_STACK_BACKUP_STATUS_TONE.failed).toBe("destructive");
-    expect(APP_STACK_BACKUP_STATUS_TONE.succeeded).toBe("success");
+    expect(APP_STACK_BACKUP_STATUS_TONE.failed).toBe("down");
+    expect(APP_STACK_BACKUP_STATUS_TONE.succeeded).toBe("ok");
   });
 });
 

@@ -180,7 +180,7 @@ function ChannelCard({ kind, data, base, csrfToken, onData }: ChannelCardProps) 
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
           <CardTitle className="text-base">{t[kind].title}</CardTitle>
-          <Badge variant={saved?.enabled ? "success" : "secondary"}>{state}</Badge>
+          <Badge variant={saved?.enabled ? "ok" : "idle"}>{state}</Badge>
         </div>
         <CardDescription>{intro}</CardDescription>
       </CardHeader>

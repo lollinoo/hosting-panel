@@ -33,6 +33,7 @@
   --color-busy-bg: var(--hp-busy-bg);
   --color-control-border: var(--hp-control-border);
   --color-on-down: var(--hp-on-down);
+  --color-overlay: var(--hp-overlay);
   --color-accent: var(--hp-accent);
   --color-on-accent: var(--hp-on-accent);
   --color-accent-soft: var(--hp-accent-soft);
@@ -80,24 +81,28 @@
   --hp-busy-bg: #EEF0F3;
   --hp-control-border: #858E9C;
   --hp-on-down: #FFFFFF;
+  --hp-overlay: rgba(21, 24, 29, 0.45);
   --hp-accent: #1F4FD8;
   --hp-on-accent: #FFFFFF;
-  --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 10%, var(--hp-surface));
+  --hp-accent-soft: #E9EDFB;
 }
 
 [data-accent="teal"] {
   --hp-accent: #0F6E66;
   --hp-on-accent: #FFFFFF;
+  --hp-accent-soft: #E7F1F0;
 }
 
 [data-accent="violet"] {
   --hp-accent: #5B3CC4;
   --hp-on-accent: #FFFFFF;
+  --hp-accent-soft: #EFECF9;
 }
 
 [data-accent="rose"] {
   --hp-accent: #A3245A;
   --hp-on-accent: #FFFFFF;
+  --hp-accent-soft: #F6E9EF;
 }
 
 [data-theme="dark"] {
@@ -127,24 +132,28 @@
   --hp-busy-bg: rgba(169, 178, 195, 0.12);
   --hp-control-border: #6A768C;
   --hp-on-down: #0D1526;
+  --hp-overlay: rgba(5, 7, 10, 0.7);
   --hp-accent: #8AB4FF;
   --hp-on-accent: #0D1526;
-  --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 14%, var(--hp-surface));
+  --hp-accent-soft: #263044;
 }
 
 [data-theme="dark"][data-accent="teal"] {
   --hp-accent: #7FD4C8;
   --hp-on-accent: #0D1526;
+  --hp-accent-soft: #25353C;
 }
 
 [data-theme="dark"][data-accent="violet"] {
   --hp-accent: #C3A6FF;
   --hp-on-accent: #0D1526;
+  --hp-accent-soft: #2E2E44;
 }
 
 [data-theme="dark"][data-accent="rose"] {
   --hp-accent: #F0A6C8;
   --hp-on-accent: #0D1526;
+  --hp-accent-soft: #352E3C;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -175,23 +184,27 @@
     --hp-busy-bg: rgba(169, 178, 195, 0.12);
     --hp-control-border: #6A768C;
     --hp-on-down: #0D1526;
+    --hp-overlay: rgba(5, 7, 10, 0.7);
     --hp-accent: #8AB4FF;
     --hp-on-accent: #0D1526;
-    --hp-accent-soft: color-mix(in srgb, var(--hp-accent) 14%, var(--hp-surface));
+    --hp-accent-soft: #263044;
   }
 
   [data-theme="system"][data-accent="teal"] {
     --hp-accent: #7FD4C8;
     --hp-on-accent: #0D1526;
+    --hp-accent-soft: #25353C;
   }
 
   [data-theme="system"][data-accent="violet"] {
     --hp-accent: #C3A6FF;
     --hp-on-accent: #0D1526;
+    --hp-accent-soft: #2E2E44;
   }
 
   [data-theme="system"][data-accent="rose"] {
     --hp-accent: #F0A6C8;
     --hp-on-accent: #0D1526;
+    --hp-accent-soft: #352E3C;
   }
 }

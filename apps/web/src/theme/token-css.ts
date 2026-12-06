@@ -1,3 +1,4 @@
+import { mix, toHex } from "./contrast";
 import {
   ACCENT_KEYS,
   ACCENT_SOFT_PERCENT,
@@ -29,16 +30,21 @@ const DARK_VARIANT = `@custom-variant dark {
   }
 }`;
 
+/** The accent and its text colour, and the soft accent as a hex: the accent at its percentage over the theme's surface. */
 function accentPair(key: AccentKey, theme: Theme): Record<string, string> {
   const { accent, onAccent } = accents[key][theme];
-  return { "--hp-accent": accent, "--hp-on-accent": onAccent };
+  const surface = (theme === "light" ? light : dark).surface;
+  return {
+    "--hp-accent": accent,
+    "--hp-on-accent": onAccent,
+    "--hp-accent-soft": toHex(mix(accent, ACCENT_SOFT_PERCENT[theme], surface)),
+  };
 }
 
 function themeDecls(theme: Theme, palette: Palette): Record<string, string> {
   const decls: Record<string, string> = { "color-scheme": theme };
   for (const name of TOKEN_NAMES) decls[`--hp-${name}`] = palette[name];
   Object.assign(decls, accentPair(DEFAULT_ACCENT, theme));
-  decls["--hp-accent-soft"] = `color-mix(in srgb, var(--hp-accent) ${ACCENT_SOFT_PERCENT[theme]}%, var(--hp-surface))`;
   return decls;
 }
 

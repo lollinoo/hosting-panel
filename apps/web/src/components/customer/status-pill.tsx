@@ -1,15 +1,14 @@
 import type { DriftSummary, SiteStatus } from "@hosting-panel/contracts";
 import type { Messages } from "@/i18n";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill as Pill, type Tone } from "@/components/ui/status-pill";
 
-type Tone = "ok" | "warn" | "error" | "muted";
 type LabelKey = keyof Messages["site"]["status"];
 
 const VIEWS: Record<SiteStatus, { tone: Tone; labelKey: LabelKey }> = {
   ready: { tone: "ok", labelKey: "online" },
-  deploying: { tone: "muted", labelKey: "settingUp" },
-  degraded: { tone: "error", labelKey: "problem" },
-  stopped: { tone: "muted", labelKey: "stopped" },
+  deploying: { tone: "busy", labelKey: "settingUp" },
+  degraded: { tone: "down", labelKey: "problem" },
+  stopped: { tone: "idle", labelKey: "stopped" },
   maintenance: { tone: "warn", labelKey: "maintenance" },
 };
 
@@ -17,14 +16,13 @@ export function toSiteStatusView(
   status: SiteStatus,
   driftSummary?: DriftSummary,
 ): { tone: Tone; labelKey: LabelKey } {
-  // A "ready" site whose running setup no longer matches what was asked for is not really fine.
+  // A "ready" site whose running setup no longer matches what was asked for is not really fine, but it is not broken:
+  // it has a word of its own, so "problem" stays with a degraded site and two tones never share a word.
   if (status === "ready" && driftSummary?.overallDriftStatus === "drifted") {
-    return { tone: "warn", labelKey: "problem" };
+    return { tone: "warn", labelKey: "needsChecking" };
   }
   return VIEWS[status];
 }
-
-const BADGE_VARIANT = { ok: "success", warn: "warning", error: "destructive", muted: "secondary" } as const;
 
 export function StatusPill({
   status,
@@ -36,5 +34,5 @@ export function StatusPill({
   labels: Messages["site"]["status"];
 }) {
   const { tone, labelKey } = toSiteStatusView(status, driftSummary);
-  return <Badge variant={BADGE_VARIANT[tone]}>{labels[labelKey]}</Badge>;
+  return <Pill tone={tone}>{labels[labelKey]}</Pill>;
 }

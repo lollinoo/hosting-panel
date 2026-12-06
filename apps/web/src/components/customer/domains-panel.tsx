@@ -15,7 +15,7 @@ import { errorMessage, format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { refusalCode } from "@/lib/csrf-stale";
-import { domainErrorText, domainView, siteHeaderKey, type DomainLabel } from "@/lib/domain-view";
+import { DOMAIN_TONE, domainErrorText, domainView, siteHeaderKey, type DomainLabel } from "@/lib/domain-view";
 import { keyedSend } from "@/lib/keyed-send";
 import { certificatesCovering, certificatesCoveringHosts, expiryText, tlsErrorText, usableVersion } from "@/lib/tls-view";
 
@@ -23,7 +23,6 @@ export { domainView };
 
 const POLL_MS = 5000;
 const POLL_LIMIT_MS = 10 * 60 * 1000;
-const VARIANT = { ok: "success", warn: "warning", error: "destructive", muted: "secondary" } as const;
 
 /** The body of POST <domains>/<id>/tls. Never a challenge: the customer cannot pick one, the administrator has the select. */
 export function tlsSwitchBody(mode: "acme"): AdminSetDomainTlsRequest;
@@ -341,7 +340,7 @@ export function DomainsPanel({
               <div key={d.id} className="space-y-2 p-4">
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="font-medium">{d.hostname}</span>
-                  <Badge variant={VARIANT[v.tone]}>{t.state[v.label]}</Badge>
+                  <Badge variant={DOMAIN_TONE[v.tone]}>{t.state[v.label]}</Badge>
                   <span className="text-sm text-muted-foreground">
                     {d.isPrimary ? t.mainAddress : format(t.redirectsTo, { host: primary!.hostname })}
                   </span>

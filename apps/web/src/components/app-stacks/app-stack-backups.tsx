@@ -15,6 +15,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { Tone } from "@/components/ui/status-pill";
 import { LocalTime, useTimeText } from "@/components/shared/local-time";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,13 +24,13 @@ import { format, type Messages } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { formatSize } from "@/lib/file-browser";
 import { keyedSend } from "@/lib/keyed-send";
-import { appStackBackupProblemText, appStackRefusalText, appStackRestoreRefusalText, type Tone } from "./app-stack-view";
+import { appStackBackupProblemText, appStackRefusalText, appStackRestoreRefusalText } from "./app-stack-view";
 
 export const APP_STACK_BACKUP_STATUS_TONE: Readonly<Record<AppStackBackupDto["status"], Tone>> = {
-  running: "secondary",
-  succeeded: "success",
-  partial: "warning",
-  failed: "destructive",
+  running: "busy",
+  succeeded: "ok",
+  partial: "warn",
+  failed: "down",
 };
 
 const muted = "text-sm text-muted-foreground";

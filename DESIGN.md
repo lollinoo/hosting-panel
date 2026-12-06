@@ -8,7 +8,7 @@ This file is the source of truth for how the panel looks and how its interface i
 
 The design itself is argued in `docs/superpowers/specs/2026-12-06-panel-redesign-design.md`. This file holds what the code does and what the next steps must do. Where the two differ, the code is what ships and this file describes the code.
 
-**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Step 1 is done: the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
+**Status.** The redesign is built in steps, and each step is one pull request: 1 foundation, 2 components, 3 shell, 4 branding, 5 terminal, then the page groups. Steps 1 and 2 are done. Step 1 built the colour tokens for both themes, the accent pairs, the shadcn mapping, the theme choice and its menu, the fonts, the contrast test and the raw-colour test. Step 2 built the components: the 14 restyled ones, the status pill, the page parts, and the empty, loading and error states, with the terminal left to step 5. Everything else in this file is marked *planned* with the step that builds it, and is a target, not a description of the code today.
 
 Where each part lives:
 
@@ -16,18 +16,20 @@ Where each part lives:
 |---|---|
 | Colour values, the only place a colour is written | `apps/web/src/theme/tokens.ts` |
 | Generated CSS: the variables, the Tailwind colours, the `dark` variant | `apps/web/src/app/tokens.css` (generated, never edited by hand) |
-| Radius, font stacks, page ground | `apps/web/src/app/globals.css` |
-| Contrast maths | `apps/web/src/theme/contrast.ts` |
+| Radius, font stacks, the type scale, page ground | `apps/web/src/app/globals.css` |
+| Class merger `cn`, which knows the type scale | `apps/web/src/lib/utils.ts` |
+| Contrast maths, and `toHex`, which writes a blended colour as a hex | `apps/web/src/theme/contrast.ts` |
 | Theme choice | `apps/web/src/theme/theme.ts`, `apps/web/src/theme/server.ts`, `apps/web/src/theme/provider.tsx` |
 | Theme menu | `apps/web/src/components/shared/theme-menu.tsx` |
 | Fonts | `apps/web/src/app/fonts.ts`, `apps/web/src/fonts/README.md` |
 | Snapshot of the generated CSS | `apps/web/test/theme-tokens.test.ts` |
 | Contrast test | `apps/web/test/theme-contrast.test.ts` |
+| Type scale and `cn` test | `apps/web/test/type-scale.test.ts` |
 | Raw-colour test | `apps/web/test/raw-colours.test.ts` |
 
 ## Principles
 
-1. **Status is a word plus a colour.** Each status keeps the word the panel uses for it today ("Online", "Setting up", "Problem", "Stopped"…) and takes one of five tones: `ok` (working), `warn` (needs someone's attention), `down` (failed or broken), `busy` (the panel is working on it: wait) and `idle` (not in use, or not known). A state the panel could not check is never shown as failed. Status is never a colour alone and never an icon alone. Which tone each status takes is decided page group by page group.
+1. **Status is a word plus a colour.** Each status keeps the word the panel uses for it today ("Online", "Setting up", "Problem", "Stopped"…) and takes one of five tones: `ok` (working), `warn` (needs someone's attention, or the panel could not tell: an `unknown` status is `warn`), `down` (failed or broken), `busy` (the panel is working on it: wait) and `idle` (not in use, at rest). A state the panel could not check is never shown as failed. Status is never a colour alone and never an icon alone. Which tone each status takes is decided page group by page group.
 2. **Every alert says what to do next,** with one link to the place where it can be done.
 3. **Dense but calm.** The body text is 14 px. Lists are tables, and cards are used only for task tiles and key facts. There are no decorative shadows or gradients.
 4. **One accent, for "you are here" and "do this".** It marks the current place, the primary action and links. It is never used to show a status.
@@ -55,28 +57,29 @@ The light values are the defaults, declared on `:root`. `data-theme="light"` has
 | `bg` | `bg-bg` | `--hp-bg` | `#F5F6F8` | Page ground |
 | `chrome` | `bg-chrome` | `--hp-chrome` | `#FFFFFF` | Sidebar, top bar |
 | `surface` | `bg-surface` | `--hp-surface` | `#FFFFFF` | Panels, inputs, buttons |
-| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads, search field |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#F8F9FB` | Table heads and footers, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#F0F2F5` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#E2E5EA` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers (they move here in step 2) |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#EEF0F3` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#CDD2DA` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#15181D` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#3D4450` | Nav items |
-| `muted` | `text-muted` | `--hp-muted` | `#4F5866` | Secondary text, subtitles |
-| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#5B6472` | Captions, table heads, breadcrumbs |
+| `muted` | `text-muted` | `--hp-muted` | `#4F5866` | Secondary text, subtitles, captions |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#5B6472` | Labels: table heads, fact labels, tags, breadcrumbs |
 | `faint` | `text-faint` | `--hp-faint` | `#6B7380` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
 | `ok` | `text-ok` | `--hp-ok` | `#126B3E` | Working, Online: text and dot |
 | `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `#E6F4EC` | Working, Online: pill ground |
-| `warn` | `text-warn` | `--hp-warn` | `#8F4D00` | Attention, Being connected: text and dot |
-| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `#FDF1E1` | Attention, Being connected: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#8F4D00` | Attention, Being connected, Not checked: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `#FDF1E1` | Attention, Being connected, Not checked: pill ground |
 | `down` | `text-down` | `--hp-down` | `#B42326` | Down, failed, destructive: text, dot and destructive button |
 | `down-bg` | `bg-down-bg` | `--hp-down-bg` | `#FCE9E9` | Down, failed: pill ground |
-| `idle` | `text-idle` | `--hp-idle` | `#4F5866` | Not in use, Stopped, not checked: text and dot |
-| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped, not checked: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#4F5866` | Not in use, Stopped: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `#EEF0F3` | Not in use, Stopped: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#4F5866` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `#EEF0F3` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#858E9C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#FFFFFF` | Text on a destructive button |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(21, 24, 29, 0.45)` | The dimmed page behind a dialog |
 
 ### Dark theme
 
@@ -87,28 +90,29 @@ The dark values are declared for `data-theme="dark"`, and again for `data-theme=
 | `bg` | `bg-bg` | `--hp-bg` | `#10141C` | Page ground |
 | `chrome` | `bg-chrome` | `--hp-chrome` | `#0C1018` | Sidebar, top bar |
 | `surface` | `bg-surface` | `--hp-surface` | `#161B25` | Panels, inputs, buttons |
-| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads, search field |
+| `surface-2` | `bg-surface-2` | `--hp-surface-2` | `#1B2130` | Table heads and footers, search field |
 | `hover` | `bg-hover` | `--hp-hover` | `#1C2331` | Hovered nav rows, hovered menu items and rows |
 | `border` | `border-border` | `--hp-border` | `#262E3D` | Panel and chrome borders. Also every plain `border`, `border-b`, `border-r` and `border-t`, through the base rule in `globals.css` |
-| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers (they move here in step 2) |
+| `border-soft` | `border-border-soft` | `--hp-border-soft` | `#1F2633` | Row dividers |
 | `border-strong` | `border-border-strong` | `--hp-border-strong` | `#364055` | Buttons, kbd |
 | `text` | `text-text` | `--hp-text` | `#E8ECF3` | Primary text |
 | `text-2` | `text-text-2` | `--hp-text-2` | `#C9D0DC` | Nav items |
-| `muted` | `text-muted` | `--hp-muted` | `#A9B2C3` | Secondary text, subtitles |
-| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#A9B2C3` | Captions, table heads, breadcrumbs |
+| `muted` | `text-muted` | `--hp-muted` | `#A9B2C3` | Secondary text, subtitles, captions |
+| `muted-2` | `text-muted-2` | `--hp-muted-2` | `#A9B2C3` | Labels: table heads, fact labels, tags, breadcrumbs |
 | `faint` | `text-faint` | `--hp-faint` | `#8A94A6` | Sidebar group labels, nav icons (on `chrome` and `surface` only) |
 | `ok` | `text-ok` | `--hp-ok` | `#5BE0A4` | Working, Online: text and dot |
 | `ok-bg` | `bg-ok-bg` | `--hp-ok-bg` | `rgba(91, 224, 164, 0.12)` | Working, Online: pill ground |
-| `warn` | `text-warn` | `--hp-warn` | `#F4BC5B` | Attention, Being connected: text and dot |
-| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `rgba(244, 188, 91, 0.12)` | Attention, Being connected: pill ground |
+| `warn` | `text-warn` | `--hp-warn` | `#F4BC5B` | Attention, Being connected, Not checked: text and dot |
+| `warn-bg` | `bg-warn-bg` | `--hp-warn-bg` | `rgba(244, 188, 91, 0.12)` | Attention, Being connected, Not checked: pill ground |
 | `down` | `text-down` | `--hp-down` | `#FF8A8A` | Down, failed, destructive: text, dot and destructive button |
 | `down-bg` | `bg-down-bg` | `--hp-down-bg` | `rgba(255, 138, 138, 0.12)` | Down, failed: pill ground |
-| `idle` | `text-idle` | `--hp-idle` | `#A9B2C3` | Not in use, Stopped, not checked: text and dot |
-| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped, not checked: pill ground |
+| `idle` | `text-idle` | `--hp-idle` | `#A9B2C3` | Not in use, Stopped: text and dot |
+| `idle-bg` | `bg-idle-bg` | `--hp-idle-bg` | `rgba(169, 178, 195, 0.12)` | Not in use, Stopped: pill ground |
 | `busy` | `text-busy` | `--hp-busy` | `#A9B2C3` | Setting up, Updating: text and ring (the dot is a ring) |
 | `busy-bg` | `bg-busy-bg` | `--hp-busy-bg` | `rgba(169, 178, 195, 0.12)` | Setting up, Updating: pill ground |
 | `control-border` | `border-control-border` | `--hp-control-border` | `#6A768C` | Edges of inputs, checkboxes, radios, switches (`border-input`) |
 | `on-down` | `text-on-down` | `--hp-on-down` | `#0D1526` | Text on a destructive button |
+| `overlay` | `bg-overlay` | `--hp-overlay` | `rgba(5, 7, 10, 0.7)` | The dimmed page behind a dialog |
 
 ### Accent
 
@@ -118,7 +122,7 @@ The administrator picks one accent, and each accent has a light and a dark value
 |---|---|---|---|
 | `accent` | `bg-accent`, `text-accent`, `ring-accent` | `--hp-accent` | The accent colour, and the focus ring. |
 | `on-accent` | `text-on-accent` | `--hp-on-accent` | Text on a surface filled with the accent. |
-| `accent-soft` | `bg-accent-soft` | `--hp-accent-soft` | The accent at 10 % (light) or 14 % (dark) over `surface`: the current nav row. It is computed with `color-mix`. |
+| `accent-soft` | `bg-accent-soft` | `--hp-accent-soft` | The accent at 10 % (light) or 14 % (dark) over `surface`: the current nav row. It is computed in `token-css.ts` as a hex, once for each accent in each theme, so `tokens.css` holds no `color-mix`. |
 
 The accent pairs. Each pair meets 4.5:1 for text on the accent and for the accent as link text on `surface` and `bg`, in its theme.
 
@@ -138,10 +142,10 @@ The five tones give a status its colour. A tone is always shown with its status 
 | Tone | Meaning | Words it carries | Tokens |
 |---|---|---|---|
 | `ok` | Working | Working, Online | `ok`, `ok-bg` |
-| `warn` | Needs someone's attention | Attention, Being connected | `warn`, `warn-bg` |
+| `warn` | Needs someone's attention, or the panel could not tell (`unknown`) | Attention, Being connected, Not checked | `warn`, `warn-bg` |
 | `down` | Failed or broken | Down, failed, destructive actions | `down`, `down-bg` |
 | `busy` | The panel is working on it: wait | Setting up, Updating (the dot is a ring) | `busy`, `busy-bg` |
-| `idle` | Not in use, or not known | Not in use, Stopped, not checked | `idle`, `idle-bg` |
+| `idle` | Not in use, at rest | Not in use, Stopped | `idle`, `idle-bg` |
 
 The words in the third column are the examples the design gives. Which tone each status takes is decided page group by page group, and the status keeps the word the panel uses today.
 
@@ -152,17 +156,20 @@ The words in the third column are the examples the design gives. Which tone each
 - **Text, 4.5:1** (WCAG 1.4.3). `text`, `text-2`, `muted` and `muted-2` on `bg`, `chrome`, `surface`, `surface-2` and `hover`.
 - **`faint`, 4.5:1, and only on `chrome` and `surface`.** Do not put `faint` text on any other ground.
 - **Tones, 4.5:1.** Each tone's text token on `surface` and on `bg`, and on its own ground token laid over `surface` and over `bg`. In the dark theme the ground tokens are translucent, so the test blends them over that ground first. `on-down` on `down` is 4.5:1 too.
-- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent and `text` on `accent-soft`.
+- **Accents, 4.5:1, for each of the four accents in each theme.** `on-accent` on the accent, the accent as link text on `surface`, `bg` and `chrome`, and the accent, `text` and `muted` on `accent-soft` (the hex `tokens.css` declares). `muted` is there because a cell in a selected table row may hold muted text.
+- **The progress bar, 3:1** (WCAG 1.4.11). `busy` on `idle-bg`, the track it fills, laid over `surface` and over `bg`. The bar is a graphic, so it is held to the lower ratio, and a `busy` text on its ground is held to 4.5:1 by the tones rule above.
+- **The meter's fill, 3:1.** `muted-2`, `warn` and `down` on the same `idle-bg` track, laid over `surface` and over `bg`, for the same reason.
+- **`overlay` has no pair.** It is a dimmed ground with no text on it, so the test only checks that it is a colour it can read.
 - **Control edges, 3:1** (WCAG 1.4.11). `control-border` on `surface` and on `bg`. Inputs, checkboxes, radios and switches use `control-border`, not `border-strong`, which is only about 1.5:1 in the light theme.
 - **The focus ring, 3:1.** The ring is the accent (`ring-ring` and `ring-accent` both read `accent`). The test holds `accent` to at least 3:1 against `surface`, `bg`, `chrome`, `surface-2` and `hover`, for each of the four accents in each theme. On `surface`, `bg` and `chrome` the accent pairs above, at 4.5:1, already cover it. `surface-2` and `hover` have their own pairs at 3:1.
 
-Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage. `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
+Some things stay soft because something else already identifies them: panel borders and row dividers are decoration, a text button is identified by its label, a status dot repeats a word, and a meter writes its percentage (or its caller shows the figure beside it). `border`, `border-soft` and `border-strong` are therefore not held to 3:1.
 
 The test reads values written as `#RRGGBB` or `rgba(r, g, b, a)` and refuses anything else, so write tokens in one of those two forms.
 
 ### How to change a token
 
-1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, in the same position in each, because `apps/web/test/theme-contrast.test.ts` asserts that each palette's keys are in `TOKEN_NAMES` order. A new text or edge token also needs its pairs in that test.
+1. Edit `apps/web/src/theme/tokens.ts`. It is the only place a colour value is written. A new token goes in `TOKEN_NAMES` and in both palettes, in the same position in each, because `apps/web/test/theme-contrast.test.ts` asserts that each palette's keys are in `TOKEN_NAMES` order. A new text or edge token also needs its pairs in that test. `accent-soft` is not written by hand: `token-css.ts` computes it from the accent, `ACCENT_SOFT_PERCENT` and the theme's `surface`, so changing any of those and regenerating updates it.
 2. Regenerate the CSS: `corepack pnpm exec vitest run apps/web/test/theme-tokens.test.ts -u`. This rewrites `apps/web/src/app/tokens.css`. Never edit that file by hand.
 3. Run `corepack pnpm exec vitest run apps/web/test/theme-contrast.test.ts` and keep it green. When a pair fails, change the value, not the test.
 4. Update this file in the same pull request: the tables above, and anything else that names the token.
@@ -191,10 +198,10 @@ The panel's components came from shadcn, and the ones not yet restyled still rea
 | `input` | `border-input` | `control-border` | `--hp-control-border` |
 | `ring` | `ring-ring` | `accent` | `--hp-accent` |
 
-- **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, alerts, inputs, tab chips) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
+- **`bg-background` is the page ground, and only that.** The page body, the admin layout and a tab track use it. Anything raised on a page or a card (buttons, dialogs, inputs, tab chips, and the default alert) uses `bg-surface`, so a selected tab chip is lighter than its track in both themes.
 - **Still on `bg-background` until their page group.** Five files use it on inline controls and change in their page-group step: `components/customer/site-databases.tsx`, `components/customer/site-backups.tsx`, `components/app-stacks/admin-app-stack-backups.tsx`, `components/admin/code-editor.tsx` and `components/admin/host-detail-actions.tsx`.
 - **The hover colour is `bg-hover`.** shadcn's `accent` was a hover colour. Here `accent` is the accent (a filled button, a link, the ring), so `hover:bg-accent` would paint a hovered row in the accent colour. Hovered rows, menu items and nav rows use `hover:bg-hover` or `focus:bg-hover`, with `text-foreground` for their text. `--color-accent-foreground` no longer exists.
-- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
+- **`bg-muted` was retired for `bg-surface-2`.** Here `muted` is a text colour (secondary text), so `bg-muted` would fill an area with the colour of text. Use `bg-surface-2` for a quiet area such as a table head. Menu separators use `bg-border-soft`. `text-muted-foreground` stays, and reads `muted`. The test in `apps/web/test/theme-tokens.test.ts` fails if `bg-muted` or `accent-foreground` comes back in a `.ts` or `.tsx` file under `apps/web/src`, and if a `bg-accent` with a state in front of it and no opacity after it (`hover:bg-accent`, `data-[state=open]:bg-accent`) does.
 - **A component added from shadcn later must be renamed on the way in.** The shadcn source uses `bg-accent`, `text-accent-foreground`, `bg-muted` and the like with their old meaning. Rename its `accent` hover classes to `bg-hover` and `text-foreground`, and its `bg-muted` to `bg-surface-2`, before it is committed.
 
 ## Theme
@@ -207,12 +214,12 @@ Status: built in step 1. The sidebar footer placement is planned for the shell s
 - **Picking a theme.** `ThemeMenu` (System, Light, Dark) calls `setTheme` from `useTheme()`. That writes the cookie and the `data-theme` attribute on `<html>` and re-renders, with no reload. Until the shell step the menu is in the header (the administrator's `Header` and the customer's top bar). The shell step moves it to the sidebar footer.
 - **The trigger is named after the choice.** Its name and tooltip read "Theme: System", "Theme: Light" or "Theme: Dark" ("Tema: Sistema", "Tema: Chiaro", "Tema: Scuro" in Italian), the same "name: value" form as the account button beside it, and it is as tall as that button.
 - **The provider follows the server.** `ThemeProvider` starts from the theme the root layout rendered. When that value changes (another tab picked a theme, and this page refreshed) the provider takes the new value, so the trigger icon and the checked item are right. A pick made in this tab stands until the server's value changes again.
-- **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, and `accent-soft` would keep the root's accent.
+- **Accents.** `data-accent` (`blue`, `teal`, `violet` or `rose`) comes with the branding step, which sets it on `<html>` from the stored choice. The CSS is ready: each non-default accent has a light rule, `[data-accent=…]`, and a dark rule, `[data-theme="dark"][data-accent=…]`, repeated for `data-theme="system"` inside the media query. Because the dark and system rules are compound, `data-accent` works only on the same element as `data-theme`, which is `<html>`. On a child element only the light pair would match, even in a dark theme, so the child would take the light colours of its accent, `accent-soft` among them.
 - **No `dark:` in components.** Tokens change with the theme, so a component never styles a theme by hand. The `dark:` variant is still defined, as `@custom-variant dark` in `tokens.css`: it follows the chosen theme (`data-theme="dark"`, or `system` inside the OS media query), and it exists only for the allowlisted files that still use it. The raw-colour test counts `dark:` as a raw colour (see "Raw colours").
 
 ## Type
 
-Status: the families are built in step 1. The weights and the scale are a target, applied as the components and the pages are restyled.
+Status: the families are built in step 1, and the scale classes in step 2. The weights are a target, applied as the components and the pages are restyled.
 
 - **Families.** Instrument Sans for everything, and JetBrains Mono for machine values and the terminal.
   - Both are loaded with `next/font/local` in `apps/web/src/app/fonts.ts`, from files in `apps/web/src/fonts/`. They are served by the panel itself, and the browser asks no other host for them.
@@ -220,32 +227,35 @@ Status: the families are built in step 1. The weights and the scale are a target
   - `apps/web/src/fonts/README.md` gives each file's upstream source and SHA-256, and `apps/web/test/fonts.test.ts` checks them. A new font or other web asset needs the owner's approval first.
   - Use `font-sans` and `font-mono`. The fallback is the system UI stack, and the system monospace stack for mono.
 - **Weights (the target).** Instrument Sans 400, 500 and 600. JetBrains Mono 400 and 500. The files are variable fonts and cover more weights, but the system will use only these. Pages still use 700 (`font-bold`, and one `font-extrabold` on the HP mark, which renders at 700) until each page is restyled.
-- **Scale** (size in px, weight):
+- **Scale.** Seven classes, declared in the `@theme` block of `apps/web/src/app/globals.css`. Each sets the size and the line height, and the weight and letter spacing where the role has them, so a text needs only the class. A `font-*` class written after it still wins. A size class that a caller merges in through `cn` (`text-xs`, `text-sm`) replaces the scale class, and the weight and letter spacing that came with it go too. So a part that needs its weight writes `font-medium` or `font-semibold` beside the scale class, and never counts on the scale for it.
 
-| Role | Size and weight |
-|---|---|
-| Page title | 26, 600, letter spacing -0.01em |
-| Page subtitle | 14.5, 400 |
-| Section title | 15, 600 |
-| Body | 14, 400 |
-| Table | 13.5, 400 |
-| Caption | 12.5 to 13, 400 |
-| Sidebar group label | 12, 500 |
-| Mono | 12 to 13.5 |
+| Role | Class | Size | Line height | Weight | Letter spacing |
+|---|---|---|---|---|---|
+| Page title | `text-title` | 26 px (`1.625rem`) | 32 px (`2rem`) | 600 | -0.01em |
+| Page subtitle | `text-subtitle` | 14.5 px (`0.90625rem`) | 22 px (`1.375rem`) | not set: 400 | not set |
+| Section title | `text-section` | 15 px (`0.9375rem`) | 22 px (`1.375rem`) | 600 | not set |
+| Body | `text-body` | 14 px (`0.875rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
+| Table | `text-table` | 13.5 px (`0.84375rem`) | 20 px (`1.25rem`) | not set: 400 | not set |
+| Caption | `text-caption` | 12.5 px (`0.78125rem`) | 18 px (`1.125rem`) | not set: 400 | not set |
+| Label (field labels, table heads, fact labels, pills and tags, sidebar group labels) | `text-label` | 12 px (`0.75rem`) | 16 px (`1rem`) | 500 | not set |
+
+- **Where a weight is not set, the text takes the weight it inherits,** which is 400 on the page body.
+- **Mono has no class of its own.** Machine values use `font-mono` with the size class that fits the text around them, which puts them between 12 and 13.5 px.
+- **`cn` knows the scale.** tailwind-merge reads any `text-<name>` it does not know as a text colour, so `cn("text-section", "text-muted")` would drop the size, and `cn("text-sm", "text-body")` would keep both sizes. `cn` in `apps/web/src/lib/utils.ts` is built with the seven names as font sizes. It keeps `text-section text-muted` together, and in `cn("text-sm", "text-body")` the last size wins. A new name goes in `globals.css` and in that list, and `apps/web/test/type-scale.test.ts` checks both.
 
 - **Monospace only for machine values:** identifiers, addresses, versions and the terminal. Labels and headings are never monospace.
 - **Sentence case everywhere.** No all-caps labels, and no labels above headings.
 
 ## Shape and space
 
-Status: the radius and the border colour are built in step 1. The heights and spacing are planned, applied as the components and the shell are built. Borders instead of shadows is planned for the components step (step 2).
+Status: the radius and the border colour are built in step 1. The control heights, the focus recipes, the row dividers and the removal of shadows from the button, input, textarea, select trigger, card and tabs are built in step 2, and so are the dialog's radius and the dropdown menu's. The rest of the spacing is planned, applied as the components and the shell are built.
 
 | Rule | Value |
 |---|---|
 | Controls (buttons, inputs, nav rows) | Radius 6 px: `rounded-md` |
 | Panels, tiles and the terminal | Radius 8 px: `rounded-lg` |
 | Status pills | Fully rounded: `rounded-full` |
-| Control height | 34 px |
+| Control height | 34 px: `h-8.5` (small 30 px: `h-7.5`, large 40 px: `h-10`) |
 | Top bar height | 56 px |
 | Sidebar width | 240 px |
 | Content column | At most 1160 px, padded 28 px at the top and 32 px at the sides |
@@ -253,31 +263,465 @@ Status: the radius and the border colour are built in step 1. The heights and sp
 | Grid gaps | 20 px |
 | Between tiles | 12 px |
 
-- `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) stays for the shadcn parts that still use it.
-- **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft`, and move to it in step 2. A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
-- **Borders, not shadows** (planned for the components step, step 2). The target is that the only shadows are on menus and dialogs, which float above the page. Today the card, button, input, badge, tabs and textarea still carry shadows.
+- `rounded-md` and `rounded-lg` come from `--radius` in `globals.css` (0.5 rem, which is 8 px): `rounded-lg` is the radius itself, and `rounded-md` is 2 px less. `rounded-sm` (4 px) is kept for `Kbd`, a key chip that is a little tighter than a control on purpose, and for the focus outline of a few text links in pages that are not restyled yet. No other ui component uses it.
+- **Borders.** A plain `border`, `border-b`, `border-r` or `border-t` paints `--hp-border`, through a base rule in `globals.css` that sets `border-color: var(--hp-border)` on every element. Tailwind 4 sets no border colour of its own, so without the rule these borders would take the text colour. A control edge uses `border-input` (`control-border`). Row dividers use `border-border-soft` (a table row, built in step 2). A class that names a colour, such as `border-input` or `border-destructive`, still wins over the base rule.
+- **Control heights.** A button, input and select trigger are 34 px tall: `h-8.5` (Tailwind 4 reads `8.5` as 8.5 × 0.25 rem, which is 34 px). A small button is `h-7.5` (30 px) and a large one `h-10` (40 px). An icon button is `size-8.5`, a 34 px square. The textarea has no fixed height: its minimum is 60 px. A caller that gives a button its own `h-*` or `w-*` class overrides these.
+- **Two focus recipes,** both in `apps/web/src/components/ui/focus.ts`. Both show for the keyboard only (`focus-visible`), and both are drawn in the `ring` token, which is the accent, held to 3:1 against the grounds it sits on (see "Contrast rules").
+  - `FOCUS_RING`, for something people click (a button, a link, a tab): `focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`. A 2 px outline of the accent, 2 px away from the element. `outline-none` must never sit beside it: it would turn this outline off and leave nothing in its place.
+  - `FIELD_FOCUS`, for something people type into (an input, a textarea, a select trigger): `focus-visible:outline-hidden focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring`. The edge turns to the accent and a 1 px ring of the accent joins it, so the field does not grow. Fields hide the browser's own outline with `outline-hidden`, which would otherwise double the ring. Tailwind 4's `outline-hidden` keeps a transparent outline that Windows forced-colours mode still shows, which `outline-none` does not. A field never uses `outline-none` either.
+  - Select items are the one exception: Radix moves focus onto an item, and its focus look is `focus:bg-hover`, so an item keeps `outline-none` and takes no recipe.
+- **Borders, not shadows.** The only shadows are on menus and dialogs, which float above the page: the select's menu and the dropdown menu (content and sub-content) keep `shadow-md`, and the dialog's content keeps `shadow-lg`. The button, input, textarea, select trigger, card, tabs, alert, status pill and badge carry none (built in step 2). `apps/web/test/ui-status.test.ts` keeps it: it reads every `.tsx` file in `apps/web/src/components/ui/` and fails when one other than `dialog.tsx`, `dropdown-menu.tsx` and `select.tsx` names a `shadow-*` class.
 
 ## Components
 
-Status: planned, for the components step. The step restyles the 14 existing components, adds the new ones, and writes each component's job and states here. Empty, loading and error states each follow one pattern, also written here by that step. Until then the existing components follow the new palette through the shadcn names.
+Status: built in step 2, except the terminal (step 5). The step restyled the 14 existing components, added the new ones, and wrote each component's job and states here: the button, the fields (input, textarea, select trigger) and the label, the select's menu, the surfaces (card, table, tabs, separator, progress), the alert, the dialog, the dropdown menu, the status pill, the badge and the tag, the page parts (page header, panel, task tile, facts, alert row, key and meter), and the empty, loading and error states (see "States").
 
 Restyled from the existing 14 in `apps/web/src/components/ui/`: alert, badge, button, card, dialog, dropdown-menu, input, label, progress, select, separator, table, tabs, textarea.
-
-`ui/badge.tsx` still uses Tailwind palette colours and white text, and is not yet the five-tone StatusPill. Step 2 maps it onto `ok`, `warn`, `down`, `idle` and `busy` with their `-bg` grounds.
 
 Added:
 
 | Component | Job | Status |
 |---|---|---|
-| StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. It replaces `customer/status-pill.tsx`, `customer/certificate-pill.tsx` and the hand-coloured status text. | Planned |
-| PageHeader | Title, subtitle, actions on the right, an optional status pill. | Planned |
-| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. | Planned |
-| TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. | Planned |
-| Facts | A row of key facts (label, value, one line of context) divided by soft rules. | Planned |
-| AlertRow | A status pill, one sentence, and a single "what to do" link. | Planned |
-| Kbd | A keyboard key. | Planned |
-| Meter | A thin bar for disk use, coloured by threshold: neutral, then `warn`, then `down`. | Planned |
+| StatusPill | A dot plus a word, with tone `ok`, `warn`, `down`, `busy` or `idle`. The badge and the customer's site and certificate pills render it. | Built in step 2 |
+| Tag | The neutral label of a kind of thing (Primary, Protected, Legacy, Built in): a bordered span with no dot, no ground and no tone. Props: the span's own, and `className?`. It lives in `badge.tsx`. A status is a `Badge`, never a `Tag`. | Built in step 2 |
+| PageHeader | Title, subtitle, actions on the right, an optional status pill. Props: `title`, `subtitle?`, `status?`, `actions?`. | Built in step 2 |
+| Panel | A section with a header (title, one-line description, one link on the right) and a body that holds a table, rows or facts. Props: `title`, `description?`, `link?` (`{ href, label }`), `children`, `className?`. | Built in step 2 |
+| TaskTile | An icon in the accent, a title, and one line saying what the task does. At most three or four per page. Props: `href`, `icon`, `title`, `description`. | Built in step 2 |
+| Facts | A row of key facts (label, value, one line of context) divided by soft rules. Props: `items` (each with `label`, `value`, `context?`). | Built in step 2 |
+| AlertRow | A status pill, one sentence, and a single "what to do" link. Props: `tone`, `status`, `children`, `action?` (`{ href, label }`). | Built in step 2 |
+| Kbd | A keyboard key. Props: `children`, `className?`. | Built in step 2 |
+| Meter | A thin bar for a level, such as disk or memory use, coloured by threshold: neutral, then `warn`, then `down`. Props: `value`, `label`, `warnAt?` (80), `downAt?` (90), `showValue?` (true). | Built in step 2 |
+| EmptyState | A dashed block that says what is missing and offers the one action that fills it. Props: `title`, `body?`, `icon?`, `action?`. | Built in step 2 |
+| LoadingState | A busy ring and a word, so an area waiting for data is never blank. Props: `label`. | Built in step 2 |
+| ErrorState | A block that says what failed and what to do, announced as an alert. Props: `title`, `body`, `action?`. The shared `LoadError` renders it. | Built in step 2 |
 | Terminal | The shell session's screen, with its title and footer bars, drawn in the terminal palette. See "The terminal palette". | Planned |
+
+### Button
+
+Status: built in step 2. `apps/web/src/components/ui/button.tsx`.
+
+A button starts an action: save, create, delete, cancel. With `asChild` it gives its look to a link, such as the back link above a form.
+
+| Variant | Job | Classes |
+|---|---|---|
+| `default` | The primary action of a view. There is one at a time. | `bg-accent text-on-accent hover:bg-accent/90` |
+| `destructive` | An action that deletes or cannot be undone. | `bg-down text-on-down hover:bg-down/90` |
+| `outline` | A secondary action beside the primary one. | `border border-border-strong bg-surface text-foreground hover:bg-hover` |
+| `ghost` | A tool in a toolbar or a row, and an icon button. | `text-text-2 hover:bg-hover hover:text-foreground` |
+| `link` | An action written as a link. | `text-accent underline-offset-4 hover:underline` |
+
+| Size | Height | Classes |
+|---|---|---|
+| `default` | 34 px | `h-8.5 px-3.5` |
+| `sm` | 30 px | `h-7.5 px-2.5 text-caption` |
+| `lg` | 40 px | `h-10 px-5` |
+| `icon` | 34 px square | `size-8.5` |
+
+- **Base.** `inline-flex items-center justify-center gap-2 rounded-md text-body font-medium`, with `FOCUS_RING`. A small button swaps `text-body` for `text-caption`. `buttonVariants` merges its result through `cn`, so a link that borrows the look (`buttonVariants({ size: "sm" })`) gets the same classes as the button.
+- **States.**
+  - Rest: the variant's classes.
+  - Hover: the ground turns to `bg-hover` (outline, ghost) or the fill to 90 % (default, destructive), or the link is underlined.
+  - Focus: `FOCUS_RING` (see "Shape and space").
+  - Disabled: half opacity, no pointer events.
+- **No shadow, and no `ring`.** A button has an edge or a fill, never a shadow. The focus look is the outline, not a ring.
+- **The outline button's edge is `border-strong`,** not `control-border`. A button is named by its word, so its edge does not carry the 3:1 a field's does (see "Contrast rules").
+- **Colours are tokens.** The default button is the accent, and never shows a status. The destructive button is the `down` tone, so it reads the same in both themes.
+
+### Fields
+
+Status: built in step 2. `apps/web/src/components/ui/input.tsx`, `textarea.tsx`, `select.tsx` (the trigger) and `label.tsx`.
+
+An input, a textarea and a select trigger look the same, so a form reads as one set.
+
+- **Look.** `border border-input bg-surface text-foreground`, radius `rounded-md`, no shadow. The input and the select trigger are `h-8.5`, and the textarea is at least 60 px tall. A field sits on `surface`, never transparent, so it reads the same on a page, a card and a dialog.
+- **The edge is `control-border`,** which is the `input` name (`border-input`), held to 3:1 against `surface` and `bg` (see "Contrast rules"). A field's edge is the only thing that shows where an empty field is, and nothing inside it can say so.
+- **Text.** The input and the textarea are 16 px on a phone (`text-base`), so iOS does not zoom into the field, and `text-body` (14 px) from the `md` breakpoint. The select trigger is `text-body`.
+- **States.**
+  - Rest: as above, with the placeholder in `text-muted-2`. A select trigger with no value takes the same colour from Radix's `data-placeholder` attribute, because the `placeholder:` variant styles an input's own placeholder and nothing on a button.
+  - Focus: `FIELD_FOCUS` (see "Shape and space"): the edge and a 1 px ring turn to the accent.
+  - Invalid: `aria-invalid="true"` turns the edge to `down` (`aria-invalid:border-down`). The edge stays `down` while the field has focus, and the ring stays the accent.
+  - Disabled: half opacity and a `not-allowed` cursor.
+- **The label** is `text-label font-medium text-text-2` (12 px, weight 500), in sentence case. The weight is written beside the size, so a caller that sets its own size does not take the weight away (see "Card"). `peer-disabled` dims it when the field before it, marked `peer`, is disabled. The text of an option beside a checkbox or a radio is not a label: it is `text-body`.
+- **The select's trigger** also holds `[&>span]:line-clamp-1`, so a long value is cut to one line, with a chevron on the right.
+
+### Card
+
+Status: built in step 2. `apps/web/src/components/ui/card.tsx`.
+
+A card groups a block of content on the page: a form, a set of facts, a short list. It is a surface with a border, and it has no shadow.
+
+| Part | Classes |
+|---|---|
+| Card | `rounded-lg border bg-surface text-foreground` |
+| CardHeader | `flex flex-col space-y-1.5 p-5` |
+| CardTitle | `text-section font-semibold text-foreground` |
+| CardDescription | `text-caption text-muted` |
+| CardContent | `p-5 pt-0` |
+| CardFooter | `flex items-center p-5 pt-0` |
+
+- **Borders, not shadows.** A card is told apart from the page by its `border` and by `bg-surface` on the `bg` ground. It carries no `shadow-*` class.
+- **Padding is 20 px (`p-5`)** on the header, the content and the footer. The content and the footer have no top padding (`pt-0`), so they sit under the header at the header's own spacing.
+- **Text.** The title is `text-section` (15 px) with `font-semibold` written beside it. `text-section` carries weight 600 already, but `cn` reads it as a size, so a caller that sets another size (`text-base`) removes it, and the weight with it. The explicit `font-semibold` keeps the title bold then. The description is `text-caption` in `muted`. A caller's own `className` wins, so a title can take another text colour or size.
+- **States.** A card has none. Something that acts on a click is a button or a link inside it.
+
+### Table
+
+Status: built in step 2. `apps/web/src/components/ui/table.tsx`.
+
+A table lists records, one per row, with the same columns in each. `Table` wraps the `<table>` in a `div` with `overflow-auto`, so a wide table scrolls on a phone.
+
+| Part | Classes |
+|---|---|
+| Table | `w-full caption-bottom text-table` |
+| TableHeader | `bg-surface-2 [&_tr]:border-b [&_tr]:border-border [&_tr]:hover:bg-transparent` |
+| TableHead | `h-9 px-3 text-left align-middle text-label font-medium text-muted-2` |
+| TableRow | `border-b border-border-soft transition-colors hover:bg-hover data-[state=selected]:bg-accent-soft` |
+| TableCell | `px-3 py-2.5 align-middle` |
+| TableFooter | `border-t bg-surface-2 font-medium [&>tr]:last:border-b-0` |
+| TableCaption | `mt-4 text-caption text-muted` |
+
+- **Header.** The head row sits on `surface-2`, with a `border` under it, which is a stronger line than the soft dividers between rows. It does not take the hover fill: `[&_tr]:hover:bg-transparent` keeps it still. Head cells are 36 px tall, in the label size (`text-label`) with `font-medium` written beside it, and `muted-2`. As with the card title, the explicit weight keeps a head at 500 when a caller sets another size and `cn` removes `text-label`.
+- **Rows.** The divider between rows is `border-border-soft` (see "Shape and space"). The body's last row has no divider (`[&_tr:last-child]:border-0`).
+- **States of a row.**
+  - Rest: the soft divider, on the ground the table sits on.
+  - Hover: the ground turns to `bg-hover`, with a colour transition.
+  - Selected: `data-state="selected"` fills the row with `accent-soft`, the tint of the accent. It marks a choice the person made, so it is the accent's job, and it shows no status.
+- **Cells** are 12 px across (`px-3`) and 10 px down (`py-2.5`), and a cell or a head that holds a checkbox keeps its helper classes: no right padding, and the box nudged 2 px down to meet the text. In a Panel the first and the last cell of a row sit 20 px from the edge (`pl-5`, `pr-5`), so the table lines up with the panel's header, its facts and its alert rows. The Panel's body sets that, as `[&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5`; the table's own cell stays `px-3`, so a table outside a panel is unchanged.
+- **Text.** The table is `text-table`, 13.5 px, and a cell takes it from the table. A head is `text-label`. The caption is `text-caption` in `muted`, under the table (`caption-bottom`).
+- **Footer.** A footer row sits on `surface-2` at full strength, with a `border-t`, in weight 500.
+
+### Tabs
+
+Status: built in step 2. `apps/web/src/components/ui/tabs.tsx`.
+
+Tabs switch between views of one thing, such as the tabs of a host page. A person sees one view at a time.
+
+| Part | Classes |
+|---|---|
+| TabsList | `inline-flex h-9 items-center justify-center rounded-lg bg-background p-1 text-muted` |
+| TabsTrigger | `rounded-md border border-transparent px-3 py-0.5 text-body font-medium text-muted transition-colors hover:text-foreground`, `FOCUS_RING`, and `data-[state=active]:bg-surface data-[state=active]:border-control-border data-[state=active]:text-foreground`, on top of `inline-flex items-center justify-center whitespace-nowrap` |
+| TabsContent | `mt-3`, and `FOCUS_RING` |
+
+- **A chip in a track.** The list is a track on the page ground (`bg-background`, with `p-1`). The active tab is a chip: `bg-surface` with a `control-border` edge, so it is told from its neighbours at 3:1 in both themes. On the page ground the track itself does not show, and the chip's edge does the work. The trigger is `py-0.5` (2 px above and below) with a 20 px line and a 1 px border above and below: 26 px, which fits inside the 28 px of the 36 px list. The list centres it and does not stretch it. Every trigger already has a 1 px `border-transparent`, so the chip appearing does not move the text.
+- **States of a trigger.**
+  - Rest: `muted` text, on the track.
+  - Hover: the text turns to `foreground`.
+  - Active (`data-state="active"`): `surface` ground, `control-border` edge, `foreground` text.
+  - Focus: `FOCUS_RING`, for the keyboard only (see "Shape and space").
+  - Disabled: half opacity, no pointer events.
+- **The panel** is 12 px under the list and takes `FOCUS_RING` too, because Radix makes it focusable.
+- **Pinned classes.** `apps/web/test/theme-tokens.test.ts` reads `bg-background p-1` on the list and `data-[state=active]:bg-surface ` (with the space after it) on the trigger, so the trigger keeps another class after that one.
+
+### Separator
+
+Status: built in step 2. `apps/web/src/components/ui/separator.tsx`.
+
+A separator is a rule between two blocks of content: a 1 px line in `bg-border`, full width when horizontal and full height when vertical (`orientation="vertical"`). It is decorative by default (`decorative`), so a screen reader skips it. The soft divider between table rows is `border-border-soft`, and the menu's own separator is `bg-border-soft` (see "The menu recipe"): a separator that stands alone is the stronger `border`.
+
+### Progress
+
+Status: built in step 2. `apps/web/src/components/ui/progress.tsx`.
+
+A progress bar shows work under way, such as an upload or a task that finishes by itself. It is a `busy` thing, which is the tone for "the panel is working on it: wait", so it is not the accent.
+
+| Part | Classes |
+|---|---|
+| Track | `relative h-1.5 w-full overflow-hidden rounded-full bg-idle-bg` |
+| Indicator | `h-full w-full flex-1 bg-busy transition-all` |
+
+- **The track is `idle-bg` and the bar is `busy`,** held to 3:1 (see "Contrast rules"). The bar is as wide as the value, from the left.
+- **A level is not progress.** Disk use, memory and other levels use the Meter (see "Page parts"). A bar that shows how full something is changes its colour by threshold, and a progress bar does not. The host page's CPU, memory and storage cards and the Health page's disk rows were progress bars and are meters now.
+
+### Alert
+
+Status: built in step 2. `apps/web/src/components/ui/alert.tsx`.
+
+An alert is a box that tells someone something about the page they are on: a failure, a warning, a note. It is not a toast, and it has no states of its own. It sets `role="alert"`, and a caller that only informs passes `role="status"`. Every alert says what to do next (see "Principles"). That is the caller's job: the alert shows the children it is given and does not check that they hold a link or a button.
+
+| Variant | Job | Classes |
+|---|---|---|
+| `default` | A neutral note. | `border-border bg-surface text-foreground` |
+| `ok` | Something worked, or is working. | `border-ok/30 bg-ok-bg text-ok` |
+| `warn` | Something needs attention. | `border-warn/30 bg-warn-bg text-warn` |
+| `down` | Something failed or is broken. | `border-down/30 bg-down-bg text-down` |
+| `idle` | A note about something not in use. | `border-idle/30 bg-idle-bg text-idle` |
+
+- **Base.** `relative w-full rounded-lg border px-4 py-3 text-body`. The tone's ground sits on `bg` or on `surface`, and each tone's text on its own ground over both is held to 4.5:1 (see "Contrast rules"). The edge is the tone at 30 %: a decoration, so it is not held to 3:1.
+- **The tone names are the ones to use.** `destructive`, `warning` and `info` are kept as aliases of `down`, `warn` and `idle`, because the callers still pass them. `alert.tsx` writes each tone's classes once and points both names at them, so an alias renders the very same classes as its tone. New code passes the tone name. The aliases go when the callers are restyled.
+- **The icon** is a child `svg`. It is placed at the left (`[&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4`), the text is padded 28 px past it (`[&>svg~*]:pl-7`), and the icon takes the colour of the text (`[&>svg]:text-current`), so it follows the tone. A tone is never shown by the colour or the icon alone: the alert's words say it.
+- **Text.** The description is `text-body`. The title is `mb-1 font-medium`. It has no size class of its own: it takes `text-body`, with its line height, from the alert, so it has no `leading-none` and no `tracking-tight`, and a caller that sets a size on it changes only the size. `ui-overlays.test.ts` checks it.
+- **No accent.** The accent never shows a status, so no alert variant uses it.
+
+### StatusPill
+
+Status: built in step 2. `apps/web/src/components/ui/status-pill.tsx`.
+
+A status pill says what state something is in: a site is online, a certificate is about to end, a task is under way. It is a dot and a word, and the word comes from the caller, because a ui component has no words of its own. Its tone is one of the five: `ok`, `warn`, `down`, `idle` and `busy` (see "Colour tokens"). `TONES` lists them and `Tone` is their type. The accent never shows a status, so no tone uses it.
+
+| Tone | Meaning | Ground and text | Dot |
+|---|---|---|---|
+| `ok` | Working, online | `bg-ok-bg text-ok` | `size-1.5 rounded-full bg-ok` |
+| `warn` | Needs attention, or could not be read (`unknown`) | `bg-warn-bg text-warn` | `size-1.5 rounded-full bg-warn` |
+| `down` | Down, failed | `bg-down-bg text-down` | `size-1.5 rounded-full bg-down` |
+| `idle` | Not in use, stopped | `bg-idle-bg text-idle` | `size-1.5 rounded-full bg-idle` |
+| `busy` | The panel is working on it: wait | `bg-busy-bg text-busy` | `size-2 rounded-full border-[1.5px] border-busy` |
+
+- **Base.** `inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-label font-medium`, then the tone's ground and text, then the caller's `className`. The span carries `data-tone` with the tone's name, written after the caller's props so that a caller cannot change the tone the pill reports. The word is `text-label` (12 px) with `font-medium` written beside it, for the reason given under "Card": a caller that sets a size such as `text-xs` removes the scale class, and `font-medium` keeps the weight.
+- **The dot is decoration.** It is an `aria-hidden` span, first in the pill, and the word follows it. The tone is never told by the colour alone: the word says it.
+- **An icon may sit between the dot and the word.** A status may carry an icon (the warning triangle of a partial backup is one) after the dot and before the word. The icon is decoration too, and `aria-hidden`: the word still carries the meaning, and a status is never an icon alone.
+- **Busy is a ring.** A settled state has a filled dot. `busy` has a ring (a border and no fill), a little larger, so a thing in progress looks unlike a thing that is done even to someone who cannot tell the colours apart.
+- **Contrast.** Each tone's text on its own ground is held to 4.5:1 in both themes (see "Contrast rules"). The dot is not text and a word sits beside it, so it is not held to 3:1.
+- **The classes are written out in full,** as two `Record<Tone, string>` in the file, so Tailwind finds each one in the source.
+- **The customer's pills are adapters.** `customer/status-pill.tsx` turns a site's status into a tone: `ready` is `ok`, `deploying` is `busy`, `degraded` is `down`, `stopped` is `idle` and `maintenance` is `warn`. A `ready` site whose running setup has drifted from what was asked for is `warn`, with its own word, "Da verificare" ("Needs checking" in English). "Problem" belongs to `degraded`, which is `down`: two tones never share a word. `customer/certificate-pill.tsx` keeps `domainView`'s own tones and maps them: `ok` to `ok`, `warn` to `warn`, `error` to `down` and `muted` to `busy`, because a name being set up, secured or given a new certificate is the panel at work, as the domains panel shows it. A certificate with an end date shows it as a `LocalTime`.
+
+### Badge and Tag
+
+Status: built in step 2. `apps/web/src/components/ui/badge.tsx`.
+
+The file has two parts, one for each of the two things a short mark next to a name or a number can be. A status is a `Badge`. A kind of thing is a `Tag`. The two do not share a component, so a status can never fall back to a tag.
+
+**Badge** is a status. Its `variant` is required, and it takes only these names:
+
+| Variant | Renders |
+|---|---|
+| `ok`, `warn`, `down`, `idle`, `busy` | The status pill of that tone. |
+| `success`, `warning`, `destructive` | The status pill of `ok`, `warn` and `down`. The names the callers use today. |
+
+- **A status is a pill.** `BADGE_TONE` in the file maps each variant to its tone, and `Badge` returns a `StatusPill` for it, so a badge with `success` and a pill with `ok` are the same markup. `BadgeVariant` lists the eight names and nothing else: `secondary`, `outline` and `default` are gone, and the type checker refuses them, so a status that does not name a tone does not compile.
+- **The legacy names stay as aliases** until the callers are restyled. New code uses the tone names. `badgeVariants` is gone: nothing outside the file used it.
+- **The status maps name tones.** The application status, component health, backup status and link state maps, `DOMAIN_TONE` (in `lib/domain-view.ts`, read by both the domains panel and the certificate pill) and the two status functions of the operation timeline (`operationTone`, `stepTone`) return a tone, not a variant name. So do the other maps and status marks of the pages. `ui-status.test.ts` holds the maps it imports to the five tones. The type of `variant` holds the rest, since it accepts only a tone or a legacy alias. They are: the Health page's states, the backup copy and backup settings statuses, the certificate expiry tiers, the status of a server, of an allocation and of its daemon, the on and off badges (users, the mail relay, notifications), the states of a site template and of an application template, the component image state of the updates page, the firewall state, the address, certificate and task run statuses of an application. What the panel is working on (queued, deploying, starting, stopping, updating, deleting, a backup or a step that is running, setting up, securing) is `busy`, so work in progress shows the busy ring wherever it appears, and what is at rest (a draft, stopped, deleted, cancelled, skipped, not in use, off) is `idle`. In the operation timeline only the step that is running is `busy`: a step not reached yet (`pending`) is `idle`, though a queued operation is `busy`. A warning stays `warn` (so does a state the panel cannot tell: unknown) and a failure `down`. A copy of a backup that is no longer there is `down`, since it cannot be restored from. A certificate that is valid with a renewal ahead (the `notice` tier) is `ok`: the sentence says how long is left.
+- **A step icon wears its tone.** The icons of the operation timeline keep their shapes (done, failed, running, unknown, waiting) and take the text colour of the step's tone, `text-ok`, `text-down`, `text-busy`, `text-warn` or `text-idle`, so the icon and the pill beside it agree. The icon is decoration (`aria-hidden`): the pill says the status in words.
+- **A caller's `className` merges last,** so a badge can take a margin. It never takes a text size, a weight or a colour: a status reads the same size and tone everywhere. A badge is a `span`, so it sits inside a line of text.
+- **No shadow, no focus ring.** A badge is not a control.
+
+**Tag** is the neutral label of a kind of thing: Primary, Protected, Legacy, Built in, "must change password", "token set", the runtime backend, a category, an action. It is `inline-flex items-center whitespace-nowrap rounded-md border border-border px-1.5 py-0.5 text-label font-medium text-muted-2`, then the caller's `className`. It has no variant, no dot, no ground and no tone.
+
+- **A tag is not a status.** It says what kind of thing something is, not what state it is in, and it never carries a state. If the mark can change as the thing is working, failing or at rest, it is a `Badge` with a tone.
+- **A tag is no longer a filled accent chip** (the old `default` badge): the accent never shows a status, and a tag is not an action.
+- **It takes the same text size as the pill.** A caller that needs a margin passes it in `className`; the tag keeps its border and its text colour.
+- **Two marks still break these rules until their page steps.** On the two hosts pages, the hosting mode tag passes a raw blue border and text. On a template's detail page, the Default mark is still an `ok` pill. It is a kind, so its page step makes it a `Tag`.
+
+### Dialog
+
+Status: built in step 2. `apps/web/src/components/ui/dialog.tsx`.
+
+A dialog asks for a decision or a small amount of input and keeps the rest of the page out of reach until it is answered: confirm a deletion, fill a short form. It is one of the two kinds of thing that keep a shadow, with the menus (see "Shape and space").
+
+| Part | Classes |
+|---|---|
+| Overlay | `fixed inset-0 z-50 bg-overlay`, with the fade in and out |
+| Content | `rounded-lg border bg-surface shadow-lg`, with `p-6 gap-4`, at most `max-w-lg`, and centred |
+| Close button | `absolute right-4 top-4 rounded-md text-muted transition-colors hover:text-foreground`, and `FOCUS_RING` |
+| Title | `text-section font-semibold` |
+| Description | `text-body text-muted` |
+
+- **The overlay is the `overlay` token** (`bg-overlay`), which is a dimmed page ground in each theme (see "Colour tokens"). It is never `bg-black`, which would not follow the theme.
+- **The content is a surface with a border and a shadow.** The radius is `rounded-lg` at every width, so a dialog is a panel on a phone too. It sits on `bg-surface`, so the fields inside it read as they do on a card.
+- **The close button** is an icon that turns from `muted` to `foreground` on hover, and takes `FOCUS_RING` for the keyboard (see "Shape and space"). It never carries `outline-none`. Its name for a screen reader comes from the console's texts (`common.close`), because a ui component has no words of its own.
+- **The title** is `text-section` with `font-semibold` beside it, for the reason given under "Card": a caller that sets another size removes the scale class and its weight with it. The scale gives the title its line height, so it has no `leading-none`.
+- **The header and the footer** keep their layout: the header stacks and centres its text on a phone, and the footer puts its buttons in a row from the `sm` breakpoint.
+
+### The menu recipe
+
+Status: built for the select and the dropdown menu in step 2.
+
+A menu floats above the page, so it is the one place besides a dialog that carries a shadow.
+
+| Part | Classes |
+|---|---|
+| Content | `rounded-lg border bg-surface text-foreground shadow-md` |
+| Item | `rounded-md text-body focus:bg-hover focus:text-foreground`, and `outline-none`: Radix moves focus onto an item, and `focus:bg-hover` is its focus look |
+| Label | `text-label font-medium text-muted-2` |
+| Separator | `bg-border-soft` |
+
+### Dropdown menu
+
+Status: built in step 2. `apps/web/src/components/ui/dropdown-menu.tsx`.
+
+A dropdown menu lists the actions of one thing, such as the row actions of a table or the user menu. It opens from a trigger and closes when one is chosen. It takes the menu recipe above, so it looks the same as the select's menu.
+
+| Part | Classes |
+|---|---|
+| Content and sub-content | `z-50 min-w-[8rem] overflow-hidden rounded-lg border bg-surface p-1 text-foreground shadow-md` |
+| Item, checkbox item, radio item, sub-trigger | `rounded-md px-2 py-1.5 text-body outline-none focus:bg-hover` (an item, checkbox item and radio item add `focus:text-foreground`) |
+| Label | `px-2 py-1.5 text-label font-medium text-muted-2` |
+| Separator | `-mx-1 my-1 h-px bg-border-soft` |
+| Shortcut | `ml-auto text-caption tracking-widest text-muted-2` |
+
+- **States of an item.** Rest: `foreground` text on the menu. Focus, which is the keyboard's place and the pointer's hover (Radix moves focus to the item under the pointer): `bg-hover`. Disabled: half opacity, no pointer events. A sub-trigger also takes `bg-hover` while its sub-menu is open.
+- **Items keep `outline-none`,** like the select's: the `bg-hover` ground is the focus look, so no `FOCUS_RING` is added.
+- **Radius.** The content is `rounded-lg`, like the select's content and every panel. The items are `rounded-md`, so they sit inside it with their own softer corner, and nothing in the file is `rounded-sm`.
+- **Text.** The label is `text-label` with `font-medium` beside it, for the reason given under "Card". The shortcut is `text-caption` in `muted-2` and has no opacity on top, because an opacity would thin it below 4.5:1.
+- **The shadow** is `shadow-md` on the content and on the sub-content, and nowhere else in the file.
+
+## Page parts
+
+Status: built in step 2. Seven small parts in `apps/web/src/components/ui/`, one file each: `page-header.tsx`, `panel.tsx`, `task-tile.tsx`, `facts.tsx`, `alert-row.tsx`, `kbd.tsx` and `meter.tsx`. The pages of the later steps are composed from them. `apps/web/test/ui-page-parts.test.ts` pins their markup and classes.
+
+- **Server components.** None has `"use client"` or state. The panel's `useId`, which names its title for a screen reader, works in a server component.
+- **No words of their own.** Every word comes from the caller, who takes it from the console's texts (`src/i18n`). A part takes a `ReactNode` where the caller may need markup (a title, a value) and a `string` for a name that is only text (a label, a status word).
+- **An optional part is shown when it has content, and the number 0 is content.** The subtitle and actions of a page header, the description of a panel and the context of a fact test with `hasContent` (`ui/has-content.ts`), not with truthiness: null, undefined, a boolean and an empty string draw nothing, and `0` (no stopped sites) is drawn.
+- **Weights are written beside the size.** The scale classes carry a weight (see "Type"), but a caller's size class drops it through `cn`, so the title, the section title, the fact's label and value, the key and the links each keep an explicit `font-*` next to their `text-*`, for the reason given under "Card". `ui-page-parts.test.ts` checks them.
+- **The links are links,** with `FOCUS_RING` and never `outline-none`. A page part that is clickable is a `next/link`.
+
+### PageHeader
+
+The top of a page. A `header` that wraps (`flex flex-wrap items-start justify-between gap-4`), so the actions fall under the title on a phone.
+
+| Part | Classes |
+|---|---|
+| Title, an `h1` | `text-title font-semibold text-foreground` |
+| Status, beside the title | whatever the caller passes, usually a `StatusPill`, in a row with the title (`flex flex-wrap items-center gap-3`) |
+| Subtitle, a `p` | `mt-1.5 max-w-[68ch] text-subtitle text-muted` |
+| Actions, on the right | `flex flex-wrap items-center gap-2` |
+
+- **One `h1` per page,** and this is it. With no subtitle, status or actions, the header is the `h1` alone: nothing else is drawn.
+- **No states.** The part does nothing on its own. Its actions are buttons and links with their own states.
+
+### Panel
+
+A section of a page: a header over a body. It is a `section` named by its `h2` (`aria-labelledby` is the `h2`'s id, from `useId`), on a bordered surface: `rounded-lg border bg-surface`. A caller's `className` merges last.
+
+| Part | Classes |
+|---|---|
+| Header | `flex items-start justify-between gap-4 border-b px-5 py-3.5` |
+| Title, an `h2` | `text-section font-semibold text-foreground` |
+| Description, a `p` | `text-caption text-muted` |
+| Link, a `next/link` | `text-body font-medium text-accent hover:underline`, and `FOCUS_RING` |
+
+- **The body is unpadded.** It is a plain `div`, so a table or a row of facts reaches the panel's edges, and a caller that holds text pads it itself.
+- **One link, optional.** It sits on the right of the header and goes to the place that shows more (all sites, the full list). The description is optional and is one line.
+- **States.** Only the link has any: hover underlines it and the keyboard shows `FOCUS_RING`.
+- **`ACTION_LINK`,** exported from `panel.tsx`, is the link's classes, so the alert row's link looks the same.
+
+### TaskTile
+
+A link to a task a person does often: an icon in the accent, the task's name, and one line about it. **Three or four per page at most.**
+
+| Part | Classes |
+|---|---|
+| Tile, a `next/link` | `flex items-start gap-3 rounded-lg border bg-surface p-4 transition-colors hover:border-border-strong hover:bg-hover`, and `FOCUS_RING` |
+| Icon | `size-5 shrink-0 text-accent`, with `aria-hidden="true"` |
+| Title | `text-body font-semibold text-foreground` |
+| Description | `text-caption text-muted` |
+
+- **States.** Rest: a border on `surface`. Hover: the edge turns to `border-strong` and the ground to `hover`, with a colour transition. Focus: `FOCUS_RING`, for the keyboard only.
+- **The accent marks the task, not a status.** The icon is bare, `size-5 text-accent`, the "do this" job of the accent (see "Principles"). `accent-soft` is the ground of the current nav row (see the spec), so a tile does not use it. The icon is decoration, so a screen reader reads the title and the description only.
+
+### Facts
+
+A row of key facts, each a label, a value and an optional line of context, divided by soft rules. A `dl` that is a column on a phone and a row from the `sm` breakpoint: `flex flex-col divide-y divide-border-soft sm:flex-row sm:divide-x sm:divide-y-0`.
+
+| Part | Classes |
+|---|---|
+| Item, a `div` | `min-w-0 flex-1 px-5 py-4`, so the items share the row equally |
+| Label, a `dt` | `text-label font-medium text-muted-2` |
+| Value, a `dd` | `mt-1 text-section font-semibold text-foreground` |
+| Context, a `dd`, only when there is one | `mt-0.5 text-caption text-muted` |
+
+- **It sits in a panel,** whose body is unpadded, so the dividers run the panel's full height and width.
+- **The label is the item's key,** so it is a string and is unique within one row of facts.
+- **States.** None: a fact is text. A value that leads somewhere carries its own link.
+
+### AlertRow
+
+A row of a list of things that need attention: a status pill, one sentence, and a single "what to do" link on the right. It is the row, not the box: it has no border or ground, and it sits in a panel body (see "Alert" for the box).
+
+| Part | Classes |
+|---|---|
+| Row, a `div` | `flex flex-wrap items-start gap-x-3 gap-y-1 px-5 py-3` |
+| Pill | a `StatusPill` of the row's `tone`, holding the `status` word |
+| Sentence, a `p` | `min-w-0 flex-1 text-body text-foreground` |
+| Action, a `next/link` | `ACTION_LINK` and `ml-auto` |
+
+- **The status is a word and a tone** (see "Principles"), so the row says "Attention" or "Critical" in words and never by the colour alone. The word comes from the caller.
+- **A row says what to do** with its `action`, as every alert does (see "Principles"). The prop is optional in the code, so a row with no place to send the person still renders.
+- **It wraps.** On a phone the link falls under the sentence. The row aligns to the start, so the pill and the link stay on the first line of a sentence that runs to two.
+
+### Kbd
+
+A keyboard key, such as the Esc in a hint. A `kbd` that is a small chip: `inline-flex h-5 min-w-5 items-center justify-center rounded-sm border border-border-strong bg-surface-2 px-1 font-mono text-label font-medium text-text-2`. A caller's `className` merges last. It is mono because a key is a machine value (see "Type"). Its radius is `rounded-sm` (4 px), a little tighter than a control's.
+
+### Meter
+
+A thin bar for a **level**: how full a disk is, how much memory is in use. Progress is for work under way (see "Progress"), and the two are not interchangeable: a level has thresholds, and work under way has none.
+
+| Part | Classes |
+|---|---|
+| Row, a `div` | `flex items-center gap-3` |
+| Track, with `role="meter"` | `h-1.5 flex-1 overflow-hidden rounded-full bg-idle-bg` |
+| Fill | `h-full`, its width the value, and one of the three colours below |
+| Percent, a `span` | `w-10 text-right text-caption tabular-nums text-muted` |
+
+| Value | Fill |
+|---|---|
+| Below `warnAt` | `bg-muted-2`, neutral |
+| From `warnAt` up to below `downAt` | `bg-warn` |
+| From `downAt` up | `bg-down` |
+
+- **Thresholds.** `warnAt` is 80 and `downAt` is 90 unless the caller passes others. They are compared with the value after it is rounded, so 89.6 is 90 and is `down`.
+- **The value is rounded and held to 0–100.** `NaN` reads as 0 only as a guard, so a bad number cannot break the bar. A failed read is not a level: the page shows it as a failure and never hands it to a meter.
+- **For a screen reader** the track is a `meter` named by `label`, with `aria-valuemin` 0, `aria-valuemax` 100, `aria-valuenow` the value and `aria-valuetext` the value and a percent sign (`50%`). The label is the thing measured (the disk's name, the card's title), and the part has no words of its own.
+- **`showValue`** (default true) writes the percent after the bar. A caller that already shows the figure beside it passes `false`: the text is not drawn, and `aria-valuetext` stays.
+- **First users.** The host page's CPU, memory and storage cards pass `showValue={false}`, because each card shows its value as its headline number, and the label is the card's own title. The Health page's disk rows use the default, so the meter writes the percent and the caption under it keeps only "used of total".
+- **A status colour is a threshold, not a state.** The fill goes `warn` and `down` by value, so it says the level is high in colour, and the percent beside it says the number. It never uses `busy` or the accent.
+- **States.** None: a meter is a reading.
+- **Contrast.** Each fill on the track is held to 3:1 in both themes (see "Contrast rules").
+
+## States
+
+Status: built in step 2. Three parts in one file, `apps/web/src/components/ui/states.tsx`: `EmptyState`, `LoadingState` and `ErrorState`. `apps/web/test/ui-states.test.ts` pins their markup and classes.
+
+Next to showing its data, a page or a panel can be in one of three other states: there is nothing to show yet, the data is on its way, or it could not be read. Each has one look, so the same situation reads the same on every page and for both roles.
+
+| State | Use it when | Says | Look |
+|---|---|---|---|
+| Empty | A list, a table or a panel has nothing in it, and the read worked. | What is missing, and the one action that fills it. | A dashed block with an optional quiet chip. |
+| Loading | The data is not here yet. | A busy ring and a word. It never leaves an area blank. | A ring and a label, with no box. |
+| Error | The data could not be read, or the thing could not be done. | What failed and what to do about it. It does not apologise. | A solid block with a `down` chip, announced as an alert. |
+
+- **A failed read is an error, never an empty state.** An empty list says there is nothing. A list the panel could not read says that it could not read it. Showing the second as the first would tell someone their data is gone.
+- **Server components, with no words of their own.** None has `"use client"` or state. The caller passes every word, taken from the console's texts (`src/i18n`), in both languages. `title` and `body` take a `ReactNode`, and the loading `label` is a `string`.
+- **Pages adopt them in their page-group step.** Until then pages keep what they have, except `LoadError`, which is already the error state (see below).
+- **Contrast.** The pairs the states use are held in both themes by `theme-contrast.test.ts` (see "Contrast rules"): `idle` on `idle-bg`, `down` on `down-bg`, `busy` and `muted` on the page grounds.
+
+### Empty and error: the shared block
+
+An empty and an error state are one pattern, a centred block, and differ in a few classes.
+
+| Part | Classes |
+|---|---|
+| Block, a `div` | `flex flex-col items-center gap-1 rounded-lg border bg-surface px-6 py-10 text-center` |
+| Icon chip, a `span`, only when there is an icon | `mb-2 flex size-9 items-center justify-center rounded-full`, holding the icon at `size-4` with `aria-hidden="true"` |
+| Title, a `p` | `text-section font-semibold text-foreground` |
+| Body, a `p`, optional in an empty state | `max-w-prose text-body text-muted` |
+| Action, a `div`, only when there is one | `mt-3` |
+
+| | Empty | Error |
+|---|---|---|
+| Block, besides the above | `border-dashed` | `role="alert"` |
+| Chip | `bg-idle-bg text-idle`, and only when the caller passes `icon` (a `LucideIcon`) | `bg-down-bg text-down`, always, holding lucide's `CircleAlert` |
+| Body | optional | required |
+
+- **The title is a paragraph, not a heading.** A state sits inside a panel or a page whose heading level it cannot know, and a wrong level is worse than none. `LoadError` shows it: it often renders inside the site layout, which already has the site's name as its `h1`. A `LoadError` that fills a whole page gets its `PageHeader` in the step of its page group.
+- **The weight is written beside the size,** `text-section font-semibold`, for the reason given under "Card". `ui-states.test.ts` checks it.
+- **The body is capped at `max-w-prose`,** so a long sentence in a wide panel stays readable. The block itself fills the width it is given.
+- **The chip is never the message.** The icon is decoration and hidden from a screen reader. The title and the body say what happened, so the state is words first (see "Principles").
+- **The action is the caller's:** a button or a link, such as "Add a site" in an empty state or "Try again" in an error. An error that has nothing the person can do says so in its body and leaves the action out.
+- **Dashed is for empty.** The dashed edge reads as a place waiting to be filled. An error is a solid block, because something happened.
+
+### Loading
+
+The state of an area waiting for its data: a ring and a label in a row, centred, with room around it (`flex items-center justify-center gap-2 px-6 py-10 text-body text-muted`). It is not a box, so it sits in a panel body, a table's place or a page area without a second border.
+
+- **The ring is the busy tone,** the colour of the status pill's busy dot, drawn as a ring with one open quarter so that its turning shows: `size-3.5 animate-spin rounded-full border-2 border-busy border-t-transparent`. It is decoration (`aria-hidden`), and the label carries the meaning.
+- **It stands still for a person who asked for less motion:** `motion-reduce:animate-none`. The label stays, so the state still says that work is under way.
+- **It is a polite status.** The row has `role="status"` and `aria-live="polite"`, so a screen reader hears the label without being interrupted.
+- **The label says what is loading** ("Loading sites"), from the caller.
+
+### LoadError
+
+`apps/web/src/components/shared/load-error.tsx`. The notice the pages show when the panel could not read what they need. It is the error state with `m.shell.loadErrorTitle` and `m.shell.loadErrorBody`, takes `LoadError({ m })` and keeps `role="alert"`. It draws no box of its own, so it fills the width it is given, and its title is a paragraph, not an `h1`.
 
 ## Raw colours
 
@@ -294,7 +738,7 @@ A colour is set in one place, `apps/web/src/theme/tokens.ts`. Everywhere else a 
 
 Token classes such as `text-muted`, `bg-accent-soft`, `text-ok` and `border-control-border` pass.
 
-**The allowlist.** `ALLOWLIST` in the test lists the 16 files that still set colours by hand at the end of step 1. It began with 17: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. It only shrinks.
+**The allowlist.** `ALLOWLIST` in the test lists the 13 files that still set colours by hand. It began step 1 with 17 and ended it with 16: `components/customer/support-banner.tsx` was cleaned in step 1 and left the list. `components/ui/alert.tsx`, `components/ui/dialog.tsx` and `components/ui/badge.tsx` left it in step 2, when the alert moved onto the tones, the dialog onto the overlay token and the badge onto the status pill. It only shrinks.
 
 - A pull request that cleans a file removes it from the list in the same pull request. The test fails if a listed file is already clean.
 - A new file, or a file not on the list, never goes on it. It uses tokens.

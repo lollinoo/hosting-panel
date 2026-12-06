@@ -10,6 +10,7 @@ import {
   type SiteSummaryDto,
 } from "@hosting-panel/contracts";
 import { errorMessage, format, type Locale, type Messages } from "@/i18n";
+import type { Tone } from "@/components/ui/status-pill";
 
 /**
  * Whether the application uses at least one database (ADR-0039): its links, read for the page already, list them. A
@@ -19,32 +20,30 @@ export function hasLinkedDatabases(links: AppStackLinksDto | null): boolean {
   return links !== null && links.role === "application" && links.links.length > 0;
 }
 
-export type Tone = "success" | "warning" | "destructive" | "secondary" | "outline";
-
 export const APP_STACK_STATUS_TONE: Readonly<Record<AppStackStatus, Tone>> = {
-  running: "success",
-  degraded: "warning",
-  unknown: "warning",
-  failed: "destructive",
-  delete_failed: "destructive",
-  queued: "secondary",
-  deploying: "secondary",
-  starting: "secondary",
-  stopping: "secondary",
-  updating: "secondary",
-  deleting: "secondary",
-  draft: "outline",
-  stopped: "outline",
-  deleted: "outline",
+  running: "ok",
+  degraded: "warn",
+  unknown: "warn",
+  failed: "down",
+  delete_failed: "down",
+  queued: "busy",
+  deploying: "busy",
+  starting: "busy",
+  stopping: "busy",
+  updating: "busy",
+  deleting: "busy",
+  draft: "idle",
+  stopped: "idle",
+  deleted: "idle",
 };
 
 export const COMPONENT_HEALTH_TONE: Readonly<Record<AppStackComponentHealth, Tone>> = {
-  healthy: "success",
-  starting: "secondary",
-  unhealthy: "destructive",
-  missing: "destructive",
-  stopped: "outline",
-  unknown: "warning",
+  healthy: "ok",
+  starting: "busy",
+  unhealthy: "down",
+  missing: "down",
+  stopped: "idle",
+  unknown: "warn",
 };
 
 const isStatus = (s: string | undefined): s is AppStackStatus => (APP_STACK_STATUSES as readonly (string | undefined)[]).includes(s);

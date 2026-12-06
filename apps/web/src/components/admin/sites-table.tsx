@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { AdminAppStacksDto, AdminSiteDto } from "@hosting-panel/contracts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, Tag } from "@/components/ui/badge";
+import { APP_STACK_STATUS_TONE } from "@/components/app-stacks/app-stack-view";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ChangeOwnerDialog, type Customers } from "@/components/admin/change-owner-dialog";
@@ -156,8 +157,8 @@ export function SitesTable({
               <TableCell>{format(t.templateVersion, { name: s.templateName, version: s.versionNumber })}</TableCell>
               <TableCell>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline">{m.admin.appTemplates.stackStatus[s.status]}</Badge>
-                  {s.olderSettings && <Badge variant="secondary">{t.olderBadge}</Badge>}
+                  <Badge variant={APP_STACK_STATUS_TONE[s.status]}>{m.admin.appTemplates.stackStatus[s.status]}</Badge>
+                  {s.olderSettings && <Tag>{t.olderBadge}</Tag>}
                 </div>
               </TableCell>
               <TableCell>

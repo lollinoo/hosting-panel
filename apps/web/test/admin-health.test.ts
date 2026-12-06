@@ -436,11 +436,29 @@ describe("Health page (e)", () => {
 
     expect(h).toContain(`${t.disks.docker_data}, ${t.disks.root}`);
     expect(h).toContain(`${formatSize(5368709120, "en-GB")} used of ${formatSize(10737418240, "en-GB")}`);
-    expect(h).toContain(`aria-label="${t.disks.docker_data}, ${t.disks.root}: 50% used"`);
-    // R186 2.2: the disk bar carries its row's value for a screen reader
-    const bar = h.match(/<div[^>]*: 50% used"[^>]*>/)?.[0] ?? "";
-    expect(bar).toContain('role="progressbar"');
+    // R186 2.2: the disk bar is a level, so a meter named by its disk, and it carries its row's value for a screen reader
+    const names = `${t.disks.docker_data}, ${t.disks.root}`;
+    const bar = h.match(/<div[^>]*>/g)?.find((tag) => tag.includes(`aria-label="${names}"`)) ?? "";
+    expect(bar).toContain('role="meter"');
     expect(bar).toContain('aria-valuenow="50"');
+    expect(bar).toContain('aria-valuetext="50%"');
+    // the meter writes the percent, so the caption keeps only "used of total"
+    expect(h).toContain(">50%</span>");
+    expect(h).not.toContain("50% used");
+    expect(h).not.toContain('role="progressbar"');
+
+    // M4: the disk cell has a width, so the meter is a bar and not a sliver, and its caption stays on one line in the caption style
+    const cell = h.match(/<td[^>]*>(?:(?!<\/td>).)*role="meter"/s)?.[0] ?? "";
+    expect(cell, "the disk cell").not.toBe("");
+    const cellClass = /^<td[^>]*class="([^"]*)"/.exec(cell)?.[1] ?? "";
+    expect(cellClass.split(/\s+/)).toContain("w-56");
+    const captionClass = /<p class="([^"]*)">[^<]*used of/.exec(h)?.[1] ?? "";
+    for (const token of ["whitespace-nowrap", "text-caption", "text-muted"]) expect(captionClass.split(/\s+/), token).toContain(token);
+    expect(captionClass).not.toMatch(/text-xs|muted-foreground/);
+
+    // m29: the percent is written by the meter, so the page has no text for it
+    expect(Object.hasOwn(en.admin.health, "usedPercent")).toBe(false);
+    expect(Object.hasOwn(itMsgs.admin.health, "usedPercent")).toBe(false);
 
     expect(h).not.toContain("<img");
     expect(h).toContain("&lt;img src=x onerror=alert(1)&gt;");
