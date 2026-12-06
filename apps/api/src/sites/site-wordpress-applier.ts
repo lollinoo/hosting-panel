@@ -30,6 +30,7 @@ import {
   type DatabaseClient,
   type HostingPanelDatabase,
 } from "@hosting-panel/database";
+import { SITE_JOB_TIMEOUT_MS, siteJobTimeoutMs } from "@hosting-panel/docker-executor";
 import type { DockerExecutorPort, SiteJobKind } from "@hosting-panel/executor-contracts";
 import {
   isAmbiguousError,
@@ -71,6 +72,13 @@ const COPY_SENTENCE = " A copy of the site from just before the update is under 
 const CHECK_FAILED = "The check did not finish. Press Check now.";
 const SETTLE_FAILED = "The check after the update did not finish. Press Check now.";
 const NO_COPY = "Backups are not set up on this server; no copy was taken";
+
+/**
+ * How long after its step started an update job can still be running (issue #429): the executor starts it inside the
+ * client's wait, and it lives its own limit at most after that. Until then a recovery that sent the settle job would
+ * remove the maintenance marker from a site the update is still changing.
+ */
+const UPDATE_JOB_MAY_RUN_MS = SITE_JOB_TIMEOUT_MS + siteJobTimeoutMs("wordpress.update");
 
 /** Problems a site can have that the stored state shows instead of versions. */
 const SITE_PROBLEMS: Partial<Record<WordpressJobReason, WordpressProblem>> = {
@@ -218,12 +226,11 @@ export class SiteWordpressApplier {
       else await this.backupsApplier.failOperation(op.id, "OPERATION_INTERRUPTED", sentenceOf(problem, backup));
       return "settled";
     }
-    const steps = new Map(
-      (await this.dbClient.db
-        .select({ key: operationSteps.key, status: operationSteps.status })
-        .from(operationSteps)
-        .where(eq(operationSteps.operationId, op.id))).map((s) => [s.key, s.status]),
-    );
+    const stepRows = await this.dbClient.db
+      .select({ key: operationSteps.key, status: operationSteps.status, startedAt: operationSteps.startedAt })
+      .from(operationSteps)
+      .where(eq(operationSteps.operationId, op.id));
+    const steps = new Map(stepRows.map((s) => [s.key, s.status]));
     // A target that no longer parses or a site that is gone never comes back: end without any job.
     // Any other error (a dropped connection) is thrown, so the operation stays unknown for the next pass.
     const target = await this.#target(op).catch(gone("VALIDATION_ERROR"));
@@ -252,6 +259,14 @@ export class SiteWordpressApplier {
     }
     const end = updateEndAfterCopy(backupStatus, steps.get("update") ?? "pending");
     if (end.problem !== "outcome_unknown") return this.#interrupted(op, target, end.backup, end.problem);
+
+    // The answer to the update was lost, not the update: while its job may still run nothing is sent to the site, and
+    // the operation stays unknown (and the site locked) for the next pass. A step that ended had its answer read.
+    const update = stepRows.find((s) => s.key === "update");
+    const mayRun = update?.status === "running" || update?.status === "unknown";
+    if (site && target && mayRun && update.startedAt && Date.now() < update.startedAt.getTime() + UPDATE_JOB_MAY_RUN_MS) {
+      return "pending";
+    }
 
     await this.#step(op.id, "update", "failed", PROBLEM_SENTENCES.outcome_unknown);
     if (site && target) await this.#settle(op, site, "_r");

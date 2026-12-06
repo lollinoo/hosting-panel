@@ -30,7 +30,12 @@ import {
   upsertBackupSettings,
   type DatabaseClient,
 } from "@hosting-panel/database";
-import { InMemoryDockerSimulatorAdapter, SIMULATED_WORDPRESS_STATE } from "@hosting-panel/docker-executor";
+import {
+  InMemoryDockerSimulatorAdapter,
+  SIMULATED_WORDPRESS_STATE,
+  SITE_JOB_TIMEOUT_MS,
+  siteJobTimeoutMs,
+} from "@hosting-panel/docker-executor";
 import type { SiteJobRequest } from "@hosting-panel/executor-contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { totpCodeAt } from "../src/auth/totp.js";
@@ -497,12 +502,16 @@ describe("SiteWordpressApplier", () => {
   });
 
   describe("recovery", () => {
-    async function unknownUpdate(copy: boolean, stepStatus: Record<string, string>) {
+    // `startedAgoMs` is when the update step started (its startedAt), as the step writer stamps it the first time the step runs.
+    async function unknownUpdate(copy: boolean, stepStatus: Record<string, string>, startedAgoMs?: number) {
       const op = await enqueue("site.wordpress.update", { scope: "all" }, copy);
       for (const [key, status] of Object.entries(stepStatus)) {
         await dbClient.db
           .update(operationSteps)
-          .set({ status: status as never })
+          .set({
+            status: status as never,
+            ...(key === "update" && startedAgoMs !== undefined ? { startedAt: new Date(Date.now() - startedAgoMs) } : {}),
+          })
           .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, key)));
       }
       await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
@@ -560,6 +569,82 @@ describe("SiteWordpressApplier", () => {
       });
       expect(SiteWordpressStateDtoSchema.parse((await stored())!.state).problem).toBeNull();
       expect(await finishedAudits(op.id)).toHaveLength(1);
+    });
+
+    // Issue #429: the answer to the update was lost at the client's wait, but the job may start up to that long after the
+    // request and then lives its own limit, so for that long after the step started it may still be changing the site.
+    describe("an update whose job may still run (issue #429)", () => {
+      const MAY_RUN_MS = SITE_JOB_TIMEOUT_MS + siteJobTimeoutMs("wordpress.update");
+
+      it("is the client's wait of 510 s and the update's own limit of 240 s", () => {
+        expect(MAY_RUN_MS).toBe(750_000);
+      });
+
+      it.each(["running", "unknown"])("update %s, started inside that time: pending, no settle and no check, nothing written", async (status) => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: status }, MAY_RUN_MS - 60_000);
+        expect(await applier().recover(op)).toBe("pending");
+        expect(calls).toEqual([]);
+        expect(await opRow(op.id)).toMatchObject({ status: "unknown" });
+        expect((await steps(op.id))["update"]!.status).toBe(status);
+        expect(await stored()).toBeNull();
+        expect(await finishedAudits(op.id)).toEqual([]);
+        // Every pass until then answers the same.
+        expect(await applier().recover(op)).toBe("pending");
+        expect(calls).toEqual([]);
+      });
+
+      it.each(["running", "unknown"])("update %s, started longer ago: settles as before, settle and check sent, never the update", async (status) => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: status }, MAY_RUN_MS + 1_000);
+        expect(await applier().recover(op)).toBe("settled");
+        expect(calls.map((c) => c.kind)).toEqual(["wordpress.settle", "wordpress.inspect"]);
+        expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED", errorMessage: UNKNOWN_SENTENCE });
+        const s = await steps(op.id);
+        expect([s["update"]!.status, s["settle"]!.status]).toEqual(["failed", "succeeded"]);
+        expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({ problem: "outcome_unknown" });
+        expect(await finishedAudits(op.id)).toHaveLength(1);
+      });
+
+      it.each(["pending", "skipped"])("update %s settles at once, however recently the operation began", async (status) => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: status }, 1_000);
+        expect(await applier().recover(op)).toBe("settled");
+        expect(calls).toEqual([]);
+        expect(SiteWordpressLastUpdateDtoSchema.parse((await stored())!.lastUpdate)).toMatchObject({ problem: "interrupted" });
+        expect(await opRow(op.id)).toMatchObject({ status: "failed", errorCode: "OPERATION_INTERRUPTED" });
+      });
+
+      it.each(["failed", "succeeded"])("update %s (its answer was read) settles at once", async (status) => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: status }, 1_000);
+        expect(await applier().recover(op)).toBe("settled");
+        expect(calls.map((c) => c.kind)).toEqual(["wordpress.settle", "wordpress.inspect"]);
+      });
+
+      it("a site that is gone ends at once: no job is sent, so none can meet the update", async () => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: "unknown" }, 1_000);
+        await dbClient.db.update(operations).set({ resourceId: "site_gone" }).where(eq(operations.id, op.id));
+        expect(await applier().recover({ ...op, resourceId: "site_gone" })).toBe("settled");
+        expect(calls).toEqual([]);
+        await dbClient.db.update(operations).set({ resourceId: siteId }).where(eq(operations.id, op.id));
+      });
+
+      it("the worker's pass leaves it unknown, and the site locked, until then", async () => {
+        const calls = jobLog();
+        const op = await unknownUpdate(false, { backup: "skipped", update: "unknown" }, MAY_RUN_MS - 60_000);
+        await app.outboxWorker.recoverUnknownOperations();
+        expect((await opRow(op.id)).status).toBe("unknown");
+        expect(calls).toEqual([]);
+        await dbClient.db
+          .update(operationSteps)
+          .set({ startedAt: new Date(Date.now() - MAY_RUN_MS - 1_000) })
+          .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.key, "update")));
+        await app.outboxWorker.recoverUnknownOperations();
+        expect((await opRow(op.id)).status).toBe("failed");
+        expect(calls.map((c) => c.kind)).toEqual(["wordpress.settle", "wordpress.inspect"]);
+      });
     });
 
     // Issue #201: the unlock takes the status "unknown" only, so the pass that waits on a call is a recovery pass.
@@ -865,11 +950,15 @@ describe("SiteWordpressApplier", () => {
       });
 
       const sent = (op: Op) => sim.jobs.filter((j) => j.jobId.startsWith(`job_${op.id.slice(3)}_`)).map((j) => j.kind);
-      /** The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown. */
+      /**
+       * The worker parks an operation that raised the unknown outcome: its running step and the operation go to unknown.
+       * The panel reads an answer it cannot read like a lost one, so recovery waits for the job's time (issue #429);
+       * the step is made a day old here, as if the worker had come back after that.
+       */
       async function park(op: Op) {
         await dbClient.db
           .update(operationSteps)
-          .set({ status: "unknown" })
+          .set({ status: "unknown", startedAt: new Date(Date.now() - 86_400_000) })
           .where(and(eq(operationSteps.operationId, op.id), eq(operationSteps.status, "running")));
         await dbClient.db.update(operations).set({ status: "unknown" }).where(eq(operations.id, op.id));
       }
