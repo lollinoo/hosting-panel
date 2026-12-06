@@ -424,6 +424,28 @@ describe("site databases UI", () => {
     expect(validationErrHtml).toContain(en.site.database.errors.VALIDATION_ERROR);
   });
 
+  it("draws the name field's wrapper on the ground of its Input, so the box has no band of another ground behind it (m4)", () => {
+    const html = renderEn(
+      createElement(AddDatabaseNameFormView, {
+        kind: "database",
+        prefix: PREFIX,
+        value: "shop",
+        error: null,
+        busy: false,
+        onChange: () => {},
+        onSubmit: () => {},
+        onCancel: () => {},
+      })
+    );
+    const tags = html.match(/<(?:div|input)[^>]*>/g) ?? [];
+    const wrapper = tags.find((tag) => tag.startsWith("<div") && tag.includes("focus-within:ring-2")) ?? "";
+    const input = tags.find((tag) => tag.startsWith("<input")) ?? "";
+    expect(wrapper, "the wrapper").not.toBe("");
+    const ground = (tag: string) => (/class="([^"]*)"/.exec(tag)?.[1] ?? "").split(/\s+/).filter((c) => /^bg-/.test(c) && !c.includes("/"));
+    expect(ground(input)).toEqual(["bg-surface"]);
+    expect(ground(wrapper)).toEqual(["bg-surface"]);
+  });
+
   it("renders primary rows without action buttons, formats sizes, and disables Add only at 10 extra items", () => {
     const html = renderEn(
       createElement(SiteDatabases, {

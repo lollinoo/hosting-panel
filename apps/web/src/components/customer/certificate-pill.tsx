@@ -1,11 +1,8 @@
 import type { SiteDomainDto } from "@hosting-panel/contracts";
 import { format, type Locale, type Messages } from "@/i18n";
-import { StatusPill, type Tone } from "@/components/ui/status-pill";
+import { StatusPill } from "@/components/ui/status-pill";
 import { LocalTime } from "@/components/shared/local-time";
-import { domainView } from "@/lib/domain-view";
-
-// `domainView` names its tones in its own words; the pill takes the five tones of the panel.
-const TONE: Record<ReturnType<typeof domainView>["tone"], Tone> = { ok: "ok", warn: "warn", error: "down", muted: "busy" };
+import { DOMAIN_TONE, domainView } from "@/lib/domain-view";
 
 /** HTTPS state of one address; a working certificate shows its end date, and an imported one says so. */
 export function CertificatePill({
@@ -32,5 +29,5 @@ export function CertificatePill({
     ) : (
       m.site.domains.state[view.label]
     );
-  return <StatusPill tone={TONE[view.tone]}>{shown}</StatusPill>;
+  return <StatusPill tone={DOMAIN_TONE[view.tone]}>{shown}</StatusPill>;
 }

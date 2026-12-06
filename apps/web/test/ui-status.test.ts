@@ -35,13 +35,13 @@ import { CERTIFICATE_STATUS_TONE, DOMAIN_STATUS_TONE } from "@/components/app-st
 import { RUN_STATUS_TONE } from "@/components/app-stacks/app-stack-tasks";
 import { APP_TEMPLATE_STATE_TONE } from "@/components/admin/app-template-list";
 import { TEMPLATE_STATUS_TONE } from "@/components/admin/site-template-list";
-import { DOMAIN_TONE } from "@/components/customer/domains-panel";
+import { DOMAIN_TONE } from "@/lib/domain-view";
 import { CertificatePill } from "@/components/customer/certificate-pill";
 import { domainView } from "@/lib/domain-view";
 import { statusView } from "@/lib/backup-copies";
 import { ALLOCATION_STATUS_TONE, HOST_STATUS_TONE, daemonTone } from "@/lib/host-status";
 import { expiryView } from "@/lib/tls-view";
-import { getOperationBadgeVariant, getStepBadgeVariant } from "@/components/shared/operation-timeline";
+import { operationTone, StepIcon, stepTone } from "@/components/shared/operation-timeline";
 import { en } from "@/i18n/en";
 import { I18nProvider } from "@/i18n/provider";
 
@@ -262,6 +262,15 @@ describe("every status map names a tone", () => {
     names(DOMAIN_TONE);
   });
 
+  it("the domains panel and the certificate pill read one domain tone map, and neither keeps a copy", () => {
+    const pill = fs.readFileSync(path.resolve(__dirname, "../src/components/customer/certificate-pill.tsx"), "utf-8");
+    const panel = fs.readFileSync(path.resolve(__dirname, "../src/components/customer/domains-panel.tsx"), "utf-8");
+    expect(pill).toContain("DOMAIN_TONE[");
+    expect(pill).not.toMatch(/\bconst TONE\b/);
+    expect(panel).toContain("DOMAIN_TONE[");
+    expect(panel).not.toMatch(/\bconst DOMAIN_TONE\b/);
+  });
+
   it.each([
     ["an address of an application", DOMAIN_STATUS_TONE, DOMAIN_STATUSES],
     ["the certificate of an address of an application", CERTIFICATE_STATUS_TONE, CERT_STATUSES],
@@ -295,8 +304,8 @@ describe("every status map names a tone", () => {
   });
 
   it.each([
-    ["an operation", OPERATION_STATUSES, getOperationBadgeVariant],
-    ["an operation step", OPERATION_STEP_STATUSES, getStepBadgeVariant],
+    ["an operation", OPERATION_STATUSES, operationTone],
+    ["an operation step", OPERATION_STEP_STATUSES, stepTone],
   ] as const)("%s status is one of the tones, whatever the status", (_name, statuses, toneOf) => {
     for (const status of statuses) expect(TONES, status).toContain(toneOf(status as never));
   });
@@ -376,7 +385,7 @@ describe("every status map names a tone", () => {
     });
 
     it("an operation: processing, accepted, reconciling and queued are busy, cancelled is idle", () => {
-      const tones = Object.fromEntries(OPERATION_STATUSES.map((s) => [s, getOperationBadgeVariant(s)]));
+      const tones = Object.fromEntries(OPERATION_STATUSES.map((s) => [s, operationTone(s)]));
       groups(tones, {
         ok: ["succeeded"],
         warn: ["unknown"],
@@ -387,7 +396,7 @@ describe("every status map names a tone", () => {
     });
 
     it("an operation step: only the running one is busy, a step not reached yet and cancelled and skipped ones are idle", () => {
-      const tones = Object.fromEntries(OPERATION_STEP_STATUSES.map((s) => [s, getStepBadgeVariant(s)]));
+      const tones = Object.fromEntries(OPERATION_STEP_STATUSES.map((s) => [s, stepTone(s)]));
       groups(tones, {
         ok: ["succeeded"],
         warn: ["unknown"],
@@ -465,5 +474,29 @@ describe("the certificate pill and the domains panel give an address the same to
   it("a name being set up or secured is busy, not idle", () => {
     expect(toneOf(domain({ routed: false }))).toBe("busy");
     expect(toneOf(domain({}, { status: "requested" }))).toBe("busy");
+  });
+});
+
+describe("the step icons of an operation timeline take the tone tokens", () => {
+  const icon = (status: (typeof OPERATION_STEP_STATUSES)[number]) => renderToStaticMarkup(createElement(StepIcon, { status }));
+  const RAW = /\b(?:text|bg|border)-(?:emerald|amber|red|green|yellow|orange|blue|slate|gray|zinc|neutral|stone)-\d{2,3}\b/;
+
+  it.each(OPERATION_STEP_STATUSES.map((status) => [status] as const))("a %s step has the colour of its tone", (status) => {
+    const markup = icon(status);
+    expect(markup).toMatch(/^<svg\b/);
+    const classes = /class="([^"]*)"/.exec(markup)![1]!.split(/\s+/);
+    expect(classes, status).toContain(`text-${stepTone(status)}`);
+    expect(markup).not.toMatch(RAW);
+    expect(markup).not.toMatch(/text-(?:destructive|primary|muted-foreground)/);
+  });
+
+  it("a running step turns, and every icon is hidden from a screen reader", () => {
+    expect(icon("running")).toContain("animate-spin");
+    for (const status of OPERATION_STEP_STATUSES) expect(icon(status), status).toContain('aria-hidden="true"');
+  });
+
+  it("names its tone functions for what they return", () => {
+    const source = fs.readFileSync(path.resolve(__dirname, "../src/components/shared/operation-timeline.tsx"), "utf-8");
+    expect(source).not.toMatch(/BadgeVariant/);
   });
 });

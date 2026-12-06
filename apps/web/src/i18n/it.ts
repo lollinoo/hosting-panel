@@ -167,6 +167,7 @@ export const it = {
       online: "Online",
       stopped: "Fermo",
       problem: "Problema",
+      needsChecking: "Da verificare",
       settingUp: "In preparazione",
       maintenance: "In manutenzione",
     },
@@ -174,6 +175,7 @@ export const it = {
       online: "Il tuo sito è online e funziona.",
       stopped: "Il tuo sito è fermo e i visitatori non possono vederlo.",
       problem: "Il tuo sito ha un problema. Se continua, contatta il tuo amministratore.",
+      needsChecking: "Il tuo sito è online, ma il modo in cui funziona è diverso da quello richiesto. Se continua, contatta il tuo amministratore.",
       settingUp: "Stiamo preparando il tuo sito. Ci vorrà poco.",
       maintenance: "Il tuo sito è in manutenzione e tornerà disponibile a breve.",
     },
@@ -1574,7 +1576,6 @@ export const it = {
       colWanted: "Dovrebbe essere", colObserved: "È", colDrift: "Differenza", colRestarts: "Riavvii", colLog: "Log", colDisk: "Contiene", colUsed: "Usato", colActions: "Azioni",
       unassigned: "Non assegnato", never: "Mai", noDrift: "Nessuna", unknownDate: "una data sconosciuta",
       stale: "Non rilevato di recente: questo stato potrebbe essere vecchio.",
-      usedPercent: "{percent}% usato",
       openLog: "Apri log", openLogOf: "Apri il log di {name}", openDomains: "Apri i domini del sito", openBackups: "Apri Backup", openCertificates: "Apri Certificati", openApp: "Apri l'applicazione",
       certificateProblem: " Ultimo tentativo: {problem}.",
       appBackupWhy: {

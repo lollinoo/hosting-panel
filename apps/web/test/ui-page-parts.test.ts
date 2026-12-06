@@ -443,6 +443,34 @@ describe("Meter", () => {
   });
 });
 
+describe("a part keeps a number 0 and drops what is empty (m31)", () => {
+  it("shows a subtitle and actions that are the number 0, and none that are null, false or empty", () => {
+    const zero = render(h(PageHeader, { title: "Hosts", subtitle: 0, actions: 0 }));
+    expect(zero).toMatch(/<p[^>]*>0<\/p>/);
+    expect(zero).toMatch(/<div class="[^"]*flex-wrap[^"]*">0<\/div>/);
+    for (const empty of [null, undefined, false, ""]) {
+      const bare = render(h(PageHeader, { title: "Hosts", subtitle: empty as never, actions: empty as never }));
+      expect(bare, JSON.stringify(empty)).not.toContain("<p");
+      expect(bare, JSON.stringify(empty)).not.toContain("gap-2");
+    }
+  });
+
+  it("shows a panel description that is the number 0, and none that is empty", () => {
+    expect(render(h(Panel, { title: "Sites", description: 0 }, "Body"))).toMatch(/<p class="text-caption text-muted">0<\/p>/);
+    for (const empty of [null, undefined, false, ""]) {
+      expect(render(h(Panel, { title: "Sites", description: empty as never }, "Body")), JSON.stringify(empty)).not.toContain("<p");
+    }
+  });
+
+  it("shows a fact's context that is the number 0, and none that is empty", () => {
+    expect(render(h(Facts, { items: [{ label: "Stopped", value: "3", context: 0 }] }))).toMatch(/<dd[^>]*>0<\/dd>/);
+    for (const empty of [null, undefined, false, ""]) {
+      const one = render(h(Facts, { items: [{ label: "Stopped", value: "3", context: empty as never }] }));
+      expect(one.match(/<dd[ >]/g), JSON.stringify(empty)).toHaveLength(1);
+    }
+  });
+});
+
 describe("the page part files", () => {
   const FILES = ["page-header.tsx", "panel.tsx", "task-tile.tsx", "facts.tsx", "alert-row.tsx", "kbd.tsx", "meter.tsx"];
   const SIZE_UTILITY = /(?<![\w-])text-(?:xs|sm|\[\d+px\])(?![\w-])/;

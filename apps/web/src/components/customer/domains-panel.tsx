@@ -15,7 +15,7 @@ import { errorMessage, format } from "@/i18n";
 import { useLocale, useMessages } from "@/i18n/provider";
 import { TlsImportDialog } from "@/components/customer/tls-import-dialog";
 import { refusalCode } from "@/lib/csrf-stale";
-import { domainErrorText, domainView, siteHeaderKey, type DomainLabel } from "@/lib/domain-view";
+import { DOMAIN_TONE, domainErrorText, domainView, siteHeaderKey, type DomainLabel } from "@/lib/domain-view";
 import { keyedSend } from "@/lib/keyed-send";
 import { certificatesCovering, certificatesCoveringHosts, expiryText, tlsErrorText, usableVersion } from "@/lib/tls-view";
 
@@ -23,8 +23,6 @@ export { domainView };
 
 const POLL_MS = 5000;
 const POLL_LIMIT_MS = 10 * 60 * 1000;
-/** The tone of a domain's state: `muted` is a name being set up or secured, which is the panel working on it. */
-export const DOMAIN_TONE = { ok: "ok", warn: "warn", error: "down", muted: "busy" } as const;
 
 /** The body of POST <domains>/<id>/tls. Never a challenge: the customer cannot pick one, the administrator has the select. */
 export function tlsSwitchBody(mode: "acme"): AdminSetDomainTlsRequest;

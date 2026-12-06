@@ -268,7 +268,7 @@ export function AddDatabaseNameFormView({
     >
       <div className="space-y-1.5">
         <Label htmlFor={inputId}>{copy.label}</Label>
-        <div className="flex items-stretch rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
+        <div className="flex items-stretch rounded-md border border-input bg-surface focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1">
           <span className="inline-flex items-center border-r border-input bg-surface-2/50 px-3 font-mono text-xs text-muted-foreground select-none">
             {prefix}_
           </span>

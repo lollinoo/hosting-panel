@@ -447,6 +447,19 @@ describe("Health page (e)", () => {
     expect(h).not.toContain("50% used");
     expect(h).not.toContain('role="progressbar"');
 
+    // M4: the disk cell has a width, so the meter is a bar and not a sliver, and its caption stays on one line in the caption style
+    const cell = h.match(/<td[^>]*>(?:(?!<\/td>).)*role="meter"/s)?.[0] ?? "";
+    expect(cell, "the disk cell").not.toBe("");
+    const cellClass = /^<td[^>]*class="([^"]*)"/.exec(cell)?.[1] ?? "";
+    expect(cellClass.split(/\s+/)).toContain("w-56");
+    const captionClass = /<p class="([^"]*)">[^<]*used of/.exec(h)?.[1] ?? "";
+    for (const token of ["whitespace-nowrap", "text-caption", "text-muted"]) expect(captionClass.split(/\s+/), token).toContain(token);
+    expect(captionClass).not.toMatch(/text-xs|muted-foreground/);
+
+    // m29: the percent is written by the meter, so the page has no text for it
+    expect(Object.hasOwn(en.admin.health, "usedPercent")).toBe(false);
+    expect(Object.hasOwn(itMsgs.admin.health, "usedPercent")).toBe(false);
+
     expect(h).not.toContain("<img");
     expect(h).toContain("&lt;img src=x onerror=alert(1)&gt;");
   });

@@ -33,7 +33,6 @@ const ALLOWLIST = [
   "components/app-stacks/app-stack-list.tsx",
   "components/customer/site-databases.tsx",
   "components/customer/site-progress.tsx",
-  "components/shared/operation-timeline.tsx",
 ];
 
 // Files that keep a raw colour for good.

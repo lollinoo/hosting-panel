@@ -2,6 +2,7 @@ import { useId, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { FOCUS_RING } from "@/components/ui/focus";
+import { hasContent } from "@/components/ui/has-content";
 
 /** The look of the one link a panel, or a row inside it, offers. */
 export const ACTION_LINK = cn("text-body font-medium text-accent hover:underline", FOCUS_RING);
@@ -30,7 +31,7 @@ function Panel({ title, description, link, children, className }: PanelProps) {
           <h2 id={titleId} className="text-section font-semibold text-foreground">
             {title}
           </h2>
-          {description ? <p className="text-caption text-muted">{description}</p> : null}
+          {hasContent(description) ? <p className="text-caption text-muted">{description}</p> : null}
         </div>
         {link ? (
           <Link href={link.href} className={ACTION_LINK}>

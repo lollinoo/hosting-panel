@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { hasContent } from "@/components/ui/has-content";
 
 export interface PageHeaderProps {
   title: ReactNode;
@@ -18,9 +19,9 @@ function PageHeader({ title, subtitle, status, actions }: PageHeaderProps) {
           <h1 className="text-title font-semibold text-foreground">{title}</h1>
           {status}
         </div>
-        {subtitle ? <p className="mt-1.5 max-w-[68ch] text-subtitle text-muted">{subtitle}</p> : null}
+        {hasContent(subtitle) ? <p className="mt-1.5 max-w-[68ch] text-subtitle text-muted">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {hasContent(actions) ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

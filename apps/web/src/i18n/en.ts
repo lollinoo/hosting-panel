@@ -166,6 +166,7 @@ export const en: Messages = {
       online: "Online",
       stopped: "Stopped",
       problem: "Problem",
+      needsChecking: "Needs checking",
       settingUp: "Being set up",
       maintenance: "Under maintenance",
     },
@@ -173,6 +174,7 @@ export const en: Messages = {
       online: "Your site is online and working.",
       stopped: "Your site is stopped and visitors cannot see it.",
       problem: "Your site has a problem. If it continues, contact your administrator.",
+      needsChecking: "Your site is online, but how it runs differs from what was asked. If it continues, contact your administrator.",
       settingUp: "We are getting your site ready. It will not take long.",
       maintenance: "Your site is under maintenance and will be back shortly.",
     },
@@ -1549,7 +1551,6 @@ export const en: Messages = {
       colWanted: "Should be", colObserved: "Is", colDrift: "Difference", colRestarts: "Restarts", colLog: "Log", colDisk: "Holds", colUsed: "Used", colActions: "Actions",
       unassigned: "Unassigned", never: "Never", noDrift: "None", unknownDate: "an unknown date",
       stale: "Not seen recently: this state may be old.",
-      usedPercent: "{percent}% used",
       openLog: "Open log", openLogOf: "Open the log of {name}", openDomains: "Open the site's domains", openBackups: "Open Backups", openCertificates: "Open Certificates", openApp: "Open the application",
       certificateProblem: " Last attempt: {problem}.",
       appBackupWhy: {

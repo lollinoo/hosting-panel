@@ -210,9 +210,9 @@ export default async function AdminHealthPage() {
                       return (
                         <TableRow key={d.paths.join("+")}>
                           <TableCell>{names}</TableCell>
-                          <TableCell className="space-y-1">
+                          <TableCell className="w-56 space-y-1">
                             <Meter value={d.usedPercent} label={names} />
-                            <p className="text-xs text-muted-foreground">
+                            <p className="whitespace-nowrap text-caption text-muted">
                               {format(m.admin.host.usedOf, { used: formatSize(Number(d.usedBytes), L), total: formatSize(Number(d.totalBytes), L) })}
                             </p>
                           </TableCell>

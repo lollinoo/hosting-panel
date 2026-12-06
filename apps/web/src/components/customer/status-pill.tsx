@@ -16,9 +16,10 @@ export function toSiteStatusView(
   status: SiteStatus,
   driftSummary?: DriftSummary,
 ): { tone: Tone; labelKey: LabelKey } {
-  // A "ready" site whose running setup no longer matches what was asked for is not really fine.
+  // A "ready" site whose running setup no longer matches what was asked for is not really fine, but it is not broken:
+  // it has a word of its own, so "problem" stays with a degraded site and two tones never share a word.
   if (status === "ready" && driftSummary?.overallDriftStatus === "drifted") {
-    return { tone: "warn", labelKey: "problem" };
+    return { tone: "warn", labelKey: "needsChecking" };
   }
   return VIEWS[status];
 }
